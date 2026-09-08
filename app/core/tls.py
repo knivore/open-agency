@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import certifi
 import subprocess
 import sys
 import tempfile
@@ -51,3 +52,26 @@ def direct_tls_verify() -> str | bool | None:
         if value and os.path.exists(value):
             return macos_direct_ca_bundle(value)
     return macos_direct_ca_bundle(None)
+
+
+@lru_cache(maxsize=8)
+def onecli_tls_verify(onecli_ca_bundle: str | None) -> str | None:
+    """Trust public certificate authorities and the OneCLI gateway CA together."""
+    if not onecli_ca_bundle or not os.path.isfile(onecli_ca_bundle):
+        return onecli_ca_bundle
+
+    public_ca_bundle = certifi.where()
+    try:
+        if os.path.samefile(onecli_ca_bundle, public_ca_bundle):
+            return public_ca_bundle
+    except OSError:
+        return onecli_ca_bundle
+
+    with tempfile.NamedTemporaryFile(mode="w", prefix="agency-onecli-ca-", suffix=".pem", delete=False) as handle:
+        with open(public_ca_bundle, "r", encoding="utf-8") as public_bundle:
+            handle.write(public_bundle.read())
+        handle.write("\n")
+        with open(onecli_ca_bundle, "r", encoding="utf-8") as onecli_bundle:
+            handle.write(onecli_bundle.read())
+        handle.write("\n")
+        return handle.name

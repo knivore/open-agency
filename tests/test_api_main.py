@@ -694,6 +694,35 @@ class ApiMainTests(unittest.TestCase):
         self.assertEqual(payload["process_id"], payload["execution"]["id"])
         self.assertEqual(payload["execution"]["workflow_id"], "workflow-runtime-route")
 
+        external_headers = {**self.owner_headers, "idempotency-key": "workflow-runtime-route-request"}
+        external_payload = {
+            "inputs": {"topic": "external routing"},
+            "trigger": {"type": "api"},
+            "metadata": {"correlation_id": "external-routing-test"},
+            "runtimeAdapterId": "native",
+            "workflow_definition": workflow,
+        }
+        external_response = self.client.post(
+            "/workflows/workflow-runtime-route/executions",
+            headers=external_headers,
+            json=external_payload,
+        )
+
+        self.assertEqual(external_response.status_code, 202)
+        external = external_response.json()
+        self.assertEqual(external["status"], "queued")
+        self.assertEqual(external["correlation_id"], "external-routing-test")
+        self.assertEqual(external["result_url"], f"/executions/{external['execution_id']}/result")
+
+        retry_response = self.client.post(
+            "/workflows/workflow-runtime-route/executions",
+            headers=external_headers,
+            json=external_payload,
+        )
+        self.assertEqual(retry_response.status_code, 202)
+        self.assertTrue(retry_response.json()["idempotency_reused"])
+        self.assertEqual(retry_response.json()["execution_id"], external["execution_id"])
+
     def test_management_console_write_request_is_audited(self):
         workflow = {
             "id": "workflow-management-console-audit",

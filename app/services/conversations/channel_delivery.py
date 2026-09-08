@@ -11,6 +11,7 @@ from typing import Any
 
 from app.api.context import ApiContext
 from app.core.config import get_settings
+from app.core.tls import onecli_tls_verify
 from app.core.tls import direct_tls_verify
 from app.domain import CredentialDefinition, CredentialStatus
 from app.integrations.connectors import get_connector_definition, normalize_connector_provider_key
@@ -441,7 +442,7 @@ class ChannelOutboundDeliveryService:
             "proxy": build_onecli_proxy_url(settings.onecli_gateway_url, agent_token_secret_ref),
         }
         if settings.onecli_gateway_ca_bundle_path:
-            kwargs["verify"] = settings.onecli_gateway_ca_bundle_path
+            kwargs["verify"] = onecli_tls_verify(settings.onecli_gateway_ca_bundle_path)
         return kwargs
 
     async def _onecli_proxy_kwargs_for_owner(self, owner_user_id: str) -> dict[str, Any]:

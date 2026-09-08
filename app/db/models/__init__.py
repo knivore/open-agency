@@ -40,7 +40,7 @@ from .runtime_revisions import RuntimeRevisionORM
 from .schedules import ScheduleFireClaimORM, ScheduleORM
 from .tools import ToolORM
 from .users import UserORM
-from .webhooks import OutboundWebhookAttemptORM
+from .webhooks import OutboundWebhookAttemptORM, WorkflowWebhookDeliveryORM, WorkflowWebhookEndpointORM
 from .workflows import WorkflowORM, WorkflowVersionORM
 
 __all__ = [
@@ -75,6 +75,8 @@ __all__ = [
     "ModelProviderORM",
     "OneCLIIdentityMappingORM",
     "OutboundWebhookAttemptORM",
+    "WorkflowWebhookDeliveryORM",
+    "WorkflowWebhookEndpointORM",
     "PromptTemplateORM",
     "PublicEndpointORM",
     "RuntimeAdapterORM",

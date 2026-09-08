@@ -53,7 +53,7 @@ class CreateExecutionRequest(BaseModel):
 
 class WorkflowExecutionRequest(BaseModel):
     goal_id: Optional[str] = Field(default=None, validation_alias=AliasChoices("goalId", "goal_id"))
-    input: dict[str, Any] = Field(default_factory=dict)
+    input: dict[str, Any] = Field(default_factory=dict, validation_alias=AliasChoices("input", "inputs"))
     trigger: dict[str, Any] = Field(default_factory=dict)
     context_pack_id: Optional[str] = Field(
         default=None,
@@ -69,6 +69,21 @@ class WorkflowExecutionRequest(BaseModel):
     )
     workflow_definition: Optional[WorkflowDefinition] = None
     model_profiles: list[ModelProfileDefinition] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+def _preferred_wait_seconds(request: Request) -> int:
+    """Parse the bounded HTTP wait preference without accepting indefinite waits."""
+    prefer = request.headers.get("prefer", "")
+    for directive in prefer.split(","):
+        key, separator, value = directive.strip().partition("=")
+        if key.lower() != "wait" or not separator:
+            continue
+        try:
+            return max(0, min(60, int(value.strip().strip('"'))))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Prefer: wait must be an integer") from exc
+    return 0
 
 
 class ApprovalRequest(BaseModel):
@@ -616,6 +631,11 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
     async def stream_execution_events(execution_id: str, request: Request, after_sequence: int = 0):
         await _require_execution_access(execution_id, request, context, scopes=["executions:read"])
         try:
+            # EventSource reconnects with Last-Event-ID; retain query support for
+            # clients that cannot set headers while making the stream resumable.
+            last_event_id = request.headers.get("last-event-id")
+            if after_sequence == 0 and last_event_id and last_event_id.isdigit():
+                after_sequence = int(last_event_id)
             return StreamingResponse(
                 service.stream_execution_events(execution_id, request, after_sequence),
                 media_type="text/event-stream",
@@ -640,8 +660,6 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
-    router.include_router(execution_router)
-
     workflow_execution_router = APIRouter(prefix="/workflows", tags=["Workflow Executions"])
 
     @workflow_execution_router.post("/{workflow_id}/executions", summary="Create Workflow Execution")
@@ -655,6 +673,18 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
             current_user=current_user,
         )
         try:
+            # Preserve the established console route for creating a draft
+            # execution, but route explicit external calls through the same
+            # queued execution path as /executions/start.  FastAPI dispatches
+            # duplicate method/path routes to the first declaration, so this
+            # decision must live here rather than in a second POST handler.
+            is_external_request = (
+                bool(http_request.headers.get("idempotency-key"))
+                or bool(request.metadata)
+                or request.trigger.get("type") == "api"
+            )
+            if is_external_request:
+                return await start_workflow_execution(workflow_id, request, http_request)
             return await service.create_execution(
                 workflow_id=workflow_id,
                 goal_id=request.goal_id,
@@ -674,7 +704,7 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
-    @workflow_execution_router.post("/{workflow_id}/executions/start", summary="Create And Start Workflow Execution")
+    @workflow_execution_router.post("/{workflow_id}/executions/start", summary="Create And Start Workflow Execution", include_in_schema=False)
     async def start_workflow_execution(workflow_id: str, request: WorkflowExecutionRequest, http_request: Request):
         current_user = await resolve_current_user(http_request, context, required_scopes=["workflows:run"])
         await _require_workflow_run_access_for_request(
@@ -685,24 +715,90 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
             current_user=current_user,
         )
         try:
-            execution = await service.create_execution(
+            is_external_request = (
+                bool(http_request.headers.get("idempotency-key"))
+                or bool(request.metadata)
+                or request.trigger.get("type") == "api"
+            )
+            if not is_external_request:
+                # Preserve the operator-console launch response. External callers
+                # opt into the durable public contract with trigger.type=api,
+                # metadata, or an Idempotency-Key header.
+                execution = await service.create_execution(
+                    workflow_id=workflow_id,
+                    goal_id=request.goal_id,
+                    input_payload=request.input,
+                    trigger=request.trigger,
+                    context_pack_id=request.context_pack_id,
+                    runtime_adapter_id=request.runtime_adapter_id,
+                    execution_host=request.execution_host,
+                    workflow_definition=request.workflow_definition,
+                    model_profiles=request.model_profiles,
+                    current_user=current_user,
+                )
+                queued = await service.queue_start(execution["id"])
+                return {
+                    "execution": queued,
+                    "process_id": queued["id"],
+                    "status": queued.get("status", "queued"),
+                }
+            # The compatibility route now also serves external API clients. It
+            # still dispatches through ExecutionService and the control plane.
+            idempotency_key = http_request.headers.get("idempotency-key")
+            correlation_id = request.metadata.get("correlation_id")
+            if correlation_id is not None and not isinstance(correlation_id, str):
+                raise ValueError("metadata.correlation_id must be a string")
+            trigger = {**request.trigger, "execution_host": request.execution_host} if request.execution_host else request.trigger
+            execution, reused = await service.create_or_reuse_external_execution(
                 workflow_id=workflow_id,
-                goal_id=request.goal_id,
                 input_payload=request.input,
-                trigger=request.trigger,
+                trigger=trigger,
+                idempotency_key=idempotency_key,
+                correlation_id=correlation_id,
+                current_user=current_user,
+                goal_id=request.goal_id,
                 context_pack_id=request.context_pack_id,
                 runtime_adapter_id=request.runtime_adapter_id,
                 execution_host=request.execution_host,
                 workflow_definition=request.workflow_definition,
                 model_profiles=request.model_profiles,
-                current_user=current_user,
             )
-            queued = await service.queue_start(execution["id"])
-            return {
-                "execution": queued,
-                "process_id": queued["id"],
-                "status": queued.get("status", "queued"),
-            }
+            queued = execution if reused else await service.queue_start(execution["id"])
+            wait_seconds = _preferred_wait_seconds(http_request)
+            completed = await service.wait_for_terminal_execution(queued["id"], wait_seconds) if wait_seconds else None
+            if completed is not None:
+                return JSONResponse(
+                    status_code=status.HTTP_200_OK,
+                    content={
+                        "execution_id": completed.id,
+                        "workflow_id": completed.workflow_id,
+                        "workflow_version_id": completed.workflow_version_id,
+                        "status": completed.status.value,
+                        "output": completed.output_payload,
+                        "error": completed.error,
+                        "started_at": completed.started_at.isoformat() if completed.started_at else None,
+                        "completed_at": completed.completed_at.isoformat() if completed.completed_at else None,
+                        "correlation_id": correlation_id,
+                    },
+                )
+            return JSONResponse(
+                status_code=status.HTTP_202_ACCEPTED,
+                content={
+                    "execution_id": queued["id"],
+                    # Keep the established frontend contract while exposing the
+                    # concise external API fields alongside it.
+                    "process_id": queued["id"],
+                    "execution": queued,
+                    "workflow_id": workflow_id,
+                    "workflow_version_id": queued.get("workflow_version_id"),
+                    "status": queued.get("status", "queued"),
+                    "idempotency_reused": reused,
+                    "correlation_id": correlation_id,
+                    "status_url": f"/executions/{queued['id']}",
+                    "events_url": f"/executions/{queued['id']}/stream",
+                    "result_url": f"/executions/{queued['id']}/result",
+                },
+            )
         except (ExecutionNotFoundError, GoalNotFoundError, WorkflowNotFoundError) as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except KeyError as exc:
@@ -710,5 +806,29 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
+    @execution_router.get("/{execution_id}/result", summary="Get Terminal Execution Result")
+    async def get_execution_result(execution_id: str, request: Request):
+        await _require_execution_access(execution_id, request, context, scopes=["executions:read"])
+        execution = await context.execution_store.get_execution(execution_id)
+        if execution is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Execution '{execution_id}' was not found")
+        if execution.status.value not in {"completed", "failed", "cancelled"}:
+            return JSONResponse(
+                status_code=status.HTTP_202_ACCEPTED,
+                content={"execution_id": execution.id, "status": execution.status.value, "result_url": f"/executions/{execution.id}/result"},
+            )
+        return {
+            "execution_id": execution.id,
+            "workflow_id": execution.workflow_id,
+            "workflow_version_id": execution.workflow_version_id,
+            "status": execution.status.value,
+            "output": execution.output_payload,
+            "error": execution.error,
+            "completed_at": execution.completed_at,
+        }
+
+    # Register after every route declaration; FastAPI copies routes when a
+    # router is included, so earlier inclusion would omit the result endpoint.
+    router.include_router(execution_router)
     router.include_router(workflow_execution_router)
     return router

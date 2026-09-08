@@ -11,6 +11,7 @@ from websockets.exceptions import ConnectionClosed
 
 from app.api.context import ApiContext
 from app.core.config import Settings, get_settings
+from app.core.tls import onecli_tls_verify
 from app.domain import CredentialDefinition, CredentialStatus
 from app.integrations.connectors import normalize_connector_provider_key
 from app.integrations.onecli import build_onecli_proxy_url
@@ -45,6 +46,9 @@ class DiscordGatewayListenerService:
         self.settings = settings or get_settings()
 
     async def run_forever(self) -> None:
+        if not self.settings.discord_gateway_listener_enabled:
+            logger.debug("Discord listener is disabled by configuration.")
+            return
         while True:
             configs = await self._resolve_listener_configs()
             if not configs:
@@ -326,7 +330,7 @@ class DiscordGatewayListenerService:
             )
         }
         if self.settings.onecli_gateway_ca_bundle_path:
-            kwargs["verify"] = self.settings.onecli_gateway_ca_bundle_path
+            kwargs["verify"] = onecli_tls_verify(self.settings.onecli_gateway_ca_bundle_path)
         return kwargs
 
     async def _fetch_bot_user_id(self, client: httpx.AsyncClient) -> str | None:

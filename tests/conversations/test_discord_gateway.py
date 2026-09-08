@@ -51,6 +51,14 @@ class DiscordGatewayListenerServiceTests(unittest.TestCase):
         self.assertEqual(configs[0].token, "discord-token")
         self.assertEqual(configs[0].bot_user_id, "bot-123")
 
+    def test_listener_exits_without_resolving_credentials_when_disabled(self) -> None:
+        service = DiscordGatewayListenerService(self.context, settings=get_settings())
+
+        with patch.object(service, "_resolve_listener_configs", AsyncMock()) as resolve:
+            asyncio.run(service.run_forever())
+
+        resolve.assert_not_awaited()
+
     def test_resolve_listener_configs_uses_onecli_rest_polling_without_bot_token_override(self) -> None:
         asyncio.run(
             self.context.credential_repo.save(

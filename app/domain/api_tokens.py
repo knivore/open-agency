@@ -61,6 +61,12 @@ API_TOKEN_SCOPE_DEFINITIONS: tuple[ApiTokenScopeDefinition, ...] = (
         category="workflows",
     ),
     ApiTokenScopeDefinition(
+        id="webhooks:manage",
+        label="Webhooks manage",
+        description="Create, update, test, and remove workflow webhook subscriptions.",
+        category="webhooks",
+    ),
+    ApiTokenScopeDefinition(
         id="executions:read",
         label="Executions read",
         description="Read execution state, events, artifacts, and run history.",

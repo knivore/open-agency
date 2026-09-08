@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from app.api.context import ApiContext
 from app.core.config import get_settings
+from app.core.tls import onecli_tls_verify
 from app.core.tls import direct_tls_verify
 from app.core.time import utc_now
 from app.domain import (
@@ -70,7 +71,7 @@ class ConnectorService:
             "proxy": build_onecli_proxy_url(settings.onecli_gateway_url, agent_token_secret_ref),
         }
         if settings.onecli_gateway_ca_bundle_path:
-            kwargs["verify"] = settings.onecli_gateway_ca_bundle_path
+            kwargs["verify"] = onecli_tls_verify(settings.onecli_gateway_ca_bundle_path)
         return kwargs
 
     async def _onecli_agent_token_context(self, owner_user_id: str) -> dict[str, Any]:

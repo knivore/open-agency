@@ -52,6 +52,8 @@ from .users import create_users_router
 from .vision import create_vision_router
 from .workflow_builder import create_workflow_builder_router
 from .workflows import create_workflows_router
+from .workflow_webhooks import create_workflow_webhooks_router
+from .workflow_inbound_webhooks import create_workflow_inbound_webhooks_router
 
 
 def create_api_router(context: Optional[ApiContext] = None) -> APIRouter:
@@ -91,6 +93,8 @@ def create_api_router(context: Optional[ApiContext] = None) -> APIRouter:
     router.include_router(create_runtime_adapters_router(context))
     router.include_router(create_workflow_builder_router(context))
     router.include_router(create_workflows_router(context))
+    router.include_router(create_workflow_webhooks_router(context))
+    router.include_router(create_workflow_inbound_webhooks_router(context))
     router.include_router(create_executions_router(context))
     router.include_router(create_graph_projection_router(context))
     router.include_router(create_graph_read_router(context))

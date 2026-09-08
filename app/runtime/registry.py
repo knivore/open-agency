@@ -130,6 +130,10 @@ class RuntimeAdapterRegistry:
         execution = Execution(
             workflow_id=workflow_id,
             goal_id=goal_id,
+            # Every launch resolves one persisted workflow snapshot.  This keeps
+            # API, schedule, UI, and webhook-triggered executions reproducible
+            # even when the editable workflow changes while a run is queued.
+            workflow_version_id=f"{workflow.id}:v{workflow.versioning.revision}",
             runtime_adapter_id=adapter.adapter_name,
             status=ExecutionStatus.CREATED,
             trigger_type=trigger.get("type", "manual"),

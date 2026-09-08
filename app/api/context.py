@@ -37,6 +37,8 @@ from app.db.repositories import (
     InMemoryPublicEndpointRepository,
     InMemoryUserRepository,
     InMemoryWorkflowCatalogRepository,
+    InMemoryWorkflowWebhookRepository,
+    SQLWorkflowWebhookRepository,
     SQLMemoryRepository,
     InMemoryUploadedDocumentRepository,
     SQLGraphProjectionEventRepository,
@@ -182,6 +184,7 @@ class ApiContext:
     runtime_reconciler: RuntimeReconciler
     runtime_operations: RuntimeOperationsRecorder
     database_health_checks_enabled: bool = True
+    workflow_webhook_repo: object | None = None
 
     async def ensure_runtime_adapter_seed_data(self) -> None:
         """Ensure built-in runtime adapter records are present in the configured repository."""
@@ -560,6 +563,7 @@ def get_default_api_context() -> ApiContext:
     graph_projection_event_repo = SQLGraphProjectionEventRepository(session_factory)
     goal_repo = SQLGoalRepository(session_factory)
     workflow_repo = SQLWorkflowRepository(session_factory, graph_projection_event_repo=graph_projection_event_repo)
+    workflow_webhook_repo = SQLWorkflowWebhookRepository(session_factory)
     model_provider_repo = SQLModelProviderRepository(session_factory)
     model_profile_repo = SQLModelProfileRepository(session_factory)
     schedule_repo = SQLScheduleRepository(session_factory)
@@ -687,6 +691,21 @@ def get_default_api_context() -> ApiContext:
     async def _persist_run_summary(execution, workflow):
         from app.services.execution_run_summary import ExecutionRunSummaryService
         await ExecutionRunSummaryService(context).maybe_persist_run_summary(execution=execution, workflow=workflow)
+        if context.workflow_webhook_repo is None:
+            return
+        terminal_events = {
+            "completed": "execution.completed", "failed": "execution.failed", "cancelled": "execution.cancelled",
+        }
+        event_type = terminal_events.get(execution.status.value)
+        if event_type is None:
+            return
+        events = await context.execution_store.list_events(execution.id)
+        event = next((item for item in reversed(events) if item.event_type.value == event_type), None)
+        if event is not None:
+            from app.services.workflow_webhooks import WorkflowWebhookService
+            await WorkflowWebhookService(context.workflow_webhook_repo).queue_terminal_delivery(
+                execution=execution, event=event, event_type=event_type
+            )
 
     runtime_graph_context = RuntimeGraphContextAutoRetriever(context)
     execution_engine.set_memory_prompt_builder(SharedMemoryPromptBuilder(context))
@@ -739,6 +758,7 @@ def create_test_api_context() -> ApiContext:
     graph_projection_event_repo = InMemoryGraphProjectionEventRepository()
     goal_repo = InMemoryCatalogRepository(GoalDefinition)
     workflow_repo = InMemoryWorkflowCatalogRepository()
+    workflow_webhook_repo = InMemoryWorkflowWebhookRepository()
     model_provider_repo = InMemoryCatalogRepository(ModelProviderDefinition)
     model_profile_repo = InMemoryModelProfileCatalogRepository()
     schedule_repo = InMemoryScheduleRepository()
@@ -862,6 +882,7 @@ def create_test_api_context() -> ApiContext:
         runtime_reconciler=runtime_reconciler,
         runtime_operations=runtime_operations,
         database_health_checks_enabled=False,
+        workflow_webhook_repo=workflow_webhook_repo,
     )
     _attach_native_api_tool_runtime(context)
 
@@ -916,6 +937,7 @@ def create_database_test_api_context() -> ApiContext:
     graph_projection_event_repo = SQLGraphProjectionEventRepository(session_factory)
     goal_repo = SQLGoalRepository(session_factory)
     workflow_repo = SQLWorkflowRepository(session_factory, graph_projection_event_repo=graph_projection_event_repo)
+    workflow_webhook_repo = SQLWorkflowWebhookRepository(session_factory)
     model_provider_repo = SQLModelProviderRepository(session_factory)
     model_profile_repo = SQLModelProfileRepository(session_factory)
     schedule_repo = SQLScheduleRepository(session_factory)
@@ -1037,12 +1059,21 @@ def create_database_test_api_context() -> ApiContext:
         runtime_container_manager=runtime_container_manager,
         runtime_reconciler=runtime_reconciler,
         runtime_operations=runtime_operations,
+        workflow_webhook_repo=workflow_webhook_repo,
     )
     _attach_native_api_tool_runtime(context)
 
     async def _persist_run_summary(execution, workflow):
         from app.services.execution_run_summary import ExecutionRunSummaryService
         await ExecutionRunSummaryService(context).maybe_persist_run_summary(execution=execution, workflow=workflow)
+        terminal_events = {"completed": "execution.completed", "failed": "execution.failed", "cancelled": "execution.cancelled"}
+        event_type = terminal_events.get(execution.status.value)
+        if event_type:
+            events = await context.execution_store.list_events(execution.id)
+            event = next((item for item in reversed(events) if item.event_type.value == event_type), None)
+            if event:
+                from app.services.workflow_webhooks import WorkflowWebhookService
+                await WorkflowWebhookService(context.workflow_webhook_repo).queue_terminal_delivery(execution=execution, event=event, event_type=event_type)
 
     runtime_graph_context = RuntimeGraphContextAutoRetriever(context)
     execution_engine.set_memory_prompt_builder(SharedMemoryPromptBuilder(context))

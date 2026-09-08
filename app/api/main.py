@@ -8,6 +8,7 @@ delegated to services hanging off `ApiContext`.
 from __future__ import annotations
 
 import asyncio
+import httpx
 import logging
 import sys
 from contextlib import asynccontextmanager
@@ -112,6 +113,7 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
         main_agent_monitor_task: asyncio.Task | None = None
         discord_gateway_listener_task: asyncio.Task | None = None
         stale_execution_recovery_task: asyncio.Task | None = None
+        workflow_webhook_task: asyncio.Task | None = None
         # Production calls create_app() without injecting a context. Resolve it before
         # seeding so package-owned tool definitions reconcile during normal startup.
         runtime_context = runtime_context or getattr(app.state, "api_context", None) or get_default_api_context()
@@ -192,6 +194,20 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                 await asyncio.sleep(settings.execution_wait_poll_interval_seconds)
 
         execution_wait_task = asyncio.create_task(execution_wait_loop())
+        if runtime_context.workflow_webhook_repo is not None:
+            from app.services.workflow_webhooks import WorkflowWebhookService
+            webhook_service = WorkflowWebhookService(runtime_context.workflow_webhook_repo)
+
+            async def workflow_webhook_loop() -> None:
+                async with httpx.AsyncClient(follow_redirects=False) as client:
+                    while True:
+                        try:
+                            await webhook_service.process_due_deliveries(client)
+                        except Exception:
+                            logger.exception("Workflow webhook delivery loop failed")
+                        await asyncio.sleep(1.0)
+
+            workflow_webhook_task = asyncio.create_task(workflow_webhook_loop())
         if settings.workflow_scheduler_enabled:
             runtime_context = runtime_context or getattr(app.state, "api_context", None) or get_default_api_context()
             app.state.api_context = runtime_context
@@ -295,15 +311,22 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
             daily_summary_task = asyncio.create_task(daily_summary_loop())
         runtime_context = runtime_context or getattr(app.state, "api_context", None) or get_default_api_context()
         app.state.api_context = runtime_context
-        # Discord ordinary chat is backend-owned transport behavior, so the
-        # listener should follow active integrations instead of a separate env
-        # toggle. The service self-discovers credentials and idles when none are
-        # installed.
-        discord_gateway_listener = DiscordGatewayListenerService(runtime_context, settings=settings)
-        discord_gateway_listener_task = asyncio.create_task(discord_gateway_listener.run_forever())
+        # A Discord credential alone must not start background polling. OneCLI
+        # credentials need an owner-scoped agent-token context, which may not be
+        # present after a restart. Honor the explicit listener switch so an
+        # unavailable integration cannot create a recurring startup warning.
+        if settings.discord_gateway_listener_enabled:
+            discord_gateway_listener = DiscordGatewayListenerService(runtime_context, settings=settings)
+            discord_gateway_listener_task = asyncio.create_task(discord_gateway_listener.run_forever())
         try:
             yield
         finally:
+            if workflow_webhook_task is not None:
+                workflow_webhook_task.cancel()
+                try:
+                    await workflow_webhook_task
+                except asyncio.CancelledError:
+                    pass
             if workflow_scheduler_task is not None:
                 workflow_scheduler_task.cancel()
                 try:

@@ -215,6 +215,79 @@ class ExecutionService:
             await GoalService(self.context).link_execution(goal_id, execution.id)
         return execution.model_dump(mode="json")
 
+    async def create_or_reuse_external_execution(
+            self,
+            *,
+            workflow_id: str,
+            input_payload: dict[str, Any],
+            trigger: dict[str, Any],
+            idempotency_key: str | None,
+            correlation_id: str | None,
+            current_user: UserDefinition,
+            goal_id: str | None = None,
+            context_pack_id: str | None = None,
+            runtime_adapter_id: str | None = None,
+            execution_host: str | None = None,
+            workflow_definition: WorkflowDefinition | None = None,
+            model_profiles: list[ModelProfileDefinition] | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Create one external execution or return its earlier idempotent launch.
+
+        The execution record remains the source of truth; this lookup intentionally
+        happens before queueing so a client retry cannot dispatch a second run.
+        """
+        normalized_key = (idempotency_key or "").strip() or None
+        normalized_correlation = (correlation_id or "").strip() or None
+        if normalized_key:
+            for existing in await self.context.execution_store.list_executions():
+                metadata = existing.metadata if isinstance(existing.metadata, dict) else {}
+                external = metadata.get("external_request") if isinstance(metadata.get("external_request"), dict) else {}
+                if (
+                    existing.workflow_id == workflow_id
+                    and existing.created_by == current_user.id
+                    and external.get("idempotency_key") == normalized_key
+                ):
+                    return existing.model_dump(mode="json"), True
+
+        trigger = dict(trigger)
+        trigger["type"] = "api"
+        if normalized_correlation:
+            trigger["correlation_id"] = normalized_correlation
+        created = await self.create_execution(
+            workflow_id=workflow_id,
+            goal_id=goal_id,
+            input_payload=input_payload,
+            trigger=trigger,
+            context_pack_id=context_pack_id,
+            runtime_adapter_id=runtime_adapter_id,
+            execution_host=execution_host,
+            workflow_definition=workflow_definition,
+            model_profiles=model_profiles,
+            current_user=current_user,
+        )
+        execution = await self.context.execution_store.get_execution(created["id"])
+        if execution is None:
+            raise ExecutionNotFoundError(f"Execution '{created['id']}' was not found after creation")
+        execution.metadata["external_request"] = {
+            "idempotency_key": normalized_key,
+            "correlation_id": normalized_correlation,
+        }
+        await self.context.execution_store.update_execution(execution)
+        return execution.model_dump(mode="json"), False
+
+    async def wait_for_terminal_execution(self, execution_id: str, timeout_seconds: int):
+        """Observe persisted state for a bounded synchronous API wait."""
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        while True:
+            execution = await self.context.execution_store.get_execution(execution_id)
+            if execution is None:
+                raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
+            if execution.status.value in {"completed", "failed", "cancelled"}:
+                return execution
+            if asyncio.get_running_loop().time() >= deadline:
+                return None
+            await asyncio.sleep(0.2)
+
     @staticmethod
     def _selected_context_pack_id(
             *,
@@ -1192,7 +1265,9 @@ class ExecutionService:
             events = await self.context.execution_store.list_events_after(execution_id, current_sequence)
             for event in events:
                 current_sequence = max(current_sequence, event.sequence)
-                yield f"data: {event.model_dump_json()}\n\n"
+                # Named events and monotonic IDs let an EventSource consumer
+                # reconnect without guessing which progress record it missed.
+                yield f"id: {event.sequence}\nevent: {event.event_type.value}\ndata: {event.model_dump_json()}\n\n"
             current = await self.context.execution_store.get_execution(execution_id)
             if current and current.status.value in {"completed", "failed", "cancelled"} and not events:
                 break

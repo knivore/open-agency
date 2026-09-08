@@ -76,6 +76,7 @@ from .sql import SQLAlchemyRepository
 from .tools import InMemoryToolRepository, MongoToolRepository, ToolRepository
 from .users import InMemoryUserRepository
 from .webhooks import InMemoryOutboundWebhookAttemptRepository, SQLOutboundWebhookAttemptRepository
+from .workflow_webhooks import InMemoryWorkflowWebhookRepository, SQLWorkflowWebhookRepository
 from .workflows import WorkflowRepository, WorkflowVersionRepository
 
 __all__ = [
@@ -120,6 +121,7 @@ __all__ = [
     "InMemoryUploadedDocumentRepository",
     "InMemoryUserRepository",
     "InMemoryWorkflowCatalogRepository",
+    "InMemoryWorkflowWebhookRepository",
     "MCPServerRepository",
     "ModelProfileCatalogRepository",
     "ModelProfileRepository",
@@ -150,6 +152,7 @@ __all__ = [
     "SQLPersonaSourceRepository",
     "SQLPersonaVersionRepository",
     "SQLUploadedDocumentRepository",
+    "SQLWorkflowWebhookRepository",
     "ScheduleRepository",
     "ToolInvocationRepository",
     "ToolRepository",

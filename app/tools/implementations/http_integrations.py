@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from app.core.config import get_settings
 from app.core.outbound_http import validate_outbound_http_url
+from app.core.tls import onecli_tls_verify
 from app.core.onecli_http import ONECLI_BLOCKED_HEADER_NAMES, ONECLI_BLOCKED_QUERY_PARAM_NAMES
 from app.integrations.onecli import build_onecli_proxy_url
 from app.tools.input_mapping import convert_str_to_dict
@@ -152,8 +153,11 @@ def execute_custom_api(
             )
             proxies = {"http": proxy_url, "https": proxy_url}
         # OneCLI proxy presents its own certificate chain for tunneled HTTPS.
+        # Extend, rather than replace, the normal public trust store so proxy
+        # traffic can validate both OneCLI-issued and public-origin certificates.
         if ca_bundle_path is None:
             ca_bundle_path = settings.onecli_gateway_ca_bundle_path
+        ca_bundle_path = onecli_tls_verify(ca_bundle_path)
         resolved_headers = {
             **resolved_headers,
             **build_onecli_correlation_headers(onecli_metadata),

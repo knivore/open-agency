@@ -117,7 +117,7 @@ from .speech import (
 )
 from .tools import MCPExposureSettings, SecuritySettings, ToolDefinition, ToolImplementationReference, ToolType
 from .users import UserDefinition, UserStatus
-from .webhooks import OutboundWebhookAttempt
+from .webhooks import OutboundWebhookAttempt, WorkflowWebhookDelivery, WorkflowWebhookEndpoint
 from .workflows import (
     EdgeType,
     NodeType,
@@ -216,6 +216,8 @@ __all__ = [
     "OneCLIRuleScope",
     "OneCLIRuleTemplate",
     "OutboundWebhookAttempt",
+    "WorkflowWebhookDelivery",
+    "WorkflowWebhookEndpoint",
     "ProviderEndpointDefinition",
     "PublicEndpointRecord",
     "PlannedIntegrationDefinition",
