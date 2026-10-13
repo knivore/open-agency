@@ -15,8 +15,8 @@ The `Coder` agent can satisfy the runtime-agent checklist when all of these are 
 - The command tool supports long-running commands through `timeout_seconds`.
 - The user approves command-tool executions when requested.
 - The agent adds concise inline comments, docstrings, or function-level notes for non-obvious implementation reasoning.
-- Codex CLI is installed and authenticated in the runtime that will invoke it: the host for `./run.sh start`,
-  or the backend/worker container for fully Dockerized runs.
+- Codex CLI is installed and authenticated in the runtime that will invoke it: the host for `./run.sh start`, or the
+  backend/worker container for fully Dockerized runs.
 
 If `agency.command.run` is not assigned, the agent can explain and plan, but it cannot execute Codex, inspect repos,
 capture diffs, or run tests.
@@ -24,8 +24,8 @@ capture diffs, or run tests.
 ## Runtime Timeout Policy
 
 Agency resolves timeout configuration into one per-execution runtime policy and stores it on
-`execution.metadata.runtime_policy`. The policy controls the isolated worker hard timeout, stale-run monitoring,
-Codex CLI timeout, and LLM request timeout. The global defaults come from `AGENT_RUN_TIMEOUT_SECONDS`,
+`execution.metadata.runtime_policy`. The policy controls the isolated worker hard timeout, stale-run monitoring, Codex
+CLI timeout, and LLM request timeout. The global defaults come from `AGENT_RUN_TIMEOUT_SECONDS`,
 `AGENT_ACTIVITY_IDLE_TIMEOUT_SECONDS`, `CODEX_CLI_TIMEOUT_SECONDS`, and `LLM_REQUEST_TIMEOUT_SECONDS`.
 
 Long-running coding agents can override those defaults through workflow, task, or agent metadata:
@@ -51,8 +51,8 @@ Optional Agency Graph context:
 - Keep `agency.graph.context` assigned only for coding workflows that benefit from read-only graph history.
 - Query graph context before resuming nontrivial prior work, debugging repeated failures, or taking over a handoff.
 - Prefer intents `resume`, `debug`, or `learn`, `budget=balanced`, and raw graph output disabled by default.
-- Start from `anchor_type=task`, `workflow`, `run`, `execution`, `conversation`, or a query about the repository or working tree
-  when the exact anchor is unknown.
+- Start from `anchor_type=task`, `workflow`, `run`, `execution`, `conversation`, or a query about the repository or
+  working tree when the exact anchor is unknown.
 - Inspect decisions, constraints, prior attempts, failures, and next actions before running commands so the agent does
   not repeat known failed approaches.
 - If the graph is disabled, unavailable, or empty, fall back to durable memory, execution events, `git log`, and focused
@@ -80,8 +80,8 @@ workflow calls for it.
 ## Docker Backend Runtime
 
 The backend Docker image installs the Codex CLI with npm during build. The Compose service also sets `CODEX_HOME=/codex`
-and stores that directory in the persistent `codex_home` volume, so container-side Codex login survives rebuilds. This is
-the compatibility path for a fully Dockerized backend:
+and stores that directory in the persistent `codex_home` volume, so container-side Codex login survives rebuilds. This
+is the compatibility path for a fully Dockerized backend:
 
 After Dockerfile or Compose changes, rebuild and restart the backend:
 
@@ -103,8 +103,7 @@ docker compose exec backend codex login
 ```
 
 For API-key mode, set `OPENAI_API_KEY` in the host environment or `.env`; Compose passes it into the backend container
-when using the Docker backend.
-For device-code auth, which is usually easier from a headless container:
+when using the Docker backend. For device-code auth, which is usually easier from a headless container:
 
 ```bash
 docker compose exec backend codex login --device-auth
@@ -141,9 +140,9 @@ visible to the backend, Agency probes them before launch and fails early with an
 the current user cannot write. That prompt means the human should approve/fix host filesystem permissions or point the
 workspace env var at a writable checkout before retrying.
 
-Override the frontend host mount with `AGENCY_FE_DIR` when the frontend repo is not at `../open-agency-fe`. To expose another
-repo to coder workflows, add it through `EXECUTION_CONTAINER_EXTRA_MOUNTS` with `"read_only": false` and set the Codex
-working directory or task instructions to the matching configured container target.
+Override the frontend host mount with `AGENCY_FE_DIR` when the frontend repo is not at `../open-agency-fe`. To expose
+another repo to coder workflows, add it through `EXECUTION_CONTAINER_EXTRA_MOUNTS` with `"read_only": false` and set the
+Codex working directory or task instructions to the matching configured container target.
 
 ## Required Tool
 
@@ -277,12 +276,12 @@ dedicated coding-job service would have handled:
 
 Workspace aliases:
 
-| Alias                                      | Default target                                               | Notes                |
-|--------------------------------------------|--------------------------------------------------------------|----------------------|
-| `open-agency`, `open-agency-backend` | `AGENCY_BACKEND_WORKSPACE` or this repo root | Canonical backend repo aliases. |
-| `agency`, `agency-backend`, `backend` | Same Open Agency backend workspace | Legacy compatibility aliases. |
-| `open-agency-fe`, `open-agency-frontend` | `AGENCY_FRONTEND_WORKSPACE` or sibling `open-agency-fe` directory | Canonical frontend repo aliases. |
-| `agency-fe`, `agency-frontend`, `frontend` | Same Open Agency FE workspace | Legacy compatibility aliases. |
+| Alias                                      | Default target                                                    | Notes                            |
+|--------------------------------------------|-------------------------------------------------------------------|----------------------------------|
+| `open-agency`, `open-agency-backend`       | `AGENCY_BACKEND_WORKSPACE` or this repo root                      | Canonical backend repo aliases.  |
+| `agency`, `agency-backend`, `backend`      | Same Open Agency backend workspace                                | Legacy compatibility aliases.    |
+| `open-agency-fe`, `open-agency-frontend`   | `AGENCY_FRONTEND_WORKSPACE` or sibling `open-agency-fe` directory | Canonical frontend repo aliases. |
+| `agency-fe`, `agency-frontend`, `frontend` | Same Open Agency FE workspace                                     | Legacy compatibility aliases.    |
 
 ## Actor And Capability Matrix
 

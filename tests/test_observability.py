@@ -29,8 +29,8 @@ from app.observability.redaction import Redactor
 from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import NativeExecutionState
 from app.services.connector_retention import ConnectorRetentionService
-from app.services.conversations.core import ConversationService
 from app.services.conversations.audit import ConversationAuditService
+from app.services.conversations.core import ConversationService
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 
 
@@ -202,10 +202,10 @@ class ObservabilityTests(unittest.IsolatedAsyncioTestCase):
         redactor = Redactor()
 
         for value in (
-            "password=hunter2",
-            "token: abc123",
-            "secret value xyz",
-            "authorization is BasicCredential",
+                "password=hunter2",
+                "token: abc123",
+                "secret value xyz",
+                "authorization is BasicCredential",
         ):
             with self.subTest(value=value):
                 redacted, fields = redactor.redact_text(value)
@@ -293,8 +293,8 @@ class ObservabilityTests(unittest.IsolatedAsyncioTestCase):
                 "id": "message-observability-direct",
                 "role": "user",
                 "message_type": "user_text",
-                "plain_text": "Hello",
-                "content": {"text": "Hello"},
+                "plain_text": "Summarize my current work",
+                "content": {"text": "Summarize my current work"},
             },
         )
 
@@ -720,8 +720,8 @@ class ObservabilityApiTests(unittest.TestCase):
 
     def test_workflow_projection_graph_endpoint_reports_projection_unavailable(self):
         with patch(
-            "app.api.routes.observability.resolve_graph_reader",
-            side_effect=GraphReadUnavailableError(GRAPH_UNAVAILABLE_REASON),
+                "app.api.routes.observability.resolve_graph_reader",
+                side_effect=GraphReadUnavailableError(GRAPH_UNAVAILABLE_REASON),
         ):
             response = self.client.get(
                 "/observability/workflows/workflow-obs/graph",

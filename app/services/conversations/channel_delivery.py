@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import httpx
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from app.api.context import ApiContext
 from app.core.config import get_settings
-from app.core.tls import onecli_tls_verify
 from app.core.tls import direct_tls_verify
+from app.core.tls import onecli_tls_verify
 from app.domain import CredentialDefinition, CredentialStatus
 from app.integrations.connectors import get_connector_definition, normalize_connector_provider_key
 from app.integrations.onecli import build_onecli_proxy_url
@@ -42,7 +41,17 @@ class ChannelOutboundDeliveryService:
             owner_user_id: str,
             provider_outbound_messages: list[dict[str, Any]],
     ) -> dict[str, Any] | None:
+        installation = await self.context.connector_installation_repo.get(credential_id)
+        if installation and installation.provider == "whatsapp-personal":
+            if provider not in {"whatsapp", "whatsapp-personal"}:
+                raise ValueError("Personal WhatsApp cannot deliver to this provider.")
+            from app.services.whatsapp_personal import WhatsAppPersonalService
+            return await WhatsAppPersonalService(self.context).deliver(credential_id, owner_user_id,
+                                                                       provider_outbound_messages)
         expected_provider = self._expected_credential_provider(provider)
+        if installation and expected_provider == "whatsapp-cloud-api":
+            if installation.owner_user_id != owner_user_id or installation.status != "active" or installation.provider != expected_provider:
+                raise ValueError("WhatsApp installation is not active for this owner.")
         credential = await CredentialService(self.context).get_credential_for_owner(credential_id, owner_user_id)
         if credential is None:
             credential = await self._credential_from_active_installation(
@@ -86,6 +95,30 @@ class ChannelOutboundDeliveryService:
         if credential_mode == "onecli":
             onecli_proxy_kwargs = await self._onecli_proxy_kwargs_for_owner(owner_user_id)
 
+        pairing = (installation.metadata if installation else credential.metadata).get("whatsapp_pairing") or {}
+        if expected_provider == "whatsapp-cloud-api" and pairing.get("status") == "enabled" and pairing.get(
+                "template_verified_at"):
+            transformed = []
+            for message in provider_outbound_messages:
+                payload = message.get("payload") or {}
+                if payload.get("to") != pairing.get("user_id"):
+                    raise ValueError("WhatsApp monitor delivery must target the verified recipient.")
+                text = (payload.get("text") or {}).get("body") or (payload.get("interactive") or {}).get("body",
+                                                                                                         {}).get("text")
+                if text:
+                    text = text[:900] + "\nReview approvals in Open Agency's Human Attention Inbox."
+                    transformed.append({"method": "messages",
+                                        "payload": {"messaging_product": "whatsapp", "to": pairing["user_id"],
+                                                    "type": "template", "template": {"name": pairing["template_name"],
+                                                                                     "language": {"code": pairing[
+                                                                                         "template_language"]},
+                                                                                     "components": [{"type": "body",
+                                                                                                     "parameters": [{
+                                                                                                                        "type": "text",
+                                                                                                                        "text": text}]}]}}})
+                else:
+                    raise ValueError("WhatsApp monitor notifications require text.")
+            provider_outbound_messages = transformed
         deliveries = [
             self._deliver_one(
                 provider=provider,
@@ -334,7 +367,7 @@ class ChannelOutboundDeliveryService:
             phone_number_id = str(credential_metadata.get("phone_number_id") or "").strip()
             if not phone_number_id:
                 raise ValueError("WhatsApp credential metadata requires phone_number_id.")
-            api_version = str(credential_metadata.get("api_version") or "v20.0").strip()
+            api_version = str(credential_metadata.get("api_version") or "v25.0").strip()
             return {
                 "method": "POST",
                 "url": f"https://graph.facebook.com/{api_version}/{phone_number_id}/messages",

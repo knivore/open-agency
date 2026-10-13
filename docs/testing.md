@@ -30,6 +30,7 @@ Most tests only need:
 
 ```bash
 APP_ENV=test
+AGENCY_INTERNAL_API_KEY=
 ```
 
 Database-backed tests use an isolated SQLite URL automatically, but the app also supports:
@@ -52,13 +53,29 @@ make test
 Or directly:
 
 ```bash
-./.venv/bin/python -m unittest
+APP_ENV=test AGENCY_INTERNAL_API_KEY= ./.venv/bin/python -m unittest discover -s tests -t . -q
 ```
 
 Windows PowerShell equivalent:
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest
+$env:APP_ENV="test"
+$env:AGENCY_INTERNAL_API_KEY=""
+.\.venv\Scripts\python.exe -m unittest discover -s tests -t . -q
+```
+
+Long-chat budgeting, provider error redaction, conversation continuation and Stop regressions:
+
+```bash
+python -m unittest tests.test_runtime_governance tests.test_openai_codex_enhanced_auth tests.conversations.test_main_agent tests.conversations.test_history_token_estimation tests.conversations.test_workflow_proposals tests.test_execution_read_access
+```
+
+Installer supply-chain tests create local Git repositories and verify exact revision selection, invalid-pin rejection
+and preservation of dirty checkouts. The PowerShell execution fixture skips on Linux when PowerShell is unavailable;
+run it on Windows as well:
+
+```powershell
+python -m unittest tests.test_installer_supply_chain -v
 ```
 
 ## Run database and migration tests
@@ -75,9 +92,8 @@ Alembic migration validation is covered by:
 ./.venv/bin/python -m unittest tests.test_postgres_schema
 ```
 
-Optional module persistence manifests can be validated without applying
-migrations. The validator reports migration source and removal policy, and
-fails on invalid manifest, ref, path, ordering, or expected-module metadata:
+Optional module persistence manifests can be validated without applying migrations. The validator reports migration
+source and removal policy, and fails on invalid manifest, ref, path, ordering, or expected-module metadata:
 
 ```bash
 make check-optional-modules
@@ -87,9 +103,8 @@ AGENCY_OPTIONAL_MODULE_SPEC_REFS=tests.fixtures.external_module_pack.manifest:mo
 ./.venv/bin/python -m unittest tests.test_optional_module_registry tests.test_optional_module_persistence_validator
 ```
 
-Generic CI should run `make check-optional-modules` to validate discovered
-module manifests without requiring every optional pack to be installed.
-Deployment or release jobs that require specific packs should also set
+Generic CI should run `make check-optional-modules` to validate discovered module manifests without requiring every
+optional pack to be installed. Deployment or release jobs that require specific packs should also set
 `AGENCY_EXPECTED_OPTIONAL_MODULES` or pass `--expect-module`.
 
 ## Run API and runtime tests
@@ -253,7 +268,7 @@ $env:ENABLE_DOCKER_INTEGRATION_TESTS = "1"
   reintroduce imports from deleted roots such as `models`, `routers`, `tools_directory`, or `database`.
 - The CrewAI runtime path now uses model-profile configuration rather than an Azure-only env assumption, but successful
   live `crewai` validation still requires a reachable provider endpoint and valid credentials for the selected profile.
-- When the backend runs on the host with `./run.sh start`, use `localhost` for host Ollama. When the backend
-  runs inside Docker and Ollama runs on the host machine, prefer `host.docker.internal` over `localhost`.
+- When the backend runs on the host with `./run.sh start`, use `localhost` for host Ollama. When the backend runs inside
+  Docker and Ollama runs on the host machine, prefer `host.docker.internal` over `localhost`.
 - When Redis is unavailable in local or test runs, the HITL channel layer now falls back to an in-process pubsub
   implementation so the validation script can still exercise the canonical HITL APIs.

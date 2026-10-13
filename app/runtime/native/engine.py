@@ -69,6 +69,7 @@ from app.runtime.native.state import (
     record_graph_context_working_set_entry,
 )
 from app.runtime.native.tool_executor import ToolExecutor
+from app.runtime.workflow_snapshot import resolve_execution_workflow
 
 DURABLE_WAIT_EXECUTION_STATUSES = {
     ExecutionStatus.WAITING_FOR_INPUT,
@@ -191,9 +192,9 @@ def _required_tool_result_error(task: TaskDefinition, state: NativeExecutionStat
             continue
         normalized_allowed = {str(item).strip().lower() for item in allowed}
         if not any(
-            isinstance(result, dict)
-            and str(result.get("status") or "").strip().lower() in normalized_allowed
-            for result in results_by_tool.get(str(tool_id), [])
+                isinstance(result, dict)
+                and str(result.get("status") or "").strip().lower() in normalized_allowed
+                for result in results_by_tool.get(str(tool_id), [])
         ):
             return f"Required tool '{tool_id}' did not return an allowed success status."
     return None
@@ -430,11 +431,12 @@ def _cycle_delay_with_jitter(
     return max(0.001, delay_seconds * multiplier)
 
 
-def _terminal_executable_node_ids(workflow: WorkflowDefinition, ordered_nodes: list[WorkflowNodeDefinition]) -> list[str]:
+def _terminal_executable_node_ids(workflow: WorkflowDefinition, ordered_nodes: list[WorkflowNodeDefinition]) -> list[
+    str]:
     task_node_ids = {
         node.id
         for node in ordered_nodes
-        if node.node_type == "task"
+        if node.node_type in {"task", "approval", "tool", "agent", "subworkflow"}
     }
     outgoing: dict[str, list[str]] = {}
     for edge in workflow.edges:
@@ -595,6 +597,16 @@ class ExecutionEngine:
         )
         return execution
 
+    async def prepare_execution_once(self, execution: Execution) -> Execution:
+        """Persist a child launch without overwriting an earlier invocation."""
+        saved, created = await self.execution_store.create_execution_once(execution)
+        if created:
+            state = self._states.setdefault(saved.id,
+                                            NativeExecutionState(execution_id=saved.id, workflow_id=saved.workflow_id))
+            await self.emitter.emit(state, ExecutionEventType.EXECUTION_CREATED,
+                                    payload={"workflow_id": saved.workflow_id, "trigger": saved.trigger_payload})
+        return saved
+
     async def create_execution(self, workflow_id: str, input: Dict[str, Any], trigger: Dict[str, Any]) -> Execution:
         workflow = await self.workflow_repository.get_workflow(workflow_id)
         if workflow is None:
@@ -606,6 +618,7 @@ class ExecutionEngine:
         )
         execution = Execution(
             workflow_id=workflow_id,
+            workflow_version_id=f"{workflow.id}:v{workflow.versioning.revision}",
             runtime_adapter_id=RuntimeAdapterType.NATIVE.value,
             status=ExecutionStatus.CREATED,
             trigger_type=trigger.get("type", "manual"),
@@ -615,6 +628,8 @@ class ExecutionEngine:
             metadata={
                 "trigger": trigger,
                 "trace_id": str(uuid4()),
+                "workflow_snapshot": workflow.model_dump(mode="json"),
+                "workflow_revision": workflow.versioning.revision,
                 "execution_lifecycle": execution_lifecycle,
             },
         )
@@ -626,7 +641,10 @@ class ExecutionEngine:
         if execution is None:
             raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
         _reject_terminal_execution_replay(execution)
-        workflow = await self.workflow_repository.get_workflow(execution.workflow_id)
+        # Retain the starting owner; a refreshed execution is not authority for
+        # this coroutine to commit on behalf of a replacement worker.
+        completion_worker_id = execution.worker_id
+        workflow = await resolve_execution_workflow(self.workflow_repository, execution)
         if workflow is None:
             raise WorkflowNotFoundError(f"Workflow '{execution.workflow_id}' was not found")
 
@@ -693,7 +711,7 @@ class ExecutionEngine:
                 self._raise_if_cancelled(state)
                 if execution.worker_id:
                     await self.execution_store.heartbeat(execution.id, execution.worker_id)
-                if node.node_type not in {"task", "approval"}:
+                if node.node_type not in {"task", "approval", "tool", "agent", "trigger", "subworkflow"}:
                     continue
                 if not _node_is_reachable(
                         node,
@@ -710,7 +728,55 @@ class ExecutionEngine:
                         },
                     )
                     continue
-                task = self._resolve_task(workflow, node.task_id)
+                if node.node_type == "trigger":
+                    # Trigger transport already created this execution. Record its
+                    # supplied input so outgoing success/default edges can route.
+                    if node.id not in state.node_outputs:
+                        state.node_outputs[node.id] = {"status": "success", "input": deepcopy(execution.input_payload)}
+                        state.node_outcomes[node.id] = "success"
+                        execution.output_payload = _execution_checkpoint_payload(state)
+                        await self.execution_store.update_execution(execution)
+                    continue
+                if node.node_type in {"tool", "subworkflow"}:
+                    if not retry_started or node.id in state.node_outputs:
+                        continue
+                    state.current_node_id = node.id
+                    state.current_agent_id = None
+                    state.current_task_id = None
+                    try:
+                        if node.node_type == "subworkflow":
+                            # A graph child is the same registered capability as
+                            # an agent's run_workflow call, not a second launcher.
+                            # Keep the saved node unchanged for grants/readback.
+                            child_id = node.config.get("workflow_id")
+                            if not isinstance(child_id, str) or not child_id.strip():
+                                raise ValueError("Subworkflow node config.workflow_id must name a saved workflow")
+                            child_input = node.config.get("input_payload", {})
+                            if not isinstance(child_input, dict):
+                                raise ValueError("Subworkflow node config.input_payload must be an object")
+                            arguments = {"workflow_id": child_id, "input_payload": deepcopy(child_input)}
+                            if "runtime_adapter_id" in node.config:
+                                arguments["runtime_adapter_id"] = node.config["runtime_adapter_id"]
+                            tool_node = node.model_copy(update={
+                                "tool_id": "agency.workflow.run", "config": {"arguments": arguments},
+                            })
+                        else:
+                            tool_node = node
+                        output = await self._execute_direct_tool_node(workflow, tool_node, state, execution,
+                                                                      workflow_policy)
+                    except (ExecutionPausedError, ExecutionCancelledError):
+                        raise
+                    except Exception as exc:
+                        output = {"status": "failed", "error": str(exc), "error_type": type(exc).__name__}
+                        state.node_errors[node.id] = str(exc)
+                    state.node_outputs[node.id] = output
+                    state.node_outcomes[node.id] = _node_outcome(output)
+                    if state.node_outcomes[node.id] == "failure":
+                        state.node_errors.setdefault(node.id, _node_failure_message(output))
+                    execution.output_payload = _execution_checkpoint_payload(state)
+                    await self.execution_store.update_execution(execution)
+                    continue
+                task = self._resolve_node_task(workflow, node)
                 if not retry_started:
                     if task.id != retry_task_id:
                         continue
@@ -900,9 +966,18 @@ class ExecutionEngine:
                 await self._maybe_handle_execution_completion(execution, workflow)
                 return execution
 
-            execution.status = ExecutionStatus.COMPLETED
-            execution.completed_at = utc_now()
-            await self.execution_store.update_execution(execution)
+            completed = await self.execution_store.complete_execution_if_running(
+                execution.id, worker_id=completion_worker_id,
+                output_payload=execution.output_payload, completed_at=utc_now(),
+            )
+            if completed is None:
+                # A saved Stop/pause or worker takeover won. Do not emit success
+                # or launch completion follow-ups from the stale final result.
+                current = await self.execution_store.get_execution(execution.id)
+                if current is None:
+                    raise ExecutionNotFoundError(f"Execution '{execution.id}' was not found")
+                return current
+            execution = completed
             await self.emitter.emit(
                 state,
                 ExecutionEventType.EXECUTION_COMPLETED,
@@ -932,18 +1007,18 @@ class ExecutionEngine:
             await self.execution_store.update_execution(execution)
             active_wait = (execution.metadata or {}).get("active_wait")
             if (
-                execution.status == ExecutionStatus.WAITING_FOR_APPROVAL
-                and isinstance(active_wait, dict)
-                and isinstance(active_wait.get("wait_id"), str)
+                    execution.status in DURABLE_WAIT_EXECUTION_STATUSES
+                    and isinstance(active_wait, dict)
+                    and isinstance(active_wait.get("wait_id"), str)
             ):
                 await self.emitter.emit(
                     state,
                     ExecutionEventType.EXECUTION_WAITING,
                     payload={
                         "wait_id": active_wait["wait_id"],
-                        "kind": ExecutionWaitKind.APPROVAL.value,
+                        "kind": active_wait.get("kind", ExecutionWaitKind.APPROVAL.value),
                         "status": ExecutionWaitStatus.PENDING.value,
-                        "source": "approval_manager",
+                        "source": active_wait.get("source", "approval_manager"),
                     },
                 )
             await self.emitter.emit(state, ExecutionEventType.EXECUTION_PAUSED, payload={"execution_id": execution.id})
@@ -986,6 +1061,65 @@ class ExecutionEngine:
             )
             await self._maybe_handle_execution_completion(execution, workflow)
             return execution
+
+    async def _execute_direct_tool_node(self, workflow, node, state, execution, workflow_policy):
+        """Execute fixed reviewed node arguments through the shared harness.
+
+        Completed nodes are checkpointed by the caller. Pending approval unwinds
+        through the existing durable wait path; no local waiter is retained.
+        """
+        if not node.tool_id:
+            raise ValueError("Direct tool node requires tool_id")
+        arguments = node.config.get("arguments", {})
+        if not isinstance(arguments, dict):
+            raise ValueError("Direct tool node config.arguments must be an object")
+        timeout = self._workflow_remaining_seconds(execution, workflow_policy)
+        if timeout is not None and timeout <= 0:
+            raise asyncio.TimeoutError("Workflow max runtime exceeded")
+        deadline = asyncio.get_running_loop().time() + timeout if timeout is not None else None
+
+        async def require_node_running():
+            self._raise_if_cancelled(state)
+            current = await self.execution_store.get_execution(execution.id)
+            if current is None or current.status in {ExecutionStatus.CANCELLED, ExecutionStatus.CANCELLING}:
+                raise ExecutionCancelledError("Direct tool node execution was stopped")
+            if state.paused or current.status == ExecutionStatus.PAUSED:
+                raise ExecutionPausedError("Direct tool node execution was paused")
+            if current.goal_id:
+                from app.domain.goals import GoalStatus, TERMINAL_GOAL_STATUSES
+                context = getattr(self.agent_executor.tool_executor.tool_registry.api_tool_runtime_executor, "context",
+                                  None)
+                goal = await context.goal_repo.get(current.goal_id) if context else None
+                if goal is None or goal.owner_actor != current.created_by or goal.status in TERMINAL_GOAL_STATUSES or goal.status == GoalStatus.PAUSED:
+                    raise ExecutionPausedError("Direct tool node source goal no longer permits work")
+            if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                raise asyncio.TimeoutError("Workflow max runtime exceeded")
+
+        await require_node_running()
+        # A fixed graph node must retain its logical call across human-wait
+        # resumes. Fresh observational IDs would create a second child instead
+        # of finding the retained launch receipt. New runs/cycles stay distinct.
+        node_call_id = hashlib.sha256(json.dumps({
+            "execution_id": execution.id, "node_id": node.id,
+            "cycle": (execution.metadata.get("persistent_cycle") or {}).get("cycle_number"),
+        }, sort_keys=True).encode()).hexdigest()
+        operation = asyncio.create_task(self.agent_executor.tool_executor.execute(
+            workflow, state, self.emitter, tool_id=node.tool_id, arguments=arguments,
+            tool_call_id=node_call_id,
+            deadline_at=utc_now() + timedelta(seconds=timeout) if timeout is not None else None))
+        try:
+            while True:
+                await require_node_running()
+                if operation.done():
+                    return await operation
+                seconds = 0.25 if deadline is None else min(0.25, max(0, deadline - asyncio.get_running_loop().time()))
+                await asyncio.wait({operation}, timeout=seconds)
+        finally:
+            # Cooperative cancellation does not kill synchronous Python threads
+            # or undo requests already sent by a tool.
+            if not operation.done():
+                operation.cancel()
+            await asyncio.gather(operation, return_exceptions=True)
 
     async def pause_execution(self, execution_id: str) -> Execution:
         execution, state = await self._require_execution_and_state(execution_id)
@@ -1602,6 +1736,35 @@ class ExecutionEngine:
             raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
         return await self.execution_store.list_artifacts(execution_id)
 
+    def _resolve_node_task(self, workflow: WorkflowDefinition, node: WorkflowNodeDefinition) -> TaskDefinition:
+        if node.node_type != "agent" or node.task_id:
+            return self._resolve_task(workflow, node.task_id)
+        # Agent nodes share the normal task executor rather than a second model
+        # loop. Stable runtime-only task IDs preserve approvals and checkpoints;
+        # an empty tool list inherits exactly the saved agent's equipment/pins.
+        self._resolve_agent(workflow, node.agent_id)
+        task_id = f"agent-node:{node.id}"
+        if any(task.id == task_id for task in workflow.task_definitions):
+            raise WorkflowNotFoundError(f"Agent node '{node.id}' runtime task ID conflicts with a saved task")
+        config = node.config
+        return TaskDefinition(
+            id=task_id,
+            name=node.name,
+            description=config.get(
+                "description") or "Carry out the supplied workflow input using the agent's instructions.",
+            instructions=config.get("instructions"),
+            expected_output=config.get("expected_output"),
+            agent_id=node.agent_id,
+            input_schema=config.get("input_schema", {}),
+            output_schema=config.get("output_schema", {}),
+            human_approval_required=config.get("human_approval_required", False),
+            timeout_seconds=config.get("timeout_seconds"),
+            max_retries=config.get("max_retries"),
+            model_profile_id=config.get("model_profile_id"),
+            max_tokens=config.get("max_tokens"),
+            approval_policy=config.get("approval_policy"),
+        )
+
     def _resolve_task(self, workflow: WorkflowDefinition, task_id: Optional[str]) -> TaskDefinition:
         if not task_id:
             raise WorkflowNotFoundError("Workflow node is missing a task reference")
@@ -1869,7 +2032,11 @@ class ExecutionEngine:
         attempts = max_retries + 1
         failure_approval_used = False
 
-        attempt = 1
+        resume_budget = execution.metadata.get("child_wait_task_budget") or {}
+        cycle_number = (execution.metadata.get("persistent_cycle") or {}).get("cycle_number")
+        same_budget = (resume_budget.get("node_id") == state.current_node_id
+                       and resume_budget.get("task_id") == task.id and resume_budget.get("cycle") == cycle_number)
+        attempt = int(resume_budget.get("attempt", 1)) if same_budget else 1
         while True:
             try:
                 await self.emitter.emit(
@@ -1914,10 +2081,23 @@ class ExecutionEngine:
                 else:
                     effective_timeout = workflow_timeout_seconds
                     workflow_timeout_selected = workflow_timeout_seconds is not None
-                if effective_timeout is not None:
-                    output, messages = await asyncio.wait_for(execution_call, timeout=effective_timeout)
-                else:
-                    output, messages = await execution_call
+                if same_budget and attempt == int(resume_budget.get("attempt", 1)) and resume_budget.get("deadline_at"):
+                    from datetime import datetime
+                    from app.core.time import ensure_utc
+                    saved_deadline = ensure_utc(datetime.fromisoformat(resume_budget["deadline_at"]))
+                    saved_remaining = (saved_deadline - utc_now()).total_seconds()
+                    effective_timeout = min(effective_timeout,
+                                            saved_remaining) if effective_timeout is not None else saved_remaining
+                state.current_deadline_at = utc_now() + timedelta(
+                    seconds=effective_timeout) if effective_timeout is not None else None
+                state.current_task_attempt = attempt
+                try:
+                    if effective_timeout is not None:
+                        output, messages = await asyncio.wait_for(execution_call, timeout=max(0, effective_timeout))
+                    else:
+                        output, messages = await execution_call
+                finally:
+                    state.current_deadline_at = None
                 await self.emitter.emit(
                     state,
                     ExecutionEventType.AGENT_STEP_COMPLETED,

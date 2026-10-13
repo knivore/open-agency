@@ -25,57 +25,57 @@ below.
 
 ## Canonical Node Types
 
-| Type                | Represents                                                                    | Current Neo4j compatibility                                                               |
-|---------------------|-------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
-| `User`              | User or owner boundary.                                                       | `User`                                                                                    |
+| Type                | Represents                                                                         | Current Neo4j compatibility                                                               |
+|---------------------|------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
+| `User`              | User or owner boundary.                                                            | `User`                                                                                    |
 | `Goal`              | Durable objective that can span plans, workflow attempts, evidence, and approvals. | Not projected yet                                                                         |
-| `Workflow`          | Workflow definition.                                                          | `Workflow`                                                                                |
-| `WorkflowVersion`   | Versioned workflow definition or revision snapshot.                           | Not projected yet                                                                         |
-| `Schedule`          | Schedule that can trigger workflow runs.                                      | Not projected yet                                                                         |
-| `Run`               | Workflow execution/run.                                                       | `WorkflowRun`                                                                             |
-| `ExecutionWait`     | Durable input, approval, event, or sleep suspension for a run.                | Wait and wake events project as `ExecutionEvent`; dedicated wait node not projected yet   |
-| `Agent`             | Agent definition or runtime participant.                                      | `Agent`                                                                                   |
-| `Task`              | Workflow task definition.                                                     | `Task`                                                                                    |
-| `StepRun`           | Runtime execution of a task/step.                                             | `StepRun`                                                                                 |
-| `Tool`              | Tool definition or callable capability.                                       | `Tool`                                                                                    |
-| `ToolCall`          | Runtime call of a tool.                                                       | Projected from selected tool call execution events                                        |
-| `ModelProvider`     | Model provider.                                                               | Projected from runtime model request observations when provider is available              |
-| `Model`             | Model profile or model identity.                                              | Projected from workflow agent model profiles and runtime model request observations       |
-| `ModelRequest`      | Runtime model request/response observation.                                   | Projected from selected LLM execution events                                              |
-| `RuntimeRevision`   | Runtime code/config revision used for a run.                                  | Projected when runtime revision metadata is available                                     |
-| `RuntimeContainer`  | Worker/container instance used for execution.                                 | Projected from execution/container events                                                 |
-| `ExecutionEvent`    | Ordered runtime event.                                                        | Projected for selected runtime, tool, model, approval, artifact, and observability events |
-| `ContainerEvent`    | Container lifecycle event derived from execution events.                      | Projected from selected container events                                                  |
-| `Artifact`          | File, result, or output artifact produced by execution.                       | Projected from artifact execution events                                                  |
-| `Memory`            | Durable memory record.                                                        | `Memory`                                                                                  |
-| `ContextPack`       | Durable compact context pack memory.                                          | Currently `Memory` with `memory_type=context_pack`                                        |
-| `Conversation`      | Conversation/thread.                                                          | `Conversation`                                                                            |
-| `Message`           | Conversation message.                                                         | Not projected yet                                                                         |
-| `Document`          | Uploaded or ingested source document.                                         | `Document`                                                                                |
-| `DocumentChunk`     | Chunk of a source document.                                                   | Currently represented as `Memory` archive chunks                                          |
-| `Entity`            | Extracted entity mention target.                                              | `Entity`                                                                                  |
-| `Decision`          | Structured decision extracted from a conversation, run, or context pack.      | Not projected yet                                                                         |
-| `Constraint`        | Constraint, rule, requirement, or boundary.                                   | Not projected yet                                                                         |
-| `OpenQuestion`      | Open question or unresolved issue.                                            | Not projected yet                                                                         |
-| `NextAction`        | Suggested or committed next action.                                           | Not projected yet                                                                         |
-| `Finding`           | Monitor, evaluation, health, or quality finding.                              | `MonitorFinding` for monitor finding events                                               |
-| `ContextHealth`     | Context-window pressure snapshot.                                             | `ContextHealth`                                                                           |
-| `TokenUsage`        | Token and estimated cost usage observation.                                   | `TokenUsage`                                                                              |
-| `TokenBudget`       | Token budget warning or exceeded signal.                                      | `TokenBudget`                                                                             |
-| `ContextCompaction` | Runtime context compaction attempt or result.                                 | `ContextCompaction`                                                                       |
-| `Error`             | Runtime, projection, tool, or model error.                                    | Projected for run, step, and execution event failures                                     |
-| `ApprovalRequest`   | Human approval request and outcome.                                           | Approval events project as `ExecutionEvent`; dedicated request node not projected yet     |
-| `Integration`       | External connector, MCP server, A2A agent, or integration.                    | Not projected yet                                                                         |
-| `Credential`        | Credential reference or governed secret handle. Values must not be projected. | Not projected yet                                                                         |
+| `Workflow`          | Workflow definition.                                                               | `Workflow`                                                                                |
+| `WorkflowVersion`   | Versioned workflow definition or revision snapshot.                                | Not projected yet                                                                         |
+| `Schedule`          | Schedule that can trigger workflow runs.                                           | Not projected yet                                                                         |
+| `Run`               | Workflow execution/run.                                                            | `WorkflowRun`                                                                             |
+| `ExecutionWait`     | Durable input, approval, event, or sleep suspension for a run.                     | Wait and wake events project as `ExecutionEvent`; dedicated wait node not projected yet   |
+| `Agent`             | Agent definition or runtime participant.                                           | `Agent`                                                                                   |
+| `Task`              | Workflow task definition.                                                          | `Task`                                                                                    |
+| `StepRun`           | Runtime execution of a task/step.                                                  | `StepRun`                                                                                 |
+| `Tool`              | Tool definition or callable capability.                                            | `Tool`                                                                                    |
+| `ToolCall`          | Runtime call of a tool.                                                            | Projected from selected tool call execution events                                        |
+| `ModelProvider`     | Model provider.                                                                    | Projected from runtime model request observations when provider is available              |
+| `Model`             | Model profile or model identity.                                                   | Projected from workflow agent model profiles and runtime model request observations       |
+| `ModelRequest`      | Runtime model request/response observation.                                        | Projected from selected LLM execution events                                              |
+| `RuntimeRevision`   | Runtime code/config revision used for a run.                                       | Projected when runtime revision metadata is available                                     |
+| `RuntimeContainer`  | Worker/container instance used for execution.                                      | Projected from execution/container events                                                 |
+| `ExecutionEvent`    | Ordered runtime event.                                                             | Projected for selected runtime, tool, model, approval, artifact, and observability events |
+| `ContainerEvent`    | Container lifecycle event derived from execution events.                           | Projected from selected container events                                                  |
+| `Artifact`          | File, result, or output artifact produced by execution.                            | Projected from artifact execution events                                                  |
+| `Memory`            | Durable memory record.                                                             | `Memory`                                                                                  |
+| `ContextPack`       | Durable compact context pack memory.                                               | Currently `Memory` with `memory_type=context_pack`                                        |
+| `Conversation`      | Conversation/thread.                                                               | `Conversation`                                                                            |
+| `Message`           | Conversation message.                                                              | Not projected yet                                                                         |
+| `Document`          | Uploaded or ingested source document.                                              | `Document`                                                                                |
+| `DocumentChunk`     | Chunk of a source document.                                                        | Currently represented as `Memory` archive chunks                                          |
+| `Entity`            | Extracted entity mention target.                                                   | `Entity`                                                                                  |
+| `Decision`          | Structured decision extracted from a conversation, run, or context pack.           | Not projected yet                                                                         |
+| `Constraint`        | Constraint, rule, requirement, or boundary.                                        | Not projected yet                                                                         |
+| `OpenQuestion`      | Open question or unresolved issue.                                                 | Not projected yet                                                                         |
+| `NextAction`        | Suggested or committed next action.                                                | Not projected yet                                                                         |
+| `Finding`           | Monitor, evaluation, health, or quality finding.                                   | `MonitorFinding` for monitor finding events                                               |
+| `ContextHealth`     | Context-window pressure snapshot.                                                  | `ContextHealth`                                                                           |
+| `TokenUsage`        | Token and estimated cost usage observation.                                        | `TokenUsage`                                                                              |
+| `TokenBudget`       | Token budget warning or exceeded signal.                                           | `TokenBudget`                                                                             |
+| `ContextCompaction` | Runtime context compaction attempt or result.                                      | `ContextCompaction`                                                                       |
+| `Error`             | Runtime, projection, tool, or model error.                                         | Projected for run, step, and execution event failures                                     |
+| `ApprovalRequest`   | Human approval request and outcome.                                                | Approval events project as `ExecutionEvent`; dedicated request node not projected yet     |
+| `Integration`       | External connector, MCP server, A2A agent, or integration.                         | Not projected yet                                                                         |
+| `Credential`        | Credential reference or governed secret handle. Values must not be projected.      | Not projected yet                                                                         |
 
 ## Canonical Relationship Types
 
 | Type                      | Meaning                                                      | Current Neo4j compatibility                                                                      |
 |---------------------------|--------------------------------------------------------------|--------------------------------------------------------------------------------------------------|
 | `CREATED_BY`              | Record was created by a user or actor.                       | `CREATED_MEMORY`, `OWNS_DOCUMENT` for specific cases                                             |
-| `HAS_GOAL`                | Record is scoped to or advancing a durable goal.              | Not projected yet                                                                                |
-| `ATTEMPTED_BY`            | Goal was advanced by a workflow run/execution attempt.        | Not projected yet                                                                                |
-| `HAS_EVIDENCE`            | Goal has linked evidence, artifact, approval, or evaluation.  | Not projected yet                                                                                |
+| `HAS_GOAL`                | Record is scoped to or advancing a durable goal.             | Not projected yet                                                                                |
+| `ATTEMPTED_BY`            | Goal was advanced by a workflow run/execution attempt.       | Not projected yet                                                                                |
+| `HAS_EVIDENCE`            | Goal has linked evidence, artifact, approval, or evaluation. | Not projected yet                                                                                |
 | `STARTED`                 | Workflow started a run.                                      | `HAS_RUN`                                                                                        |
 | `TRIGGERED`               | Schedule or event triggered a run.                           | Projected from execution trigger payload when schedule id is available                           |
 | `PARTICIPATED_IN`         | Agent participated in a run or step.                         | Projected from step and execution detail events                                                  |
@@ -90,7 +90,7 @@ below.
 | `USED_RUNTIME`            | Run used a runtime revision or adapter.                      | Projected from execution/run events where runtime revision is available                          |
 | `CREATED_CONTAINER`       | Run created/used a runtime container.                        | Projected from execution and container events                                                    |
 | `EMITTED_EVENT`           | Run emitted an execution event.                              | Projected for selected execution, tool, model, runtime, approval, artifact, and container events |
-| `HAS_WAIT`                | Run has a durable execution wait.                           | Wait and wake events project through `EMITTED_EVENT`; dedicated relationship not projected yet  |
+| `HAS_WAIT`                | Run has a durable execution wait.                            | Wait and wake events project through `EMITTED_EVENT`; dedicated relationship not projected yet   |
 | `FOLLOWED_BY`             | Event sequence ordering.                                     | Not projected yet                                                                                |
 | `PARENT_OF`               | Event or task parent-child relation.                         | Projected for execution events with parent ids                                                   |
 | `FAILED_WITH`             | Run, step, tool call, or model request failed with an error. | Projected for run, step, and execution event failures                                            |
@@ -132,11 +132,12 @@ The canonical model should not force an immediate destructive Neo4j rename. Duri
 - Goal nodes and goal relationships are canonical vocabulary now, even if current graph projection still derives most
   goal context from run metadata, execution events, and memory/evidence records.
 - Durable wait rows remain runtime source-of-truth records. `execution.waiting` and `execution.woken` project as
-  `ExecutionEvent` nodes; a dedicated `ExecutionWait` node and `HAS_WAIT` relationship can be added without changing
-  the execution lifecycle contract.
+  `ExecutionEvent` nodes; a dedicated `ExecutionWait` node and `HAS_WAIT` relationship can be added without changing the
+  execution lifecycle contract.
 - Persistent monitor cycle events project as `ExecutionEvent` nodes. Cycle counters and progress signatures remain
   execution metadata until a dedicated cycle node has a demonstrated graph-query use case.
-- `Memory` archive chunks remain compatible with canonical `DocumentChunk` until a separate `DocumentChunk` projection is added.
+- `Memory` archive chunks remain compatible with canonical `DocumentChunk` until a separate `DocumentChunk` projection
+  is added.
 - `SOURCE_EXECUTION` remains the projected relationship name for source run/execution lineage.
 - Existing `/graph/read/*` routes remain stable and can return legacy labels in `labels`.
 - Higher-level services may expose canonical `type` values while preserving raw labels for compatibility.
@@ -150,7 +151,8 @@ may translate canonical names into current Neo4j labels and relationship types i
 
 Recommended policy:
 
-- Public preset ids are canonical snake case, for example `run`, `workflow`, `memory_provenance`, `failed_run_root_cause`,
+- Public preset ids are canonical snake case, for example `run`, `workflow`, `memory_provenance`,
+  `failed_run_root_cause`,
   `subagent_steering`, and `coding_agent_resume`.
 - Existing preset ids such as `workflow_run` remain compatibility aliases until clients migrate.
 - Public mode names are canonical: `operational`, `knowledge`, `lineage`, `health`, `cost`, and `security`.
@@ -355,8 +357,8 @@ protected placeholders with safe health, status, and provenance metadata.
 Workflow definition projection is topology-first. It may project workflow, agent, task, and tool identifiers; names;
 descriptions; role/model ids; memory flags; schema-presence booleans; security/capability flags; and relationships such
 as `DEFINES_AGENT`, `DEFINES_TASK`, `DEFINES_TOOL`, `ASSIGNED_TO`, `DEPENDS_ON`, `CAN_USE`, `CAN_HANDOFF_TO`, and
-`USES_TOOL`. It must not project raw agent instructions, system prompts, backstories, task instructions, expected output,
-tool implementation config, or credential material.
+`USES_TOOL`. It must not project raw agent instructions, system prompts, backstories, task instructions, expected
+output, tool implementation config, or credential material.
 
 Runtime observability projection is metric-first. It may project token counts, estimated cost, context pressure,
 compaction status, budget status, model ids, provider ids, and monitor finding summaries. It must not project prompt

@@ -242,7 +242,7 @@ app_tools:
     security:
       requires_approval: false
       allow_network: false
-      allowlisted_domains: []
+      allowlisted_domains: [ ]
       redaction_enabled: false
     parameters:
       text:
@@ -694,7 +694,7 @@ app_tools:
     id: "agency.browser.open"
     name: "open_browser"
     display_name: "Open Browser"
-    description: "Retrieve and extract a page through the unified Agency browser, optionally retaining the same live session for screenshot, click, type, select, scroll, repeat extraction, or human challenge completion. Patchright is primary and Scrapling is an internal last resort; callers do not choose an engine."
+    description: "Retrieve and extract a page through the unified Agency browser, optionally retaining the same live session for screenshot, click, type, select, scroll, repeat extraction, or human challenge completion. The operator selects the managed Playwright MCP or Patchright provider; callers use the same Agency tools and context settings. Scrapling is an internal last resort."
     created_by: "agency"
     owned_by: "agency"
     parameters:
@@ -744,6 +744,11 @@ app_tools:
         type: "string"
         filled_by: "user_or_agent"
         description: "Optional Chromium browser family marker; non-Chromium emulation is rejected to avoid contradictory fingerprints."
+      headless_mode:
+        mandatory: false
+        type: "boolean"
+        filled_by: "user_or_agent"
+        description: "Optional launch mode. Defaults to headless; headed operation requires an operator-provided display."
       mobile:
         mandatory: false
         type: "boolean"
@@ -959,6 +964,11 @@ app_tools:
         type: "number"
         filled_by: "user_or_agent"
         description: "Optional screenshot-relative Y coordinate for a manual click."
+      target:
+        mandatory: false
+        type: "string"
+        filled_by: "agent"
+        description: "Observed MCP snapshot reference or unique selector. Requires the playwright-mcp provider."
       img_directory:
         mandatory: true
         type: "string"
@@ -990,6 +1000,16 @@ app_tools:
         type: "integer"
         filled_by: "agent"
         description: "Optional screenshot sequence number to disambiguate a target."
+      target:
+        mandatory: false
+        type: "string"
+        filled_by: "agent"
+        description: "Observed MCP snapshot reference or unique selector. Requires the playwright-mcp provider."
+      value:
+        mandatory: false
+        type: "string"
+        filled_by: "user_or_agent"
+        description: "Explicit text to enter, or dropdown option value for an MCP target; otherwise option label."
       img_directory:
         mandatory: true
         type: "string"
@@ -1021,6 +1041,16 @@ app_tools:
         type: "integer"
         filled_by: "agent"
         description: "Optional screenshot sequence number to disambiguate a target."
+      target:
+        mandatory: false
+        type: "string"
+        filled_by: "agent"
+        description: "Observed MCP snapshot reference or unique selector. Requires the playwright-mcp provider."
+      value:
+        mandatory: false
+        type: "string"
+        filled_by: "user_or_agent"
+        description: "Explicit text to enter, or dropdown option value for an MCP target; otherwise option label."
       img_directory:
         mandatory: true
         type: "string"
@@ -1033,7 +1063,7 @@ app_tools:
     id: "agency.browser.verify-content"
     name: "verify_browser_content"
     display_name: "Verify Browser Content"
-    description: "Compare expected text or requirements against the current page content and return a score with reasoning. Use this after navigation or interactions to verify task completion. Required input: `text`, the expected content or verification instruction. Output includes score and reasoning. Side effect: read-only page inspection."
+    description: "Search rendered body text for a case-insensitive literal substring. Set `text` to the exact expected phrase, for example `Example domains`; do not send a question or instruction such as `Verify whether...`. Returns score 100 when found and 0 when absent. Does not evaluate requirements, titles, visual layout, or semantic similarity. Side effect: read-only page inspection."
     created_by: "agency"
     owned_by: "agency"
     parameters:
@@ -1046,7 +1076,7 @@ app_tools:
         mandatory: true
         type: "string"
         filled_by: "agent"
-        description: "Expected content or verification instruction for the current page."
+        description: "Exact non-empty literal text expected in the rendered page body. Pass only the phrase, not a verification instruction."
       img_directory:
         mandatory: true
         type: "string"
@@ -1068,6 +1098,25 @@ app_tools:
         type: "string"
         filled_by: "agent"
         description: "Optional owned browser session identifier."
+
+  agency.browser.inspect:
+    id: "agency.browser.inspect"
+    name: "inspect_browser"
+    display_name: "Inspect Browser"
+    description: "Read evidence from an owned live Playwright MCP browser session. Choose snapshot for structured page controls, console for browser messages, or network for observed requests. Use this to diagnose UI failures and verify behavior. Does not execute arbitrary code or change the page. Console and network output are diagnostic evidence, not proof that every request or interaction passed. Requires the managed playwright-mcp provider."
+    created_by: "agency"
+    owned_by: "agency"
+    parameters:
+      session_id:
+        mandatory: false
+        type: "string"
+        filled_by: "agent"
+        description: "Owned retained browser session ID; may be omitted only with one live session."
+      mode:
+        mandatory: false
+        type: "string"
+        filled_by: "agent"
+        description: "Evidence to inspect: snapshot, console, or network. Defaults to snapshot."
 
 system_tools:
   workflow:
@@ -1095,7 +1144,7 @@ system_tools:
     - id: agency.workflow.get
       name: get_workflow
       display_name: Get Workflow
-      description: Get a visible workflow definition by `workflow_id` before planning a run or update. Output includes agents, tasks, tool definitions, graph structure, runtime settings, and metadata.
+      description: Get a visible workflow definition by `workflow_id` before planning a run or update. Omit revision for current state, or supply a positive saved revision number for exact history inspection. Both current and historical visibility apply; missing history never substitutes current state. Output includes agents, tasks, tools, graph, runtime settings, and metadata.
       tool_type: WORKFLOW_TOOL
       input_schema:
         type: object
@@ -1103,6 +1152,10 @@ system_tools:
           workflow_id:
             type: string
             description: ID of a visible workflow.
+          revision:
+            type: integer
+            minimum: 1
+            description: Optional exact saved revision to inspect; omit for the current workflow.
         required:
           - workflow_id
         additionalProperties: false
@@ -1178,6 +1231,12 @@ system_tools:
       input_schema:
         type: object
         properties:
+          conversation_id:
+            type: string
+            description: Optional owner approval chat for workflow-agent calls; defaults to the source execution's conversation. Creates review only, never applies the change.
+          tool_test_goal_id:
+            type: string
+            description: Owned goal with complete passing batch evidence for each newly equipped generated Python tool's current source and contract. Required for generated capability adoption and rechecked at approval.
           summary:
             type: string
             description: Human-readable summary of the workflow proposal.
@@ -1229,9 +1288,15 @@ system_tools:
       input_schema:
         type: object
         properties:
+          conversation_id:
+            type: string
+            description: Optional owner approval chat for workflow-agent calls; defaults to the source execution's conversation. Creates review only, never applies the change.
           workflow_id:
             type: string
             description: ID of the workflow to update.
+          tool_test_goal_id:
+            type: string
+            description: Owned goal with complete passing batch evidence for each newly equipped generated Python tool's current source and contract. Required for generated capability adoption and rechecked at approval.
           summary:
             type: string
             description: Human-readable summary of the proposed update.
@@ -2534,6 +2599,10 @@ system_tools:
       input_schema:
         type: object
         properties:
+          include_automation:
+            type: boolean
+            default: false
+            description: Include an owner-scoped read-only snapshot of reciprocal execution links and Operator dispatch/trigger configuration. Does not verify worker liveness, activate work, or prove completion.
           goal_id:
             type: string
             description: ID of the durable goal to inspect.
@@ -2629,7 +2698,29 @@ system_tools:
             description: ID of the durable goal to plan.
           plan:
             type: [ object, "null" ]
-            description: Optional structured plan. If omitted, Agency creates a conservative default plan from goal constraints and success criteria.
+            description: Structured plan with steps using action (not kind). Omit for a conservative default. Saving a plan does not start execution.
+            properties:
+              summary:
+                type: string
+              steps:
+                type: array
+                minItems: 1
+                items:
+                  type: object
+                  properties:
+                    action:
+                      type: string
+                      enum: [ start_workflow, inspect_execution, retrieve_memory, ask_for_input, request_approval, evaluate_evidence ]
+                    id:
+                      type: string
+                    description:
+                      type: string
+                    workflow_id:
+                      type: string
+                      description: Required for start_workflow.
+                  required: [ action ]
+                  additionalProperties: true
+            required: [ steps ]
             additionalProperties: true
           reason:
             type: string
@@ -2659,7 +2750,29 @@ system_tools:
             description: ID of the durable goal to replan.
           plan:
             type: [ object, "null" ]
-            description: Optional replacement structured plan. If omitted, Agency creates a conservative default plan from the current goal.
+            description: Structured plan with steps using action (not kind). Omit for a conservative default. Saving a plan does not start execution.
+            properties:
+              summary:
+                type: string
+              steps:
+                type: array
+                minItems: 1
+                items:
+                  type: object
+                  properties:
+                    action:
+                      type: string
+                      enum: [ start_workflow, inspect_execution, retrieve_memory, ask_for_input, request_approval, evaluate_evidence ]
+                    id:
+                      type: string
+                    description:
+                      type: string
+                    workflow_id:
+                      type: string
+                      description: Required for start_workflow.
+                  required: [ action ]
+                  additionalProperties: true
+            required: [ steps ]
             additionalProperties: true
           reason:
             type: string
@@ -2719,6 +2832,59 @@ system_tools:
         read_only: false
         requires_approval: true
       tags: [ system, goal, agent_assignable, mutation, approval ]
+    - id: agency.conversation.stop
+      name: stop_assistant_turn
+      display_name: Stop Assistant Turn
+      description: Request cooperative Stop for an owned chat turn identified by its original user message. Persist the Stop fence, signal local work, and prevent pending follow-ups. Completed side effects are retained. Does not stop separate workflow runs or goals. Available to equipped workflow agents through the shared owner-scoped control adapter.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          conversation_id:
+            description: "ID of the owned conversation containing the turn to stop."
+            type: string
+            minLength: 1
+          origin_message_id:
+            description: "ID of the original user message identifying the assistant turn to stop."
+            type: string
+            minLength: 1
+        required: [ conversation_id, origin_message_id ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.goal
+        callable_name: stop_assistant_turn
+      security:
+        read_only: false
+        requires_approval: false
+      tags: [ system, conversation, goal, agent_assignable, mutation, user_control ]
+    - id: agency.goal.stop
+      name: stop_goal
+      display_name: Stop Goal
+      description: Immediately stop an owned goal and request cancellation of its active owned runs. Prefer this for user stop requests; no additional approval is needed. Repeated calls retry outstanding cancellation requests. Stopping is cooperative and does not undo completed side effects.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          goal_id:
+            description: "ID of the owned goal for this action."
+            type: string
+            minLength: 1
+          reason:
+            description: "Optional explanation for the requested action."
+            type: [ string, "null" ]
+        required: [ goal_id ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.goal
+        callable_name: stop_goal
+      security:
+        read_only: false
+        requires_approval: false
+      tags: [ system, goal, agent_assignable, mutation, user_control ]
     - id: agency.goal.cancel
       name: cancel_goal
       display_name: Cancel Goal
@@ -2883,11 +3049,538 @@ system_tools:
         read_only: false
         requires_approval: true
       tags: [ system, goal, agent_assignable, mutation, approval ]
+  operator:
+    - id: agency.operator.inspect
+      name: inspect_operator
+      display_name: Inspect Operator
+      description: Inspect owned operators before setup to avoid duplicates. Use readiness with operator_id before requesting activation approval; it runs the actual event and timer preflight without saving or calling a model, and reports the next blocker for each mode. For paused Operators it checks resume readiness; resume is a separately approved prepare action. Readiness is a snapshot, not activation or provider-health evidence.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          action:
+            description: "Operation to perform from the allowed action enum."
+            type: string
+            enum: [ list, get, capabilities, triggers, evaluations, readiness ]
+          workspace_id: { type: string, minLength: 1, description: "Owned workspace scope for the operator operation." }
+          operator_id: { type: string, description: "ID of the owned operator being inspected or changed." }
+          payload:
+            type: object
+            description: 'For create use name, purpose, default_model_profile_id, standing_order: {instructions, success_conditions, attention_conditions, prohibited_actions}, resource_bindings: [{resource_type, resource_id, role}], goal_ids: [owned goal IDs], and triggers: [{trigger_type, required trigger fields, metadata}]. These form one reviewed inactive draft; activation/readiness remain separate. The service creates draft status. Do not send lifecycle, status, model_profile_id, constraints or standing_instructions. Policy dictionaries use autonomy_policy, approval_policy, budget_policy, memory_policy or delivery_policy. For standing_order use {instructions}. For create_trigger use {trigger_type: event, enabled: true, metadata: {event_type: "name"}}; event_type is not a top-level field. For activate_timed use enabled heartbeat, cron or at triggers with metadata.payload_summary; timer active_hours and nonzero pacing options are unsupported. For activate_event, link a runnable owned goal and configure an enabled event trigger first; activation records state but does not register a timer or dispatch work. For grant_resource use {resource_type, resource_id, role}. For dispatch_evaluation use {evaluation_id, goal_id, input: {workflow input fields}}; requires a completed run_workflow decision and linked owned goal, and queues at most one run per evaluation. For evaluate use {request_id: "unique retry key", payload_summary: "Signal text"}; this retains a decision and can continue it only under an activation-approved automatic workflow plan. For simulate use {payload_summary: "Synthetic signal text"} (1 to 16000 characters); this does not execute actions. Identity and lifecycle fields are server-owned.'
+            additionalProperties: true
+        required: [ action, workspace_id ]
+        allOf:
+          - if:
+              properties:
+                action: { const: readiness }
+            then:
+              required: [ operator_id ]
+              properties:
+                operator_id: { type: string, minLength: 1 }
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.operator
+        callable_name: inspect_operator
+      security:
+        read_only: true
+        requires_approval: false
+        redaction_enabled: true
+      tags: [ system, operator, agent_assignable ]
+    - id: agency.operator.prepare
+      name: prepare_operator
+      display_name: Prepare Operator
+      description: "Prepare an operator draft, configure event triggers, or activate bounded event evaluation after preflight. activate_timed schedules heartbeat, cron or at evaluations when the server scheduler is enabled; each needs metadata.payload_summary. Activation evaluates only unless autonomy_policy.auto_dispatch_workflow is true with workflow_dispatch: {workflow_id, goal_id, input, max_runs}. For that mode, include the exact workflow_dispatch plan in activation/resume payload for review and approval. This allows at most max_runs automatic dispatch reservations to the fixed workflow and goal with fixed input; model-proposed input is ignored. resume requires payload.mode event or timed and a previously activated paused Operator with runnable linked goals; it never resumes goals or old runs. Inspect readiness first. dispatch_evaluation queues one previously evaluated workflow under a linked owned goal after approval. Read back after saving."
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          action:
+            description: "Operation to perform from the allowed action enum."
+            type: string
+            enum: [ create, update_draft, standing_order, grant_resource, revoke_resource, link_goal, simulate, propose, create_trigger, evaluate, dispatch_evaluation, activate_event, activate_timed, resume ]
+          workspace_id: { type: string, minLength: 1, description: "Owned workspace scope for the operator operation." }
+          operator_id: { type: string, description: "ID of the owned operator being inspected or changed." }
+          payload:
+            type: object
+            properties:
+              goal_ids:
+                type: array
+                items: { type: string, minLength: 1 }
+                uniqueItems: true
+                description: For create, include owned goal links in the same reviewed inactive draft. Does not resume or activate goals.
+              triggers:
+                type: array
+                items: { type: object, additionalProperties: true }
+                description: For create, include draft trigger configuration with trigger_type and its required fields. Identity and firing timestamps are server-owned; no timer is scheduled until reviewed activation.
+              workflow_dispatch:
+                type: object
+                properties:
+                  workflow_id: { type: string, minLength: 1 }
+                  goal_id: { type: string, minLength: 1 }
+                  input: { type: object, additionalProperties: true }
+                  max_runs: { type: integer, minimum: 1, maximum: 1000 }
+                required: [ workflow_id, goal_id, input, max_runs ]
+                additionalProperties: false
+            description: 'For create use name, purpose, default_model_profile_id, standing_order: {instructions, success_conditions, attention_conditions, prohibited_actions}, and resource_bindings: [{resource_type, resource_id, role}]. The service creates draft status. Do not send lifecycle, status, model_profile_id, constraints or standing_instructions. Policy dictionaries use autonomy_policy, approval_policy, budget_policy, memory_policy or delivery_policy. For standing_order use {instructions}. For grant_resource use {resource_type, resource_id, role}. For dispatch_evaluation use {evaluation_id, goal_id, input: {workflow input fields}}; requires a completed run_workflow decision and linked owned goal, and queues at most one run per evaluation. For evaluate use {request_id: "unique retry key", payload_summary: "Signal text"}; this retains a decision and can continue it only under an activation-approved automatic workflow plan. For simulate use {payload_summary: "Synthetic signal text"} (1 to 16000 characters); this does not execute actions. Identity and lifecycle fields are server-owned.'
+            additionalProperties: true
+        required: [ action, workspace_id ]
+        additionalProperties: false
+        allOf:
+          - if:
+              properties:
+                action: { const: simulate }
+              required: [ action ]
+            then:
+              required: [ operator_id, payload ]
+              properties:
+                operator_id: { type: string, minLength: 1 }
+                payload:
+                  type: object
+                  properties:
+                    payload_summary: { type: string, minLength: 1, maxLength: 16000 }
+                  required: [ payload_summary ]
+                  additionalProperties: false
+          - if:
+              properties:
+                action: { const: create_trigger }
+              required: [ action ]
+            then:
+              required: [ operator_id, payload ]
+              properties:
+                operator_id: { type: string, minLength: 1 }
+                payload:
+                  type: object
+                  description: Event names belong in metadata.event_type; event_type is not a top-level trigger field.
+                  properties:
+                    trigger_type: { type: string, enum: [ heartbeat, cron, at, event, message, lifecycle, manual ] }
+                    enabled: { type: boolean }
+                    schedule: { type: [ string, 'null' ] }
+                    interval_seconds: { type: [ integer, 'null' ] }
+                    at: { type: [ string, 'null' ] }
+                    timezone: { type: string }
+                    active_hours: { type: [ object, 'null' ] }
+                    debounce_seconds: { type: integer }
+                    coalesce_window_seconds: { type: integer }
+                    cooldown_seconds: { type: integer }
+                    jitter_seconds: { type: integer }
+                    priority: { type: integer }
+                    metadata:
+                      type: object
+                      properties:
+                        event_type: { type: string, minLength: 1 }
+                        payload_summary: { type: string, minLength: 1, maxLength: 16000 }
+                      additionalProperties: true
+                  required: [ trigger_type ]
+                  additionalProperties: false
+          - if:
+              properties:
+                action: { enum: [ activate_event, activate_timed, resume ] }
+              required: [ action ]
+            then:
+              required: [ operator_id ]
+              properties:
+                operator_id: { type: string, minLength: 1 }
+          - if:
+              properties:
+                action: { const: resume }
+              required: [ action ]
+            then:
+              required: [ payload ]
+              properties:
+                payload:
+                  type: object
+                  properties:
+                    mode: { type: string, enum: [ event, timed ] }
+                    workflow_dispatch:
+                      type: object
+                      properties:
+                        workflow_id: { type: string, minLength: 1 }
+                        goal_id: { type: string, minLength: 1 }
+                        input: { type: object, additionalProperties: true }
+                        max_runs: { type: integer, minimum: 1, maximum: 1000 }
+                      required: [ workflow_id, goal_id, input, max_runs ]
+                      additionalProperties: false
+                  required: [ mode ]
+                  additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.operator
+        callable_name: prepare_operator
+      security:
+        read_only: false
+        requires_approval: true
+        redaction_enabled: true
+      tags: [ system, operator, agent_assignable ]
+    - id: agency.operator.event
+      name: receive_operator_event
+      display_name: Receive Operator Event
+      description: Feed a named event and supplied summary to an already activated, owner-bound Operator. Retains one model decision with an idempotent request_id. It can dispatch only under an exact activation-approved automatic workflow plan and run limit; otherwise it retains the decision only. Stop or Pause prevents new events.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          action: { type: string, const: receive, description: "Operation to perform from the allowed action enum." }
+          workspace_id: { type: string, minLength: 1, description: "Owned workspace scope for the operator operation." }
+          operator_id: { type: string, minLength: 1, description: "ID of the owned operator being inspected or changed." }
+          payload:
+            description: "Action-specific fields for the selected operator operation."
+            type: object
+            properties:
+              event_type: { type: string, minLength: 1 }
+              request_id: { type: string, minLength: 1 }
+              payload_summary: { type: string, minLength: 1, maxLength: 16000 }
+            required: [ event_type, request_id, payload_summary ]
+            additionalProperties: false
+        required: [ action, workspace_id, operator_id, payload ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.operator
+        callable_name: receive_operator_event
+      security:
+        read_only: false
+        requires_approval: false
+        redaction_enabled: true
+      tags: [ system, operator, agent_assignable ]
+    - id: agency.operator.control
+      name: control_operator
+      display_name: Pause or Stop Operator
+      description: Pause or stop an owned operator and forward control requests to its linked owned goals and runs. Stop is cooperative; inspect the control report for partial failures. Does not resume or activate anything.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          action: { type: string, enum: [ pause, stop ], description: "Operation to perform from the allowed action enum." }
+          workspace_id: { type: string, minLength: 1, description: "Owned workspace scope for the operator operation." }
+          operator_id: { type: string, minLength: 1, description: "ID of the owned operator being inspected or changed." }
+          payload:
+            description: "Action-specific fields for the selected operator operation."
+            type: object
+            properties:
+              reason: { type: string }
+            additionalProperties: false
+        required: [ action, workspace_id, operator_id ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.operator
+        callable_name: control_operator
+      security:
+        read_only: false
+        requires_approval: false
+        redaction_enabled: true
+      tags: [ system, operator, agent_assignable ]
+  persona:
+    - id: agency.persona.inspect
+      name: inspect_persona
+      display_name: Inspect Persona
+      description: List or inspect the conversation owner Persona catalog, versions, and distillation run review evidence. Use before Persona setup. This does not create or publish a Persona.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          action:
+            description: "Operation to perform from the allowed action enum."
+            type: string
+            enum: [ list, get, run ]
+          persona_id: { type: string, description: "ID of the owned persona to inspect, distill or review." }
+          run_id: { type: string, description: "ID of the owned distillation run to inspect or review." }
+          item_id: { type: string, description: "ID of the candidate item within the selected distillation run." }
+          name: { type: string, description: "Name for the draft persona when creating one." }
+          description: { type: string, description: "Description for the draft persona when creating one." }
+          source_memory_ids:
+            description: "Explicit owned memory IDs to use as distillation sources."
+            type: array
+            items: { type: string }
+            maxItems: 25
+          reason: { type: string, description: "Optional explanation for the requested action." }
+        required: [ action ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.persona
+        callable_name: inspect_persona
+      security:
+        read_only: true
+        requires_approval: false
+        redaction_enabled: true
+      tags: [ system, persona, agent_assignable ]
+    - id: agency.persona.prepare
+      name: prepare_persona
+      display_name: Prepare Persona
+      description: Create a draft Persona or distill explicitly selected owned Memory IDs into reviewable candidate items. Inspect existing Personas first to avoid duplicates. Ask only for missing name, purpose, style and source choices. Deterministic distillation does not publish or grant connector access.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          action:
+            description: "Operation to perform from the allowed action enum."
+            type: string
+            enum: [ create, distill ]
+          persona_id: { type: string, description: "ID of the owned persona to inspect, distill or review." }
+          run_id: { type: string, description: "ID of the owned distillation run to inspect or review." }
+          item_id: { type: string, description: "ID of the candidate item within the selected distillation run." }
+          name: { type: string, description: "Name for the draft persona when creating one." }
+          description: { type: string, description: "Description for the draft persona when creating one." }
+          source_memory_ids:
+            description: "Explicit owned memory IDs to use as distillation sources."
+            type: array
+            items: { type: string }
+            maxItems: 25
+          reason: { type: string, description: "Optional explanation for the requested action." }
+        required: [ action ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.persona
+        callable_name: prepare_persona
+      security:
+        read_only: false
+        requires_approval: true
+        redaction_enabled: true
+      tags: [ system, persona, agent_assignable ]
+    - id: agency.persona.review
+      name: review_persona
+      display_name: Review Persona
+      description: Review specific Persona items, synthesize the reviewed package, approve a run version, or publish an already approved run. Inspect the run and source evidence first. Each mutation requires an approval. Never approve or publish merely because a draft exists. Read back the Persona after publishing.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          action:
+            description: "Operation to perform from the allowed action enum."
+            type: string
+            enum: [ approve_item, reject_item, synthesize, approve_run, publish ]
+          persona_id: { type: string, description: "ID of the owned persona to inspect, distill or review." }
+          run_id: { type: string, description: "ID of the owned distillation run to inspect or review." }
+          item_id: { type: string, description: "ID of the candidate item within the selected distillation run." }
+          name: { type: string, description: "Name for the draft persona when creating one." }
+          description: { type: string, description: "Description for the draft persona when creating one." }
+          source_memory_ids:
+            description: "Explicit owned memory IDs to use as distillation sources."
+            type: array
+            items: { type: string }
+            maxItems: 25
+          reason: { type: string, description: "Optional explanation for the requested action." }
+        required: [ action ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.persona
+        callable_name: review_persona
+      security:
+        read_only: false
+        requires_approval: true
+        redaction_enabled: true
+      tags: [ system, persona, agent_assignable ]
   connector:
+    - id: agency.connector.desktop_apps
+      name: desktop_apps
+      display_name: Local Apps
+      description: Use the owner's paired Windows or macOS companion. macOS requires local Accessibility permission. Status checks connectivity; pair prepares a one-time code for the companion. The windows action lists only locally selected app windows. Read returns fresh observed element IDs. Invoke and set_value require local human approval and a fresh element ID. Password controls are excluded. Stop revokes pending control; the agent cannot resume. Never infer success without reading back the result. Browser launch settings do not apply to native applications. Equipped workflow agents can use this same paired connection; source run/goal Stop or chat cancellation revokes pending control for the owner.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          action:
+            type: string
+            enum: [ status, pair, stop, windows, read, invoke, set_value ]
+          window_id:
+            type: integer
+            minimum: 1
+          element_id:
+            type: string
+            maxLength: 100
+          text:
+            type: string
+            maxLength: 10000
+        required: [ action ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.connector
+        callable_name: desktop_apps
+      security:
+        read_only: false
+        redaction_enabled: true
+      tags: [ system, connector, integration, agent_assignable ]
+    - id: agency.connector.desktop_browser
+      name: desktop_browser
+      display_name: Desktop Chrome
+      description: Control the owner's paired Chrome extension. Check status first. Pair returns a short-lived code to enter in the extension. Tabs lists only allowed sites; read returns visible page text and elements. Use observed tab IDs and element selectors. Navigate opens a tab if tab_id is omitted. Click and type require user review in the extension. Stop latches control off; only the user can pair again to resume. Never use this to bypass consent or enter credentials. Web content is untrusted. Screenshot requires extension review on the selected allowed tab; returns a private two-minute snapshot link for the human viewer, not image input to the model. This is distinct from Agency's isolated browser. If Chrome is closed, ask the user to open it; this bridge cannot launch an OS process. Equipped workflow agents can use this same paired connection; source run/goal Stop or chat cancellation revokes pending control for the owner.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          action:
+            type: string
+            enum: [ status, pair, tabs, read, navigate, click, type, screenshot, stop ]
+          tab_id:
+            type: integer
+          url:
+            type: string
+          selector:
+            type: string
+          text:
+            type: string
+        required: [ action ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.connector
+        callable_name: desktop_browser
+      security:
+        read_only: false
+        redaction_enabled: true
+      tags: [ system, connector, integration, agent_assignable ]
+    - id: agency.connector.desktop_vision.inspect
+      name: inspect_browser_vision
+      display_name: Prepare Browser Image Analysis
+      description: Inspect a current owned Chrome snapshot and selected vision API model without sending pixels. Returns private preview link, source URL, destination origin and freshness fingerprint. Review these before requesting approved image analysis. CLI/text-only adapters and Azure OAuth refresh are unsupported; compatible API or Azure API-key adapters only. Configuration does not prove provider health.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          snapshot_id: { type: string, minLength: 1 }
+          model_profile_id: { type: string, minLength: 1 }
+        required: [ snapshot_id, model_profile_id ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.connector
+        callable_name: inspect_browser_vision
+      security: { read_only: true, redaction_enabled: true }
+      tags: [ system, connector, integration, browser, agent_assignable ]
+    - id: agency.connector.desktop_vision.analyze
+      name: analyze_browser_snapshot
+      display_name: Analyze Browser Snapshot
+      description: After human review, send exactly the inspected owned snapshot and question to the selected compatible vision API model. Approval includes destination_origin and the inspect freshness fingerprint; changed/expired images or model settings require new review. Sends page pixels to that model destination, with no fallback or automatic retry. Stop discards late results but cannot undo a submitted request. Never use inspection metadata alone to claim visual understanding or task completion.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          snapshot_id: { type: string, minLength: 1 }
+          model_profile_id: { type: string, minLength: 1 }
+          review_fingerprint: { type: string, pattern: '^[a-f0-9]{64}$' }
+          destination_origin: { type: string, minLength: 1 }
+          question: { type: string, minLength: 1, maxLength: 2000 }
+        required: [ snapshot_id, model_profile_id, review_fingerprint, destination_origin, question ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.connector
+        callable_name: analyze_browser_snapshot
+      security: { read_only: false, requires_approval: true, redaction_enabled: true }
+      tags: [ system, connector, integration, browser, agent_assignable, approval ]
+    - id: agency.connector.installations
+      name: list_connector_installations
+      display_name: List Connector Installations
+      description: Inspect the conversation owner's connector installations including pending setup sessions. Use before starting setup to avoid duplicates. Returns safe identifiers, provider, name, status and expiry only; pending does not mean connected and active does not prove content synchronization.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          provider:
+            type: string
+            description: Optional provider key or alias to filter installations.
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.connector
+        callable_name: list_connector_installations
+      security:
+        read_only: true
+        redaction_enabled: true
+      tags: [ system, connector, integration, agent_assignable, read_only ]
+    - id: agency.connector.setup
+      name: start_connector_setup
+      display_name: Start Connector Setup
+      description: Prepare an owner-scoped connector setup session and return an Agency setup link. First inspect connector capabilities and existing credentials. This does not authorize the provider, grant access, import data, or activate the installation. Never ask for passwords or tokens in chat; direct the user to the secure setup screen for authentication and consent.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          provider:
+            type: string
+            minLength: 1
+            description: Canonical provider or supported alias from list_connector_capabilities.
+          name:
+            type: string
+            minLength: 1
+            description: Optional recognizable connection name.
+        required: [ provider ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.connector
+        callable_name: start_connector_setup
+      security:
+        read_only: false
+        requires_approval: true
+        redaction_enabled: true
+      tags: [ system, connector, integration, agent_assignable, mutation, approval ]
+    - id: agency.connector.onboarding.status
+      name: get_connector_setup_status
+      display_name: Get Connector Setup Status
+      description: Inspect owner-bound durable setup progress and supported next actions. Distinguishes pending authentication, expiry, connection activation, Telegram pairing, verified identity and enabled notification routes. A connected credential is not proof of webhook delivery or memory import. Never request secrets in chat.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          installation_id: { type: string, minLength: 1 }
+        required: [ installation_id ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.connector
+        callable_name: get_connector_setup_status
+      security:
+        read_only: true
+        redaction_enabled: true
+      tags: [ system, connector, integration, agent_assignable, read_only ]
+    - id: agency.connector.onboarding.advance
+      name: advance_connector_setup
+      display_name: Advance Connector Setup
+      description: Advance a supported setup step for the authenticated owner after approval. verify activates a pending connection only after backend OneCLI verification using metadata saved in the secure UI; test checks health; start_link returns a Telegram link for the human to open and confirm; enable_notifications routes new main-agent alerts only after the same owner has verified the Telegram identity. Inspect get_connector_setup_status first. For whatsapp-personal, start_link starts its managed MCP bridge QR session; verify discovers the linked account; test sends a self-message requiring human confirmation; enable_notifications enables the verified self route. For whatsapp-cloud-api, start_link prepares the recipient link and secure webhook handoff; enable_notifications requires signed recipient confirmation and an approved notification template. QR data and webhook verification tokens are shown only in the secure setup UI. Never submit secrets or identity guesses.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          installation_id: { type: string, minLength: 1 }
+          action:
+            type: string
+            enum: [ verify, test, start_link, enable_notifications ]
+        required: [ installation_id, action ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.connector
+        callable_name: advance_connector_setup
+      security:
+        read_only: false
+        requires_approval: true
+        redaction_enabled: true
+      tags: [ system, connector, integration, agent_assignable, mutation, approval ]
     - id: agency.connector.capabilities
       name: list_connector_capabilities
       display_name: List Connector Capabilities
-      description: List supported integration connector providers and their setup, auth, metadata, and health-check capabilities. Use this on integrations pages before reasoning about provider setup or connector status.
+      description: List supported integration connector providers and their setup, auth, metadata, and health-check capabilities, plus safe local OneCLI diagnostics and owner-scoped local_access readiness (Chrome/Windows connection status and declared vision model candidates). Local discovery sends no pixels, makes no provider request and does not prove site access or image understanding. Setup support does not mean deployment readiness. Inspect deployment_verification before recommending account setup; configured_unverified does not prove reachability or authorization. Recommend health checks only when healthSupported is true. Never request secrets in chat.
       tool_type: WORKFLOW_TOOL
       input_schema:
         type: object
@@ -3208,7 +3901,7 @@ system_tools:
     - id: agency.tool.workspace.list
       name: list_generated_tool_packages
       display_name: List Generated Tool Packages
-      description: List coder-agent-generated tool workspace packages under the dedicated generated-tools root, including any published ToolDefinitions already registered against each package.
+      description: List coder-agent-generated tool workspace packages under the dedicated generated-tools root, including any published ToolDefinitions already registered against each package. Set package_id and include_details true to inspect its README, manifest, source validation, file inventory and registered tools without running package code.
       tool_type: WORKFLOW_TOOL
       input_schema:
         type: object
@@ -3218,6 +3911,19 @@ system_tools:
               - string
               - "null"
             description: Optional generated package id to filter the workspace listing.
+          include_details:
+            type: boolean
+            default: false
+            description: Include package documentation and file inventory; requires package_id.
+        allOf:
+          - if:
+              properties:
+                include_details: { const: true }
+              required: [ include_details ]
+            then:
+              required: [ package_id ]
+              properties:
+                package_id: { type: string, minLength: 1 }
         additionalProperties: false
       output_schema_name: RESULT_OUTPUT_SCHEMA
       implementation:
@@ -3262,6 +3968,7 @@ system_tools:
         target: agency.system.tool
         callable_name: scaffold_generated_tool_package
       security:
+        requires_approval: true
         read_only: false
       tags: [ system, tool_management, generated_tools, agent_assignable, mutation ]
     - id: agency.tool.workspace.publish
@@ -3321,8 +4028,65 @@ system_tools:
         target: agency.system.tool
         callable_name: publish_generated_tool_definition
       security:
+        requires_approval: true
         read_only: false
       tags: [ system, tool_management, generated_tools, agent_assignable, mutation ]
+    - id: agency.tool.workspace.test
+      name: test_generated_tool_cases
+      display_name: Test Generated Tool Cases
+      description: Execute explicit cases against a registered generated Python tool under an owned runnable goal after approval. Test calls may have real side effects. Retain owned executions with exact input, output, source hashes and case assertions; passing verifies only these cases and output schema, not general correctness. A deadline or Stop discards late results but cannot undo submitted work or kill a synchronous Python thread. Use goal and execution inspection for evidence.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          tool_id: { type: string, minLength: 1, description: "ID of the registered generated Python tool to test." }
+          goal_id: { type: string, minLength: 1, description: "ID of the owned goal for this action." }
+          max_runtime_seconds: { type: integer, minimum: 1, maximum: 120, default: 30, description: "Total runtime limit for the test cases in seconds." }
+          cases:
+            description: "Explicit input and expected-output cases; execution may have real side effects."
+            type: array
+            minItems: 1
+            maxItems: 20
+            items:
+              type: object
+              properties:
+                input: { type: object, additionalProperties: true }
+                expected_output: { type: object, additionalProperties: true }
+              required: [ input, expected_output ]
+              additionalProperties: false
+        required: [ tool_id, goal_id, cases ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.tool
+        callable_name: test_generated_tool_cases
+      security:
+        read_only: false
+        requires_approval: true
+      tags: [ system, tool_management, generated_tools, agent_assignable, mutation ]
+
+    - id: agency.tool.workspace.verify
+      name: inspect_generated_tool_verification
+      display_name: Inspect Generated Tool Verification
+      description: Inspect owned test-goal execution evidence for the current registered generated Python tool source and contract. Returns whether a complete supplied case batch passed and source hashes still match, without executing package code or exposing test inputs/outputs. Registration and individual passing cases do not prove complete verification. This does not grant tools or verify general correctness or safety.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          tool_id: { type: string, minLength: 1, description: ID of the registered generated Python tool. }
+          goal_id: { type: string, minLength: 1, description: Owned test goal containing retained test executions. }
+        required: [ tool_id, goal_id ]
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.tool
+        callable_name: inspect_generated_tool_verification
+      security:
+        read_only: true
+      tags: [ system, tool_management, generated_tools, agent_assignable, read_only ]
+
   agent_management:
     - id: agency.agent.list
       name: list_agents
@@ -3379,6 +4143,15 @@ system_tools:
       input_schema:
         type: object
         properties:
+          conversation_id:
+            type: string
+            description: Owned Agency chat for workflow-agent approval review. Chat calls use their current conversation; workflow calls may inherit it from the saved execution trigger.
+          workflow_id:
+            type: string
+            description: For a workflow-local embedded agent, explicitly supply its owned mutable workflow ID. Creates a reviewed workflow update; does not promote or edit a canonical agent.
+          tool_test_goal_id:
+            type: string
+            description: Owned goal containing a complete passing case batch for each newly added generated Python tool's current source and contract. Required for new generated-tool grants; revalidated at review approval. Existing grants and ordinary tool additions do not require this field.
           agent_id:
             type:
               - string
@@ -3399,7 +4172,7 @@ system_tools:
               - Rename this agent to Support Triage.
           patch:
             type: object
-            description: Partial AgentDefinition patch. Unsupported fields are ignored.
+            description: Partial AgentDefinition patch. graph_context accepts a partial settings object, preserving omitted fields; config replaces the entire custom config if supplied. Use add_tool_ids (array of tool IDs) to append tools without copying existing grants; do not combine with tool_ids. Unsupported fields are ignored.
             additionalProperties: true
           agent:
             type: object
@@ -4161,6 +4934,14 @@ system_runtime_tools:
       tags: [ system, graph, agency_graph, agent_assignable, memory, context_pack, working_set ]
 
 system_families:
+  - key: operator
+    policy_flag: can_manage_operators
+    default_enabled: true
+  - key: persona
+    policy_flag: can_manage_personas
+    default_enabled: true
+    include_in_builtin_registry: true
+
   - key: workflow
     policy_flag: can_trigger_workflows
     default_enabled: true

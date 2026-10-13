@@ -20,6 +20,18 @@ class IntegrationsRegistryApiTests(unittest.TestCase):
             json={"id": "user-integrations", "email": "integrations@example.com", "display_name": "Integrations User"},
         )
 
+    def test_personal_google_setup_does_not_offer_admin_authorization(self) -> None:
+        response = self.client.get("/integrations/connectors/capabilities", headers=self.owner_headers)
+        self.assertEqual(response.status_code, 200)
+        connectors = response.json()["connectors"]
+        for provider in ("google-calendar", "google-tasks"):
+            self.assertTrue(connectors[provider]["setupSupported"])
+            self.assertEqual(connectors[provider]["onecliAppId"], provider)
+            self.assertIsNone(connectors[provider]["setupBlockReason"])
+        self.assertEqual(connectors["google-drive"]["onecliAppId"], "google-drive")
+        self.assertNotIn("google-calendar", connectors["google-workspace"]["providerAliases"])
+        self.assertNotIn("google-drive", connectors["google-workspace"]["providerAliases"])
+
     def test_list_integration_categories_returns_canonical_payload(self) -> None:
         response = self.client.get("/integrations/categories", headers=self.owner_headers)
         self.assertEqual(response.status_code, 200)

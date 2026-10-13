@@ -637,4 +637,5 @@ Implemented:
 - prompt assembly support for compact older state plus recent raw turns behind feature flags
 - workflow shared-memory reuse and selected-pack workflow starts
 - frontend conversation controls for previewing, saving, copying, and reusing compact packs
-- tests for storage, retrieval, prompt assembly, source ranges, sensitivity handling, idempotency, backfill, and workflow reuse
+- tests for storage, retrieval, prompt assembly, source ranges, sensitivity handling, idempotency, backfill, and
+  workflow reuse

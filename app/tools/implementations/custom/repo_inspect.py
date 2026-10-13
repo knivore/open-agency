@@ -33,6 +33,10 @@ class RepoInspectInput(BaseModel):
         le=120,
         description="Maximum number of lines to include in each file excerpt.",
     )
+    excerpt_start_line: int | None = Field(
+        default=None, ge=1,
+        description="Optional 1-based excerpt start. Omit to show context around the first query hit, or the file header when there is no hit.",
+    )
 
 
 DEFAULT_EXCLUDE_PATTERNS = {
@@ -102,6 +106,7 @@ def inspect_repo(
         max_files: int = 24,
         max_hits: int = 40,
         excerpt_line_limit: int = 24,
+        excerpt_start_line: int | None = None,
         **_: Any,
 ) -> dict[str, Any]:
     payload = RepoInspectInput(
@@ -113,6 +118,7 @@ def inspect_repo(
         max_files=max_files,
         max_hits=max_hits,
         excerpt_line_limit=excerpt_line_limit,
+        excerpt_start_line=excerpt_start_line,
     )
     repo_id, repo_path = _resolve_repo(payload.repo)
     tracked_files = _git_lines(repo_path, "ls-files")
@@ -137,9 +143,17 @@ def inspect_repo(
         query=payload.query,
         max_hits=payload.max_hits,
     )
-    excerpt_paths = _excerpt_paths(scan_files, todo_hits, query_hits)
+    excerpt_paths = _excerpt_paths(scan_files, todo_hits, query_hits, payload.focus_paths)
+    # A search must show the matching implementation, not always the file header.
+    # Explicit offsets let callers inspect later matches without widening budgets.
+    first_hits = {}
+    for hit in query_hits:
+        first_hits.setdefault(hit["path"], hit["line"])
     file_excerpts = [
-        _read_excerpt(repo_path / relative_path, repo_path=repo_path, line_limit=payload.excerpt_line_limit)
+        _read_excerpt(
+            repo_path / relative_path, repo_path=repo_path, line_limit=payload.excerpt_line_limit,
+            start_line=payload.excerpt_start_line or max(1, first_hits.get(relative_path, 4) - 3),
+        )
         for relative_path in excerpt_paths
     ]
 
@@ -346,37 +360,36 @@ def _excerpt_paths(
         scan_files: list[str],
         todo_hits: list[dict[str, Any]],
         query_hits: list[dict[str, Any]],
+        focus_paths: list[str],
 ) -> list[str]:
     ordered: list[str] = []
     seen: set[str] = set()
-    # Always return the files the caller explicitly asked to scan first. A focused
-    # inspection must contain its target even when unrelated TODOs were found in
-    # files elsewhere in the repository.
-    for path in scan_files:
-        if path in seen:
-            continue
-        seen.add(path)
-        ordered.append(path)
-        if len(ordered) >= 6:
-            return ordered
-    for item in [*query_hits, *todo_hits]:
-        path = str(item.get("path") or "")
+    # Keep explicitly focused files first; otherwise a query hit beyond the
+    # preview must not be crowded out by six unrelated high-priority headers.
+    focused = [path for path in scan_files if any(
+        path == pattern or fnmatch.fnmatch(path, pattern)
+        for pattern in (item.strip().replace("\\", "/") for item in focus_paths))]
+    candidates = [*focused, *(str(item.get("path") or "") for item in query_hits),
+                  *scan_files, *(str(item.get("path") or "") for item in todo_hits)]
+    for path in candidates:
         if path and path not in seen:
             seen.add(path)
             ordered.append(path)
     return ordered[:6]
 
 
-def _read_excerpt(file_path: Path, *, repo_path: Path, line_limit: int) -> dict[str, Any]:
+def _read_excerpt(file_path: Path, *, repo_path: Path, line_limit: int, start_line: int = 1) -> dict[str, Any]:
     try:
         lines = file_path.read_text(encoding="utf-8").splitlines()
     except UnicodeDecodeError:
         lines = file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-    excerpt_lines = lines[:line_limit]
+    excerpt_lines = lines[start_line - 1:start_line - 1 + line_limit]
     return {
         "path": str(file_path.relative_to(repo_path)).replace("\\", "/"),
-        "line_start": 1,
-        "line_end": len(excerpt_lines),
+        "line_start": start_line,
+        "line_end": start_line - 1 + len(excerpt_lines),
+        "total_lines": len(lines),
+        "has_more_lines": start_line - 1 + len(excerpt_lines) < len(lines),
         "excerpt": "\n".join(excerpt_lines),
     }
 

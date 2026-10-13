@@ -423,6 +423,7 @@ configure_frontend_lan_env() {
   ENV_SOURCE_WIN="${env_source_win}" \
   LAN_HOST_VALUE="${lan_host}" \
   BACKEND_INTERNAL_URL_VALUE="${backend_internal_url}" \
+  BACKEND_IDENTITY_KEY_VALUE="${AGENCY_INTERNAL_API_KEY}" \
   run_powershell '
     $envFile = $env:ENV_FILE_WIN
     $source = $env:ENV_SOURCE_WIN
@@ -455,6 +456,8 @@ configure_frontend_lan_env() {
       NEXT_PUBLIC_AGENCY_API_BASE_URL = "/backend"
       LOCAL_BACKEND = "/backend"
       AGENCY_INTERNAL_API_BASE_URL = $env:BACKEND_INTERNAL_URL_VALUE
+      AGENCY_FE_BFF_IDENTITY_KEY = $env:BACKEND_IDENTITY_KEY_VALUE
+      AGENCY_BACKEND_INTERNAL_API_KEY = $env:BACKEND_IDENTITY_KEY_VALUE
     }
 
     $lines = @()
@@ -811,6 +814,10 @@ upsert_env_value() {
   local file="$1"
   local key="$2"
   local value="$3"
+  # Escape sed replacement metacharacters so configured tokens are copied literally.
+  local replacement="${value//\\/\\\\}"
+  replacement="${replacement//&/\\&}"
+  replacement="${replacement//|/\\|}"
 
   # Git Bash can fail to update timestamps on an existing Windows file even
   # when the file itself is writable. Only create the file when it is absent;
@@ -820,7 +827,7 @@ upsert_env_value() {
     : >"${file}" 2>/dev/null || return 1
   fi
   if grep -qE "^${key}=" "${file}"; then
-    sed -i.bak -E "s|^${key}=.*|${key}=${value}|" "${file}" >/dev/null 2>&1 || return 1
+    sed -i.bak -E "s|^${key}=.*|${key}=${replacement}|" "${file}" >/dev/null 2>&1 || return 1
   else
     printf '%s=%s\n' "${key}" "${value}" >>"${file}" 2>/dev/null || return 1
   fi
@@ -1159,8 +1166,9 @@ start_background() {
   if [ ! -f .env ]; then
     run_powershell "Copy-Item -LiteralPath '$(cygpath -w "${ROOT_DIR}/.env.example")' -Destination '$(cygpath -w "${ROOT_DIR}/.env")'" >/dev/null
   fi
-  ensure_browser_runtime_signing_secret
   load_dotenv_preserving_cli_tunnel_overrides
+  ensure_internal_api_key
+  ensure_browser_runtime_signing_secret
   apply_saved_or_detected_tunnel_preference
 
   if frontend_available; then
@@ -1348,6 +1356,28 @@ stream_logs() {
 }
 
 parse_cli "$@" || exit $?
+
+# Run before startup writes or stopping services for a restart. Both CMD and
+# Git Bash entry points converge here. Never change Defender without consent.
+case "${COMMAND}" in
+  start|restart)
+    preflight_args=()
+    if [ ! -t 0 ] || [ "${AGENCY_NO_PAUSE_ON_ERROR:-false}" = "true" ]; then
+      preflight_args+=(-NonInteractive)
+    fi
+    preflight_status=0
+    powershell.exe -NoProfile -File "$(cygpath -w "${LAUNCHER_DIR}/windows-write-preflight.ps1")" \
+      -RepositoryPath "$(cygpath -w "${ROOT_DIR}")" \
+      -GitBashPath "$(cygpath -w "$(command -v bash)")" "${preflight_args[@]}" || preflight_status=$?
+    if [ "${preflight_status}" = 10 ]; then
+      # Defender exceptions take effect in newly started processes.
+      exec bash "${BASH_SOURCE[0]}" "$@"
+    elif [ "${preflight_status}" != 0 ]; then
+      exit "${preflight_status}"
+    fi
+    ;;
+esac
+
 
 case "${COMMAND}" in
   start)

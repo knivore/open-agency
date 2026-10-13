@@ -79,6 +79,31 @@ class RuntimeReconcilerTests(unittest.IsolatedAsyncioTestCase):
         )
         return execution
 
+    async def test_late_container_exit_cannot_fail_or_remove_replacement_container(self) -> None:
+        execution = await self._save_execution(
+            execution_id="exec-replacement", status=ExecutionStatus.RUNNING,
+            container_id="current-container", container_status="running",
+        )
+        current_container = RuntimeContainerState(
+            container_id="current-container", name="current", image="fixture-image",
+            status="running", labels={"agency.execution_id": execution.id},
+        )
+        old_container = RuntimeContainerState(
+            container_id="old-container", name="old", image="fixture-image",
+            status="exited", exit_code=WORKER_EXIT_WORKFLOW_FAILED,
+            labels={"agency.execution_id": execution.id},
+        )
+        manager = _FakeRuntimeContainerManager([current_container, old_container])
+        reconciler = RuntimeReconciler(execution_store=self.execution_store, runtime_container_manager=manager)
+        before = execution.model_dump(mode="json")
+        events_before = await self.execution_store.list_events(execution.id)
+        report = await reconciler.reconcile_execution(execution.id, known_container=old_container)
+        self.assertEqual((await self.execution_store.get_execution(execution.id)).model_dump(mode="json"), before)
+        self.assertEqual(await self.execution_store.list_events(execution.id), events_before)
+        self.assertEqual(report.actions, [])
+        self.assertEqual(manager.stopped, [])
+        self.assertEqual(manager.removed, [])
+
     async def test_reconcile_marks_active_execution_failed_when_container_missing(self) -> None:
         execution = await self._save_execution(
             execution_id="exec-missing",

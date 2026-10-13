@@ -7,8 +7,8 @@ ToolDefinition assembly in multiple places.
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
+import ast
+import hashlib
 import re
 import yaml
 from dataclasses import dataclass
@@ -217,7 +217,15 @@ class GeneratedToolWorkspaceService:
             raise GeneratedToolWorkspaceError(
                 f"Generated tool package '{package_id}' does not declare any tool modules.")
         module_name = str(tool_modules[0])
-        self._assert_callable_exists(module_name, callable_name)
+        package_root = self.root / _slugify(package_id, fallback="generated-tool")
+        validation = self.validate_package_sources(package_root)
+        # Reject known unfinished/broken packages before registering a definition.
+        # Static validation is provenance, not proof of runtime tests or safety.
+        if validation["status"] != "static_checks_passed":
+            findings = ", ".join(sorted({item["kind"] for item in validation["findings"]}))
+            raise GeneratedToolWorkspaceError(
+                f"Package is not ready to publish: {findings}. Implement and test it first.")
+        self._assert_callable_exists(module_name, callable_name, package_root=package_root)
 
         security_payload = {
             "requires_approval": False,
@@ -259,7 +267,7 @@ class GeneratedToolWorkspaceService:
                 config={},
             ),
             security=SecuritySettings.model_validate(security_payload),
-            tags=sorted(set([*(tags or []), "generated_tool", f"generated_package:{package_id}"])),
+            tags=sorted(set([*(tags or []), "generated_tool", "agent_assignable", f"generated_package:{package_id}"])),
             framework_hints=FrameworkHints(
                 metadata={
                     "generated_tool": {
@@ -267,6 +275,8 @@ class GeneratedToolWorkspaceService:
                         "module_root": module_root,
                         "module_name": module_name,
                         "callable_name": callable_name,
+                        "source_validation": validation,
+                        "execution_source_policy": "registered_package_snapshot",
                     }
                 }
             ),
@@ -303,46 +313,69 @@ class GeneratedToolWorkspaceService:
             "tool_modules": tool_modules,
             "metadata": payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {},
             "package_state": "scaffolded",
+            "validation": self.validate_package_sources(package_root),
             "has_readme": readme_path.exists(),
             "has_requirements": requirements_path.exists(),
             "registered_tools": [],
         }
 
-    def _assert_callable_exists(self, module_name: str, callable_name: str) -> None:
-        module = self._load_generated_module_from_root(module_name)
-        if module is not None:
-            if not hasattr(module, callable_name):
-                raise GeneratedToolWorkspaceError(
-                    f"Callable '{callable_name}' was not found in generated tool module '{module_name}'."
-                )
-            return
-        try:
-            module = importlib.import_module(module_name)
-        except Exception as exc:  # pragma: no cover - surfaced as user-facing validation
-            raise GeneratedToolWorkspaceError(
-                f"Generated tool module '{module_name}' could not be imported: {exc}"
-            ) from exc
-        if not hasattr(module, callable_name):
-            raise GeneratedToolWorkspaceError(
-                f"Callable '{callable_name}' was not found in generated tool module '{module_name}'."
-            )
+    def validate_package_sources(self, package_root: Path) -> dict[str, Any]:
+        """Inspect authored source without importing it or running its side effects."""
+        findings: list[dict[str, Any]] = []
+        files: list[dict[str, Any]] = []
+        root = package_root.resolve()
+        for path in sorted(package_root.glob("*.py")):
+            if not path.resolve().is_relative_to(root):
+                findings.append({"file": path.name, "kind": "outside_package"})
+                continue
+            if path.stat().st_size > 1_000_000:
+                findings.append({"file": path.name, "kind": "source_too_large"})
+                continue
+            source = path.read_bytes()
+            item = {"file": path.name, "sha256": hashlib.sha256(source).hexdigest(), "functions": []}
+            try:
+                tree = ast.parse(source, filename=path.name)
+                item["functions"] = [node.name for node in tree.body if
+                                     isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                if any(isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith(
+                        "TODO: implement ") for node in ast.walk(tree)):
+                    findings.append({"file": path.name, "kind": "unimplemented_scaffold"})
+            except (SyntaxError, UnicodeError) as exc:
+                findings.append({"file": path.name, "kind": "syntax_error", "line": getattr(exc, "lineno", None)})
+            files.append(item)
+        if not files:
+            findings.append({"kind": "no_python_sources"})
+        return {
+            "status": "needs_work" if findings else "static_checks_passed",
+            "files": files,
+            "findings": findings,
+            "code_executed": False,
+            "runtime_tests_verified": False,
+            "next_step": "Implement missing code, run representative tests through the approved command or sandbox tools, then review and publish. Static checks do not prove runtime behavior or safety.",
+        }
 
-    def _load_generated_module_from_root(self, module_name: str) -> Any | None:
+    def _assert_callable_exists(self, module_name: str, callable_name: str, *, package_root: Path) -> None:
+        """Check a declared function without running authored top-level code.
+
+        Registration accepts explicit top-level functions in this package.
+        Import/decorator behavior and dependencies require separate runtime tests.
+        """
         prefix = "generated_tools."
         if not module_name.startswith(prefix):
-            return None
-        relative_parts = module_name.removeprefix(prefix).split(".")
-        module_path = self.root.joinpath(*relative_parts).with_suffix(".py")
-        if not module_path.exists():
-            return None
-        # Validate the just-scaffolded file by path so test and runtime import
-        # caches for another generated_tools package cannot shadow this root.
-        spec = importlib.util.spec_from_file_location(module_name, module_path)
-        if spec is None or spec.loader is None:
-            return None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+            raise GeneratedToolWorkspaceError("Generated tool modules must be under generated_tools")
+        parts = module_name.removeprefix(prefix).split(".")
+        if not all(part.isidentifier() for part in parts):
+            raise GeneratedToolWorkspaceError("Invalid generated tool module name")
+        module_path = self.root.joinpath(*parts).with_suffix(".py").resolve()
+        if not module_path.is_relative_to(package_root.resolve()) or not module_path.is_file():
+            raise GeneratedToolWorkspaceError("Generated tool module must be a source file inside this package")
+        if module_path.parent != package_root.resolve():
+            raise GeneratedToolWorkspaceError("Generated entrypoints must be package-level source files")
+        tree = ast.parse(module_path.read_bytes(), filename=str(module_path))
+        if not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == callable_name
+                   for node in tree.body):
+            raise GeneratedToolWorkspaceError(
+                f"Callable '{callable_name}' must be a top-level function in generated tool module '{module_name}'.")
 
 
 def _tool_template(*, callable_name: str, description: str | None) -> str:
@@ -387,8 +420,14 @@ def _package_readme_template(
         "- Optional dependencies: `requirements.txt`\n\n"
         "## Publish Flow\n\n"
         "1. Implement or update the callable in `tools.py`.\n"
-        "2. Keep the callable importable from the module declared in `manifest.yaml`.\n"
-        "3. Publish a ToolDefinition through `agency.tool.workspace.publish` so workflows, agents, and personas can grant and use the tool.\n"
+        "2. Use explicit top-level functions in flat package modules. Import package helpers relatively, such as `from .helpers import run_helper`.\n"
+        "3. Document purpose, reasoning, inputs, outputs and limitations; run representative tests through approved execution tools.\n"
+        "4. Publish through `agency.tool.workspace.publish`. Registration checks declarations, not runtime results.\n"
+        "5. Create an owned test goal and use `agency.tool.workspace.test` with explicit inputs and expected outputs; retain its test execution evidence.\n"
+        "6. Use `agency.tool.workspace.verify` with the owned test goal and tool ID. It checks the complete retained case batch against current source/contract without running package code.\n"
+        "7. Request reviewed assignment to JARVIS or workflow agents and verify it in their runtime; registration and test evidence do not grant permissions.\n"
+        "8. After changing any package Python source, test and republish before reuse, then repeat the case tests. Execution verifies the registered source snapshot.\n"
+        "External dependencies and data files are not source-pinned; version them explicitly when results depend on them.\n"
     )
 
 

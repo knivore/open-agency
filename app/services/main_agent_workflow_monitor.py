@@ -53,18 +53,6 @@ TERMINAL_ATTENTION_STATUS_SET = {
     ExecutionStatus.CANCELLED,
 }
 
-IMPROVEMENT_FINDING_CATEGORIES = {
-    "stale_execution",
-    "repeated_failure",
-    "missing_approval_gate",
-    "missing_validation",
-    "low_quality_output",
-    "tool_failure",
-    "schedule_drift",
-    "missing_artifact",
-    "timeout",
-}
-
 SUPERVISION_ALLOWED_ACTIONS = {
     "pause_execution",
     "resume_execution",
@@ -190,11 +178,6 @@ class MainAgentWorkflowMonitorService:
     context: ApiContext
     settings: Settings | None = None
     _seen_finding_keys: set[str] = field(default_factory=set, init=False, repr=False)
-
-    def workflow_is_monitorable(self, workflow: WorkflowDefinition) -> bool:
-        return MainAgentPolicyService(self.context, settings=self._settings()).workflow_is_monitorable_by_main_agent(
-            workflow
-        )
 
     def workflow_monitoring_level(self, workflow: WorkflowDefinition) -> str:
         return MainAgentPolicyService(self.context, settings=self._settings()).workflow_monitoring_level(workflow)
@@ -3404,6 +3387,7 @@ class MainAgentWorkflowMonitorService:
             "finding_event_id": finding_event_id,
             "judge_agent_id": evaluation_agent.id,
             "judge_agent_name": evaluation_agent.name,
+            "review_method": "deterministic_rules",
             "advisory": True,
             "read_only": True,
             "rubric": self._evaluation_rubric(finding),
@@ -3640,6 +3624,11 @@ class MainAgentWorkflowMonitorService:
             evaluation_review: dict[str, Any] | None = None,
     ) -> MainAgentWorkflowImprovementProposal | None:
         if workflow is None or not self._workflow_allows_improvement_proposals(workflow):
+            return None
+        monitoring = workflow.metadata.get("main_agent_monitoring") or {}
+        if monitoring.get("review_runs") is True and get_settings().main_agent_workflow_review_enabled:
+            # The durable reasoning worker owns improvement proposals for explicitly enabled reviews.
+            # Keep deterministic findings, summaries and runtime steering as operational evidence.
             return None
         evidence = [
             {
@@ -4272,12 +4261,22 @@ class MainAgentWorkflowMonitorService:
                 continue
             if isinstance(expected_revision, int) and workflow.versioning.revision < expected_revision:
                 continue
+            versions = await self.context.workflow_repo.list_versions(workflow.id)
+            expected_version_id = next((version["id"] for version in versions
+                                        if version["revision"] == expected_revision), None)
+            if not expected_version_id or execution.workflow_version_id != expected_version_id:
+                continue
+            cohort = [run for run in await self.context.execution_store.list_executions()
+                      if run.workflow_id == workflow.id and run.workflow_version_id == expected_version_id
+                      and run.status in TERMINAL_ATTENTION_STATUS_SET]
+            revision_quality_signals = await self._workflow_quality_signals(workflow.id, cohort,
+                                                                            stale_after_seconds=self._settings().main_agent_workflow_monitor_stale_after_seconds)
             comparison = self._post_change_comparison_payload(
                 workflow=workflow,
                 execution=execution,
                 proposal=item,
                 baseline_quality_signals=baseline,
-                current_quality_signals=quality_signals,
+                current_quality_signals=revision_quality_signals,
             )
             event = await self.context.execution_store.save_event(
                 ExecutionEvent(
@@ -4655,7 +4654,8 @@ class MainAgentWorkflowMonitorService:
         }
         return workflow.model_copy(update={"metadata": metadata})
 
-    async def _record_proposal(self, proposal: MainAgentWorkflowImprovementProposal) -> ExecutionEvent:
+    async def _record_proposal(self, proposal: MainAgentWorkflowImprovementProposal, *,
+                               event_id: str | None = None) -> ExecutionEvent:
         payload = asdict(proposal)
         execution_id = proposal.finding["evidence"][0]["execution_id"]
         review_requirements = proposal.proposed_change.get("review_requirements")
@@ -4663,6 +4663,7 @@ class MainAgentWorkflowMonitorService:
             review_requirements = {"required": False, "level": "standard", "reasons": []}
         event = await self.context.execution_store.save_event(
             ExecutionEvent(
+                **({"id": event_id} if event_id else {}),
                 execution_id=execution_id,
                 workflow_id=proposal.workflow_id,
                 event_type=ExecutionEventType.MONITOR_IMPROVEMENT_PROPOSED,
@@ -4893,6 +4894,16 @@ class MainAgentWorkflowMonitorService:
         evidence = evidence if isinstance(evidence, list) and evidence else []
         first_evidence = evidence[0] if evidence and isinstance(evidence[0], dict) else {}
         failure_text = str(first_evidence.get("failure_text") or first_evidence.get("summary") or "")[:160]
+        if proposal.proposed_change.get("type") == "targeted_task_update":
+            import hashlib
+            import json
+            # Empty semantic finding summaries previously collapsed unrelated repairs.
+            # Deduplicate the actual task diff and baseline, independent of run/job id.
+            changes = proposal.proposed_change.get("task_changes") or []
+            identity = {"task_changes": sorted(changes, key=lambda item: item.get("task_id", "")),
+                        "baseline_version_id": proposal.proposed_change.get("baseline_version_id")}
+            failure_text = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
         return ":".join(
             [
                 proposal.workflow_id,
@@ -5246,7 +5257,15 @@ class MainAgentWorkflowMonitorService:
         metadata["main_agent_monitoring"] = monitoring
 
         update: dict[str, Any] = {"metadata": metadata}
-        if proposal.proposed_change.get("type") == "task_instruction_update" and workflow.task_definitions:
+        if proposal.proposed_change.get("type") == "targeted_task_update":
+            changes = {change["task_id"]: change for change in proposal.proposed_change["task_changes"]}
+            if not set(changes).issubset({task.id for task in workflow.task_definitions}):
+                raise ValueError("Targeted proposal references unavailable task ids")
+            update["task_definitions"] = [task.model_copy(update={
+                "instructions": changes[task.id]["instructions"],
+                "expected_output": changes[task.id]["expected_output"],
+            }) if task.id in changes else task for task in workflow.task_definitions]
+        elif proposal.proposed_change.get("type") == "task_instruction_update" and workflow.task_definitions:
             tasks = list(workflow.task_definitions)
             target = tasks[-1]
             tasks[-1] = target.model_copy(

@@ -168,10 +168,10 @@ Important integrity rules include:
 
 `execution_waits` is the durable lifecycle ledger for workflow suspension. It records input, approval, event, and sleep
 waits independently from process-local workers, including their checkpoint, request data, wake/deadline timestamps,
-correlation key, resolution payload, and resolving actor. Execution status remains the efficient current-state view;
-the wait ledger and ordered execution events preserve the auditable transition history. Persistent monitor workflows
-reuse sleep rows for cycle timers; cycle counters and bounded outcome history remain in `executions.metadata_json` rather
-than introducing a separate cycle table.
+correlation key, resolution payload, and resolving actor. Execution status remains the efficient current-state view; the
+wait ledger and ordered execution events preserve the auditable transition history. Persistent monitor workflows reuse
+sleep rows for cycle timers; cycle counters and bounded outcome history remain in `executions.metadata_json` rather than
+introducing a separate cycle table.
 
 ## Memory Storage
 

@@ -81,16 +81,24 @@ _CONNECTOR_DEFINITIONS: tuple[ConnectorDefinition, ...] = (
         ),
     ),
     ConnectorDefinition(
+        key="whatsapp-personal",
+        aliases=("whatsapp-personal-mcp",),
+        instance_identity_metadata=(
+            _identity("account_id", "Linked personal WhatsApp account; discovered from the session."),),
+    ),
+    ConnectorDefinition(
         key="whatsapp-cloud-api",
         aliases=("whatsapp", "meta-whatsapp"),
         instance_identity_metadata=(
             _identity("business_account_id", "Meta WhatsApp Business Account id for this sender."),
+            _identity("notification_template_name", "Approved alert template with one body variable {{1}}."),
+            _identity("notification_template_language", "Approved template language, for example en_US."),
             _identity("display_phone_number", "Human-readable sender phone number for this credential."),
         ),
         required_metadata=(
             ConnectorRequirement(
                 metadata_key="phone_number_id",
-                description="WhatsApp Cloud API credentials require metadata.phone_number_id.",
+                description="WhatsApp Cloud API requires metadata.phone_number_id; setup can discover it from a business_account_id with one eligible sender.",
             ),
             ConnectorRequirement(
                 metadata_key="app_secret_ref",
@@ -237,11 +245,23 @@ _CONNECTOR_DEFINITIONS: tuple[ConnectorDefinition, ...] = (
     ),
     ConnectorDefinition(
         key="google-workspace",
-        aliases=("google-drive", "google-calendar", "google-docs", "google-sheets"),
+        aliases=("google-docs", "google-sheets"),
         instance_identity_metadata=(
             _identity("workspace_domain", "Google Workspace domain for this connector."),
             _identity("admin_customer_id", "Google Workspace customer id when using admin APIs."),
             _identity("default_calendar_id", "Default calendar id for scheduling workflows."),
+        ),
+    ),
+    ConnectorDefinition(
+        key="google-calendar",
+        instance_identity_metadata=(
+            _identity("account_email", "Google account connected to this calendar installation."),
+        ),
+    ),
+    ConnectorDefinition(
+        key="google-tasks",
+        instance_identity_metadata=(
+            _identity("account_email", "Google account connected to this task installation."),
         ),
     ),
     ConnectorDefinition(
@@ -426,6 +446,12 @@ _TARGET_SCOPE_METADATA: dict[str, tuple[ConnectorRequirement, ...]] = {
     "google-workspace": (
         _identity("calendar_id", "Google Calendar id for scheduling workflows."),
         _identity("drive_id", "Google Drive/shared drive id for document workflows."),
+    ),
+    "google-calendar": (
+        _identity("calendar_id", "Selected calendar id for reads and scheduling."),
+    ),
+    "google-tasks": (
+        _identity("task_list_id", "Selected Google Tasks list id."),
     ),
     "microsoft-365": (
         _identity("site_id", "SharePoint site id for document workflows."),

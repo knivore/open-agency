@@ -10,6 +10,8 @@ $ErrorActionPreference = "Stop"
 
 $BackendRepoUrl = if ($env:AGENCY_BACKEND_REPO_URL) { $env:AGENCY_BACKEND_REPO_URL } else { "https://github.com/knivore/open-agency.git" }
 $FrontendRepoUrl = if ($env:AGENCY_FRONTEND_REPO_URL) { $env:AGENCY_FRONTEND_REPO_URL } else { "https://github.com/knivore/open-agency-fe.git" }
+$BackendCommit = $env:AGENCY_BACKEND_COMMIT
+$FrontendCommit = $env:AGENCY_FRONTEND_COMMIT
 $InstallRoot = if ($env:AGENCY_INSTALL_DIR) { $env:AGENCY_INSTALL_DIR } else { Join-Path $HOME "OpenAgency" }
 $StartAfterInstall = $true
 $CloneFrontend = $true
@@ -72,7 +74,7 @@ function Ensure-DockerReady {
     $dockerDesktop = Get-DockerDesktopPath
     if ($dockerDesktop) {
       Write-Host "Starting Docker Desktop..."
-      Start-Process -FilePath $dockerDesktop | Out-Null
+      Start-Process -FilePath $dockerDesktop -WindowStyle Hidden | Out-Null
       if (Wait-ForDocker) {
         return
       }
@@ -82,24 +84,37 @@ function Ensure-DockerReady {
   }
 }
 
+function Require-ImmutableCommit {
+  param([string]$Name, [string]$Commit)
+  if ($Commit -notmatch '^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$') {
+    throw "$Name must be a full immutable Git commit hash from a trusted release."
+  }
+}
+
 function Sync-Repo {
-  param(
-    [string]$Url,
-    [string]$Dir
-  )
-
-  if (Test-Path (Join-Path $Dir ".git")) {
-    Write-Host "Updating $Dir..."
-    git -C $Dir pull --ff-only
-    return
+  param([string]$Url, [string]$Dir, [string]$Commit, [string]$CommitName)
+  Require-ImmutableCommit -Name $CommitName -Commit $Commit
+  $Commit = $Commit.ToLowerInvariant()
+  if (Test-Path -LiteralPath (Join-Path $Dir ".git")) {
+    $status = git -C $Dir status --porcelain
+    if ($LASTEXITCODE -ne 0) { throw "Could not inspect $Dir." }
+    if ($status) { throw "Refusing to change ${Dir}: save or commit its local changes first." }
+  } else {
+    $parent = Split-Path -Parent $Dir
+    if (-not (Test-Path -LiteralPath $parent)) {
+      New-Item -ItemType Directory -Path $parent | Out-Null
+    }
+    git clone --no-checkout -- $Url $Dir
+    if ($LASTEXITCODE -ne 0) { throw "Could not clone the requested repository." }
   }
-
-  $parent = Split-Path -Parent $Dir
-  if (-not (Test-Path $parent)) {
-    New-Item -ItemType Directory -Path $parent | Out-Null
-  }
-  Write-Host "Cloning $Url into $Dir..."
-  git clone $Url $Dir
+  # Native Git failures do not throw on every supported PowerShell version.
+  # Verify the exact object before checkout or application startup.
+  git -C $Dir fetch --no-tags -- $Url $Commit
+  if ($LASTEXITCODE -ne 0) { throw "Could not fetch the requested commit." }
+  $resolved = git -C $Dir rev-parse --verify "$Commit^{commit}"
+  if ($LASTEXITCODE -ne 0 -or $resolved -cne $Commit) { throw "Requested revision is not the expected commit object." }
+  git -C $Dir checkout --detach $resolved
+  if ($LASTEXITCODE -ne 0) { throw "Could not check out the verified commit." }
 }
 
 function Get-StartArguments {
@@ -112,6 +127,10 @@ function Get-StartArguments {
   return $args
 }
 
+# Fail before prerequisite installation or checkout when pins are missing/mutable.
+Require-ImmutableCommit -Name "AGENCY_BACKEND_COMMIT" -Commit $BackendCommit
+if ($CloneFrontend) { Require-ImmutableCommit -Name "AGENCY_FRONTEND_COMMIT" -Commit $FrontendCommit }
+
 Write-Host "Installing Open Agency into $InstallRoot"
 
 Require-Command git "Install Git for Windows or run 'winget install --id Git.Git -e' and retry."
@@ -120,10 +139,10 @@ Require-Command node "Install Node.js or run 'winget install --id OpenJS.NodeJS.
 Require-Command npm "Install Node.js/npm and retry."
 Ensure-DockerReady
 
-Sync-Repo -Url $BackendRepoUrl -Dir $BackendDir
+Sync-Repo -Url $BackendRepoUrl -Dir $BackendDir -Commit $BackendCommit -CommitName "AGENCY_BACKEND_COMMIT"
 
 if ($CloneFrontend) {
-  Sync-Repo -Url $FrontendRepoUrl -Dir $FrontendDir
+  Sync-Repo -Url $FrontendRepoUrl -Dir $FrontendDir -Commit $FrontendCommit -CommitName "AGENCY_FRONTEND_COMMIT"
 } else {
   Write-Host "Skipping open-agency-fe clone because -BackendOnly was selected."
 }

@@ -278,6 +278,93 @@ class ApprovalManagerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(approved)
 
+    async def test_changed_revision_requires_new_decision_with_identical_arguments(self):
+        from app.services.generated_tool_tools import GENERATED_APPROVAL_FINGERPRINT
+        manager = ApprovalManager(self.store)
+        old = {GENERATED_APPROVAL_FINGERPRINT: "old-reviewed-digest"}
+        new = {GENERATED_APPROVAL_FINGERPRINT: "new-revision-digest"}
+        with self.assertRaises(ExecutionApprovalSuspendedError):
+            await manager.request_approval(execution_id=self.execution.id, tool_id="generated.fixture",
+                                           payload={}, approval_metadata=old)
+        self.assertTrue(await manager.approve(execution_id=self.execution.id, tool_id="generated.fixture"))
+        restored = ApprovalManager(self.store)
+        with self.assertRaises(ExecutionApprovalSuspendedError):
+            await restored.request_approval(execution_id=self.execution.id, tool_id="generated.fixture",
+                                            payload={}, approval_metadata=new)
+        requests = await self.store.list_approval_requests(self.execution.id)
+        self.assertEqual([item["status"] for item in requests], ["approved", "pending"])
+        self.assertTrue(await restored.approve(execution_id=self.execution.id, tool_id="generated.fixture"))
+        decision = await ApprovalManager(self.store).request_approval(execution_id=self.execution.id,
+                                                                      tool_id="generated.fixture", payload={},
+                                                                      approval_metadata=new)
+        self.assertTrue(decision.granted)
+
+    async def test_execution_metadata_cannot_relabel_an_older_review_row(self):
+        from app.services.generated_tool_tools import GENERATED_APPROVAL_FINGERPRINT
+        manager = ApprovalManager(self.store)
+        old = {GENERATED_APPROVAL_FINGERPRINT: "reviewed-old"}
+        new = {GENERATED_APPROVAL_FINGERPRINT: "unreviewed-new"}
+        with self.assertRaises(ExecutionApprovalSuspendedError):
+            await manager.request_approval(execution_id=self.execution.id, tool_id="generated.fixture",
+                                           payload={}, approval_metadata=old)
+        self.assertTrue(await manager.approve(execution_id=self.execution.id, tool_id="generated.fixture"))
+        current = await self.store.get_execution(self.execution.id)
+        current.metadata["pending_approval"] = {**current.metadata["pending_approval"], "approval_metadata": new}
+        await self.store.update_execution(current)
+        with self.assertRaises(ExecutionApprovalSuspendedError):
+            await ApprovalManager(self.store).request_approval(execution_id=self.execution.id,
+                                                               tool_id="generated.fixture", payload={},
+                                                               approval_metadata=new)
+        requests = await self.store.list_approval_requests(self.execution.id)
+        self.assertEqual([item["status"] for item in requests], ["approved", "pending"])
+        self.assertEqual(requests[0]["request_payload"]["approval_metadata"], old)
+
+    async def test_generated_revision_identity_survives_sql_connection_reopen(self):
+        import tempfile
+        from pathlib import Path
+        from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+        from app.db.models import Base
+        from app.runtime.native.state import SQLExecutionStore
+        from app.services.generated_tool_tools import GENERATED_APPROVAL_FINGERPRINT
+        with tempfile.TemporaryDirectory() as directory:
+            url = "sqlite+aiosqlite:///" + str(Path(directory) / "reviews.sqlite")
+            engine = create_async_engine(url)
+            try:
+                async with engine.begin() as connection:
+                    await connection.run_sync(Base.metadata.create_all)
+                store = SQLExecutionStore(async_sessionmaker(engine, expire_on_commit=False))
+                await store.save_execution(Execution(id="sql-review", workflow_id=None, runtime_adapter_id="native",
+                                                     status=ExecutionStatus.RUNNING, started_at=utc_now()))
+                old = {GENERATED_APPROVAL_FINGERPRINT: "reviewed-old"}
+                new = {GENERATED_APPROVAL_FINGERPRINT: "reviewed-new"}
+                with self.assertRaises(ExecutionApprovalSuspendedError):
+                    await ApprovalManager(store).request_approval(execution_id="sql-review",
+                                                                  tool_id="generated.fixture", payload={},
+                                                                  approval_metadata=old)
+                self.assertTrue(
+                    await ApprovalManager(store).approve(execution_id="sql-review", tool_id="generated.fixture"))
+                await engine.dispose()
+                engine = create_async_engine(url)
+                restored = SQLExecutionStore(async_sessionmaker(engine, expire_on_commit=False))
+                with self.assertRaises(ExecutionApprovalSuspendedError):
+                    await ApprovalManager(restored).request_approval(execution_id="sql-review",
+                                                                     tool_id="generated.fixture", payload={},
+                                                                     approval_metadata=new)
+                requests = await restored.list_approval_requests("sql-review")
+                self.assertEqual([item["status"] for item in requests], ["approved", "pending"])
+                self.assertEqual(requests[0]["request_payload"]["approval_metadata"], old)
+                self.assertTrue(
+                    await ApprovalManager(restored).approve(execution_id="sql-review", tool_id="generated.fixture"))
+                await engine.dispose()
+                engine = create_async_engine(url)
+                final_store = SQLExecutionStore(async_sessionmaker(engine, expire_on_commit=False))
+                decision = await ApprovalManager(final_store).request_approval(execution_id="sql-review",
+                                                                               tool_id="generated.fixture", payload={},
+                                                                               approval_metadata=new)
+                self.assertTrue(decision.granted)
+            finally:
+                await engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

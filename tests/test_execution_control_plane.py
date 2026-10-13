@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from app.api.context import create_test_api_context
 from app.api.routes.executions import create_executions_router
-from app.core.config import reset_settings_cache
+from app.core.config import get_settings, reset_settings_cache
 from app.core.time import utc_now
 from app.domain import AgentDefinition, Execution, ExecutionArtifact, ExecutionEvent, ExecutionEventType, \
     ExecutionStatus, \
@@ -19,9 +19,9 @@ from app.domain import AgentDefinition, Execution, ExecutionArtifact, ExecutionE
 from app.domain.models import FrameworkHints, MCPExposureSettings, MemorySettings, SecuritySettings, \
     ToolImplementationReference
 from app.llm.base import ModelResponse, ModelToolCall
+from app.runtime.containers import RuntimeContainerState
 from app.runtime.control_plane import ExecutionControlPlane
 from app.runtime.native.approvals import ApprovalManager
-from app.runtime.containers import RuntimeContainerState
 
 
 class ApprovalAwareModelClient:
@@ -193,9 +193,9 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_terminal_executions_cannot_start_resume_or_requeue(self):
         for terminal_status in (
-            ExecutionStatus.COMPLETED,
-            ExecutionStatus.FAILED,
-            ExecutionStatus.CANCELLED,
+                ExecutionStatus.COMPLETED,
+                ExecutionStatus.FAILED,
+                ExecutionStatus.CANCELLED,
         ):
             with self.subTest(status=terminal_status.value):
                 execution = await self.context.runtime_registry.create_execution(
@@ -211,10 +211,10 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
                 state.cancelled = True
 
                 for transition in (
-                    self.context.execution_engine.start_execution,
-                    self.context.execution_engine.resume_execution,
-                    self.context.control_plane.queue_start,
-                    self.context.control_plane.resume,
+                        self.context.execution_engine.start_execution,
+                        self.context.execution_engine.resume_execution,
+                        self.context.control_plane.queue_start,
+                        self.context.control_plane.resume,
                 ):
                     with self.subTest(status=terminal_status.value, transition=transition.__name__):
                         with self.assertRaisesRegex(ValueError, "must be retried through a replacement execution"):
@@ -250,7 +250,7 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
             runtime_adapter_id="native",
         )
         await self.context.control_plane.queue_start(execution.id)
-        await asyncio.sleep(0.05)
+        await self._wait_for_execution_status(execution.id, "waiting_for_approval")
 
         current = await self.context.execution_store.get_execution(execution.id)
         self.assertIsNotNone(current)
@@ -281,7 +281,7 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         approved = await self.context.control_plane.approve(execution.id, "tool-approval", "approved in test")
         await release_task
         self.assertTrue(approved)
-        await asyncio.sleep(0.05)
+        await self._wait_for_execution_status(execution.id, "completed")
 
         final = await self.context.execution_store.get_execution(execution.id)
         self.assertIsNotNone(final)
@@ -397,7 +397,7 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         read_completions = [
             event for event in before_events
             if event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED
-            and event.payload.get("tool_id") == read_tool.id
+               and event.payload.get("tool_id") == read_tool.id
         ]
         self.assertEqual(len(read_completions), 1)
 
@@ -426,12 +426,12 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         read_completions = [
             event for event in final_events
             if event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED
-            and event.payload.get("tool_id") == read_tool.id
+               and event.payload.get("tool_id") == read_tool.id
         ]
         approval_completions = [
             event for event in final_events
             if event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED
-            and event.payload.get("tool_id") == approval_tool.id
+               and event.payload.get("tool_id") == approval_tool.id
         ]
         self.assertEqual(len(read_completions), 1)
         self.assertEqual(len(approval_completions), 1)
@@ -514,7 +514,7 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
             runtime_adapter_id="native",
         )
         await self.context.control_plane.queue_start(execution.id)
-        await asyncio.sleep(0.05)
+        await self._wait_for_execution_status(execution.id, "waiting_for_approval")
 
         waiting = await self.context.execution_store.get_execution(execution.id)
         events = await self.context.execution_store.list_events(execution.id)
@@ -533,7 +533,7 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
 
         approved = await self.context.control_plane.approve(execution.id, "tool-click", "approved")
         self.assertTrue(approved)
-        await asyncio.sleep(0.05)
+        await self._wait_for_execution_status(execution.id, "completed")
 
         final = await self.context.execution_store.get_execution(execution.id)
         final_events = await self.context.execution_store.list_events(execution.id)
@@ -1110,6 +1110,35 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1].event_type, ExecutionEventType.EXECUTION_REPAIRED)
         self.assertEqual(events[-1].payload["container_repair"]["action"], "stopped_and_removed")
 
+    async def test_queued_worker_does_not_restart_execution_stopped_before_lease(self):
+        from unittest.mock import AsyncMock, patch
+        from app.domain import ExecutionStatus
+        for status in (ExecutionStatus.CANCELLED, ExecutionStatus.CANCELLING, ExecutionStatus.PAUSED,
+                       ExecutionStatus.WAITING_FOR_APPROVAL):
+            with self.subTest(status=status.value):
+                execution = await self.context.runtime_registry.create_execution(self.workflow.id, {},
+                                                                                 {"created_by": "tester"})
+                acquiring, release = asyncio.Event(), asyncio.Event()
+                actual_acquire = self.context.execution_store.acquire_lock
+
+                async def acquire(*args, **kwargs):
+                    acquiring.set()
+                    await release.wait()
+                    return await actual_acquire(*args, **kwargs)
+
+                with patch.object(self.context.execution_store, "acquire_lock", new=acquire), \
+                        patch.object(self.context.runtime_registry, "start_execution", new=AsyncMock()) as adapter:
+                    await self.context.control_plane.queue_start(execution.id)
+                    await asyncio.wait_for(acquiring.wait(), 2)
+                    queued_task = self.context.control_plane._tasks[execution.id]
+                    current = await self.context.execution_store.get_execution(execution.id)
+                    current.status = status
+                    await self.context.execution_store.update_execution(current)
+                    release.set()
+                    await asyncio.wait_for(queued_task, 2)
+                    adapter.assert_not_awaited()
+                    self.assertEqual((await self.context.execution_store.get_execution(execution.id)).status, status)
+
     async def test_queue_start_updates_heartbeat_during_local_execution(self):
         self.context.llm_provider_registry.register("fake", lambda profile, env: HangingModelClient(profile, env))
         self.context.control_plane.stale_after_seconds = 1
@@ -1377,17 +1406,17 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.context.control_plane.runtime_registry.start_execution = fail_start_execution
 
         with patch.dict(
-            "os.environ",
-            {
-                "AGENCY_BACKEND_RUN_MODE": "host",
-                "CODEX_HOME": "/Users/example/.codex",
-                "CODEX_CLI_CWD": "/Users/example/workspace/agency",
-                "EXECUTION_CODEX_CLI_CWD": "",
-                "CODEX_CLI_TIMEOUT_SECONDS": "1800",
-                "LLM_REQUEST_TIMEOUT_SECONDS": "45",
-                "AGENCY_EXECUTION_TIMEOUT_SECONDS": "1800",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "AGENCY_BACKEND_RUN_MODE": "host",
+                    "CODEX_HOME": "/Users/example/.codex",
+                    "CODEX_CLI_CWD": "/Users/example/workspace/agency",
+                    "EXECUTION_CODEX_CLI_CWD": "",
+                    "CODEX_CLI_TIMEOUT_SECONDS": "1800",
+                    "LLM_REQUEST_TIMEOUT_SECONDS": "45",
+                    "AGENCY_EXECUTION_TIMEOUT_SECONDS": "1800",
+                },
+                clear=False,
         ):
             execution = await self.context.runtime_registry.create_execution(
                 self.workflow.id,
@@ -1558,14 +1587,19 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.context.control_plane.runtime_registry.start_execution = fail_start_execution
 
         with patch.dict(
-            "os.environ",
-            {
-                "AGENCY_EXECUTION_TIMEOUT_SECONDS": "",
-                "CODEX_CLI_TIMEOUT_SECONDS": "",
-                "LLM_REQUEST_TIMEOUT_SECONDS": "",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "AGENCY_EXECUTION_TIMEOUT_SECONDS": "",
+                    "CODEX_CLI_TIMEOUT_SECONDS": "",
+                    "LLM_REQUEST_TIMEOUT_SECONDS": "",
+                },
+                clear=False,
+        ), patch(
+            "app.runtime.control_plane.get_settings",
+            return_value=get_settings().model_copy(update={"llm_request_timeout_seconds": 15.0}),
         ):
+            # Pin the baseline: member maxima extend it; the host's configured
+            # 180-second timeout must not change what this 90-second test proves.
             execution = await self.context.runtime_registry.create_execution(
                 workflow.id,
                 {"topic": "agent-timeout"},
@@ -2716,3 +2750,52 @@ class ExecutionControlPlaneStreamingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DescendantCancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_traverses_nested_runs_and_excludes_other_owners(self):
+        from app.api.context import create_test_api_context
+        from app.domain import Execution, ExecutionStatus
+        from unittest.mock import AsyncMock, patch
+        context = create_test_api_context()
+        for key, parent, owner, status in [("root", None, "owner", ExecutionStatus.COMPLETED),
+                                           ("child", "root", "owner", ExecutionStatus.RUNNING),
+                                           ("grandchild", "child", "owner", ExecutionStatus.RUNNING),
+                                           ("foreign", "root", "other", ExecutionStatus.RUNNING)]:
+            await context.execution_store.save_execution(
+                Execution(id=key, workflow_id="workflow", runtime_adapter_id="native", created_by=owner, status=status,
+                          trigger_payload={"parent_execution_id": parent}))
+
+        async def cancel_one(execution_id):
+            item = await context.execution_store.get_execution(execution_id)
+            item.status = ExecutionStatus.CANCELLED
+            return await context.execution_store.update_execution(item)
+
+        with patch.object(context.control_plane, "_cancel_single_execution",
+                          new=AsyncMock(side_effect=cancel_one)) as cancel:
+            result = await context.control_plane.cancel("root")
+        self.assertEqual([call.args[0] for call in cancel.await_args_list], ["root", "child", "grandchild"])
+        self.assertEqual(result.metadata["descendant_control"]["status"], "requested")
+        self.assertEqual((await context.execution_store.get_execution("foreign")).status, ExecutionStatus.RUNNING)
+
+    async def test_one_child_failure_does_not_skip_siblings_or_grandchildren(self):
+        from app.api.context import create_test_api_context
+        from app.domain import Execution, ExecutionStatus
+        from unittest.mock import AsyncMock, patch
+        context = create_test_api_context()
+        for key, parent in [("root", None), ("bad", "root"), ("good", "root"), ("nested", "bad")]:
+            await context.execution_store.save_execution(
+                Execution(id=key, workflow_id="workflow", runtime_adapter_id="native", created_by="owner",
+                          status=ExecutionStatus.RUNNING, trigger_payload={"parent_execution_id": parent}))
+
+        async def cancel_one(execution_id):
+            if execution_id == "bad":
+                raise RuntimeError("private worker details")
+            return await context.execution_store.get_execution(execution_id)
+
+        with patch.object(context.control_plane, "_cancel_single_execution",
+                          new=AsyncMock(side_effect=cancel_one)) as cancel:
+            result = await context.control_plane.cancel("root")
+        self.assertEqual({call.args[0] for call in cancel.await_args_list}, {"root", "bad", "good", "nested"})
+        self.assertEqual(result.metadata["descendant_control"]["failed_execution_ids"], ["bad"])
+        self.assertNotIn("private worker details", str(result.metadata))

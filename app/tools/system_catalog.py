@@ -15,6 +15,10 @@ from app.core.config import get_settings
 from app.domain import ToolDefinition
 from app.modules.registry import optional_module_system_tool_family_builders
 from app.services.agent_tools import (
+    operator_system_tool_definitions,
+    operator_system_tool_ids,
+    persona_system_tool_definitions,
+    persona_system_tool_ids,
     agent_management_system_tool_definitions,
     agent_management_system_tool_ids,
     command_system_tool_definitions,
@@ -61,6 +65,14 @@ BUILTIN_SYSTEM_TOOL_FAMILY_BUILDERS: dict[str, tuple[SystemToolDefinitionBuilder
     "workflow": (
         lambda enabled: workflow_system_tool_definitions(can_trigger_workflows=enabled),
         lambda enabled: workflow_system_tool_ids(can_trigger_workflows=enabled),
+    ),
+    "operator": (
+        lambda enabled: operator_system_tool_definitions(enabled=enabled),
+        lambda enabled: operator_system_tool_ids(enabled=enabled),
+    ),
+    "persona": (
+        lambda enabled: persona_system_tool_definitions(enabled=enabled),
+        lambda enabled: persona_system_tool_ids(enabled=enabled),
     ),
     "goal": (
         lambda enabled: goal_system_tool_definitions(can_manage_goals=enabled),

@@ -1,8 +1,8 @@
 # OneCLI Credential Gateway
 
-OneCLI is the credential gateway for Agency external-service calls. It lets Agency keep workflow policy,
-approvals, execution state, and audit events while moving external-service credential storage and injection out of
-agent-visible runtime paths.
+OneCLI is the credential gateway for Agency external-service calls. It lets Agency keep workflow policy, approvals,
+execution state, and audit events while moving external-service credential storage and injection out of agent-visible
+runtime paths.
 
 Use this runbook for local bring-up, runtime enforcement checks, operator investigation, and connector-delivery
 migration notes.
@@ -104,9 +104,9 @@ Before multi-user access:
 ## Agency Identity Mappings
 
 Agency stores token-safe OneCLI identity mappings in `onecli_identity_mappings`. Each mapping belongs to one Agency user
-and points to a OneCLI agent id plus a server-side `agent_token_secret_ref`. API responses expose only whether the secret
-reference is configured, not the reference string or token value.
-OneCLI agent ids are unique in Agency so another user cannot register the same gateway identity.
+and points to a OneCLI agent id plus a server-side `agent_token_secret_ref`. API responses expose only whether the
+secret reference is configured, not the reference string or token value. OneCLI agent ids are unique in Agency so
+another user cannot register the same gateway identity.
 
 Users can manage their own mappings through:
 
@@ -172,7 +172,8 @@ tokens, or provider bearer tokens in Agency for proxy-compatible connections.
 Add a credential:
 
 1. In OneCLI, create or select the OneCLI agent identity for the Agency user or workflow.
-2. Add the external-service credential in OneCLI, using a non-production credential first when validating a new provider.
+2. Add the external-service credential in OneCLI, using a non-production credential first when validating a new
+   provider.
 3. Attach the Agency default rule profile, including destructive denies and rate limits, before exposing the mapping to
    workflows.
 4. Store the OneCLI agent token in an Agency server-side secret reference, such as an environment-backed
@@ -189,8 +190,8 @@ Rotate a credential:
 
 1. Create or rotate the upstream credential in OneCLI first. Prefer adding the replacement credential before disabling
    the old one when the provider supports overlap.
-2. If the OneCLI agent token also changes, update the Agency server-side secret value behind the existing secret ref.
-   If the secret ref name changes, update the mapping with `PUT /onecli/admin/identity-mappings/{mapping_id}`.
+2. If the OneCLI agent token also changes, update the Agency server-side secret value behind the existing secret ref. If
+   the secret ref name changes, update the mapping with `PUT /onecli/admin/identity-mappings/{mapping_id}`.
 3. Keep the Agency mapping id stable when possible so existing audit trails continue to join across rotation events.
 4. Run a low-risk OneCLI-routed health check for the affected user or workflow.
 5. Review Agency `onecli.identity_mapping.updated` actions and OneCLI gateway logs for the rotation window. Record only
@@ -228,8 +229,8 @@ Agency exposes a safe OneCLI diagnostic endpoint:
 curl http://localhost:8000/health/onecli
 ```
 
-When `ONECLI_ENABLED=false`, the route returns the configured URLs and enforcement flags without trying to reach
-OneCLI. When `ONECLI_ENABLED=true`, it checks both the dashboard URL and gateway URL with a short timeout.
+When `ONECLI_ENABLED=false`, the route returns the configured URLs and enforcement flags without trying to reach OneCLI.
+When `ONECLI_ENABLED=true`, it checks both the dashboard URL and gateway URL with a short timeout.
 
 The response intentionally reports only booleans for sensitive settings:
 
@@ -264,8 +265,8 @@ tool result for contract-backed tool runs and emits `onecli.http.request.failed`
 `fail_closed=true`. Development keeps the softer warning verdict for local troubleshooting, but still does not retry the
 request without OneCLI.
 
-In OneCLI mode, Agency rejects agent-provided credential-bearing headers and query parameters before the request is sent.
-Blocked headers include `Authorization`, `Proxy-Authorization`, `x-api-key`, `api-key`, `x-goog-api-key`, and
+In OneCLI mode, Agency rejects agent-provided credential-bearing headers and query parameters before the request is
+sent. Blocked headers include `Authorization`, `Proxy-Authorization`, `x-api-key`, `api-key`, `x-goog-api-key`, and
 `x-amz-security-token`. Blocked query parameters include `access_token`, `api_key`, `apikey`, `auth_token`,
 `client_secret`, `key`, and `token`.
 
@@ -276,9 +277,9 @@ If `ONECLI_AGENT_TOKEN_SECRET_REF` is configured, Agency resolves it server-side
 request using proxy basic auth. Agents cannot provide `Proxy-Authorization` in tool payloads, and Agency does not expose
 the token or token secret ref in tool output, runtime events, health checks, or connector responses.
 
-Tool output includes token-safe OneCLI metadata: gateway mode, gateway URL, target scheme/host/port, and the Agency actor
-associated with the server-configured OneCLI agent token. It does not include OneCLI token values or upstream credential
-values.
+Tool output includes token-safe OneCLI metadata: gateway mode, gateway URL, target scheme/host/port, and the Agency
+actor associated with the server-configured OneCLI agent token. It does not include OneCLI token values or upstream
+credential values.
 
 For observability, OneCLI-routed HTTP tool calls also emit runtime events with a shared `onecli-http:<uuid>`
 correlation id:
@@ -304,8 +305,8 @@ back to Agency records:
 - `X-Agency-Agent-ID`
 - `X-Agency-Tool-Call-ID`
 
-These headers contain only IDs. They do not include OneCLI tokens, secret refs, upstream credentials, prompts, or payload
-content.
+These headers contain only IDs. They do not include OneCLI tokens, secret refs, upstream credentials, prompts, or
+payload content.
 
 ## Operator Investigation Runbook
 
@@ -374,15 +375,15 @@ For credential revocation:
 
 For emergency disablement:
 
-1. Set `ONECLI_EXTERNAL_CALLS_DISABLED=true` and restart the Agency API/workers to stop new Agency-managed
-   OneCLI-routed HTTP calls before proxying.
+1. Set `ONECLI_EXTERNAL_CALLS_DISABLED=true` and restart the Agency API/workers to stop new Agency-managed OneCLI-routed
+   HTTP calls before proxying.
 2. Disable one user's active OneCLI mappings with
    `DELETE /onecli/admin/users/{owner_user_id}/identity-mappings`.
 3. Disable one workflow's active OneCLI mappings with
    `DELETE /onecli/admin/workflows/{workflow_id}/identity-mappings`.
 4. Disable a specific mapping with `DELETE /onecli/admin/identity-mappings/{mapping_id}`.
-5. Verify later `onecli.http.request.denied` events include `ONECLI_EXTERNAL_CALLS_DISABLED is true` for global stops
-   or that mapping lookups no longer return the disabled mapping id for user/workflow stops.
+5. Verify later `onecli.http.request.denied` events include `ONECLI_EXTERNAL_CALLS_DISABLED is true` for global stops or
+   that mapping lookups no longer return the disabled mapping id for user/workflow stops.
 
 ## Isolated Worker Enforcement
 
@@ -401,7 +402,8 @@ When enabled, Agency injects these into isolated worker containers:
 
 - `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`
 - `NO_PROXY`, `no_proxy`
-- `REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS` when a CA bundle is configured
+- `REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS` when a CA bundle is
+  configured
 - safe OneCLI mode metadata, without the agent token or secret reference value
 
 The CA bundle is mounted read-only into the worker at `ONECLI_GATEWAY_CA_BUNDLE_CONTAINER_PATH`.
@@ -466,8 +468,8 @@ DELETE https://gmail.googleapis.com/gmail/v1/users/me/messages/agency-onecli-smo
 ```
 
 The message id is intentionally a fake smoke id. A correctly configured OneCLI rule should deny the request before
-credential injection or upstream delivery. If the smoke observes any status other than the expected gateway denial, treat
-the rule as missing or mis-scoped until the OneCLI gateway logs prove otherwise.
+credential injection or upstream delivery. If the smoke observes any status other than the expected gateway denial,
+treat the rule as missing or mis-scoped until the OneCLI gateway logs prove otherwise.
 
 Run the live smoke with a non-production agent token and a deliberately fake or disposable destructive target. Keep the
 target method, URL, expected status, and OneCLI gateway logs with the validation record.
@@ -477,8 +479,8 @@ Result interpretation:
 - `403`: expected destructive-rule denial.
 - `401` or `407`: gateway auth or agent token setup problem.
 - `429`: a rate-limit rule fired before the destructive deny; use the rate-limit smoke instead.
-- Any upstream-looking `2xx`, `404`, provider-specific `403`, or provider error: inspect OneCLI gateway logs and fix
-  the deny rule before using the mapping for real workflows.
+- Any upstream-looking `2xx`, `404`, provider-specific `403`, or provider error: inspect OneCLI gateway logs and fix the
+  deny rule before using the mapping for real workflows.
 
 For rate limits, configure a low threshold on a harmless test URL for the same non-production OneCLI agent. The smoke
 passes only when one of the repeated requests receives the expected gateway denial, normally HTTP `429`.
@@ -555,12 +557,12 @@ lifecycle:
 - `POST /integrations/connectors/installations/{installation_id}/rotate`
 - `DELETE /integrations/connectors/installations/{installation_id}`
 
-Setup and rotation responses include only token-safe fields: the Agency installation id, Agency user id, OneCLI setup URL,
-device code, provider key, and owner-scoped `onecli://users/{owner_user_id}/...` credential ref. Until OneCLI exposes a
-dedicated connector setup route, Agency points `setup_url` at the OneCLI dashboard root with token-safe query parameters
-instead of a provider-specific path. The setup URL includes `agency_user_id` and `onecli_credential_ref` so OneCLI can
-prefill or persist the custom connection under Agency's namespace instead of deriving storage from the signed-in OneCLI
-account. Agency rejects raw secret-shaped payload keys and non-owner-scoped OneCLI refs.
+Setup and rotation responses include only token-safe fields: the Agency installation id, Agency user id, OneCLI setup
+URL, device code, provider key, and owner-scoped `onecli://users/{owner_user_id}/...` credential ref. Until OneCLI
+exposes a dedicated connector setup route, Agency points `setup_url` at the OneCLI dashboard root with token-safe query
+parameters instead of a provider-specific path. The setup URL includes `agency_user_id` and `onecli_credential_ref` so
+OneCLI can prefill or persist the custom connection under Agency's namespace instead of deriving storage from the
+signed-in OneCLI account. Agency rejects raw secret-shaped payload keys and non-owner-scoped OneCLI refs.
 
 Telegram still uses the same setup flow, but only for secret storage. The UI should surface that Telegram delivery and
 health checks remain direct because the bot token is embedded in the request path, not a header. Direct transport still
@@ -576,13 +578,12 @@ Compatibility rule of thumb:
 - `direct-only`: Telegram, because the bot token is part of the URL path and OneCLI cannot inject it through the proxy.
 - `direct-capable`: Discord, because Agency can mirror the same secret into runtime storage and use the Discord Gateway
   path for server/channel chat and DMs.
-- `proxy-compatible`: WhatsApp, Slack, Microsoft Teams, Twilio, and other header-based or query-based HTTP
-  integrations.
+- `proxy-compatible`: WhatsApp, Slack, Microsoft Teams, Twilio, and other header-based or query-based HTTP integrations.
 
-Use OneCLI as the credential source and setup flow. Only the provider transport should differ between the two modes.
-For `direct` connectors, Agency mirrors the same secret into a runtime secret record at completion time so direct
-delivery and health checks can stay off the OneCLI proxy path. The direct request path bypasses inherited proxy env
-vars so the provider call stays direct even when the launcher or container has OneCLI-related proxy settings present.
+Use OneCLI as the credential source and setup flow. Only the provider transport should differ between the two modes. For
+`direct` connectors, Agency mirrors the same secret into a runtime secret record at completion time so direct delivery
+and health checks can stay off the OneCLI proxy path. The direct request path bypasses inherited proxy env vars so the
+provider call stays direct even when the launcher or container has OneCLI-related proxy settings present.
 
 CLI setup uses the same service and payload shape as the API:
 
@@ -625,23 +626,23 @@ Current support:
 - `slack-app`: proxy-compatible for header-based webhook and API calls.
 - `microsoft-teams`: proxy-compatible for header-based webhook and API calls.
 - `twilio-sms`: proxy-compatible for header-based SMS and voice API calls.
-- `telegram-bot`: direct-only because the Telegram Bot API token is part of the URL path; Agency mirrors the token
-  into a runtime secret record during completion so OneCLI stays the setup/storage layer.
+- `telegram-bot`: direct-only because the Telegram Bot API token is part of the URL path; Agency mirrors the token into
+  a runtime secret record during completion so OneCLI stays the setup/storage layer.
 
 The Telegram setup guide intentionally includes a note for the frontend: store the bot token in OneCLI, but do not show
-OneCLI proxy routing as available for Telegram delivery or health checks. The direct path mirrors the same token into
-an Agency runtime secret record so Telegram can remain direct while OneCLI keeps the setup flow. The launcher-provided
+OneCLI proxy routing as available for Telegram delivery or health checks. The direct path mirrors the same token into an
+Agency runtime secret record so Telegram can remain direct while OneCLI keeps the setup flow. The launcher-provided
 public webhook base URL lets Agency register the Telegram webhook automatically during completion. The credential
 metadata should use the numeric Telegram `bot_user_id` from `getMe`, not the bot display name.
 
 ## Connector Delivery Migration
 
-Channel outbound delivery now supports `onecli://...` credential references for eligible header-auth providers.
-Discord is direct-capable because Agency can mirror the same token into a runtime secret record and use the Discord
-Gateway path for server/channel chat and DMs. WhatsApp, Slack, Microsoft Teams, and Twilio are proxy-compatible
-because their credentials can be injected as headers or otherwise routed without putting the secret in the URL path.
-Telegram delivery stays direct, with Agency mirroring the same token into a runtime secret record instead of routing
-Telegram through OneCLI.
+Channel outbound delivery now supports `onecli://...` credential references for eligible header-auth providers. Discord
+is direct-capable because Agency can mirror the same token into a runtime secret record and use the Discord Gateway path
+for server/channel chat and DMs. WhatsApp, Slack, Microsoft Teams, and Twilio are proxy-compatible because their
+credentials can be injected as headers or otherwise routed without putting the secret in the URL path. Telegram delivery
+stays direct, with Agency mirroring the same token into a runtime secret record instead of routing Telegram through
+OneCLI.
 
 Keep provider-specific migration status next to the connector implementation and tests as providers are moved into
 OneCLI mode.
@@ -654,5 +655,5 @@ With the published OneCLI image, Agency can use direct-capable Discord credentia
 - outbound delivery
 - server/channel polling for ordinary chat
 
-It can provide Discord DM chat in that mode when the credential is completed in direct mode. Document the distinction
-in setup guides so operators choose the right transport mode for the connector.
+It can provide Discord DM chat in that mode when the credential is completed in direct mode. Document the distinction in
+setup guides so operators choose the right transport mode for the connector.

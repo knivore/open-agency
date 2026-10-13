@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 from typing import Any
@@ -34,7 +35,11 @@ class PythonFunctionToolExecutor:
         if callable_name not in function_allowlist:
             raise ToolExecutionError(f"Function '{callable_name}' is not allowlisted for tool '{tool.id}'")
 
-        module = importlib.import_module(module_name)
+        if module_name.startswith("generated_tools.") or "generated_tool" in tool.tags:
+            from app.tools.generated_python import load_registered_generated_module
+            module = await asyncio.to_thread(load_registered_generated_module, tool)
+        else:
+            module = await asyncio.to_thread(importlib.import_module, module_name)
         if not hasattr(module, callable_name):
             raise ToolExecutionError(f"Tool function '{callable_name}' was not found in module '{module_name}'")
         function = getattr(module, callable_name)
@@ -44,7 +49,10 @@ class PythonFunctionToolExecutor:
                              for parameter in signature.parameters.values())
         if "tool_context" in signature.parameters or accepts_kwargs:
             call_arguments["tool_context"] = context
-        result = function(**call_arguments)
+        # Keep synchronous authored work off the event loop so Stop/deadline
+        # requests can be processed. Cancelling the await cannot kill the thread.
+        result = function(**call_arguments) if inspect.iscoroutinefunction(function) else await asyncio.to_thread(
+            function, **call_arguments)
         if inspect.isawaitable(result):
             result = await result
         return result if isinstance(result, dict) else {"result": result}

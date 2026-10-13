@@ -24,4 +24,6 @@ class ToolORM(TimestampMixin, Base):
     security_json: Mapped[dict] = mapped_column(JSON_VARIANT, default=dict)
     mcp_json: Mapped[dict] = mapped_column(JSON_VARIANT, default=dict)
     routing_json: Mapped[dict | None] = mapped_column(JSON_VARIANT, nullable=True)
+    tags_json: Mapped[list] = mapped_column(JSON_VARIANT, default=list)
+    framework_hints_json: Mapped[dict] = mapped_column(JSON_VARIANT, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

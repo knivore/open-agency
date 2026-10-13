@@ -9,19 +9,18 @@ import random
 import re
 import shutil
 import tempfile
-from importlib.metadata import PackageNotFoundError, version
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from .base import EngineNavigationError, EngineUnavailableError
 from ..challenges import classify_challenge
 from ..contracts import ActionRequest, BrowserOptions, ChallengeResult, ExtractMode, ExtractionResult
 from ..extraction import extract_document
 from ..proxy import ResolvedProxy
-from ..security import validate_public_url
-from .base import EngineNavigationError, EngineUnavailableError
-
+from ..security import validate_browser_url
 
 _PATCHRIGHT_INTERNAL_INIT_HOST = "patchright-init-script-inject.internal"
 
@@ -313,6 +312,10 @@ class PatchrightAdapter:
 
     async def action(self, session: PatchrightSession, request: ActionRequest) -> dict[str, Any]:
         page = session.page
+        if request.target:
+            raise ValueError("Snapshot targets require the playwright-mcp provider")
+        if request.action in {"snapshot", "console", "network"}:
+            raise ValueError("Browser diagnostics require the playwright-mcp provider")
         if request.action == "screenshot":
             data = await page.screenshot(type="png", full_page=request.full_page)
             return {"screenshot_base64": base64.b64encode(data).decode("ascii"), "final_url": page.url}
@@ -442,18 +445,18 @@ class PatchrightAdapter:
         # navigation; the explicit open URL still passes public-DNS validation.
         parsed = urlsplit(request.url)
         if (
-            parsed.hostname == _PATCHRIGHT_INTERNAL_INIT_HOST
-            and parsed.scheme in {"http", "https"}
-            and parsed.path in {"", "/"}
-            and not parsed.username
-            and not parsed.password
+                parsed.hostname == _PATCHRIGHT_INTERNAL_INIT_HOST
+                and parsed.scheme in {"http", "https"}
+                and parsed.path in {"", "/"}
+                and not parsed.username
+                and not parsed.password
         ) or request.url.startswith(("data:", "blob:", "about:")):
             await route.continue_()
             return
         try:
             # Context routing covers initial navigation, redirects, frames,
             # popups, and subresources; DNS is resolved again on every call.
-            await asyncio.to_thread(validate_public_url, request.url, allowed_hosts)
+            await asyncio.to_thread(validate_browser_url, request.url, allowed_hosts)
         except ValueError:
             await route.abort("blockedbyclient")
             return

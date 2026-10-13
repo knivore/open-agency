@@ -88,6 +88,21 @@ class InMemoryConversationApprovalRequestRepository(InMemoryCatalogRepository[Ap
         items = await super().list(include_deleted=include_deleted)
         return sorted(items, key=lambda item: (item.created_at, item.id))
 
+    async def list_pending_continuations(self, *, limit: int = 20) -> list[ApprovalRequest]:
+        return [item for item in await self.list()
+                if item.status.value == "approved"
+                and item.metadata.get("assistant_continuation_status") == "pending"][:limit]
+
+    async def transition_continuation(self, approval_id: str, expected_status: str, status: str) -> bool:
+        current = self._items.get(approval_id)
+        if (not current or current.get("_deleted_at") or current.get("status") != "approved"
+                or current.get("metadata", {}).get("assistant_continuation_status") != expected_status):
+            return False
+        # No await between comparison and write; competing background/recovery
+        # callers cannot both claim this pending follow-up in the memory store.
+        current["metadata"] = {**current.get("metadata", {}), "assistant_continuation_status": status}
+        return True
+
     async def list_by_conversation(self, conversation_id: str) -> list[ApprovalRequest]:
         items = await self.list()
         return [item for item in items if item.conversation_id == conversation_id]

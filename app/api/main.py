@@ -30,8 +30,8 @@ from app.services.conversation_daily_summary import (
     DailySummaryScheduleCoordinator,
 )
 from app.services.conversations.discord_gateway import DiscordGatewayListenerService
-from app.services.goals import GoalStartupReconciler
 from app.services.execution_waits import ExecutionWaitService
+from app.services.goals import GoalStartupReconciler
 from app.services.main_agent_setup.prompt_doc import extract_prompt_from_doc
 from app.services.main_agent_setup.service import (
     MainAgentModelProfileRequiredError,
@@ -77,20 +77,40 @@ async def _recover_stale_local_executions(
         except Exception:
             logger.exception("Failed to restart stale local execution %s", execution.id)
 
+
 def _is_public_http_request(request: Request) -> bool:
     """Keep only bootstrap, diagnostics, docs, and signed webhooks outside the API auth boundary."""
 
     path = request.url.path.rstrip("/") or "/"
     if request.method.upper() == "OPTIONS" or path in PUBLIC_API_PATHS:
         return True
+    # Webhook trigger tokens and optional signatures authenticate these exact ingress routes.
+    if request.method.upper() == "POST" and path.startswith("/triggers/webhooks/"):
+        parts = path.removeprefix("/triggers/webhooks/").split("/")
+        if parts[0] and (len(parts) == 1 or (len(parts) == 2 and parts[1] == "feedback")):
+            return True
+    # These routes authenticate a narrowly scoped extension pairing token themselves.
+    if request.method.upper() == "POST" and path in {
+        "/desktop-browser/extension/pair", "/desktop-browser/extension/poll",
+        "/desktop-browser/extension/authorize", "/desktop-browser/extension/result", "/desktop-browser/extension/stop",
+        "/desktop-apps/companion/pair", "/desktop-apps/companion/poll",
+        "/desktop-apps/companion/authorize", "/desktop-apps/companion/result", "/desktop-apps/companion/stop",
+    }:
+        return True
+    # These exact ingress routes authenticate a bridge signature or Meta's
+    # one-time webhook challenge token in their handlers, not an Agency login.
+    if request.method.upper() == "POST" and path == "/integrations/connectors/personal-whatsapp/events":
+        return True
+    if request.method.upper() == "GET" and path == "/integrations/conversations/adapters/whatsapp/webhook":
+        return True
     if path in DOCUMENTATION_PATHS and get_settings().app_env != "production":
         return True
     if path == "/health" or path.startswith("/health/"):
         return True
     return (
-        request.method.upper() == "POST"
-        and path.startswith("/integrations/conversations/adapters/")
-        and path.endswith("/webhook")
+            request.method.upper() == "POST"
+            and path.startswith("/integrations/conversations/adapters/")
+            and path.endswith("/webhook")
     )
 
 
@@ -106,11 +126,14 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
         logger.info("OneCLI credential gateway diagnostics: %s", settings.sanitized_onecli_diagnostics)
         runtime_context = context
         workflow_scheduler_task: asyncio.Task | None = None
+        operator_scheduler_task: asyncio.Task | None = None
+        approval_continuation_task: asyncio.Task | None = None
         execution_wait_task: asyncio.Task | None = None
         reconcile_task: asyncio.Task | None = None
         connector_retention_task: asyncio.Task | None = None
         daily_summary_task: asyncio.Task | None = None
         main_agent_monitor_task: asyncio.Task | None = None
+        main_agent_review_task: asyncio.Task | None = None
         discord_gateway_listener_task: asyncio.Task | None = None
         stale_execution_recovery_task: asyncio.Task | None = None
         workflow_webhook_task: asyncio.Task | None = None
@@ -196,7 +219,7 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
         execution_wait_task = asyncio.create_task(execution_wait_loop())
         if runtime_context.workflow_webhook_repo is not None:
             from app.services.workflow_webhooks import WorkflowWebhookService
-            webhook_service = WorkflowWebhookService(runtime_context.workflow_webhook_repo)
+            webhook_service = WorkflowWebhookService(runtime_context.workflow_webhook_repo, context=runtime_context)
 
             async def workflow_webhook_loop() -> None:
                 async with httpx.AsyncClient(follow_redirects=False) as client:
@@ -226,6 +249,31 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                     await asyncio.sleep(settings.workflow_scheduler_interval_seconds)
 
             workflow_scheduler_task = asyncio.create_task(workflow_scheduler_loop())
+            from app.scheduler.operators import OperatorScheduler
+            operator_scheduler = OperatorScheduler(runtime_context)
+
+            async def operator_scheduler_loop() -> None:
+                while True:
+                    try:
+                        await operator_scheduler.run_due()
+                    except Exception:
+                        logger.exception("Operator scheduler loop failed")
+                    await asyncio.sleep(settings.workflow_scheduler_interval_seconds)
+
+            operator_scheduler_task = asyncio.create_task(operator_scheduler_loop())
+        if settings.approval_continuation_recovery_enabled:
+            from app.services.approval_continuations import ApprovalContinuationRecovery
+            continuation_recovery = ApprovalContinuationRecovery(runtime_context)
+
+            async def approval_continuation_loop() -> None:
+                while True:
+                    try:
+                        await continuation_recovery.run_once()
+                    except Exception:
+                        logger.exception("Approval continuation recovery failed")
+                    await asyncio.sleep(settings.approval_continuation_recovery_interval_seconds)
+
+            approval_continuation_task = asyncio.create_task(approval_continuation_loop())
         if settings.main_agent_workflow_monitor_enabled:
             runtime_context = runtime_context or getattr(app.state, "api_context", None) or get_default_api_context()
             app.state.api_context = runtime_context
@@ -253,6 +301,20 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                     await asyncio.sleep(settings.main_agent_workflow_monitor_interval_seconds)
 
             main_agent_monitor_task = asyncio.create_task(main_agent_monitor_loop())
+        if settings.main_agent_workflow_monitor_enabled and settings.main_agent_workflow_review_enabled:
+            from app.services.workflow_reviews import WorkflowReviewService
+            review_service = WorkflowReviewService(runtime_context)
+
+            async def main_agent_review_loop() -> None:
+                while True:
+                    try:
+                        await review_service.reconcile()
+                        await review_service.process_once()
+                    except Exception:
+                        logger.exception("Main-agent workflow review loop failed")
+                    await asyncio.sleep(settings.main_agent_workflow_monitor_interval_seconds)
+
+            main_agent_review_task = asyncio.create_task(main_agent_review_loop())
         if settings.runtime_reconciler_enabled:
             runtime_context = runtime_context or getattr(app.state, "api_context", None) or get_default_api_context()
             app.state.api_context = runtime_context
@@ -321,10 +383,22 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if approval_continuation_task is not None:
+                approval_continuation_task.cancel()
+                try:
+                    await approval_continuation_task
+                except asyncio.CancelledError:
+                    pass
             if workflow_webhook_task is not None:
                 workflow_webhook_task.cancel()
                 try:
                     await workflow_webhook_task
+                except asyncio.CancelledError:
+                    pass
+            if operator_scheduler_task is not None:
+                operator_scheduler_task.cancel()
+                try:
+                    await operator_scheduler_task
                 except asyncio.CancelledError:
                     pass
             if workflow_scheduler_task is not None:
@@ -361,6 +435,12 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                 daily_summary_task.cancel()
                 try:
                     await daily_summary_task
+                except asyncio.CancelledError:
+                    pass
+            if main_agent_review_task is not None:
+                main_agent_review_task.cancel()
+                try:
+                    await main_agent_review_task
                 except asyncio.CancelledError:
                     pass
             if main_agent_monitor_task is not None:

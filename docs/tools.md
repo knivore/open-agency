@@ -31,15 +31,68 @@ Tool identity is intentionally split so agents and humans do not compete over th
 - `display_name`: human-facing label for frontend and logs, for example `Delete Memory`
 - `implementation.callable_name` or executor metadata: implementation target or upstream remote callable, not a UI label
 
-Agents, model tool payloads, CLI discovery, workflow execution, and runtime persistence should use `name`. Frontend
-surfaces should render `display_name` through the frontend helper and only fall back to formatting `name` when older
-records do not include a display label.
+Individual model functions, CLI discovery, workflow execution, and runtime persistence use `name`. Related model
+functions can use the presentation aliases described below. Frontend surfaces should render `display_name` through the
+frontend helper and only fall back to formatting `name` when older records do not include a display label.
 
 MCP tools follow the same Agency-facing contract. The normalized Agency `name` is callable-safe, the generated
 `display_name` is human-readable, and upstream remote names stay in MCP implementation metadata such as
 `mcp_tool_name`.
 
 ## What Agents See
+
+### Capability discovery and consolidation
+
+The frontend Capabilities tab groups each operation into one primary family using canonical `agency.*` namespaces.
+External tools can declare `routing.group`; unclassified tools stay visible under Other capabilities. Prose and
+cross-cutting tags remain searchable but do not create duplicate directory entries. The same family helper drives
+specialist tool selection. Operation lists are bounded to 12 items per page, including when every result belongs to one
+family.
+
+Search includes tool IDs, parameter names, and enumerated `action`, `operation`, or `mode` choices. Access filters
+distinguish read-only operations, operations requiring approval, and operations that can change state. Missing policy
+metadata is not evidence that an operation is read-only. These labels aid selection; backend authorization, approval,
+ownership, and generated-tool verification remain the execution boundary.
+
+Selecting a family or filtered group resolves to explicit tool IDs at save time. Future tools in that family are not
+silently granted to specialist agents. Filtering and bulk changes preserve assignments outside the visible selection,
+including temporarily unavailable definitions. Main-agent built-in access remains managed by the harness policy and
+selective routing in `app/tools/routing.py`.
+
+Runtime consolidation is implemented in `app/tools/consolidation.py` for both main-agent chat and native workflow
+agents. Related app-owned system operations are advertised as `agency_capability_<family>_<boundary>` functions with an
+enumerated `action` and the original operation's flat parameters. For example:
+
+```json
+{
+  "name": "agency_capability_execution_read",
+  "arguments": {"action": "execution_get", "execution_id": "run-id"}
+}
+```
+
+These are model presentation aliases, not registry entries or persisted grants. The action enum is built from the
+caller's effective authorized tools after selective routing. A specialist cannot access another operation by guessing
+its action. Single-operation families retain their original callable name.
+
+Read, write, and human-review functions stay separate. Each action retains its required parameters, types, constraints,
+and extra-field rules. Dispatch removes the synthetic `action`, validates the original schema, and calls the existing
+handler with its original ID. Ownership checks, security policy, approvals, redaction, and generated-code review
+continue to use the original operation. Approval arguments/digests and saved workflow grants are unchanged. Legacy
+callable names remain accepted for historical transcripts and durable resumes; model transcripts retain the alias and
+call ID that the model actually emitted.
+
+The main harness automatically reconciles enabled app capabilities and newly registered ordinary integrations.
+Specialist grants remain explicit. Existing module, user visibility, system-family, and computer-use policy gates still
+apply; generated code retains its reviewed, revision-pinned adoption process.
+
+The current enabled catalog measures 156 operations represented by 84 functions, with about 10% fewer serialized schema
+bytes. This is a payload-size measurement; model selection accuracy and real task completion still need provider
+evaluation as families grow. Provider payloads omit UI-only `x-agency-*` schema annotations; stored tool definitions
+retain them. Complex or reference-based root schemas remain independent rather than weakening their validation during
+factoring.
+
+Current parameterized families such as desktop app control, Persona, and Operators are already parameterized and retain
+their runtime contracts.
 
 Agents are not given tool implementation code. For both native workflow agents and the main-agent chat path, Agency
 builds an LLM function/tool payload from the persisted `ToolDefinition`:
@@ -71,8 +124,8 @@ It does not receive:
 - internal security logic
 
 Tool and connector definitions may refer to backend environment credentials only when the variable name appears in
-`AGENCY_CREDENTIAL_ENV_ALLOWLIST`. This keeps a user-authored definition from turning an arbitrary backend
-environment variable into an accessible secret reference.
+`AGENCY_CREDENTIAL_ENV_ALLOWLIST`. This keeps a user-authored definition from turning an arbitrary backend environment
+variable into an accessible secret reference.
 
 The implementation reference stays server-side in `ToolDefinition.implementation`, for example:
 
@@ -147,7 +200,8 @@ through Agency storage, and returns a reusable artifact with `file_path`, `stora
 
 Supported voice provider values:
 
-- `auto`: uses `openvoice_local` when a consented `reference_voice_path` is supplied, otherwise falls back to `system_tts`.
+- `auto`: uses `openvoice_local` when a consented `reference_voice_path` is supplied, otherwise falls back to
+  `system_tts`.
 - `openvoice_local`: local OpenVoice package/checkpoint execution owned by Agency.
 - `system_tts`: local OS or package TTS such as macOS `say`, `espeak-ng`, or `espeak`.
 
@@ -252,24 +306,24 @@ Optional installable module packs are not loaded from Python entry points by def
 See also [`../generated_tools/README.md`](../generated_tools/README.md) for the coder-agent-authored shared tool
 workspace under `generated_tools/`.
 
-For operator-facing lifecycle management, `/tools/generated` now supports both package inspection and
-authoring actions. Operators can scaffold package folders and publish generated callables into shared
-`ToolDefinition` records without leaving the portal, while the backend service continues to enforce
-callable existence and conservative security defaults.
+For operator-facing lifecycle management, `/tools/generated` now supports both package inspection and authoring actions.
+Operators can scaffold package folders and publish generated callables into shared
+`ToolDefinition` records without leaving the portal, while the backend service continues to enforce callable existence
+and conservative security defaults.
 
-Agency now exposes a small workflow-governance tool family for main-agent and workflow-operator
-review loops. These tools are declared in `app/tools/config/agency_tools.yaml` and routed through
+Agency now exposes a small workflow-governance tool family for main-agent and workflow-operator review loops. These
+tools are declared in `app/tools/config/agency_tools.yaml` and routed through
 `WorkflowService`.
 
 Current governance review tools:
 
 - `agency.workflow.governance.audit`: inspect governance drift such as missing or orphaned approval links
-- `agency.workflow.governance.review-queue`: aggregate proposals, steering approvals, evidence gaps,
-  orphaned approvals, remediation suggestions, and derived record activity into one operator queue
-- `agency.workflow.governance.document-suggest`: rank uploaded workflow documents that may serve as
-  evidence for one governance record
-- `agency.workflow.governance.bundle`: run a guarded multi-step governance flow for one record,
-  usually suggest evidence, optionally attach the top match, then optionally request approval
+- `agency.workflow.governance.review-queue`: aggregate proposals, steering approvals, evidence gaps, orphaned approvals,
+  remediation suggestions, and derived record activity into one operator queue
+- `agency.workflow.governance.document-suggest`: rank uploaded workflow documents that may serve as evidence for one
+  governance record
+- `agency.workflow.governance.bundle`: run a guarded multi-step governance flow for one record, usually suggest
+  evidence, optionally attach the top match, then optionally request approval
 - `agency.workflow.governance.act`: execute one discrete governance mutation for a workflow record
 
 `agency.workflow.governance.act` currently supports these `action` values:
@@ -283,43 +337,40 @@ Current governance review tools:
 
 The lifecycle actions are intentionally conservative:
 
-- `resolve` and `dismiss` are manual operator closures for records that do not currently have a
-  linked approval request
+- `resolve` and `dismiss` are manual operator closures for records that do not currently have a linked approval request
 - `reopen` reactivates only manually closed records
-- records already linked to approval requests should move through approval state sync or governance
-  repair, not manual lifecycle overrides
+- records already linked to approval requests should move through approval state sync or governance repair, not manual
+  lifecycle overrides
 
-This keeps workflow-owned governance history from silently drifting away from the canonical approval
-record stored in the approval subsystem.
+This keeps workflow-owned governance history from silently drifting away from the canonical approval record stored in
+the approval subsystem.
 
 ## Input Ownership Contract
 
-Built-in Agency tools can now annotate each input-schema property with parameter ownership metadata so
-the workflow editor, runtime, and agents share the same contract.
+Built-in Agency tools can now annotate each input-schema property with parameter ownership metadata so the workflow
+editor, runtime, and agents share the same contract.
 
 - `x-agency-filled-by: "user"` means the workflow author is expected to configure the value ahead of runtime.
 - `x-agency-filled-by: "agent"` means the value is supplied by the agent when the tool executes.
 - `x-agency-filled-by: "user_or_agent"` means either path is valid depending on workflow setup.
-- `x-agency-user-visible: false` hides runtime-managed or setup-hidden fields from ordinary workflow
-  configuration UIs.
+- `x-agency-user-visible: false` hides runtime-managed or setup-hidden fields from ordinary workflow configuration UIs.
 
-The canonical assembled builtin registry now flows through `app/tools/builtins.py`.
-That module is the single entrypoint for "all builtin Agency tools" and is what CLI discovery,
-seed data, and runtime inspection should call.
+The canonical assembled builtin registry now flows through `app/tools/builtins.py`. That module is the single entrypoint
+for "all builtin Agency tools" and is what CLI discovery, seed data, and runtime inspection should call.
 
 The current declaration layer is intentionally hybrid:
 
 - YAML-owned registry metadata in `app/tools/config/agency_tools.yaml`
-- Python-owned schema, implementation, and runtime wiring across the existing `app/tools/*` and `app/services/agent_tools.py` modules
+- Python-owned schema, implementation, and runtime wiring across the existing `app/tools/*` and
+  `app/services/agent_tools.py` modules
 
-`app/tools/config/agency_tools.yaml` is now the human-owned registry for app-tool metadata,
-declarative system-tool specs, and builtin system-family policy metadata. `app/tools/registry_config.py`,
-`app/tools/system_specs.py`, and `app/tools/system_catalog.py` all read that YAML and attach the
-corresponding Python builders or compatibility constants. `app/tools/definitions.py` projects
-app-tool metadata into each tool's `input_schema`. `app/tools/system_runtime_helpers.py` holds
-shared helper schemas for memory and graph. `app/tools/system_runtime_families.py` holds the
-concrete runtime-heavy memory and graph tool declarations. `app/services/agent_tools.py` now
-mainly keeps ids, family gating, and shared schema-annotation logic.
+`app/tools/config/agency_tools.yaml` is now the human-owned registry for app-tool metadata, declarative system-tool
+specs, and builtin system-family policy metadata. `app/tools/registry_config.py`,
+`app/tools/system_specs.py`, and `app/tools/system_catalog.py` all read that YAML and attach the corresponding Python
+builders or compatibility constants. `app/tools/definitions.py` projects app-tool metadata into each tool's
+`input_schema`. `app/tools/system_runtime_helpers.py` holds shared helper schemas for memory and graph.
+`app/tools/system_runtime_families.py` holds the concrete runtime-heavy memory and graph tool declarations.
+`app/services/agent_tools.py` now mainly keeps ids, family gating, and shared schema-annotation logic.
 
 The architectural rationale for that split is documented in
 `docs/adr/0001-hybrid-tool-registry.md`.
@@ -337,8 +388,8 @@ Current examples:
 - `agency.file.write-text`: `base_folder` is workflow/user-owned, while `filename`, `content`, and
   `mode` are agent-filled runtime inputs.
 - `agency.http.request`: request fields such as `url`, `method`, `headers`, `query_params`, `body`,
-  `verify_ssl`, and `credential_mode` are declared as `user_or_agent` so a workflow can either save
-  defaults or leave them for the agent to provide at execution time.
+  `verify_ssl`, and `credential_mode` are declared as `user_or_agent` so a workflow can either save defaults or leave
+  them for the agent to provide at execution time.
 
 ## MCP Exposure And Packaging Direction
 
@@ -395,9 +446,9 @@ tool drawer must normalize those aliases before matching credentials. Connector 
 tools that resolve to a known connector provider or already have an explicit binding.
 
 The registry may expose `instanceIdentityMetadata` and `targetScopeMetadata` for planned providers before the adapter is
-fully production-ready. Treat those fields as resolver and UI hints until that provider also has concrete action schemas,
-OAuth/scope requirements, target pickers, allowlists, webhook/inbound validation where applicable, and adapter/runtime
-tests.
+fully production-ready. Treat those fields as resolver and UI hints until that provider also has concrete action
+schemas, OAuth/scope requirements, target pickers, allowlists, webhook/inbound validation where applicable, and
+adapter/runtime tests.
 
 The remaining integrations need the following work before agents can reliably choose, bind, and operate them end to end:
 
@@ -439,8 +490,8 @@ Cross-cutting requirements for all of these integrations:
   exist.
 - Ensure agents call `agency.connector.resolve` before proposing connector-backed workflows when multiple credentials
   match a provider.
-- Validate proposed connector-backed tools/workflows before approval so missing bindings are caught earlier than runtime,
-  and keep native runtime validation as the final fail-closed guard before delivery.
+- Validate proposed connector-backed tools/workflows before approval so missing bindings are caught earlier than
+  runtime, and keep native runtime validation as the final fail-closed guard before delivery.
 - Add resolver tests for repeated installations and request-shape tests for each concrete action.
 - Add conversation-bound delivery only when the domain has a real inbound identity model, webhook verification, and
   saved target fields.
@@ -463,10 +514,10 @@ This metadata is used to:
 - scope file-system and network access
 - separate safe read-only utilities from state-changing tools
 
-`agency.voice.generate`, `agency.media.send`, `agency.http.request`, and `agency.file.write-text` are explicit autonomous
-exceptions: they set `requires_approval: false` so workflows can invoke them without a durable approval pause. They
-remain sandboxed and continue to enforce their path, domain, connector, credential, input-schema, and callable
-allowlists. This exception applies globally to the canonical built-in definitions, not to one workflow only.
+`agency.voice.generate`, `agency.media.send`, `agency.http.request`, and `agency.file.write-text` are explicit
+autonomous exceptions: they set `requires_approval: false` so workflows can invoke them without a durable approval
+pause. They remain sandboxed and continue to enforce their path, domain, connector, credential, input-schema, and
+callable allowlists. This exception applies globally to the canonical built-in definitions, not to one workflow only.
 
 ## Approval Model
 
@@ -538,9 +589,9 @@ approved command can still be rejected by the executor if it matches a blocked p
 
 ## Agency Graph Tools
 
-Agency Graph tools are read-only tools for navigating durable graph projection and building bounded runtime context. They
-are controlled by `AGENCY_GRAPH_CONTEXT_TOOLS_ENABLED`, which defaults to enabled for local/manual use. When disabled,
-the graph tool family is omitted from built-in discovery, generated contracts, and seed data.
+Agency Graph tools are read-only tools for navigating durable graph projection and building bounded runtime context.
+They are controlled by `AGENCY_GRAPH_CONTEXT_TOOLS_ENABLED`, which defaults to enabled for local/manual use. When
+disabled, the graph tool family is omitted from built-in discovery, generated contracts, and seed data.
 
 Available graph tools:
 
@@ -566,15 +617,15 @@ traversal is also bounded per actor by `AGENCY_GRAPH_CONTEXT_RATE_LIMIT_WINDOW_S
 
 The tool accepts either an anchor pair or a query:
 
-- `anchor_type` plus `anchor_id` for a known workflow, run, execution, agent, task, step run, tool, memory, context pack,
-  document, entity, error, conversation, message, model request, or approval request
+- `anchor_type` plus `anchor_id` for a known workflow, run, execution, agent, task, step run, tool, memory, context
+  pack, document, entity, error, conversation, message, model request, or approval request
 - `query` for graph search, with optional `scope.labels` or `scope.node_types` to narrow node labels
 - `scope.runtime_context` or direct scope ids such as `execution_id`, `run_id`, `task_id`, `agent_id`, or `workflow_id`
   when the current runtime already knows the relevant anchor
 
 Additional inputs include `intent`, `mode`, `include_memories`, `include_events`, `include_raw_graph`, `budget`, and
-`limit`. Budgets are `brief`, `balanced`, `full`, and `raw_graph`; raw graph output is still bounded and is only included
-when requested or when the raw-graph budget is selected.
+`limit`. Budgets are `brief`, `balanced`, `full`, and `raw_graph`; raw graph output is still bounded and is only
+included when requested or when the raw-graph budget is selected.
 
 The result includes `summary`, deterministic `facts`, related memories/documents/events, prior attempts, failures,
 decisions, constraints, open questions, next actions, provenance, omitted counts, optional bounded graph payload, and
@@ -594,21 +645,22 @@ Agents should query Agency Graph through tool contracts such as `agency.graph.co
 `agency.graph.path`; they should not depend on Sigma UI state or Sigma-specific layouts to understand memory or runtime
 relationships.
 
-Every `agency.graph.context` runtime call also emits an `agency.graph.context.completed` event. The event metadata includes tool id, actor,
-status, intent, mode, anchor, depth, limit, budget, node and edge counts, omitted counts, duration, graph availability,
-fallback state, and traversal budget fields so graph-context behavior can be inspected without enabling raw graph output.
+Every `agency.graph.context` runtime call also emits an `agency.graph.context.completed` event. The event metadata
+includes tool id, actor, status, intent, mode, anchor, depth, limit, budget, node and edge counts, omitted counts,
+duration, graph availability, fallback state, and traversal budget fields so graph-context behavior can be inspected
+without enabling raw graph output.
 
 Graph context output is defensively redacted before it reaches agents. Sensitive property keys such as tokens,
 passwords, credentials, secrets, authorization values, raw content, and embeddings are removed from raw graph payloads.
 Nodes marked `sensitive=true` keep provenance and type information but hide display text such as summaries, content,
-messages, titles, and labels. Long string properties are truncated before raw graph output is returned.
-Credential, token, auth-session, connector-account, and external-account nodes are omitted entirely with their connected
-edges. Integration and connector nodes remain visible only as protected placeholders with safe health/status/provenance
+messages, titles, and labels. Long string properties are truncated before raw graph output is returned. Credential,
+token, auth-session, connector-account, and external-account nodes are omitted entirely with their connected edges.
+Integration and connector nodes remain visible only as protected placeholders with safe health/status/provenance
 metadata; names, configs, credential refs, account ids, and scopes are not returned.
 
-Memory nodes are also filtered through durable-memory policy when the graph node can be matched to a `MemoryRecord`.
-The runtime actor is passed as `scope.runtime_context.current_user_id`; memory nodes the actor cannot read are removed
-with their connected edges. Sensitive memories are hidden unless the scope explicitly sets
+Memory nodes are also filtered through durable-memory policy when the graph node can be matched to a `MemoryRecord`. The
+runtime actor is passed as `scope.runtime_context.current_user_id`; memory nodes the actor cannot read are removed with
+their connected edges. Sensitive memories are hidden unless the scope explicitly sets
 `include_sensitive_memories=true`, and workflow/agent/task/conversation/run memory exclusions remove matching memory
 nodes from context and raw graph output.
 
@@ -884,3 +936,12 @@ compatibility boundary is framework-level wrapping inside `app/runtime/adapters/
 New built-in tool development should add implementations under `app/tools/implementations`.
 
 New mutable or user-extensible runtime code should live under `integrations/` with a manifest-driven structure.
+
+### Inspecting a saved workflow revision
+
+Use agency.workflow.get with workflow_id and optional revision, for example
+`{"workflow_id":"your-workflow-id","revision":1}`. With revision omitted, the tool returns current state. An exact
+historical read returns selected_revision, current_revision and is_current, and requires both current and archived
+visibility. Missing history is reported explicitly; no current-definition fallback is used. The same read-only tool is
+equippable by workflow agents and available to the main agent and contract runtime. A customized installed input schema
+is preserved and may require review before it accepts revision.

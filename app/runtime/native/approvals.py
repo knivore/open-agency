@@ -62,6 +62,7 @@ class ApprovalManager:
             execution_id=execution_id,
             tool_id=tool_id,
             invocation_digest=self._invocation_digest(payload),
+            approval_metadata=approval_metadata,
         )
         if persisted_decision is not None:
             return persisted_decision
@@ -163,6 +164,7 @@ class ApprovalManager:
             execution_id: str,
             tool_id: str,
             invocation_digest: str,
+            approval_metadata: Dict[str, Any] | None = None,
     ) -> ApprovalDecision | None:
         if self.execution_store is None or not hasattr(self.execution_store, "get_execution"):
             return None
@@ -177,10 +179,24 @@ class ApprovalManager:
             # A resumed/replanned call must obtain a fresh approval when its
             # arguments differ from the invocation the operator reviewed.
             return None
+        # Generated revisions join arguments in the durable invocation identity.
+        # Ordinary approvals retain their existing argument-only compatibility.
+        from app.services.generated_tool_tools import GENERATED_APPROVAL_FINGERPRINT
+        expected_revision = (approval_metadata or {}).get(GENERATED_APPROVAL_FINGERPRINT)
+        saved_revision = (pending.get("approval_metadata") or {}).get(GENERATED_APPROVAL_FINGERPRINT)
+        if expected_revision != saved_revision:
+            return None
         request_id = pending.get("request_id")
         if not isinstance(request_id, str) or not hasattr(self.execution_store, "get_approval_request"):
             return None
-        decision = self._persisted_decision(await self.execution_store.get_approval_request(request_id))
+        request = await self.execution_store.get_approval_request(request_id)
+        if expected_revision is not None or saved_revision is not None:
+            # The review row is the human-facing authority. A changed execution
+            # continuation must not relabel an older row as a new code review.
+            reviewed_metadata = ((request or {}).get("request_payload") or {}).get("approval_metadata") or {}
+            if reviewed_metadata.get(GENERATED_APPROVAL_FINGERPRINT) != expected_revision:
+                return None
+        decision = self._persisted_decision(request)
         if decision is None:
             return None
         metadata.pop("pending_approval", None)
@@ -312,8 +328,8 @@ class ApprovalManager:
         }
         persisted = None
         durable_resolution_supported = self.execution_store is not None and hasattr(
-                self.execution_store,
-                "resolve_pending_approval_request",
+            self.execution_store,
+            "resolve_pending_approval_request",
         )
         if durable_resolution_supported:
             store = self.execution_store
@@ -376,7 +392,7 @@ class ApprovalManager:
             (
                 item for item in waits
                 if item.kind == ExecutionWaitKind.APPROVAL
-                and item.metadata.get("approval_request_id") == approval_request_id
+                   and item.metadata.get("approval_request_id") == approval_request_id
             ),
             None,
         )

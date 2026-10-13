@@ -147,7 +147,10 @@ class WorkflowBuilderService:
             *,
             workflow: WorkflowDefinition,
             goal: str,
+            task_ids: set[str] | None = None,
     ) -> WorkflowDefinition:
+        if task_ids is not None and not task_ids:
+            return workflow
         available_tools = self._workflow_usable_tools(await self.context.tool_repo.list())
         if not available_tools or not workflow.task_definitions:
             return self._workflow_with_tool_planning_metadata(
@@ -163,6 +166,8 @@ class WorkflowBuilderService:
         assigned_tool_ids: set[str] = set()
 
         for index, task in enumerate(tasks):
+            if task_ids is not None and task.id not in task_ids:
+                continue
             if task.tool_ids:
                 assigned_tool_ids.update(task.tool_ids)
                 task_matches.append(
@@ -386,9 +391,17 @@ class WorkflowBuilderService:
             updated = updated.model_copy(update={"task_definitions": workflow.task_definitions})
         if not updated.nodes and workflow.nodes:
             updated = updated.model_copy(update={"nodes": workflow.nodes})
+        # Existing task text is not a new request for capabilities. Replanning it
+        # during a small edit can interpret prohibitions as tool requirements.
+        previous_tasks = {task.id: task for task in workflow.task_definitions}
+        changed_task_ids = {
+            task.id for task in updated.task_definitions
+            if task.id not in previous_tasks or task != previous_tasks[task.id]
+        }
         updated = await self.enrich_with_existing_tools(
             workflow=updated,
             goal=goal,
+            task_ids=changed_task_ids,
         )
         return self._ensure_recommendation_to_code_pipeline(
             workflow=updated,
@@ -620,21 +633,21 @@ class WorkflowBuilderService:
         if tool.id == "agency.media.send" and any(
                 token in task_tokens for token in {"send", "post", "upload", "deliver", "message"}
         ) and any(
-                token in task_tokens
-                for token in {
-                    "media",
-                    "image",
-                    "audio",
-                    "voice",
-                    "video",
-                    "document",
-                    "attachment",
-                    "telegram",
-                    "discord",
-                    "slack",
-                    "teams",
-                    "whatsapp",
-                }
+            token in task_tokens
+            for token in {
+                "media",
+                "image",
+                "audio",
+                "voice",
+                "video",
+                "document",
+                "attachment",
+                "telegram",
+                "discord",
+                "slack",
+                "teams",
+                "whatsapp",
+            }
         ):
             score += 6
         if tool.tool_type == ToolType.HTTP_REQUEST and any(
@@ -1444,9 +1457,9 @@ class WorkflowBuilderService:
             ("coding", "code", "implement", "implemented", "implementation", "todo", "to-do"),
         )
         return (
-            asks_for_fourth_task
-            and asks_for_coding
-            and self._contains_signal(lowered, third_output_signals)
+                asks_for_fourth_task
+                and asks_for_coding
+                and self._contains_signal(lowered, third_output_signals)
         )
 
     def _build_command_tool_definition(self) -> ToolDefinition:

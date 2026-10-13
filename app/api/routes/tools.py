@@ -84,7 +84,7 @@ def create_tools_router(context: Optional[ApiContext] = None) -> APIRouter:
 
     @router.post("/tools/{tool_id}/test", tags=["Tools"], summary="Test Tool")
     async def test_tool(tool_id: str, payload: ToolTestRequest, request: Request):
-        await require_tool_user(request, scopes=["tools:write"])
+        user = await require_tool_user(request, scopes=["tools:write"])
         tool = await context.tool_repo.get(tool_id)
         if tool is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool '{tool_id}' not found")
@@ -100,7 +100,7 @@ def create_tools_router(context: Optional[ApiContext] = None) -> APIRouter:
             )
 
         try:
-            return await context.tool_service.test_tool(tool, payload.input)
+            return await context.tool_service.test_tool(tool, payload.input, actor_user_id=user.id if user else None)
         except ToolExecutionError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

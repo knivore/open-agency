@@ -179,6 +179,11 @@ class RuntimeReconciler:
         execution = await self.execution_store.get_execution(execution_id)
         if execution is None:
             return ReconciliationReport(scanned_executions=0, scanned_containers=0, actions=[])
+        if known_container is not None and known_container.container_id != execution.container_id:
+            # A watcher can finish after replacement. Its old container snapshot
+            # has no authority over the current container or execution lifecycle.
+            # Periodic reconciliation will inspect the current container instead.
+            return ReconciliationReport(scanned_executions=1, scanned_containers=0, actions=[])
         container = known_container
         if execution.container_id and container is None:
             try:

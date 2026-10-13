@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import tempfile
 import unittest
@@ -714,14 +715,27 @@ class AlembicUpgradeTests(unittest.TestCase):
                 cfg = Config(str(ini_path))
                 cfg.set_main_option("script_location", str(alembic_path))
                 cfg.set_main_option("sqlalchemy.url", db_url)
-                command.upgrade(cfg, "head")
+                command.upgrade(cfg, "20261003_0001_workflow_reviews")
+                from sqlalchemy import create_engine, text
 
-            from sqlalchemy import create_engine
+                fixture_engine = create_engine(f"sqlite:///{db_path}")
+                try:
+                    with fixture_engine.begin() as connection:
+                        connection.execute(text("""INSERT INTO agents
+                                                   (id, name, tool_ids_json, handoff_agent_ids_json,
+                                                    guardrails_json, memory_json, framework_hints_json)
+                                                   VALUES ('migration-agent', 'Keep agent', '[]', '[]', '{}', '{}',
+                                                           '{}')"""))
+                finally:
+                    fixture_engine.dispose()
+                command.upgrade(cfg, "head")
 
             engine = create_engine(f"sqlite:///{db_path}")
             inspector = inspect(engine)
             tables = set(inspector.get_table_names())
             execution_columns = {column["name"] for column in inspector.get_columns("executions")}
+            workflow_id_nullable = next(column["nullable"] for column in inspector.get_columns("executions")
+                                        if column["name"] == "workflow_id")
             execution_indexes = {index["name"] for index in inspector.get_indexes("executions")}
             runtime_revision_indexes = {index["name"] for index in inspector.get_indexes("runtime_revisions")}
             execution_wait_indexes = {index["name"] for index in inspector.get_indexes("execution_waits")}
@@ -731,9 +745,19 @@ class AlembicUpgradeTests(unittest.TestCase):
             conversation_message_indexes = {
                 index["name"] for index in inspector.get_indexes("conversation_messages")
             }
+            with engine.connect() as connection:
+                preserved_agent = connection.execute(text(
+                    "SELECT name, graph_context_json FROM agents WHERE id = 'migration-agent'"
+                )).one()
+            graph_column = next(column for column in inspector.get_columns("agents")
+                                if column["name"] == "graph_context_json")
             engine.dispose()
+            self.assertEqual(preserved_agent[0], "Keep agent")
+            self.assertFalse(json.loads(preserved_agent[1])["enabled"])
+            self.assertIsNone(graph_column["default"])
 
         self.assertIn("executions", tables)
+        self.assertTrue(workflow_id_nullable)
         self.assertIn("workflow_versions", tables)
         self.assertIn("runtime_revisions", tables)
         self.assertIn("approval_requests", tables)

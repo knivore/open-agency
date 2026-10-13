@@ -13,6 +13,28 @@ class WorkflowBuilderServiceTests(unittest.IsolatedAsyncioTestCase):
         self.context = create_test_api_context()
         self.service = WorkflowBuilderService(self.context)
 
+    async def test_agent_only_update_does_not_replan_unchanged_tasks(self):
+        from app.domain import AgentDefinition, TaskDefinition
+        workflow = WorkflowDefinition(
+            id="review", name="Review", entrypoint="review-node", metadata={"manual_trigger_only": True},
+            agent_definitions=[AgentDefinition(id="reviewer", name="Reviewer")],
+            task_definitions=[
+                TaskDefinition(id="review-notes", name="Review notes", description="Review supplied notes",
+                               agent_id="reviewer", instructions="Do not write files or type in browsers.")],
+        )
+        proposed = workflow.model_copy(update={
+            "agent_definitions": [workflow.agent_definitions[0].model_copy(update={"tool_ids": ["generated.check"]})]})
+        with patch.object(WorkflowBuilderService, "_generate_structured",
+                          new=AsyncMock(return_value={"workflow": proposed.model_dump(mode="json")})), patch.object(
+                WorkflowBuilderService, "_matching_tools_for_task") as match:
+            updated = await self.service.update_workflow_definition(workflow=workflow,
+                                                                    goal="Add only generated.check to the reviewer")
+        match.assert_not_called()
+        self.assertEqual(updated.task_definitions, workflow.task_definitions)
+        self.assertEqual(updated.metadata, workflow.metadata)
+        self.assertEqual(updated.agent_definitions[0].tool_ids, ["generated.check"])
+        self.assertEqual(updated.tool_definitions, [])
+
     async def test_build_workflow_definition_adds_recommendation_to_code_pipeline(self) -> None:
         task_drafts = {
             "assistant_message": "Draft ready.",
@@ -42,8 +64,8 @@ class WorkflowBuilderServiceTests(unittest.IsolatedAsyncioTestCase):
         }
 
         with patch(
-            "app.services.workflow_builder.WorkflowBuilderService.generate_draft",
-            new=AsyncMock(side_effect=[task_drafts, agent_drafts, workflow_draft]),
+                "app.services.workflow_builder.WorkflowBuilderService.generate_draft",
+                new=AsyncMock(side_effect=[task_drafts, agent_drafts, workflow_draft]),
         ):
             workflow = await self.service.build_workflow_definition(
                 goal=(
@@ -529,7 +551,8 @@ class WorkflowBuilderServiceTests(unittest.IsolatedAsyncioTestCase):
             entrypoint="node-scan",
             nodes=[
                 {"id": "node-scan", "name": "Inspect repository signals", "node_type": "task", "task_id": "task-scan"},
-                {"id": "node-risk", "name": "Identify improvement and risk", "node_type": "task", "task_id": "task-risk"},
+                {"id": "node-risk", "name": "Identify improvement and risk", "node_type": "task",
+                 "task_id": "task-risk"},
                 {
                     "id": "node-report",
                     "name": "Prepare daily repo improvement brief",

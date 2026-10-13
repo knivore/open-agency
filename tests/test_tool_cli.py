@@ -212,7 +212,8 @@ class ToolDiscoveryCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stdout = io.StringIO()
             with (
-                patch.dict(os.environ, {"TOOL_RUN_STORE_PATH": str(Path(tmp) / "tool_runs.jsonl")}, clear=False),
+                patch.dict(os.environ, {"APP_ENV": "test", "TOOL_HTTP_ALLOWED_HOSTS": "example.test",
+                    "TOOL_RUN_STORE_PATH": str(Path(tmp) / "tool_runs.jsonl")}, clear=False),
                 redirect_stdout(stdout),
             ):
                 reset_settings_cache()

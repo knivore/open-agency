@@ -1,17 +1,23 @@
 # Persona Factory Backend Guide
 
-Persona is Agency's canonical backend, API, and product term for a reusable simulated identity/expertise package. Other ecosystems may call a similar artifact a skill. In Agency, skill-style files are only import/export interoperability around the canonical Persona model.
+Persona is Agency's canonical backend, API, and product term for a reusable simulated identity/expertise package. Other
+ecosystems may call a similar artifact a skill. In Agency, skill-style files are only import/export interoperability
+around the canonical Persona model.
 
-This guide is the backend source of truth for maintaining Persona, Persona Factory, distillation, publishing, runtime invocation, and Persona Graph RAG. Operator entry points belong in `docs/runbook.md`; curl-heavy Persona examples remain in `docs/persona-factory-cli.md` until durable steps are folded into the platform runbook.
+This guide is the backend source of truth for maintaining Persona, Persona Factory, distillation, publishing, runtime
+invocation, and Persona Graph RAG. Operator entry points belong in `docs/runbook.md`; curl-heavy Persona examples remain
+in `docs/persona-factory-cli.md` until durable steps are folded into the platform runbook.
 
 ## Mental Model
 
 Use these boundaries when changing code or writing docs:
 
-- Memory is what Agency knows. It stores source chunks, extracted durable memories, source intelligence, graph hints, and published persona memory records.
+- Memory is what Agency knows. It stores source chunks, extracted durable memories, source intelligence, graph hints,
+  and published persona memory records.
 - Agent is what acts. It owns executable agent instructions, model profile binding, tool binding, and runtime execution.
 - Tool is what does side effects. It has schemas, permissions, and executor/integration behavior.
-- Persona is who or what the agent acts as. It packages source-backed style, judgement, knowledge, workflows, guardrails, examples, governance labels, and memory layers.
+- Persona is who or what the agent acts as. It packages source-backed style, judgement, knowledge, workflows,
+  guardrails, examples, governance labels, and memory layers.
 - Persona Factory is how raw source material becomes a governed Persona package.
 
 The backend must remain usable without `open-agency-fe`. Every Persona workflow should be possible through API or CLI.
@@ -98,7 +104,8 @@ Important tests:
 
 ## Distillation
 
-Persona Factory does not make one large profile summary. It creates many small structured items that can be reviewed, normalized, rejected, superseded, and traced to source.
+Persona Factory does not make one large profile summary. It creates many small structured items that can be reviewed,
+normalized, rejected, superseded, and traced to source.
 
 Source classification priority:
 
@@ -116,25 +123,40 @@ Specialized deterministic distillers extract:
 - examples
 - guardrails
 
-Each `PersonaDistillationItem` stores item type, memory layer, title, content, confidence, review state, source memory id, structured source refs, routing payload, distiller name/version, and metadata. Deterministic, LLM, and hybrid paths all write this same item contract instead of bypassing review.
+Each `PersonaDistillationItem` stores item type, memory layer, title, content, confidence, review state, source memory
+id, structured source refs, routing payload, distiller name/version, and metadata. Deterministic, LLM, and hybrid paths
+all write this same item contract instead of bypassing review.
 
 Persona Factory supports three distillation modes:
 
-- `deterministic`: the bounded local pipeline classifies sources and runs deterministic specialized distillers. This remains selectable as a fallback, baseline, and low-cost option.
+- `deterministic`: the bounded local pipeline classifies sources and runs deterministic specialized distillers. This
+  remains selectable as a fallback, baseline, and low-cost option.
 - `llm`: LLM specialized distillers produce reviewable item candidates directly from source chunks.
 - `hybrid`: deterministic and LLM candidates are both produced, then merged before review.
 
-LLM distillation can use the active main-agent model profile, an explicit model profile, or an inline provider/model pair. `main_agent` is the default model source when LLM-backed mode is selected. Existing clients that send `distillation_mode="llm"` plus only `model_profile_id` are mapped to `llm_model_source="model_profile"` for backward compatibility.
+LLM distillation can use the active main-agent model profile, an explicit model profile, or an inline provider/model
+pair. `main_agent` is the default model source when LLM-backed mode is selected. Existing clients that send
+`distillation_mode="llm"` plus only `model_profile_id` are mapped to `llm_model_source="model_profile"` for backward
+compatibility.
 
 The product default is `llm`. Treat `llm` as the LLM-first extraction path, `deterministic` as the fallback/regression
 baseline, and `hybrid` as the comparison/merge path. Keep tracking live quality, cost, and latency before removing any
 operator-facing mode options.
 
-LLM distillers are the main driver in `llm` mode, but they still write the same reviewable item contract. They must emit schema-valid structured candidates with item type, memory layer, title, content, confidence, source evidence, source span, inference type, review reasons, and optional graph hints. The engine validates evidence grounding against the selected source memory. Unsupported evidence, missing spans, weak evidence, high unsupported-claim risk, and conflict signals mark items for review.
+LLM distillers are the main driver in `llm` mode, but they still write the same reviewable item contract. They must emit
+schema-valid structured candidates with item type, memory layer, title, content, confidence, source evidence, source
+span, inference type, review reasons, and optional graph hints. The engine validates evidence grounding against the
+selected source memory. Unsupported evidence, missing spans, weak evidence, high unsupported-claim risk, and conflict
+signals mark items for review.
 
-Hybrid mode keeps deterministic extraction as a fallback and comparator. Exact and semantic duplicate candidates are merged while preserving both deterministic and LLM provenance. Conflicting or one-sided claims stay reviewable with metadata such as extraction source, merged distillers, review flags, conflict group id, and reviewer actions. Review APIs can filter by extraction source, distiller, review flag, and conflict group, and can apply actions such as prefer LLM, prefer deterministic, manual merge, or mark evidence insufficient.
+Hybrid mode keeps deterministic extraction as a fallback and comparator. Exact and semantic duplicate candidates are
+merged while preserving both deterministic and LLM provenance. Conflicting or one-sided claims stay reviewable with
+metadata such as extraction source, merged distillers, review flags, conflict group id, and reviewer actions. Review
+APIs can filter by extraction source, distiller, review flag, and conflict group, and can apply actions such as prefer
+LLM, prefer deterministic, manual merge, or mark evidence insufficient.
 
-LLM-backed paths require schema-valid structured output. Do not let an LLM directly publish package content without item-level provenance and review.
+LLM-backed paths require schema-valid structured output. Do not let an LLM directly publish package content without
+item-level provenance and review.
 
 ## Memory Layers
 
@@ -147,9 +169,12 @@ Persona memory layers are defined in `PersonaMemoryLayer`:
 - `tool`: tools and systems commonly used.
 - `social`: people, stakeholders, reviewers, escalation relationships.
 
-Publishing writes approved package entries back into `memory_records` with `source="persona_factory"` and metadata such as `persona_id`, `persona_slug`, `persona_version_id`, `memory_layer`, `distillation_item_id`, `review_status`, `confidence`, `source_refs`, and `distillation_run_id`.
+Publishing writes approved package entries back into `memory_records` with `source="persona_factory"` and metadata such
+as `persona_id`, `persona_slug`, `persona_version_id`, `memory_layer`, `distillation_item_id`, `review_status`,
+`confidence`, `source_refs`, and `distillation_run_id`.
 
-Runtime prefers approved persona memories over raw source chunks. Raw source memory fallback is only used when approved persona memory is unavailable.
+Runtime prefers approved persona memories over raw source chunks. Raw source memory fallback is only used when approved
+persona memory is unavailable.
 
 ## Governance
 
@@ -159,19 +184,23 @@ Current label families:
 
 - `persona_type`: `professional`, `personal`, `public_figure`, `fictional`, `self`
 - `capability_mode`: `persona_only`, `expertise_only`, `persona_plus_expertise`
-- `consent_status`: `unspecified`, `self`, `explicit_consent`, `organization_authorized`, `public_material`, `fictional`, `unverified_private_person`
-- `source_basis`: `memory_records`, `uploaded_private_material`, `public_sources`, `user_description`, `chat_export`, `mixed`
+- `consent_status`: `unspecified`, `self`, `explicit_consent`, `organization_authorized`, `public_material`,
+  `fictional`, `unverified_private_person`
+- `source_basis`: `memory_records`, `uploaded_private_material`, `public_sources`, `user_description`, `chat_export`,
+  `mixed`
 - `sensitivity_level`: `standard`, `sensitive`, `intimate`, `regulated`
 - `visibility`: `private`, `workspace`, `organization`, `marketplace`
 - `representation_policy`: currently `simulated_persona`
 
 Important invariants:
 
-- Personal, intimate, regulated, self, public-figure, and unverified-private-person personas require explicit item approval before package approval.
+- Personal, intimate, regulated, self, public-figure, and unverified-private-person personas require explicit item
+  approval before package approval.
 - Unverified private-person personas must remain private.
 - Intimate personas cannot use organization or marketplace visibility.
 - Marketplace labels exist for future governance, but Agency currently excludes persona marketplace publishing.
-- Generated instructions must represent the Persona as a simulated persona based on source material, not as the actual person.
+- Generated instructions must represent the Persona as a simulated persona based on source material, not as the actual
+  person.
 - If evidence is missing, low confidence, or conflicting, runtime should state the gap instead of inventing.
 
 ## Package Schema
@@ -191,9 +220,13 @@ Persona packages use `schema_version: 1`. Required structural sections are:
 - `runtime`
 - `provenance`
 
-`PersonaFactoryService._validate_package` enforces the basic shape. `PersonaFactoryService._validate_package_review_ready` blocks approval when active item-synthesized entries still need review or when higher-risk governance labels require explicit item approval.
+`PersonaFactoryService._validate_package` enforces the basic shape.
+`PersonaFactoryService._validate_package_review_ready` blocks approval when active item-synthesized entries still need
+review or when higher-risk governance labels require explicit item approval.
 
-`PersonaService.export_persona(..., format="skill_markdown")` can produce skill-style files such as `skill.md`, `persona.md`, `workflow.md`, and `tools.yaml`. This is an adapter only. Do not reintroduce `/skills`, `/skill-factory`, or `/personas` compatibility endpoints.
+`PersonaService.export_persona(..., format="skill_markdown")` can produce skill-style files such as `skill.md`,
+`persona.md`, `workflow.md`, and `tools.yaml`. This is an adapter only. Do not reintroduce `/skills`, `/skill-factory`,
+or `/personas` compatibility endpoints.
 
 ## Publishing And Runtime
 
@@ -212,7 +245,8 @@ Runtime behavior:
 - Unknown slugs return `persona_error: "not_found"`.
 - Draft, in-review, approved-but-unpublished, and archived personas return `persona_error: "not_published"`.
 - Missing published agent/version records return `persona_error: "runtime_incomplete"`.
-- Assistant message metadata includes `persona_provenance` with package strategy, source ids, source memory ids, distillation item ids, source refs, and runtime-context trace.
+- Assistant message metadata includes `persona_provenance` with package strategy, source ids, source memory ids,
+  distillation item ids, source refs, and runtime-context trace.
 
 Prompt composition priority:
 
@@ -225,7 +259,8 @@ If graph context conflicts with approved memory or the package, prefer the appro
 
 ## Graph RAG
 
-Persona lifecycle and runtime events are appended as graph projection events when `GRAPH_PROJECTION_ENABLED` is enabled. Projection events should not block primary Persona writes.
+Persona lifecycle and runtime events are appended as graph projection events when `GRAPH_PROJECTION_ENABLED` is enabled.
+Projection events should not block primary Persona writes.
 
 Neo4j projection creates and links:
 
@@ -269,11 +304,16 @@ Runtime graph policy lives in `PERSONA_GRAPH_CONTEXT_RUNTIME_POLICY`:
 
 Freshly published personas may show empty graph context until pending projection events are processed.
 
-For LLM and hybrid distillation, Neo4j matters as the discoverability and runtime-context layer, not as the authority for persona truth. LLM candidates can propose graph entity and relationship hints, but those hints remain pending until the associated distillation item is approved. Approved packages, approved persona-scoped memory, and item provenance outrank projected graph context. If Neo4j is unavailable, Persona Factory distillation, review, publishing, and runtime invocation should continue; the graph context section simply degrades or waits for projection catch-up.
+For LLM and hybrid distillation, Neo4j matters as the discoverability and runtime-context layer, not as the authority
+for persona truth. LLM candidates can propose graph entity and relationship hints, but those hints remain pending until
+the associated distillation item is approved. Approved packages, approved persona-scoped memory, and item provenance
+outrank projected graph context. If Neo4j is unavailable, Persona Factory distillation, review, publishing, and runtime
+invocation should continue; the graph context section simply degrades or waits for projection catch-up.
 
 ## Agency-Wide Ingestion Contract
 
-Document ingestion is not Persona-only. The same upload intelligence should be used by Memory Ops, conversations, workflows, tasks, agents, tools, graph surfaces, and Persona Factory.
+Document ingestion is not Persona-only. The same upload intelligence should be used by Memory Ops, conversations,
+workflows, tasks, agents, tools, graph surfaces, and Persona Factory.
 
 Relevant endpoints:
 
@@ -282,7 +322,8 @@ Relevant endpoints:
 - `POST /memories/source-intelligence/analyze`: classify existing memories.
 - `PATCH /memories/{memory_id}/source-intelligence`: review/edit/approve classification and graph hints.
 
-Persona Factory consumes existing memory metadata from those shared paths. Keep future upload UX and API behavior centralized rather than adding Persona-only upload semantics.
+Persona Factory consumes existing memory metadata from those shared paths. Keep future upload UX and API behavior
+centralized rather than adding Persona-only upload semantics.
 
 ## API Surface
 
@@ -359,7 +400,8 @@ Graph context/runtime flags:
 - `AGENCY_GRAPH_CONTEXT_TOOLS_ENABLED`
 - `GRAPH_CONTEXT_AUTO_RETRIEVAL_ENABLED`
 
-Use the run limits as backend safety rails. Large corpora should be processed in batches and synthesized into later versions.
+Use the run limits as backend safety rails. Large corpora should be processed in batches and synthesized into later
+versions.
 
 ## Tests And Smoke Validation
 
@@ -393,7 +435,8 @@ API=http://localhost:8000 bash scripts/persona_factory_smoke.sh
 CLEANUP=1 API=http://localhost:8000 bash scripts/persona_factory_smoke.sh
 ```
 
-Use `CLEANUP=1` for validation runs that should archive the generated Persona and delete smoke memory records. Omit cleanup when you need to inspect the Persona or Neo4j projection after publish.
+Use `CLEANUP=1` for validation runs that should archive the generated Persona and delete smoke memory records. Omit
+cleanup when you need to inspect the Persona or Neo4j projection after publish.
 
 LLM distillation rollout verification:
 
@@ -415,19 +458,21 @@ multiple backend LLM distillation modes.
 - Keep `Persona` as the canonical internal and API term.
 - Mention skill-style artifacts only for import/export interoperability or developer explanation.
 - Do not add `/skills`, `/skill-factory`, or `/personas` compatibility endpoints.
-- Keep raw source uploads, source intelligence, distillation items, package versions, and published memory records traceable through source refs.
+- Keep raw source uploads, source intelligence, distillation items, package versions, and published memory records
+  traceable through source refs.
 - Do not let graph projection failures fail primary Persona writes.
 - Do not let runtime Graph RAG failure fail Persona invocation.
 - Do not publish unreviewed personal, intimate, regulated, self, public-figure, or unverified-private-person items.
 - Keep document ingestion and upload intelligence Agency-wide, not Persona-only.
 - Prefer adding new distillers behind `PersonaDistillationItem` records rather than directly editing package generation.
-- When changing package fields, update validation, synthesis, publishing, runtime prompt composition, tests, and frontend type contracts together.
-- When a dedicated Persona Factory frontend package is added or identified, add component tests for mode/model selection,
-  missing LLM metadata on legacy runs, review-summary filtering, and review actions.
+- When changing package fields, update validation, synthesis, publishing, runtime prompt composition, tests, and
+  frontend type contracts together.
+- When a dedicated Persona Factory frontend package is added or identified, add component tests for mode/model
+  selection, missing LLM metadata on legacy runs, review-summary filtering, and review actions.
 
 ## Documentation Ownership
 
 Keep backend Persona developer guidance in this file. Keep stable operator steps in `docs/runbook.md`; keep
 `docs/persona-factory-cli.md` only as the temporary curl appendix until its useful steps are folded into the platform
-runbook. Keep API overview in `docs/frontend-api.md` as the consolidated frontend/backend contract document, with Persona
-as one section rather than a separate API guide.
+runbook. Keep API overview in `docs/frontend-api.md` as the consolidated frontend/backend contract document, with
+Persona as one section rather than a separate API guide.

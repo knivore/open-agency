@@ -7,6 +7,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from app.api.context import create_test_api_context
 from app.domain import (
     AgentDefinition,
     ConnectorBindingDefinition,
@@ -37,7 +38,6 @@ from app.domain.models import (
 )
 from app.llm.base import ModelResponse, ModelToolCall
 from app.llm.registry import ModelProviderRegistry
-from app.api.context import create_test_api_context
 from app.runtime.adapters.native_adapter import NativeRuntimeAdapter
 from app.runtime.governance.compaction import RuntimeContextCompactor
 from app.runtime.native.approvals import ApprovalDecision
@@ -191,12 +191,14 @@ class FakeModelClient:
             if self.calls <= 2:
                 return ModelResponse(
                     content="Use tool before finalizing",
-                    tool_calls=[ModelToolCall(id=f"tool-echo-{self.calls}", name="Echo Tool", arguments={"text": "finalize"})],
+                    tool_calls=[
+                        ModelToolCall(id=f"tool-echo-{self.calls}", name="Echo Tool", arguments={"text": "finalize"})],
                     provider=self.profile.provider,
                     model=self.profile.model,
                     latency_ms=1,
                 )
-            return ModelResponse(content="Final answer", provider=self.profile.provider, model=self.profile.model, latency_ms=1)
+            return ModelResponse(content="Final answer", provider=self.profile.provider, model=self.profile.model,
+                                 latency_ms=1)
         if self.scenario == "max_iterations":
             return ModelResponse(
                 content="Use tool again",
@@ -407,6 +409,138 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         await self.execution_store.update_execution(execution)
         await self.engine.resume_execution(execution_id)
 
+    async def test_standalone_agent_node_executes_model_and_equipped_tool(self):
+        tool = ToolDefinition(
+            id="tool-echo", name="Echo", description="Echo text",
+            input_schema={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+            output_schema={"type": "object"},
+            implementation=ToolImplementationReference(target="tests.native_test_tools", callable_name="echo_tool"),
+            security=_native_test_python_security(),
+        )
+        workflow = self._workflow(tool=tool)
+        workflow.task_definitions = []
+        workflow.nodes = [WorkflowNodeDefinition(
+            id="agent-node", name="Standalone agent", node_type="agent", agent_id="agent-1",
+            config={"instructions": "Answer the supplied prompt using the equipped echo tool."},
+        )]
+        workflow.entrypoint = "agent-node"
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {"prompt": "hi"}, {"source": "test"})
+        result = await self.runtime_registry.start_execution(execution.id)
+        events = await self.execution_store.list_events(execution.id)
+        self.assertEqual(result.status, ExecutionStatus.COMPLETED)
+        self.assertEqual(result.output_payload["node_outputs"]["agent-node"], "Final answer")
+        self.assertEqual(sum(e.event_type == ExecutionEventType.TOOL_CALL_COMPLETED for e in events), 1)
+        self.assertIn("Answer the supplied prompt", str(FakeModelClient.last_messages))
+        self.assertEqual(workflow.task_definitions, [])  # Runtime expansion does not edit the saved graph.
+
+    async def test_trigger_routes_input_to_agent_and_agent_handoff_reaches_task(self):
+        self.model_registry.register("fake", lambda profile, env: FakeModelClient(profile, env, scenario="no_tool"))
+        agent = AgentDefinition(id="a", name="Worker", instructions="Use supplied input",
+                                model_profile_id=self.profile.id)
+        task = TaskDefinition(id="t", name="Follow up", description="Use previous output", agent_id="a")
+        workflow = WorkflowDefinition(
+            id="trigger-agent", name="Trigger to agent", entrypoint="trigger",
+            nodes=[
+                WorkflowNodeDefinition(id="trigger", name="Start", node_type="trigger"),
+                WorkflowNodeDefinition(id="agent", name="Agent", node_type="agent", agent_id="a"),
+                WorkflowNodeDefinition(id="task", name="Follow up", node_type="task", task_id="t"),
+            ],
+            edges=[
+                WorkflowEdgeDefinition(source_node_id="trigger", target_node_id="agent"),
+                WorkflowEdgeDefinition(source_node_id="agent", target_node_id="task", edge_type="handoff"),
+            ],
+            agent_definitions=[agent], task_definitions=[task], default_runtime_adapter_id="native",
+        )
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {"prompt": "synthetic input"},
+                                                                 {"source": "test"})
+        result = await self.runtime_registry.start_execution(execution.id)
+        self.assertEqual(result.status, ExecutionStatus.COMPLETED)
+        self.assertEqual(result.output_payload["node_outputs"]["trigger"]["input"], {"prompt": "synthetic input"})
+        self.assertEqual(result.output_payload["node_outputs"]["agent"], "Final answer")
+        self.assertEqual(result.output_payload["node_outputs"]["task"], "Final answer")
+        events = await self.execution_store.list_events(execution.id)
+        self.assertEqual(sum(e.event_type == ExecutionEventType.TASK_STARTED for e in events), 2)
+
+    def _agent_node_workflow(self, **config):
+        return WorkflowDefinition(
+            id="standalone-controls", name="Standalone agent controls", entrypoint="agent-node",
+            nodes=[
+                WorkflowNodeDefinition(id="agent-node", name="Worker", node_type="agent", agent_id="a", config=config)],
+            agent_definitions=[
+                AgentDefinition(id="a", name="Worker", instructions="Use input", model_profile_id=self.profile.id)],
+            default_runtime_adapter_id="native",
+        )
+
+    async def test_agent_node_durable_approval_continues_after_engine_recreation(self):
+        from app.runtime.native.approvals import ApprovalManager
+        self.model_registry.register("fake", lambda profile, env: FakeModelClient(profile, env, scenario="no_tool"))
+        self.engine.approval_manager.execution_store = self.execution_store
+        workflow = self._agent_node_workflow(human_approval_required=True)
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {"prompt": "synthetic"},
+                                                                 {"source": "test"})
+        waiting = await self.runtime_registry.start_execution(execution.id)
+        self.assertEqual(waiting.status, ExecutionStatus.WAITING_FOR_APPROVAL)
+        self.assertIsNone(FakeModelClient.last_messages)
+        manager = ApprovalManager(self.execution_store)
+        pending = waiting.metadata["pending_approval"]
+        self.assertTrue(await manager.approve(execution_id=execution.id, tool_id=pending["tool_id"]))
+        restored = ExecutionEngine(workflow_repository=self.workflow_repository,
+                                   model_profile_repository=self.profile_repository,
+                                   execution_store=self.execution_store,
+                                   model_provider_registry=self.model_registry,
+                                   approval_manager=ApprovalManager(self.execution_store))
+        completed = await restored.start_execution(execution.id)
+        self.assertEqual(completed.status, ExecutionStatus.COMPLETED, completed.error)
+        self.assertEqual(completed.output_payload["node_outputs"], {"agent-node": "Final answer"})
+        self.assertIsNotNone(FakeModelClient.last_messages)
+
+    async def test_agent_node_stop_discards_late_model_result(self):
+        workflow = self._agent_node_workflow()
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def delayed(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return "late answer", []
+
+        self.engine.agent_executor.execute_task = delayed
+        running = asyncio.create_task(self.runtime_registry.start_execution(execution.id))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await self.runtime_registry.cancel_execution(execution.id)
+        release.set()
+        result = await asyncio.wait_for(running, timeout=2)
+        self.assertEqual(result.status, ExecutionStatus.CANCELLED)
+        self.assertEqual(result.output_payload["node_outputs"], {})
+
+    async def test_agent_node_deadline_bounds_model_call(self):
+        self.model_registry.register("fake", lambda profile, env: SlowAsyncModelClient(profile, env))
+        workflow = self._agent_node_workflow(timeout_seconds=1)
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+        result = await self.runtime_registry.start_execution(execution.id)
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertIn("timed out", result.error)
+        self.assertNotIn("agent-node", result.output_payload.get("node_outputs", {}))
+
+    async def test_agent_node_can_use_explicit_saved_task_contract(self):
+        self.model_registry.register("fake", lambda profile, env: FakeModelClient(profile, env, scenario="no_tool"))
+        workflow = self._agent_node_workflow(instructions="Ignored because task contract is explicit")
+        workflow.task_definitions = [TaskDefinition(id="explicit", name="Explicit", description="Saved task",
+                                                    instructions="Follow this saved task", agent_id="a")]
+        workflow.nodes[0].task_id = "explicit"
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+        result = await self.runtime_registry.start_execution(execution.id)
+        self.assertEqual(result.output_payload["node_outputs"], {"agent-node": "Final answer"})
+        self.assertIn("Follow this saved task", str(FakeModelClient.last_messages))
+        self.assertNotIn("Ignored because", str(FakeModelClient.last_messages))
+
     async def test_successful_execution(self):
         tool = ToolDefinition(
             id="tool-echo",
@@ -430,6 +564,46 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.output_payload["final_output"], "Final answer")
         self.assertEqual(events[0].event_type.value, "execution.created")
         self.assertEqual(events[-1].event_type.value, "execution.completed")
+
+    async def test_late_final_result_does_not_overwrite_control_or_emit_success(self):
+        from unittest.mock import patch
+        self.model_registry.register("fake", lambda profile, env: FakeModelClient(profile, env, scenario="no_tool"))
+        tool = ToolDefinition(
+            id="tool-echo", name="Echo", description="Synthetic fixture",
+            input_schema={"type": "object"}, output_schema={"type": "object"},
+            implementation=ToolImplementationReference(target="tests.native_test_tools", callable_name="echo_tool"),
+            security=_native_test_python_security(),
+        )
+        workflow = self._workflow(tool=tool)
+        await self.runtime_registry.register_workflow(workflow)
+        commit = self.execution_store.complete_execution_if_running
+        for status, worker in ((ExecutionStatus.CANCELLED, None), (ExecutionStatus.PAUSED, None),
+                               (ExecutionStatus.RUNNING, "replacement-worker")):
+            with self.subTest(status=status, worker=worker):
+                execution = await self.runtime_registry.create_execution(workflow.id, {"prompt": "synthetic"},
+                                                                         {"source": "test"})
+
+                async def control_before_commit(execution_id, **kwargs):
+                    # Interleave a persisted control write exactly at the final
+                    # commit boundary, after all model work has returned.
+                    current = await self.execution_store.get_execution(execution_id)
+                    current.status = status
+                    current.worker_id = worker
+                    current.output_payload = {"control_checkpoint": "keep"}
+                    current.metadata = {**current.metadata, "control_receipt": "fixture"}
+                    await self.execution_store.update_execution(current)
+                    return await commit(execution_id, **kwargs)
+
+                with patch.object(self.execution_store, "complete_execution_if_running", new=control_before_commit), \
+                        patch.object(self.engine, "_maybe_handle_execution_completion", new=AsyncMock()) as followup:
+                    result = await self.runtime_registry.start_execution(execution.id)
+                    followup.assert_not_awaited()
+                self.assertEqual(result.status, status)
+                self.assertEqual(result.worker_id, worker)
+                self.assertEqual(result.output_payload, {"control_checkpoint": "keep"})
+                self.assertEqual(result.metadata["control_receipt"], "fixture")
+                events = await self.execution_store.list_events(execution.id)
+                self.assertNotIn(ExecutionEventType.EXECUTION_COMPLETED, [event.event_type for event in events])
 
     async def test_invalid_structured_output_gets_one_tool_free_repair_turn(self):
         client = ScriptedModelClient(
@@ -1841,7 +2015,8 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
             default_runtime_adapter_id="native",
         )
         await self.runtime_registry.register_workflow(workflow)
-        execution = await self.runtime_registry.create_execution(workflow.id, {"prompt": "fallback"}, {"source": "test"})
+        execution = await self.runtime_registry.create_execution(workflow.id, {"prompt": "fallback"},
+                                                                 {"source": "test"})
 
         result = await self.runtime_registry.start_execution(execution.id)
         events = await self.execution_store.list_events(execution.id)
@@ -1856,8 +2031,10 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fallback_event.payload["fallback_model"], "backup-model")
         self.assertEqual(fallback_event.metrics["fallback_attempt_count"], 1)
         self.assertEqual(fallback_event.payload["attempts"][0]["error_type"], "TimeoutError")
-        self.assertEqual(token_event.payload["usage"]["provider_usage"]["model_fallback"]["fallback_model"], "backup-model")
-        self.assertLess(event_types.index(ExecutionEventType.MODEL_FALLBACK_USED), event_types.index(ExecutionEventType.LLM_RESPONSE_CREATED))
+        self.assertEqual(token_event.payload["usage"]["provider_usage"]["model_fallback"]["fallback_model"],
+                         "backup-model")
+        self.assertLess(event_types.index(ExecutionEventType.MODEL_FALLBACK_USED),
+                        event_types.index(ExecutionEventType.LLM_RESPONSE_CREATED))
 
     async def test_graph_working_set_tracks_context_and_expires(self):
         state = NativeExecutionState(execution_id="execution-working-set", workflow_id="workflow-working-set")
@@ -1976,6 +2153,8 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_tool_executor_dispatches_graph_context_through_api_runtime(self):
         context = create_test_api_context()
+        context.execution_store.create_tool_invocation = AsyncMock()
+        context.execution_store.update_tool_invocation = AsyncMock()
         context_tool = next(
             tool for tool in graph_system_tool_definitions() if tool.id == "agency.graph.context"
         )
@@ -2021,6 +2200,16 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         call = api_tool_runtime.run_async.await_args
         self.assertEqual(call.args[0], context_tool.id)
         self.assertEqual(call.kwargs["actor"], None)
+        events = await context.execution_store.list_events(execution.id)
+        invocation_id = call.args[1]["scope"]["runtime_context"]["tool_call_id"]
+        # Graph evidence follows the particular invocation, not the reusable
+        # tool definition ID. Start and completion events must retain that ID.
+        self.assertTrue(invocation_id)
+        self.assertNotEqual(invocation_id, context_tool.id)
+        call_events = [event for event in events if event.event_type in {
+            ExecutionEventType.TOOL_CALL_STARTED, ExecutionEventType.TOOL_CALL_COMPLETED}]
+        self.assertEqual(len(call_events), 2)
+        self.assertTrue(all(event.tool_call_id == invocation_id for event in call_events))
         self.assertEqual(
             call.args[1]["scope"]["runtime_context"],
             {
@@ -2028,12 +2217,28 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
                 "workflow_id": workflow.id,
                 "task_id": state.current_task_id,
                 "agent_id": state.current_agent_id,
-                "tool_call_id": context_tool.id,
+                "tool_call_id": invocation_id,
             },
         )
-        event_types = [event.event_type for event in await context.execution_store.list_events(execution.id)]
+        event_types = [event.event_type for event in events]
         self.assertIn(ExecutionEventType.TOOL_CALL_COMPLETED, event_types)
         self.assertNotIn(ExecutionEventType.TOOL_CALL_FAILED, event_types)
+
+        # A repeated model correlation ID must not collide with the saved row's
+        # global primary key. Each record links its own matching start event.
+        await context.execution_engine.agent_executor.tool_executor.execute(
+            workflow, state, context.execution_engine.emitter, tool_id=context_tool.id,
+            arguments={"query": "second synthetic read", "intent": "learn"}, tool_call_id=invocation_id,
+        )
+        records = context.execution_store.create_tool_invocation.await_args_list
+        self.assertEqual(len(records), 2)
+        self.assertNotEqual(records[0].kwargs["invocation_id"], records[1].kwargs["invocation_id"])
+        starts = [event for event in await context.execution_store.list_events(execution.id)
+                  if event.event_type == ExecutionEventType.TOOL_CALL_STARTED]
+        self.assertEqual([record.kwargs["event_id"] for record in records], [event.id for event in starts])
+        self.assertTrue(all(event.tool_call_id == invocation_id for event in starts))
+        updated_ids = [call.args[0] for call in context.execution_store.update_tool_invocation.await_args_list]
+        self.assertEqual(updated_ids, [record.kwargs["invocation_id"] for record in records])
 
     async def test_native_tool_executor_dispatches_memory_list_through_api_runtime(self):
         context = create_test_api_context()
@@ -2186,7 +2391,8 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
             default_runtime_adapter_id="native",
         )
         await self.runtime_registry.register_workflow(workflow)
-        execution = await self.runtime_registry.create_execution(workflow.id, {"prompt": "continue"}, {"source": "test"})
+        execution = await self.runtime_registry.create_execution(workflow.id, {"prompt": "continue"},
+                                                                 {"source": "test"})
 
         result = await self.runtime_registry.start_execution(execution.id)
         events = await self.execution_store.list_events(execution.id)
@@ -2233,7 +2439,8 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
             description="Propose workflow update",
             input_schema={"type": "object"},
             output_schema={"type": "object"},
-            implementation=ToolImplementationReference(target="system.workflow", callable_name="propose_workflow_update"),
+            implementation=ToolImplementationReference(target="system.workflow",
+                                                       callable_name="propose_workflow_update"),
             security=SecuritySettings(),
             mcp_exposure=MCPExposureSettings(),
         )
@@ -2312,7 +2519,8 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
             description="Propose workflow update",
             input_schema={"type": "object"},
             output_schema={"type": "object"},
-            implementation=ToolImplementationReference(target="system.workflow", callable_name="propose_workflow_update"),
+            implementation=ToolImplementationReference(target="system.workflow",
+                                                       callable_name="propose_workflow_update"),
             security=SecuritySettings(),
             mcp_exposure=MCPExposureSettings(),
         )
@@ -2769,8 +2977,8 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         compaction_event = next(
             event for event in events
             if (
-                event.event_type.value == "context.compaction.completed"
-                and event.payload.get("reason") == "context_length_error"
+                    event.event_type.value == "context.compaction.completed"
+                    and event.payload.get("reason") == "context_length_error"
             )
         )
 

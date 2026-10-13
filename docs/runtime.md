@@ -25,7 +25,8 @@ remain isolated through worker containers when `EXECUTION_ISOLATION_ENABLED=true
 
 Relevant local mode settings:
 
-- `AGENCY_BACKEND_RUN_MODE=host` keeps the backend and main-agent process on the host while isolated workers stay in Docker
+- `AGENCY_BACKEND_RUN_MODE=host` keeps the backend and main-agent process on the host while isolated workers stay in
+  Docker
 - `EXECUTION_ISOLATION_ENABLED=true` enables Docker-backed isolated execution for workflow and tool runs
 - `EXECUTION_WAIT_POLL_INTERVAL_SECONDS=1` controls how frequently the reconciler checks durable waits for due wakes or
   expired deadlines
@@ -39,10 +40,10 @@ Outbound runtime webhooks are backend service-side notifications from Agency to 
 sub-agent callbacks are service calls that write `subagent.*` execution events and checkpoint metadata for supervisor or
 main-agent continuation. Neither feature exposes public third-party runtime webhook triggers.
 
-Workflow executions can also be linked to a durable goal. Launch callers should pass `goal_id` in the execution
-creation payload, trigger metadata, or runtime input when the run is an attempt under a long-running objective. The
-runtime keeps execution events as the source of truth for activity; the goal layer uses those events, artifacts,
-approval records, and evidence/evaluation payloads to decide whether the objective is progressing or complete.
+Workflow executions can also be linked to a durable goal. Launch callers should pass `goal_id` in the execution creation
+payload, trigger metadata, or runtime input when the run is an attempt under a long-running objective. The runtime keeps
+execution events as the source of truth for activity; the goal layer uses those events, artifacts, approval records, and
+evidence/evaluation payloads to decide whether the objective is progressing or complete.
 
 ## Backend Process And Container Startup
 
@@ -164,8 +165,8 @@ For isolated execution today, the native runtime is also the only adapter that r
 ### Runtime Timeout Policy
 
 Before an execution starts, Agency resolves timeout configuration into `execution.metadata.runtime_policy`. The same
-resolved policy is used by the control plane, isolated worker environment, and main-agent workflow monitor so worker hard
-timeouts, stale-run detection, Codex CLI timeouts, and LLM request timeouts do not drift apart.
+resolved policy is used by the control plane, isolated worker environment, and main-agent workflow monitor so worker
+hard timeouts, stale-run detection, Codex CLI timeouts, and LLM request timeouts do not drift apart.
 
 Default values come from:
 
@@ -209,16 +210,16 @@ has been lost.
 
 Tool approval requests and their linked waits are also persisted. Before a gated tool asks for approval, the native
 agent executor checkpoints its message transcript, model iteration, remaining tool calls, and pending call index. The
-approval suspension then unwinds the worker or isolated container. Approve and reject decisions resolve the durable wait,
-emit `execution.woken`, and queue a fresh native worker; that worker consumes the persisted decision and resumes at the
-pending call without replaying prior tool calls from the same model response. Low-risk main-agent delegated approvals
-continue inline because they do not incur a human wait.
+approval suspension then unwinds the worker or isolated container. Approve and reject decisions resolve the durable
+wait, emit `execution.woken`, and queue a fresh native worker; that worker consumes the persisted decision and resumes
+at the pending call without replaying prior tool calls from the same model response. Low-risk main-agent delegated
+approvals continue inline because they do not incur a human wait.
 
 ### Persistent Monitor Cycles
 
 A persistent monitor is an opt-in native workflow that repeatedly runs its complete graph under one execution ID. It is
-different from a scheduled workflow, which creates finite execution attempts, and from an `always_on` workflow without
-a cycle policy, which only receives relaxed timeout semantics.
+different from a scheduled workflow, which creates finite execution attempts, and from an `always_on` workflow without a
+cycle policy, which only receives relaxed timeout semantics.
 
 Configure the workflow definition metadata as follows:
 
@@ -260,14 +261,15 @@ changing the execution's wait status. The next wake creates a fresh worker and r
 
 In the frontend, edit a workflow and open **Configuration & governance** to choose **Persistent monitor** under
 **Execution mode**. The editor exposes the interval, failure backoff, maximum interval, consecutive-failure guard,
-optional repeated-result guard, and optional cycle limit. Run detail displays durable wait state, current and next cycle,
-next wake time, failure/no-progress signals, and the valid operator actions for the execution state. Approval waits show
-the saved checkpoint, worker-release state, and direct approve/reject-and-resume controls. A sleeping monitor can be
-paused or cancelled; a guard-paused monitor can be resumed or cancelled.
+optional repeated-result guard, and optional cycle limit. Run detail displays durable wait state, current and next
+cycle, next wake time, failure/no-progress signals, and the valid operator actions for the execution state. Approval
+waits show the saved checkpoint, worker-release state, and direct approve/reject-and-resume controls. A sleeping monitor
+can be paused or cancelled; a guard-paused monitor can be resumed or cancelled.
 
-Shared memory is retrieved before each native task when workflow metadata has `shared_memory.enabled=true` or the assigned
-agent has `memory.enabled=true` with a non-`execution` scope. Retrieval uses the canonical memory service and can draw
-from relevant workflow, workspace, user, global, and agent-attributed records. Operators can update the setting through
+Shared memory is retrieved before each native task when workflow metadata has `shared_memory.enabled=true` or the
+assigned agent has `memory.enabled=true` with a non-`execution` scope. Retrieval uses the canonical memory service and
+can draw from relevant workflow, workspace, user, global, and agent-attributed records. Operators can update the setting
+through
 `PATCH /workflows/{workflow_id}/shared-memory`.
 
 ### Agency Graph Runtime Context
@@ -303,8 +305,8 @@ dumping raw graph data into prompts or logs.
 Native executions now record runtime-governance telemetry around each model call.
 
 Before every native LLM request, the runtime estimates context health from the assembled `ModelMessage` list, the model
-profile context window, and reserved completion tokens. It emits `context.health.recorded` and includes context fields on
-the following `llm.request.created` metrics:
+profile context window, and reserved completion tokens. It emits `context.health.recorded` and includes context fields
+on the following `llm.request.created` metrics:
 
 - `estimated_prompt_tokens`
 - `reserved_completion_tokens`
@@ -324,8 +326,8 @@ observability consumers. Canonical fields are:
 - `token_usage_estimated`
 
 Token cost is estimated only from model-profile parameters, such as `input_token_cost_per_1m`,
-`output_token_cost_per_1m`, `cached_input_token_cost_per_1m`, and `currency`. The backend does not hard-code public model
-pricing.
+`output_token_cost_per_1m`, `cached_input_token_cost_per_1m`, and `currency`. The backend does not hard-code public
+model pricing.
 
 When a model profile has fallback enabled, the runtime may switch from the primary model to a backup model for allowed
 retryable failures. Successful switches emit `model.fallback.used` before `llm.response.created`; exhausted fallback
@@ -481,11 +483,11 @@ compaction happened before continuing.
 
 During native execution, `NativeExecutionState.context_compaction` mirrors the latest in-run compaction records and
 `NativeExecutionState.compacted_context_packs` lists persisted context-pack ids when persistence is enabled. This is a
-runtime convenience for steering and follow-up logic; execution events and `Execution.metadata.runtime_governance` remain
-the durable audit/read model.
+runtime convenience for steering and follow-up logic; execution events and `Execution.metadata.runtime_governance`
+remain the durable audit/read model.
 
-Conversation direct-reply model calls and conversation compaction LLM calls also use the same governance services. Events
-are persisted on the conversation audit execution id `conversation-audit-{conversation_id}` with
+Conversation direct-reply model calls and conversation compaction LLM calls also use the same governance services.
+Events are persisted on the conversation audit execution id `conversation-audit-{conversation_id}` with
 `workflow_id=conversation-main-agent` and `runtime_adapter_id=conversation`. Each model call emits:
 
 - `context.health.recorded`
@@ -597,9 +599,9 @@ For isolated native execution, the control plane also:
 - starts a background watch task for immediate post-exit synchronization
 - avoids calling host-side `runtime_registry.start_execution()` after the container has been launched
 
-When the backend/main-agent process runs on the host with `./run.sh start`, this operating model is unchanged
-for isolated workflow execution. The chat-facing LLM call stays in the host backend process, while workflow executions
-with `EXECUTION_ISOLATION_ENABLED=true` are still delegated to Docker worker containers.
+When the backend/main-agent process runs on the host with `./run.sh start`, this operating model is unchanged for
+isolated workflow execution. The chat-facing LLM call stays in the host backend process, while workflow executions with
+`EXECUTION_ISOLATION_ENABLED=true` are still delegated to Docker worker containers.
 
 ## Isolated Execution Operating Model
 
@@ -836,8 +838,8 @@ Read-write repo access checklist:
    or another dedicated container path like `/repo/other-repo`.
 3. Confirm the host user running Docker can write to the source directory.
 4. Recreate the backend container after changing bind mounts or monitor env vars.
-5. Let workflow proposals request repo write permission before launch; do not grant repo writes implicitly for
-   high-risk or privileged workflows.
+5. Let workflow proposals request repo write permission before launch; do not grant repo writes implicitly for high-risk
+   or privileged workflows.
 
 Example extra mount for a second repo:
 
@@ -870,8 +872,8 @@ Production and operator deployments should also configure `AGENCY_INTERNAL_API_K
 be spoofed by untrusted callers. When paired with `open-agency-fe`, set the matching frontend server-side value as
 `AGENCY_FE_BFF_IDENTITY_KEY`; this key is scoped to explicit BFF session delegation and is not a direct operator token.
 
-Remote browser clients such as `open-agency-fe` must be listed in `AGENCY_ALLOWED_ORIGINS` using exact origins. Production
-deployments should not use wildcard CORS origins, especially while `AGENCY_CORS_ALLOW_CREDENTIALS=true`.
+Remote browser clients such as `open-agency-fe` must be listed in `AGENCY_ALLOWED_ORIGINS` using exact origins.
+Production deployments should not use wildcard CORS origins, especially while `AGENCY_CORS_ALLOW_CREDENTIALS=true`.
 
 Connector health retention is controlled by:
 

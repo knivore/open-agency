@@ -2,17 +2,21 @@
 
 Open-source control plane for operating real agent systems.
 
-Open Agency gives teams the backend layer agents need after the prototype: workflows, memory, tools, approvals, observability, channels, and local-first setup in one system.
+Open Agency gives teams the backend layer agents need after the prototype: workflows, memory, tools, approvals,
+observability, channels, and local-first setup in one system.
 
 `Multi-agent orchestration · Memory · Tools · Approvals · Local + Cloud Models · MCP + A2A · Open Source`
 
 ## Opening Hook
 
-Most agent projects start with a model call and a few tools. Then the real work begins: execution state, retries, memory, approvals, audit history, chat channels, model routing, credentials, and safe side effects.
+Most agent projects start with a model call and a few tools. Then the real work begins: execution state, retries,
+memory, approvals, audit history, chat channels, model routing, credentials, and safe side effects.
 
-That glue code becomes the product. Frameworks help you build demos quickly, but they usually stop before the operational layer: who can run what, what happened, what changed, what needs approval, and how the system recovers.
+That glue code becomes the product. Frameworks help you build demos quickly, but they usually stop before the
+operational layer: who can run what, what happened, what changed, what needs approval, and how the system recovers.
 
-Open Agency exists for that gap. It is the backend for agents that need to behave like production software: inspectable, governable, durable, and usable from a browser, API, CLI, or chat channel.
+Open Agency exists for that gap. It is the backend for agents that need to behave like production software: inspectable,
+governable, durable, and usable from a browser, API, CLI, or chat channel.
 
 ## Visual Architecture
 
@@ -54,6 +58,11 @@ Open Agency exists for that gap. It is the backend for agents that need to behav
 - Start, observe, approve, cancel, and inspect workflow executions.
 - Persist runtime events, artifacts, status, approvals, and failure state.
 - Keep schedules and recurring work inside the same control plane.
+- Check Operator activation readiness through an equipable inspection tool, activate owner-scoped event or timer
+  evaluations, retain their decisions, and pause or stop them through linked goals. Previously activated paused
+  Operators can resume after fresh preflight and approval. An optional approved fixed plan can continue decisions into
+  workflow runs with a lifetime run limit. See [the shared harness guide](docs/agent-harness.md) for setup and current
+  automation limits.
 
 ### Give agents durable context
 
@@ -63,21 +72,42 @@ Open Agency exists for that gap. It is the backend for agents that need to behav
 
 ### Keep tools and side effects governed
 
+- Recover saved, unstarted setup follow-ups after a backend restart. Atomic claims prevent duplicate continuation;
+  completed actions and uncertain running work are not automatically replayed.
+- Equipped workflow agents can propose agent improvements in their execution owner's Agency chat. The owner reviews the
+  changes before they apply; registered tool checks and stale-definition protection preserve existing capabilities.
+- Equipped workflow agents can also propose workflow creation and updates in an existing owner approval chat. Drafting
+  applies no changes; source Stop and goal pause are rechecked before review can apply the workflow.
+- Chat and workflow shell commands run asynchronously, with owned process cleanup on Stop or timeout; execution and goal
+  controls are checked while commands run.
+- Goal inspection can report linked execution records, Operator dispatch grants and missing automation setup; saved
+  plans and running status are not treated as proof of live work.
+- Operator setup can prepare instructions, resources, goal links and triggers in one reviewed inactive draft; readiness
+  and activation remain separate.
+- Inspect generated package documentation through shared tools; publication checks authored function declarations
+  without importing their code, execution verifies the registered package source version, and an approved case-testing
+  tool retains owned goal-linked runtime evidence.
 - Register tools with identities, schemas, permissions, and approval policies.
 - Support Open Agency-native tools plus MCP and A2A integration boundaries.
 - Retrieve content or operate the same retained, owner-scoped browser session through the unified browser tool family.
+  The managed Playwright MCP provider adds page snapshots, console/network diagnostics and exact operator-approved local
+  app access while preserving existing browser settings; see [Unified Browser](./docs/unified-browser.md).
 - Use Docker-backed runtime isolation where stronger execution boundaries are needed.
 
 ### Parse documents with OCR
 
-`agency.document.ocr` is a provider-neutral OCR tool. Its first adapter uses Baidu Unlimited-OCR (`baidu/Unlimited-OCR`) and returns parsed Markdown plus time-limited structured-result links. Configure the hosted adapter server-side in `.env`:
+`agency.document.ocr` is a provider-neutral OCR tool. Its first adapter uses Baidu Unlimited-OCR (`baidu/Unlimited-OCR`)
+and returns parsed Markdown plus time-limited structured-result links. Configure the hosted adapter server-side in
+`.env`:
 
 ```dotenv
 BAIDU_OCR_API_KEY=your-baidu-api-key
 BAIDU_OCR_SECRET_KEY=your-baidu-secret-key
 ```
 
-Provide one source per call: a backend file path, base64 document bytes, or a public URL (the latter two need a filename). The service receives the document, so Agency requires approval before execution. The provider/model fields are explicit so future OCR adapters can use the same tool contract.
+Provide one source per call: a backend file path, base64 document bytes, or a public URL (the latter two need a
+filename). The service receives the document, so Agency requires approval before execution. The provider/model fields
+are explicit so future OCR adapters can use the same tool contract.
 
 ### Reach users through multiple surfaces
 
@@ -91,17 +121,19 @@ Provide one source per call: a backend file path, base64 document bytes, or a pu
 
 Open Agency is built around a few design principles:
 
-- The backend is the product boundary. Agents, tools, workflows, memory, models, and schedules should be governed through stable APIs.
+- The backend is the product boundary. Agents, tools, workflows, memory, models, and schedules should be governed
+  through stable APIs.
 - Runtime behavior must be inspectable. Every execution should have events, artifacts, status, and audit history.
 - Tools need contracts. Side effects should be typed, discoverable, permission, and approval-aware.
 - Memory should survive the prompt. Durable recall cannot live only in transient context windows.
-- Integrations should stay open. Local models, cloud models, MCP servers, A2A agents, and custom tools should fit the same system.
+- Integrations should stay open. Local models, cloud models, MCP servers, A2A agents, and custom tools should fit the
+  same system.
 
 ## Quick Start
 
 This repository is the Open Agency backend. Its companion frontend is
-[`open-agency-fe`](https://github.com/knivore/open-agency-fe), expected as a sibling checkout by
-the local launchers. The `AGENCY_*` environment variables, `x-agency-*` headers, and `./agency`
+[`open-agency-fe`](https://github.com/knivore/open-agency-fe), expected as a sibling checkout by the local launchers.
+The `AGENCY_*` environment variables, `x-agency-*` headers, and `./agency`
 CLI name are retained as stable protocol and command identifiers.
 
 ### Mac
@@ -109,6 +141,8 @@ CLI name are retained as stable protocol and command identifiers.
 ```bash
 git clone https://github.com/knivore/open-agency.git
 cd open-agency
+export AGENCY_BACKEND_COMMIT="<full backend commit hash from a trusted release>"
+export AGENCY_FRONTEND_COMMIT="<full frontend commit hash from a trusted release>"
 bash install/install-mac.sh
 ```
 
@@ -125,6 +159,8 @@ Run from PowerShell:
 ```powershell
 git clone https://github.com/knivore/open-agency.git
 cd open-agency
+$env:AGENCY_BACKEND_COMMIT="<full backend commit hash from a trusted release>"
+$env:AGENCY_FRONTEND_COMMIT="<full frontend commit hash from a trusted release>"
 powershell -ExecutionPolicy Bypass -File .\install\install-windows.ps1
 ```
 
@@ -139,10 +175,17 @@ Then follow the browser setup flow:
 ```bash
 git clone https://github.com/knivore/open-agency.git
 cd open-agency
+export AGENCY_BACKEND_COMMIT="<full backend commit hash from a trusted release>"
+export AGENCY_FRONTEND_COMMIT="<full frontend commit hash from a trusted release>"
 bash install/install-linux.sh
 ```
 
 For WSL, install Docker Desktop for Windows first and enable WSL integration for your Linux distro.
+
+Installers require complete 40- or 64-character commit hashes from a trusted release source. They fetch and verify those
+exact commits, use detached checkouts, and refuse to overwrite local changes. Branches, tags and abbreviated hashes are
+not accepted. Backend-only installation does not require a frontend hash. On macOS, install Homebrew from its official
+instructions first if it is missing. Existing-checkout launchers below use your working tree and do not require these pins.
 
 ### Existing Checkout
 
@@ -211,7 +254,13 @@ Tunnel behavior:
 - The setup UI can save local-only, ngrok, Cloudflare, or automatic mode.
 - A browser-saved tunnel preference becomes the default on later launches.
 - Custom domains can be stored for ngrok or Cloudflare-managed tunnel setups.
-- Selecting ngrok or Cloudflare in Setup saves the preference; Profile also lets you apply a provider switch immediately. The launcher restarts only the public tunnel process, so the Agency containers remain online. Fresh starts and selected provider changes automatically install a missing provider through WinGet on Windows or Homebrew on macOS. For ngrok, set `AGENCY_NGROK_AUTHTOKEN` when required (interactive startup can prompt once). Cloudflare quick tunnels need no token; managed/custom Cloudflare tunnels require `AGENCY_CLOUDFLARE_TUNNEL_TOKEN` and a public URL. If an executable is not on `PATH`, set `AGENCY_NGROK_BIN` or `AGENCY_CLOUDFLARE_TUNNEL_BIN` to its verified path. Set `AGENCY_TUNNEL_AUTO_INSTALL=false` to disable automatic installation.
+- Selecting ngrok or Cloudflare in Setup saves the preference; Profile also lets you apply a provider switch
+  immediately. The launcher restarts only the public tunnel process, so the Agency containers remain online. Fresh
+  starts and selected provider changes automatically install a missing provider through WinGet on Windows or Homebrew on
+  macOS. For ngrok, set `AGENCY_NGROK_AUTHTOKEN` when required (interactive startup can prompt once). Cloudflare quick
+  tunnels need no token; managed/custom Cloudflare tunnels require `AGENCY_CLOUDFLARE_TUNNEL_TOKEN` and a public URL. If
+  an executable is not on `PATH`, set `AGENCY_NGROK_BIN` or `AGENCY_CLOUDFLARE_TUNNEL_BIN` to its verified path. Set
+  `AGENCY_TUNNEL_AUTO_INSTALL=false` to disable automatic installation.
 
 ## Example Usage
 
@@ -221,7 +270,8 @@ Start Open Agency:
 ./agency start
 ```
 
-Complete onboarding in the browser. On first run, the launcher points you to `/setup`; after setup, it points you to the main product surface.
+Complete onboarding in the browser. On first run, the launcher points you to `/setup`; after setup, it points you to the
+main product surface.
 
 Inspect the backend directly:
 
@@ -246,43 +296,58 @@ At that point you have:
 
 Get from a clean machine to a running local system without hand-wiring the stack.
 
-The Mac, Windows, and Linux installers clone the project, check prerequisites, bootstrap dependencies, run health checks, and hand off to the same launcher/onboarding flow.
+The Mac, Windows, and Linux installers clone the project, check prerequisites, bootstrap dependencies, run health
+checks, and hand off to the same launcher/onboarding flow.
 
 ### Browser Onboarding
 
 Turn first-run setup into a guided product flow.
 
-The `/setup` surface handles local admin creation, model profile setup, main-agent bootstrap, recommended supporting agents, and tunnel preference management.
+The `/setup` surface handles local admin creation, model profile setup, main-agent bootstrap, recommended supporting
+agents, and tunnel preference management.
 
 ### Native Runtime
 
 Run agents and workflows with lifecycle control.
 
-Open Agency records events, artifacts, approvals, failures, and status so operators can see what happened instead of guessing from logs.
+Open Agency records events, artifacts, approvals, failures, and status so operators can see what happened instead of
+guessing from logs.
 
 ### Durable Memory
 
 Give agents context that survives a prompt.
 
-Memory records, document ingestion, summaries, graph context, and workflow shared memory let agents build continuity over time.
+Memory records, document ingestion, summaries, graph context, and workflow shared memory let agents build continuity
+over time.
 
 ### Governed Tools
 
 Make side effects safe enough to operate.
 
-Tools have stable identities, schemas, permissions, labels, and approval policies, with support for generated tools and runtime execution boundaries.
+Tools have stable identities, schemas, permissions, labels, and approval policies, with support for generated tools and
+runtime execution boundaries.
+
+Generated tool packages can be tested against explicit cases and inspected through
+`agency.tool.workspace.verify`. This read-only tool is equippable by JARVIS and workflow agents; it checks retained
+batch evidence against the current source and contract without running the package. Testing, registration, inspection
+and reviewed assignment are separate steps. New generated-tool grants in agent and workflow proposals require
+`tool_test_goal_id` with current owned passing batch evidence, rechecked at approval. See
+the [agent harness guide](docs/agent-harness.md)
+for the verification limits and remaining automation work.
 
 ### Multi-Channel Conversations
 
 Use one agent backend across many user surfaces.
 
-Chat adapters can connect to the same conversation, memory, approval, and runtime systems instead of creating separate bot backends.
+Chat adapters can connect to the same conversation, memory, approval, and runtime systems instead of creating separate
+bot backends.
 
 ### Persona Factory
 
 Turn source material into reusable agent expertise.
 
-Personas package knowledge, style, guardrails, and provenance, then publish into runtime agents through a governed review flow.
+Personas package knowledge, style, guardrails, and provenance, then publish into runtime agents through a governed
+review flow.
 
 ### Open Integration Boundaries
 
@@ -294,17 +359,16 @@ MCP and A2A support let Open Agency expose and consume capabilities without givi
 
 Open Agency is organized into four layers:
 
-1. API and catalog
-   FastAPI routes manage agents, tools, workflows, schedules, model profiles, memory, and executions.
+1. API and catalog FastAPI routes manage agents, tools, workflows, schedules, model profiles, memory, and executions.
 
-2. Runtime and orchestration
-   The native runtime executes workflows, enforces policy, records events, manages approvals, and coordinates workers.
+2. Runtime and orchestration The native runtime executes workflows, enforces policy, records events, manages approvals,
+   and coordinates workers.
 
-3. Knowledge and identity
-   Memory, documents, graph projection, and personas provide durable context for agents and operators.
+3. Knowledge and identity Memory, documents, graph projection, and personas provide durable context for agents and
+   operators.
 
-4. Integration boundary
-   Model providers, channel adapters, MCP servers, A2A endpoints, optional modules, and generated tools connect to one backend.
+4. Integration boundary Model providers, channel adapters, MCP servers, A2A endpoints, optional modules, and generated
+   tools connect to one backend.
 
 Core backend areas:
 
@@ -319,7 +383,22 @@ Core backend areas:
 
 Related frontend:
 
-- `open-agency-fe` is the sibling Next.js UI used for onboarding, workflows, conversations, integrations, and optional-module surfaces.
+- `open-agency-fe` is the sibling Next.js UI used for onboarding, workflows, conversations, integrations, and
+  optional-module surfaces.
+
+## Guided notification setup
+
+Open **Integrations → Communications** to connect Telegram, WhatsApp Personal, or WhatsApp Cloud API. Telegram and
+Business credentials use OneCLI; personal WhatsApp uses a managed QR bridge. Verify the account and confirmation test
+before enabling alerts. WhatsApp approvals are reviewed in the Human Attention Inbox. Monitor currently supports one
+primary external destination at a time.
+
+The main agent can inspect setup state and advance supported actions through approved tools. Phone pairing, Meta
+authorization, and provider template approval remain human steps.
+See [multichannel operations](docs/multichannel-operations.md)
+for setup and recovery,
+and [main-agent integration setup](docs/main-agent.md#reusable-integration-setup-through-the-main-agent)
+for agent capabilities and evidence requirements.
 
 ## Comparison
 
@@ -351,6 +430,50 @@ Related frontend:
 - Expanded persona review, governance, and publishing loops.
 - Continued hardening of multi-channel operations and observability.
 
+## Agent harness status and operational guides
+
+The main agent and equipped workflow agents share tools for feature setup, connector inspection, generated capabilities,
+browser work and execution control. Generated tools retain reviewed source versions and passing case evidence. Native
+child workflows use stable launch receipts and persisted result waits. Worker leases are claimed atomically; shared
+supervision cancels cooperative work after observed lease loss. Normal completion also requires a still-running run
+under the same worker. This does not fence every stale-worker write or make Stop a rollback of completed actions.
+
+The autonomous harness and personal second brain remain incomplete. Feature expansion remains deferred while focused
+verification and review fixes continue. Persona publication/chat use and bounded Operator dispatch have synthetic
+integration coverage. One live reviewed event Operator also dispatched a fictional workflow to successful completion.
+Agency's paired Chrome connection, tab discovery, reading and same-tab navigation are live-verified on localhost. Chat
+Stop during pending screenshot approval also stopped the Chrome connection in a live trial. Personal imports, Chrome
+viewing/vision and other interruption paths remain unverified. The launchers now bootstrap the internal identity key
+before public-tunnel startup and synchronize native frontend settings. Installers now require verified full commit pins
+and preserve dirty checkouts. See the development review and capability trial log for dated test results. Normal editor saves now preserve their source
+revisions; other metadata writers and Mongo crash recovery remain open. Agency's shared workflow inspection tool now
+accepts an exact saved revision, allowing the harness to inspect history directly under current and historical
+visibility rules. The conversation loop can recover one recognized unattempted tool step after preliminary reads,
+including grouped review tools, while preserving approval and Stop controls. Codex CLI requests now budget the complete
+prompt and tool catalog, using explicit excerpts of completed assistant/tool history when needed. User requirements,
+system instructions and unresolved actions stay intact; stored conversation history is preserved.
+The existing long JARVIS conversation has now completed a reviewed evidence/readback journey and a separate four-step
+fresh-read request without corrective follow-up. Fresh receipt claims are checked against the current request's actual
+records; distinct successful read progress can renew a correction within the fixed round cap. Live Stop still cancels
+the pending model turn. These are bounded synthetic trials, not completion of the broader second-brain goal.
+
+Use these guides for setup, behavior and current verification limits:
+
+- [Shared harness capabilities and recovery boundaries](docs/agent-harness.md#current-recovery-guarantees-and-open-boundaries)
+- [Assistant Stop controls](docs/agent-harness.md#direct-assistant-turn-stop)
+- [Local browser/app pairing and workflow improvement](docs/local-access-and-improvement.md)
+- [Connector setup shared with workflow agents](docs/agent-harness.md#shared-connector-setup-and-inspection)
+- [Personal Chrome snapshots](docs/agent-harness.md#personal-chrome-snapshot-viewer)
+- [Personal second-brain plan](docs/personal-second-brain.md)
+  and [historical capability trials](docs/main-agent-capability-trials.md)
+- [Development checks and quality review](docs/development.md#long-chat-verification-and-installer-repair-2026-10-13)
+
+Upgrade existing databases before running standalone tool trials or persisting agent graph settings: migrations
+`20261003_0002_tool_executions` and
+`20261003_0003_graph_context` add nullable workflow references for tool trials and conservative graph defaults for
+existing agents. See [migration rationale and limits](docs/agent-harness.md). After local client updates, reload the
+Agency Chrome extension and restart the Windows companion so fresh authorization checks apply.
+
 ## Contributing
 
 Open Agency is a long-lived backend. Contributions should preserve clear module boundaries and avoid parallel systems.
@@ -368,13 +491,14 @@ Guidelines:
 
 - Keep route handlers thin and move behavior into services.
 - Treat `app/domain` contracts as canonical.
-- Keep add-on feature work behind optional module specs instead of hardcoding pack-specific routes, tools, or settings into core.
+- Keep add-on feature work behind optional module specs instead of hardcoding pack-specific routes, tools, or settings
+  into core.
 - Document non-obvious orchestration, approval, retry, adapter, or guardrail logic close to the code.
 - Open an issue first for larger changes or feature proposals.
 
-If you use Open Agency as a foundation for your own product, deployment, fork, or internal platform, please retain attribution
-to the original project and consider opening pull requests for fixes, hardening work, documentation improvements, or
-general-purpose features that could help the upstream project.
+If you use Open Agency as a foundation for your own product, deployment, fork, or internal platform, please retain
+attribution to the original project and consider opening pull requests for fixes, hardening work, documentation
+improvements, or general-purpose features that could help the upstream project.
 
 Contributor docs:
 
@@ -395,8 +519,8 @@ Contributor docs:
 
 Open Agency was created by Keh Chin Leong (KEH) and is maintained with contributions from the Open Agency community.
 
-When redistributing or building on this repository, please credit the original Open Agency project and preserve applicable
-copyright, license, and attribution notices.
+When redistributing or building on this repository, please credit the original Open Agency project and preserve
+applicable copyright, license, and attribution notices.
 
 ## License
 

@@ -1,9 +1,28 @@
 services:
+  whatsapp-bridge:
+    build:
+      context: .
+      dockerfile: docker/whatsapp-bridge/Dockerfile
+    container_name: open-agency-whatsapp-bridge
+    environment:
+      WHATSAPP_BRIDGE_SIGNING_SECRET: ${BROWSER_RUNTIME_SIGNING_SECRET:?Set BROWSER_RUNTIME_SIGNING_SECRET in .env}
+      AGENCY_BACKEND_URL: http://backend:8000
+    volumes:
+      - whatsapp_sessions:/sessions
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "node", "-e", "fetch('http://127.0.0.1:8020/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   backend:
     build:
       context: .
       dockerfile: docker/backend/Dockerfile
     container_name: open-agency-backend
+    # Use the current trusted-dev launcher rather than a stale image copy.
+    command: [ "sh", "/workspace/open-agency/docker/backend/entrypoint.sh" ]
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
@@ -16,9 +35,11 @@ services:
       REDIS_PORT: "6379"
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       AGENCY_INTERNAL_API_KEY: ${AGENCY_INTERNAL_API_KEY:-}
+      WHATSAPP_BRIDGE_URL: http://whatsapp-bridge:8020
       BROWSER_RUNTIME_URL: http://browser-runtime:8010
       BROWSER_RUNTIME_SIGNING_SECRET: ${BROWSER_RUNTIME_SIGNING_SECRET:?Set BROWSER_RUNTIME_SIGNING_SECRET in .env (32+ characters)}
       BROWSER_UNIFIED_ENABLED: ${BROWSER_UNIFIED_ENABLED:-true}
+      BROWSER_LOCAL_ALLOWED_ORIGINS: ${BROWSER_LOCAL_ALLOWED_ORIGINS:-}
       OBSERVABILITY_EXPORTERS: ${OBSERVABILITY_EXPORTERS:-jsonl}
       OBSERVABILITY_REDACT_SECRETS: ${OBSERVABILITY_REDACT_SECRETS:-true}
       OBSERVABILITY_JSONL_PATH: ${OBSERVABILITY_JSONL_PATH:-logs/observability.jsonl}
@@ -28,9 +49,12 @@ services:
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       OTEL_SDK_DISABLED: "true"
       BACKEND_RELOAD: ${BACKEND_RELOAD:-true}
+      BACKEND_GRACEFUL_SHUTDOWN_SECONDS: ${BACKEND_GRACEFUL_SHUTDOWN_SECONDS:-30}
       WORKFLOW_SCHEDULER_ENABLED: ${WORKFLOW_SCHEDULER_ENABLED:-false}
       WORKFLOW_SCHEDULER_INTERVAL_SECONDS: ${WORKFLOW_SCHEDULER_INTERVAL_SECONDS:-30}
       EXECUTION_WAIT_POLL_INTERVAL_SECONDS: ${EXECUTION_WAIT_POLL_INTERVAL_SECONDS:-1}
+      APPROVAL_CONTINUATION_RECOVERY_ENABLED: ${APPROVAL_CONTINUATION_RECOVERY_ENABLED:-true}
+      APPROVAL_CONTINUATION_RECOVERY_INTERVAL_SECONDS: ${APPROVAL_CONTINUATION_RECOVERY_INTERVAL_SECONDS:-10}
       MAIN_AGENT_WORKFLOW_MONITOR_ENABLED: ${MAIN_AGENT_WORKFLOW_MONITOR_ENABLED:-true}
       MAIN_AGENT_WORKFLOW_MONITOR_DEFAULT_ENABLED: ${MAIN_AGENT_WORKFLOW_MONITOR_DEFAULT_ENABLED:-true}
       MAIN_AGENT_WORKFLOW_MONITOR_INTERVAL_SECONDS: ${MAIN_AGENT_WORKFLOW_MONITOR_INTERVAL_SECONDS:-60}
@@ -97,6 +121,8 @@ services:
       - .:/workspace/open-agency:rw
       - ${AGENCY_FE_DIR:-../open-agency-fe}:/workspace/open-agency-fe:rw
       - ./app:/app/app:rw
+      # Keep agent-authored packages across backend recreation and visible to developers.
+      - ./generated_tools:/app/generated_tools:rw
       - ./alembic:/app/alembic:rw
       - ./scripts:/app/scripts:rw
       - ./app.py:/app/app.py:rw
@@ -108,6 +134,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:rw
       - ${CODEX_HOME_SOURCE:-codex_home}:/codex:rw
     depends_on:
+      whatsapp-bridge:
+        condition: service_healthy
       browser-runtime:
         condition: service_healthy
       postgres:
@@ -131,6 +159,8 @@ services:
     container_name: open-agency-browser-runtime
     environment:
       APP_ENV: development
+      BROWSER_PROVIDER: ${BROWSER_PROVIDER:-playwright-mcp}
+      BROWSER_LOCAL_ALLOWED_ORIGINS: ${BROWSER_LOCAL_ALLOWED_ORIGINS:-}
       BROWSER_RUNTIME_SIGNING_SECRET: ${BROWSER_RUNTIME_SIGNING_SECRET:?Set BROWSER_RUNTIME_SIGNING_SECRET in .env (32+ characters)}
       BROWSER_RUNTIME_RELEASE: ${BROWSER_RUNTIME_RELEASE:-local}
       BROWSER_RUNTIME_IMAGE_REF: ${BROWSER_RUNTIME_IMAGE:-open-agency-browser-runtime:latest}
@@ -151,6 +181,8 @@ services:
       BROWSER_IGNORE_HTTPS_ERRORS: ${BROWSER_IGNORE_HTTPS_ERRORS:-false}
       BROWSER_SCRAPLING_ENABLED: ${BROWSER_SCRAPLING_ENABLED:-true}
       BROWSER_RUNTIME_PROXY_BINDINGS_JSON: ${BROWSER_RUNTIME_PROXY_BINDINGS_JSON:-{}}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${BROWSER_RUNTIME_BIND_HOST:-127.0.0.1}:${BROWSER_RUNTIME_PORT:-8010}:8010"
     volumes:
@@ -190,10 +222,13 @@ services:
         exec npm run dev:lan -- -p 3000
     environment:
       NEXT_TELEMETRY_DISABLED: "1"
-      NEXT_ALLOWED_DEV_ORIGINS: ${NEXT_ALLOWED_DEV_ORIGINS:-localhost,127.0.0.1}
+      NEXT_ALLOWED_DEV_ORIGINS: ${NEXT_ALLOWED_DEV_ORIGINS:-localhost,127.0.0.1,frontend,host.docker.internal}
       NEXT_PUBLIC_APP_ENV: local
       AGENCY_FE_ENABLE_BACKEND_REWRITE: "true"
-      NEXT_PUBLIC_AGENCY_API_BASE_URL: /backend
+      # Browser requests must pass through the authenticated Next.js BFF. A
+      # plain rewrite to the backend cannot attach the server-only identity
+      # key that validates the user claims.
+      NEXT_PUBLIC_AGENCY_API_BASE_URL: /api/agency
       LOCAL_BACKEND: /backend
       AGENCY_INTERNAL_API_BASE_URL: http://backend:8000
       AGENCY_BACKEND_INTERNAL_API_KEY: ${AGENCY_INTERNAL_API_KEY:-}
@@ -520,6 +555,7 @@ services:
       retries: 10
 
 volumes:
+  whatsapp_sessions:
   browser_runtime_data:
   codex_home:
   frontend_node_modules:

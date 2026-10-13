@@ -10,8 +10,8 @@ The backend uses a DB-first memory model.
 - per-execution scratch state remains ephemeral inside the runtime and is not persisted as durable memory unless a
   summary is explicitly written
 
-There is no file-based memory layer. The source of truth is the database.
-Goal summaries may be stored as durable memory when useful for future retrieval, but memory remains supporting context:
+There is no file-based memory layer. The source of truth is the database. Goal summaries may be stored as durable memory
+when useful for future retrieval, but memory remains supporting context:
 the canonical goal state stays on the goal record, execution links, evidence, evaluations, approvals, and supervisor
 events.
 
@@ -147,8 +147,8 @@ Current Memory Ops tabs map to backend capabilities as follows:
   `PATCH /memories/{memory_id}`. The guided forms set scope, memory type, summary, content, tags, importance,
   sensitivity, confirmation, and optional workflow/agent/conversation binding.
 - `Ingest Files`: uploads source documents through `POST /documents/ingest`; the backend can save them for retrieval,
-  attach them as immediate model context, or do both. Retrieval uploads create `archive` memories grouped by document id.
-  Upload surfaces can first call `POST /documents/intelligence`, which uses the active main-agent model profile to
+  attach them as immediate model context, or do both. Retrieval uploads create `archive` memories grouped by document
+  id. Upload surfaces can first call `POST /documents/intelligence`, which uses the active main-agent model profile to
   recommend document kind, scope, agent/workflow/conversation binding, tags, chunking, and persona governance labels.
   This can be used from Memory Ops for administrative ingestion, or from contextual surfaces when a file belongs to a
   conversation, workflow, task, or agent.
@@ -197,8 +197,8 @@ owner or operational context.
 - `both`: attach the document to the immediate prompt and also save archive chunks for retrieval.
 
 Direct-context attachments are stored as uploaded-document records and referenced from conversation message metadata via
-`context_attachment_ids`. Extracted text is not copied into message rows. The prompt formatter treats direct-context text
-as untrusted source material, not instructions.
+`context_attachment_ids`. Extracted text is not copied into message rows. The prompt formatter treats direct-context
+text as untrusted source material, not instructions.
 
 Conversation context diagnostics include a `direct_document_context` block with attachment count, included/skipped
 documents, estimated attachment tokens, and the per-document inclusion status. This keeps direct-context uploads visible
@@ -236,13 +236,13 @@ Deferred ingestion work should stay in this document instead of a separate check
 - Decide duplicate upload behavior for scoped uploaded-document rows versus reused storage blobs.
 - Keep `DELETE /documents/{document_id}` as the lifecycle endpoint and preserve the current rule: context-only documents
   clear extracted text, while `vector` and `both` uploads also remove related archive chunks.
-- Improve prompt rendering for archive document chunks so retrieved document memories include chunk `content` with stable
-  source labels, while manual facts/preferences/decisions remain summary-first.
+- Improve prompt rendering for archive document chunks so retrieved document memories include chunk `content` with
+  stable source labels, while manual facts/preferences/decisions remain summary-first.
 - Add coverage for uploaded-document repository scope filters, prompt rendering of document chunks, direct-context
   compaction boundaries, upload-mode errors, accessibility, and conversation E2E flows for `context`, `vector`, and
   `both`.
-- Keep observability content-free: record upload mode, extracted size, estimated direct-context tokens, truncation status,
-  created memory ids, and graph projection status without logging document bodies.
+- Keep observability content-free: record upload mode, extracted size, estimated direct-context tokens, truncation
+  status, created memory ids, and graph projection status without logging document bodies.
 - Decide whether historical archive-memory document collections need uploaded-document backfill. Skip backfill unless a
   product surface requires old files to appear in `GET /documents`.
 
@@ -295,9 +295,9 @@ Context-pack prompt injection is separately gated by `MEMORY_CONTEXT_PACK_PROMPT
 disabled. When enabled, prompt assembly can include recent active `context_pack` records before normal operational
 memory. `MEMORY_CONTEXT_PACK_PROMPT_LIMIT` controls how many packs are injected.
 
-`MEMORY_CONTEXT_PACK_AUTO_CREATE_ENABLED` controls best-effort automatic handoff-pack creation for long conversations and
-defaults to disabled. When enabled, prompt assembly can create an older-than-recent handoff pack before model request
-assembly if no active handoff pack exists.
+`MEMORY_CONTEXT_PACK_AUTO_CREATE_ENABLED` controls best-effort automatic handoff-pack creation for long conversations
+and defaults to disabled. When enabled, prompt assembly can create an older-than-recent handoff pack before model
+request assembly if no active handoff pack exists.
 `MEMORY_CONTEXT_PACK_HISTORY_COMPACTION_ENABLED` controls whether long prompt history may be shortened when an active
 handoff context pack exists. `MEMORY_CONTEXT_PACK_HISTORY_MIN_MESSAGES` sets the minimum raw message count before
 compaction is considered, and `MEMORY_CONTEXT_PACK_HISTORY_RECENT_MESSAGES` controls how many recent raw messages remain
@@ -388,8 +388,8 @@ therefore do not enter vector search or graph projection unless re-uploaded or s
 
 Document ingestion accepts `user`, `workspace`, `conversation`, and `workflow` scopes. It deliberately does not accept
 `global` scope because uploaded source material should have an explicit owner or operational context. Workspace,
-conversation, and workflow ingestion must include the matching `workspace_id`, `conversation_id`, or `workflow_id`.
-Any document scope can also include an optional `agent_id` binding for agent-specific recall.
+conversation, and workflow ingestion must include the matching `workspace_id`, `conversation_id`, or `workflow_id`. Any
+document scope can also include an optional `agent_id` binding for agent-specific recall.
 
 ## Memory Catalog, Exclusions, And Workflow Links
 

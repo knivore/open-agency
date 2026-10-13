@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import subprocess
@@ -12,11 +13,13 @@ from app.domain import ToolDefinition, ToolType
 from app.runtime.native.errors import ToolExecutionError
 from app.tools.policies.command import blocked_command_reason
 from app.tools.policies.paths import blocked_path_reason
+from app.tools.process_control import await_process_cleanup, shell_process_options, terminate_shell_process_tree
 from .base import ToolExecutionContext
 
 
 class ShellCommandToolExecutor:
     tool_type = ToolType.SHELL_COMMAND
+    async_execution = True
     _DEFAULT_TIMEOUT_SECONDS = 30
     _DEFAULT_MAX_TIMEOUT_SECONDS = 7_200
     _DEFAULT_MAX_OUTPUT_BYTES = 50_000
@@ -25,22 +28,7 @@ class ShellCommandToolExecutor:
 
     def execute(self, tool: ToolDefinition, arguments: dict[str, object], context: ToolExecutionContext) -> dict[
         str, object]:
-        if not tool.security.allow_shell:
-            raise ToolExecutionError(f"Shell tool '{tool.id}' is disabled")
-        if not tool.security.sandbox_required:
-            raise ToolExecutionError(f"Shell tool '{tool.id}' requires sandbox_required=True")
-        if not tool.security.requires_approval:
-            raise ToolExecutionError(f"Shell tool '{tool.id}' requires requires_approval=True")
-
-        command = arguments.get("command") or tool.implementation.config.get("command") or tool.implementation.target
-        if not str(command).strip():
-            raise ToolExecutionError("Shell command tools require a non-empty command")
-        self._enforce_command_policy(str(command))
-
-        mode = str(arguments.get("mode") or tool.implementation.config.get("mode") or "auto").lower()
-        executable, shell_label = self._resolve_shell(mode)
-        timeout = self._resolve_timeout(arguments, tool)
-        cwd = self._resolve_cwd(arguments.get("cwd") or tool.implementation.config.get("cwd"), tool)
+        command, mode, executable, shell_label, timeout, cwd = self._prepare_execution(tool, arguments)
         started_at = time.perf_counter()
         try:
             completed = subprocess.run(  # noqa: S603
@@ -81,6 +69,28 @@ class ShellCommandToolExecutor:
                 "overflow_path": presentation["overflow_path"],
             }
 
+        return self._completed_result(completed, command, mode, shell_label, started_at, context)
+
+    def _prepare_execution(self, tool, arguments):
+        if not tool.security.allow_shell:
+            raise ToolExecutionError(f"Shell tool '{tool.id}' is disabled")
+        if not tool.security.sandbox_required:
+            raise ToolExecutionError(f"Shell tool '{tool.id}' requires sandbox_required=True")
+        if not tool.security.requires_approval:
+            raise ToolExecutionError(f"Shell tool '{tool.id}' requires requires_approval=True")
+
+        command = arguments.get("command") or tool.implementation.config.get("command") or tool.implementation.target
+        if not str(command).strip():
+            raise ToolExecutionError("Shell command tools require a non-empty command")
+        self._enforce_command_policy(str(command))
+
+        mode = str(arguments.get("mode") or tool.implementation.config.get("mode") or "auto").lower()
+        executable, shell_label = self._resolve_shell(mode)
+        timeout = self._resolve_timeout(arguments, tool)
+        cwd = self._resolve_cwd(arguments.get("cwd") or tool.implementation.config.get("cwd"), tool)
+        return command, mode, executable, shell_label, timeout, cwd
+
+    def _completed_result(self, completed, command, mode, shell_label, started_at, context):
         duration_ms = int((time.perf_counter() - started_at) * 1000)
         stdout_is_binary = self._is_binary(completed.stdout)
         stderr_is_binary = self._is_binary(completed.stderr)
@@ -119,6 +129,91 @@ class ShellCommandToolExecutor:
             "truncated": presentation["truncated"],
             "overflow_path": presentation["overflow_path"],
         }
+
+    async def aexecute(self, tool, arguments, context):
+        command, mode, executable, shell_label, timeout, cwd = self._prepare_execution(tool, arguments)
+        await self._require_execution_running(context)
+        started_at = time.perf_counter()
+        options = shell_process_options()
+        spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+            *self._build_shell_invocation(executable, shell_label, str(command)),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=str(cwd), **options))
+        try:
+            # Cancellation during spawn must still recover the owned process
+            # handle, otherwise a child could survive without a cleanup owner.
+            process = await asyncio.shield(spawn)
+        except asyncio.CancelledError:
+            process = await await_process_cleanup(spawn)
+            await await_process_cleanup(self._terminate_process_tree(process))
+            raise
+        except FileNotFoundError as exc:
+            raise ToolExecutionError(f"Shell mode '{mode}' is not available") from exc
+        reader = asyncio.create_task(process.communicate())
+        watcher = asyncio.create_task(self._watch_execution(context))
+        try:
+            done, _ = await asyncio.wait({reader, watcher}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+            if watcher in done:
+                await watcher  # A persisted Stop/goal pause wins over late output.
+            if reader not in done:
+                await self._terminate_process_tree(process)
+                try:
+                    stdout, stderr = await asyncio.wait_for(asyncio.shield(reader), timeout=2)
+                except asyncio.TimeoutError:
+                    stdout, stderr = b"", b""
+                duration_ms = int((time.perf_counter() - started_at) * 1000)
+                stdout = self._decode_bytes(stdout)
+                stderr = self._decode_bytes(stderr) or f"Command timed out after {timeout}s"
+                presentation = self._format_presentation(stdout=stdout, stderr=stderr, returncode=124,
+                                                         duration_ms=duration_ms, context=context)
+                return {"status": "error", "command": str(command), "mode": mode, "shell": shell_label,
+                        "stdout": self._truncate_for_return(stdout), "stderr": self._truncate_for_return(stderr),
+                        "returncode": 124, "exit_code": 124, "duration_ms": duration_ms,
+                        "output_text": presentation["text"], "truncated": presentation["truncated"],
+                        "overflow_path": presentation["overflow_path"]}
+            stdout, stderr = await reader
+            await self._require_execution_running(context)
+            return self._completed_result(subprocess.CompletedProcess([], process.returncode, stdout, stderr),
+                                          command, mode, shell_label, started_at, context)
+        except BaseException:
+            # Stop, shutdown cancellation, or a failed control read must not
+            # leave the command running. Preserve cancellation for its caller.
+            await await_process_cleanup(self._terminate_process_tree(process))
+            raise
+        finally:
+            watcher.cancel()
+            reader.cancel()
+            await asyncio.gather(watcher, reader, return_exceptions=True)
+
+    async def _require_execution_running(self, context):
+        if context.execution_store is None:
+            return
+        execution = await context.execution_store.get_execution(context.execution_id)
+        if execution is None:
+            # Conversation tools have synthetic IDs; their turn cancellation
+            # reaches this coroutine directly. Workflow sources must exist.
+            if context.workflow_id:
+                raise ToolExecutionError("Command execution is missing")
+            return
+        from app.domain import ExecutionStatus, GoalStatus
+        from app.domain.goals import TERMINAL_GOAL_STATUSES
+        if execution.status in {ExecutionStatus.PAUSED, ExecutionStatus.CANCELLING, ExecutionStatus.CANCELLED,
+                                ExecutionStatus.COMPLETED, ExecutionStatus.FAILED}:
+            raise ToolExecutionError("Command execution was stopped or paused")
+        if context.workflow_id and execution.workflow_id != context.workflow_id:
+            raise ToolExecutionError("Command execution belongs to another workflow")
+        if execution.goal_id:
+            api = getattr(context.api_tool_runtime_executor, "context", None)
+            goal = await api.goal_repo.get(execution.goal_id) if api else None
+            if (goal is None or goal.owner_actor != execution.created_by
+                    or goal.status in TERMINAL_GOAL_STATUSES or goal.status == GoalStatus.PAUSED):
+                raise ToolExecutionError("Command goal was stopped or paused")
+
+    async def _watch_execution(self, context):
+        while True:
+            await asyncio.sleep(0.25)
+            await self._require_execution_running(context)
+
+    _terminate_process_tree = staticmethod(terminate_shell_process_tree)
 
     def _resolve_shell(self, mode: str) -> tuple[str | None, str]:
         normalized = mode.lower().strip()

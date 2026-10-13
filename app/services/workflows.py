@@ -39,6 +39,9 @@ from app.services.memory import MemoryService
 from app.services.workflow_validation import WorkflowValidationService
 
 MONITOR_EVENT_TYPES = {
+    ExecutionEventType.WORKFLOW_REVIEW_RECORDED,
+    ExecutionEventType.WORKFLOW_REVIEW_VALIDATED,
+    ExecutionEventType.WORKFLOW_FEEDBACK_RECEIVED,
     ExecutionEventType.MONITOR_FINDING_CREATED,
     ExecutionEventType.MONITOR_EVALUATION_RECORDED,
     ExecutionEventType.MONITOR_IMPROVEMENT_PROPOSED,
@@ -64,11 +67,51 @@ class WorkflowAgentPromotionConflictError(ValueError):
     """Raised when a workflow agent promotion would overwrite an unrelated global agent."""
 
 
+class WorkflowRevisionConflictError(ValueError):
+    """The editor's source definition changed before its new revision was saved."""
+
+
 @dataclass(slots=True)
 class WorkflowService:
     """Coordinate workflow lifecycle actions with execution and monitoring services."""
 
     context: ApiContext
+
+    async def update_workflow_definition(self, workflow_id: str, patch: dict[str, Any], *,
+                                         expected_workflow: WorkflowDefinition) -> WorkflowDefinition:
+        """Save an editor patch as a new revision while retaining its source."""
+        before = expected_workflow
+        if before.id != workflow_id or patch.get("id", workflow_id) != workflow_id:
+            raise ValueError("Workflow identity cannot change during an update")
+        versioning_patch = patch.get("versioning", {})
+        if not isinstance(versioning_patch, dict):
+            raise ValueError("Workflow versioning must be an object")
+        if "revision" in versioning_patch:
+            revision = versioning_patch["revision"]
+            if isinstance(revision, bool) or not isinstance(revision, int):
+                raise ValueError("Workflow revision must be an integer")
+            if revision != before.versioning.revision:
+                raise WorkflowRevisionConflictError("Workflow changed since this editor loaded; reload before saving")
+        payload = before.model_dump(mode="json")
+        payload.update(patch)
+        payload["versioning"] = {**before.versioning.model_dump(mode="json"), **versioning_patch}
+        candidate = WorkflowDefinition.model_validate(payload)
+        if candidate == before:
+            return before  # Autosave no-ops must not create empty revisions.
+        candidate = candidate.model_copy(update={"versioning": candidate.versioning.model_copy(update={
+            "revision": before.versioning.revision + 1,
+            "parent_version": before.versioning.version,
+        })})
+        # Checking both revision and definition also fences older mutation paths
+        # that still replace metadata without advancing the revision number.
+        applied = await self.context.workflow_repo.save_if_revision(candidate,
+                                                                    before.versioning.revision,
+                                                                    expected_definition=before.model_dump(mode="json"))
+        if not applied:
+            raise WorkflowRevisionConflictError("Workflow changed during this save; reload before saving")
+        await self.maybe_replace_active_executions_for_revision_change(
+            before=before, after=candidate, source="workflow_update")
+        return candidate
 
     async def workflow_persona_version_notices(self, workflow_id: str) -> dict[str, Any]:
         workflow = await self.context.workflow_repo.get(workflow_id)
@@ -397,6 +440,9 @@ class WorkflowService:
             "reason",
             "store_run_summaries",
             "store_failure_summaries",
+            "review_runs",
+            "store_lessons",
+            "auto_apply_improvements",
             "allow_improvement_proposals",
             "allow_evaluation_agent_review",
             "allow_self_monitoring",
@@ -459,6 +505,9 @@ class WorkflowService:
             return value if isinstance(value, bool) else None
 
         control_defaults = {
+            "review_runs": True,
+            "store_lessons": True,
+            "auto_apply_improvements": False,
             "store_run_summaries": False,
             "store_failure_summaries": False,
             "allow_improvement_proposals": False,
@@ -792,6 +841,12 @@ class WorkflowService:
                 if event.event_type == ExecutionEventType.MONITOR_IMPROVEMENT_PROPOSED
             ],
             "proposal_history": proposal_history,
+            "reviews": [event.model_dump(mode="json") for event in events
+                        if event.event_type == ExecutionEventType.WORKFLOW_REVIEW_RECORDED],
+            "review_validations": [event.model_dump(mode="json") for event in events
+                                   if event.event_type == ExecutionEventType.WORKFLOW_REVIEW_VALIDATED],
+            "feedback": [event.model_dump(mode="json") for event in events
+                         if event.event_type == ExecutionEventType.WORKFLOW_FEEDBACK_RECEIVED],
             "evaluations": [
                 event.model_dump(mode="json")
                 for event in events
@@ -2291,8 +2346,10 @@ class WorkflowService:
             ),
             None,
         )
+        from app.services.workflow_reviews import WorkflowReviewService
         return {
             "settings": {
+                "review_enabled": settings.main_agent_workflow_review_enabled,
                 "enabled": settings.main_agent_workflow_monitor_enabled,
                 "default_enabled": settings.main_agent_workflow_monitor_default_enabled,
                 "interval_seconds": settings.main_agent_workflow_monitor_interval_seconds,
@@ -2311,6 +2368,7 @@ class WorkflowService:
                 },
                 "recent_actions": monitor_actions[-20:],
             },
+            "review_queue": await WorkflowReviewService(self.context).queue_status(),
             "active_profile": active_profile.model_dump(mode="json") if active_profile is not None else None,
             "notification_route": {
                 "approval_conversation_id": approval_conversation_id,

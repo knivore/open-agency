@@ -77,8 +77,8 @@ This keeps MCP as an adapter layer, not a new execution model.
   rejected before an MCP subprocess is created. Configure exact reviewed versions for enabled built-in servers;
   unversioned compatibility defaults fail closed during discovery.
 - `MCP_SERVER_ALLOWED_ENV_VARS` limits both the source environment variables and child-process target keys. For
-  `env://` references the source and target must match, preventing an allowed child key from laundering another
-  backend secret.
+  `env://` references the source and target must match, preventing an allowed child key from laundering another backend
+  secret.
 - Stdio MCP subprocesses receive a normalized PATH from `MCP_SERVER_EXTRA_PATHS` plus common system locations so `npx`,
   `uvx`, `node`, and Docker-backed servers are discoverable without hardcoding machine-specific absolute paths.
 - No command string is constructed from user input; `command` and `args` come from saved server definitions.

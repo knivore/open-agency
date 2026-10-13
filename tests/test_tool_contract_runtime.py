@@ -1,18 +1,17 @@
 from __future__ import annotations
 
-import os
 import asyncio
 import json
+import os
 import subprocess
 import tempfile
 import unittest
+from PIL import Image
+from fastapi.testclient import TestClient
+from openpyxl import Workbook, load_workbook
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-
-from fastapi.testclient import TestClient
-from openpyxl import Workbook, load_workbook
-from PIL import Image
 
 from app.api.context import create_test_api_context
 from app.api.main import create_app
@@ -43,22 +42,21 @@ from app.domain import (
     UserDefinition,
     WorkflowDefinition,
 )
-from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
+from app.runtime.streaming.event_bus import RuntimeEventBus, set_default_runtime_event_bus
 from app.services.executions import ExecutionService
+from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
+from app.services.workflows import WorkflowService
 from app.tools.cli_discovery import list_builtin_tool_definitions
 from app.tools.contracts.loader import load_contracts
 from app.tools.contracts.registry import ToolContractRegistry, get_default_contract_registry
 from app.tools.contracts.validator import ToolContractValidationError, validate_tool_input, validate_tool_output
 from app.tools.definitions import get_tool_catalog_specs
-from app.tools.policies.engine import PolicyEngine
 from app.tools.implementations.http_integrations import execute_custom_api
+from app.tools.policies.engine import PolicyEngine
 from app.tools.registry import ToolRegistry
 from app.tools.runtime.executor import ToolRuntimeExecutor
 from app.tools.runtime.pr_payloads import build_dry_run_pr_payload
 from app.tools.runtime.store import JsonlToolRunStore
-from app.services.workflows import WorkflowService
-from app.runtime.streaming.event_bus import RuntimeEventBus, set_default_runtime_event_bus
-
 
 README_PATCH = """diff --git a/README.md b/README.md
 --- a/README.md
@@ -343,6 +341,7 @@ class ToolContractRuntimeTests(unittest.TestCase):
                     id="schedule-nav",
                     name="Nightly Workflow",
                     workflow_id="workflow-nav",
+                    metadata={"schedule_owner_actor": "user-contract"},
                 )
             )
             await context.uploaded_document_repo.create(
@@ -713,7 +712,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
                     origin_message_id="message-remediate-1",
                     summary="Proposal approval.",
                     approved_by_user_id="user-contract",
-                    metadata={"source": "workflow_service", "workflow_id": "workflow-remediate", "proposal_id": proposal_id},
+                    metadata={"source": "workflow_service", "workflow_id": "workflow-remediate",
+                              "proposal_id": proposal_id},
                 )
             )
             steering_approval = await context.conversation_approval_repo.create(
@@ -727,7 +727,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
                     conversation_id="conversation-remediate-2",
                     origin_message_id="message-remediate-2",
                     summary="Steering approval.",
-                    metadata={"source": "workflow_service", "workflow_id": "workflow-remediate", "approval_id": "steering-1"},
+                    metadata={"source": "workflow_service", "workflow_id": "workflow-remediate",
+                              "approval_id": "steering-1"},
                 )
             )
             await WorkflowService(context).update_workflow_improvement_proposal(
@@ -1182,7 +1183,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
         async def scenario():
             context = create_test_api_context()
             await context.model_profile_repo.save(
-                ModelProfileDefinition(id="profile-main-default", name="Main Default", provider="fake", model="fake-model")
+                ModelProfileDefinition(id="profile-main-default", name="Main Default", provider="fake",
+                                       model="fake-model")
             )
             profile = await MainAgentSetupService(context).create_main_agent(
                 MainAgentSetupConfig(
@@ -1369,7 +1371,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
                 },
             )
             self.assertEqual(kwargs["ca_bundle_path"], "/tmp/onecli-ca.pem")
-            self.assertEqual(kwargs["headers"]["X-Agency-OneCLI-Correlation-ID"], response.result["onecli"]["correlation_id"])
+            self.assertEqual(kwargs["headers"]["X-Agency-OneCLI-Correlation-ID"],
+                             response.result["onecli"]["correlation_id"])
             self.assertEqual(kwargs["headers"]["X-Agency-User-ID"], "user-runtime")
             self.assertNotIn("env://ONECLI_AGENT_TOKEN", str(kwargs["headers"]))
 
@@ -1431,7 +1434,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
                     "https": "http://x:mapped-onecli-token@onecli.local:10255",
                 },
             )
-            self.assertEqual(kwargs["headers"]["X-Agency-OneCLI-Correlation-ID"], response.result["onecli"]["correlation_id"])
+            self.assertEqual(kwargs["headers"]["X-Agency-OneCLI-Correlation-ID"],
+                             response.result["onecli"]["correlation_id"])
             self.assertEqual(kwargs["headers"]["X-Agency-User-ID"], "user-runtime")
             self.assertNotIn("global-onecli-token", str(kwargs))
             actions = context.runtime_operations.snapshot_dict()["recent_actions"]
@@ -1504,7 +1508,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
                     "https": "http://x:global-onecli-token@onecli.local:10255",
                 },
             )
-            self.assertEqual(kwargs["headers"]["X-Agency-OneCLI-Correlation-ID"], response.result["onecli"]["correlation_id"])
+            self.assertEqual(kwargs["headers"]["X-Agency-OneCLI-Correlation-ID"],
+                             response.result["onecli"]["correlation_id"])
             self.assertEqual(kwargs["headers"]["X-Agency-User-ID"], "user-other-runtime")
             self.assertNotIn("owner-mapped-onecli-token", str(kwargs))
             actions = context.runtime_operations.snapshot_dict()["recent_actions"]
@@ -1765,7 +1770,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
                     self.assertEqual(response.verdict, "deny")
                     rules_by_id = {rule.id: rule for rule in response.policyVerdict.rules}
                     self.assertEqual(rules_by_id["http-mutation-approval-context"].outcome, "deny")
-                    self.assertIn("requires an explicitly approved", rules_by_id["http-mutation-approval-context"].reason)
+                    self.assertIn("requires an explicitly approved",
+                                  rules_by_id["http-mutation-approval-context"].reason)
                     mock_execute.assert_not_called()
 
                     events = []
@@ -1903,13 +1909,15 @@ class ToolContractRuntimeTests(unittest.TestCase):
                     actor="user-memory",
                 )
                 memory_id = remember.result["memory"]["id"]
-                listed = await executor.run_async("agency.memory.list", {"scope": "user", "query": "concise"}, actor="user-memory")
+                listed = await executor.run_async("agency.memory.list", {"scope": "user", "query": "concise"},
+                                                  actor="user-memory")
                 updated = await executor.run_async(
                     "agency.memory.update",
                     {"memory_id": memory_id, "summary": "Prefers concise engineering updates."},
                     actor="user-memory",
                 )
-                deleted = await executor.run_async("agency.memory.delete", {"memory_id": memory_id}, actor="user-memory")
+                deleted = await executor.run_async("agency.memory.delete", {"memory_id": memory_id},
+                                                   actor="user-memory")
 
                 self.assertEqual(remember.verdict, "ok")
                 self.assertEqual(remember.result["memory"]["created_by_user_id"], "user-memory")
@@ -2091,7 +2099,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             store = JsonlToolRunStore(Path(tmp) / "tool_runs.jsonl")
-            executor = ToolRuntimeExecutor(run_store=store)
+            executor = ToolRuntimeExecutor(policy_engine=PolicyEngine(allowed_http_hosts=["example.test"]),
+                                           run_store=store)
             response = executor.run(
                 "agency.browser.open",
                 {"url": "https://example.test"},
@@ -2124,12 +2133,14 @@ class ToolContractRuntimeTests(unittest.TestCase):
     def test_runtime_routes_all_browser_tools_through_contract_executor(self):
         browser_cases = [
             ("agency.browser.screenshot", {}, "screenshot", "screenshot ok"),
-            ("agency.browser.analyze-screenshot", {"text": "Analyze the page"}, "screenshot_and_analyse", "analysis ok"),
+            ("agency.browser.analyze-screenshot", {"text": "Analyze the page"}, "screenshot_and_analyse",
+             "analysis ok"),
             (
                 "agency.browser.extract-screenshot",
                 {"text": "Extract content"},
                 "screenshot_and_extract",
-                {"page_type": "generic", "page_url": "https://example.test", "content": {"summary": "ok", "text": "ok"}},
+                {"page_type": "generic", "page_url": "https://example.test",
+                 "content": {"summary": "ok", "text": "ok"}},
             ),
             ("agency.browser.scroll", {"scroll_direction": "down 1"}, "scroll_page", "scroll ok"),
             ("agency.browser.select-option", {"instruction": "Select 'A'"}, "select_dropdown", "select ok"),
@@ -2145,7 +2156,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             executor = ToolRuntimeExecutor(run_store=JsonlToolRunStore(Path(tmp) / "tool_runs.jsonl"))
             for tool_name, payload, handler_name, raw_result in browser_cases:
-                with self.subTest(tool_name=tool_name), patch(f"app.tools.runtime.executor.{handler_name}") as mock_handler:
+                with self.subTest(tool_name=tool_name), patch(
+                        f"app.tools.runtime.executor.{handler_name}") as mock_handler:
                     mock_handler.return_value = raw_result
                     response = executor.run(tool_name, payload, actor="approved/user-runtime")
 
@@ -2321,7 +2333,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
             self.assertIsNotNone(response.result)
             assert response.result is not None
             self.assertEqual(response.result["status"], "success")
-            self.assertEqual(response.result["storage_uri"], "s3://mybucket/user_approved-user/workflow_reports/run_proc-1/report.docx")
+            self.assertEqual(response.result["storage_uri"],
+                             "s3://mybucket/user_approved-user/workflow_reports/run_proc-1/report.docx")
             self.assertTrue(response.signature.startswith("sha256:"))
             self.assertEqual(store.list_records()[0].tool_name, "agency.document.markdown-to-word")
 
@@ -2497,7 +2510,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
         body = capabilities.json()
         self.assertEqual(body["name"], "agency-runtime")
         self.assertEqual(
-            [tool.id for tool in list_builtin_tool_definitions() if tool.id not in {item["name"] for item in body["tools"]}],
+            [tool.id for tool in list_builtin_tool_definitions() if
+             tool.id not in {item["name"] for item in body["tools"]}],
             [],
         )
         self.assertIn("sandbox-edit", {item["name"] for item in body["tools"]})
@@ -2548,13 +2562,13 @@ class ToolContractRuntimeTests(unittest.TestCase):
     def test_capabilities_exposes_optional_module_availability_contract(self):
         try:
             with patch.dict(
-                "os.environ",
-                {
-                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
-                    "SMART_HOME_MODULE_ENABLED": "false",
-                    "PHYSICAL_DEVICES_MODULE_ENABLED": "false",
-                },
-                clear=False,
+                    "os.environ",
+                    {
+                        "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
+                        "SMART_HOME_MODULE_ENABLED": "false",
+                        "PHYSICAL_DEVICES_MODULE_ENABLED": "false",
+                    },
+                    clear=False,
             ):
                 reset_settings_cache()
                 get_default_contract_registry.cache_clear()
@@ -2586,13 +2600,13 @@ class ToolContractRuntimeTests(unittest.TestCase):
             self.assertNotIn("agency.physical.event-bus.health", tool_names)
 
             with patch.dict(
-                "os.environ",
-                {
-                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
-                    "SMART_HOME_MODULE_ENABLED": "true",
-                    "PHYSICAL_DEVICES_MODULE_ENABLED": "true",
-                },
-                clear=False,
+                    "os.environ",
+                    {
+                        "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
+                        "SMART_HOME_MODULE_ENABLED": "true",
+                        "PHYSICAL_DEVICES_MODULE_ENABLED": "true",
+                    },
+                    clear=False,
             ):
                 reset_settings_cache()
                 get_default_contract_registry.cache_clear()
@@ -2643,6 +2657,7 @@ class ToolContractRuntimeTests(unittest.TestCase):
                 os.environ["TOOL_RUN_STORE_PATH"] = previous_store
             reset_settings_cache()
 
+    @patch.dict(os.environ, {"APP_ENV": "test", "TOOL_HTTP_ALLOWED_HOSTS": "example.test"})
     @patch("app.tools.runtime.executor.open_browser")
     def test_api_runs_contract_backed_browser_open(self, mock_open_browser):
         mock_open_browser.return_value = {
@@ -2809,7 +2824,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
                 self.assertEqual(body["verdict"], "ok")
                 self.assertEqual(body["result"]["status"], "approval_requested")
                 self.assertEqual(body["result"]["approval_request"]["approval_type"], "workflow_execution")
-                self.assertEqual(body["result"]["approval_request"]["target_id"], "workflow-protected-approval-contract")
+                self.assertEqual(body["result"]["approval_request"]["target_id"],
+                                 "workflow-protected-approval-contract")
                 self.assertTrue(body["signature"].startswith("sha256:"))
         finally:
             if previous_store is None:
@@ -2981,22 +2997,22 @@ class ToolContractRuntimeTests(unittest.TestCase):
         async def run_assertions() -> None:
             context = create_test_api_context()
             for user in (
-                UserDefinition(
-                    id="user-execution-owner",
-                    email="execution-owner@example.com",
-                    display_name="Execution Owner",
-                ),
-                UserDefinition(
-                    id="user-execution-other",
-                    email="execution-other@example.com",
-                    display_name="Other Execution User",
-                ),
-                UserDefinition(
-                    id="user-execution-admin",
-                    email="execution-admin@example.com",
-                    display_name="Execution Admin",
-                    roles=["admin"],
-                ),
+                    UserDefinition(
+                        id="user-execution-owner",
+                        email="execution-owner@example.com",
+                        display_name="Execution Owner",
+                    ),
+                    UserDefinition(
+                        id="user-execution-other",
+                        email="execution-other@example.com",
+                        display_name="Other Execution User",
+                    ),
+                    UserDefinition(
+                        id="user-execution-admin",
+                        email="execution-admin@example.com",
+                        display_name="Execution Admin",
+                        roles=["admin"],
+                    ),
             ):
                 await context.user_repo.create(user)
 
@@ -3130,9 +3146,9 @@ class ToolContractRuntimeTests(unittest.TestCase):
                     {owner_execution.id, foreign_execution.id},
                 )
                 for tool_name in (
-                    "agency.execution.get",
-                    "agency.execution.events",
-                    "agency.execution.artifacts",
+                        "agency.execution.get",
+                        "agency.execution.events",
+                        "agency.execution.artifacts",
                 ):
                     admin_response = await executor.run_async(
                         tool_name,
@@ -3677,8 +3693,11 @@ class ToolContractRuntimeTests(unittest.TestCase):
         asyncio.run(run_assertions())
         mock_request.assert_not_called()
 
+    @patch.dict(os.environ, {"APP_ENV": "test", "TOOL_HTTP_ALLOWED_HOSTS": "api.example.test"})
     @patch("app.tools.implementations.http_integrations.requests.request")
     def test_native_python_http_tool_includes_execution_context_in_onecli_metadata(self, mock_request):
+        reset_settings_cache()
+        self.addCleanup(reset_settings_cache)
         mock_request.return_value = _RequestsResponse()
 
         async def run_assertions():
@@ -3773,8 +3792,11 @@ class ToolContractRuntimeTests(unittest.TestCase):
 
         asyncio.run(run_assertions())
 
+    @patch.dict(os.environ, {"APP_ENV": "test", "TOOL_HTTP_ALLOWED_HOSTS": "api.example.test"})
     @patch("app.tools.implementations.http_integrations.requests.request")
     def test_native_python_http_tool_interpolates_connector_binding(self, mock_request):
+        reset_settings_cache()
+        self.addCleanup(reset_settings_cache)
         mock_request.return_value = _RequestsResponse()
 
         async def run_assertions():
@@ -3895,7 +3917,8 @@ class ToolContractRuntimeTests(unittest.TestCase):
                         ["onecli.http.request.denied"],
                     )
                     self.assertEqual(onecli_events[-1].metadata["verdict"], "deny")
-                    self.assertIn("ONECLI_EXTERNAL_CALLS_DISABLED is true", onecli_events[-1].metadata["denial_reasons"])
+                    self.assertIn("ONECLI_EXTERNAL_CALLS_DISABLED is true",
+                                  onecli_events[-1].metadata["denial_reasons"])
             finally:
                 reset_settings_cache()
                 set_default_runtime_event_bus(None)

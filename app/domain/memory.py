@@ -33,6 +33,7 @@ class MemoryType(str, Enum):
     TASK_COMMITMENT = "task_commitment"
     ARCHIVE = "archive"
     RUN_SUMMARY = "run_summary"
+    WORKFLOW_LESSON = "workflow_lesson"
 
 
 class MemoryStatus(str, Enum):

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import httpx
 import unittest
 from datetime import datetime, timedelta, timezone
-
-import httpx
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from app.integrations.onecli_catalog import ONECLI_SECRET_PROFILE_BY_CONNECTOR
-from app.services.onecli_control import OneCLIControlClient, OneCLIControlError
+from app.services.onecli_control import OneCLIControlClient, OneCLIControlError, connector_verification_readiness
 
 
 class OneCLIControlClientTests(unittest.IsolatedAsyncioTestCase):
@@ -124,6 +125,46 @@ class OneCLIControlClientTests(unittest.IsolatedAsyncioTestCase):
             await client.verify_connection(provider="github", started_at=datetime.now(timezone.utc))
 
         self.assertNotIn(raw_secret, str(raised.exception))
+
+
+class ConnectorVerificationReadinessTests(unittest.TestCase):
+    def test_missing_and_multi_user_configuration_do_not_resolve_secrets(self):
+        for multi_user, expected in (
+                (False, "control_key_missing"),
+                (True, "owner_control_key_mapping_unavailable"),
+        ):
+            settings = SimpleNamespace(onecli_multi_user_mode=multi_user, onecli_control_api_key_secret_ref=None)
+            with patch("app.services.onecli_control.get_settings", return_value=settings), patch.object(
+                    OneCLIControlClient, "from_settings") as factory:
+                result = connector_verification_readiness()
+            factory.assert_not_called()
+            self.assertEqual(result["status"], expected)
+            self.assertFalse(result["local_configuration_valid"])
+
+    def test_invalid_key_diagnostic_does_not_expose_resolution_error(self):
+        settings = SimpleNamespace(onecli_multi_user_mode=False, onecli_control_api_key_secret_ref="env://PRIVATE_REF")
+        with patch("app.services.onecli_control.get_settings", return_value=settings), patch.object(OneCLIControlClient,
+                                                                                                    "from_settings",
+                                                                                                    side_effect=OneCLIControlError(
+                                                                                                            "PRIVATE_REF oc_private_value")):
+            result = connector_verification_readiness()
+        self.assertEqual(result["status"], "control_key_invalid_or_unresolvable")
+        self.assertNotIn("PRIVATE_REF", str(result))
+        self.assertNotIn("oc_private_value", str(result))
+
+    def test_configured_key_is_not_claimed_verified_and_makes_no_network_call(self):
+        settings = SimpleNamespace(onecli_multi_user_mode=False, onecli_control_api_key_secret_ref="env://PRIVATE_REF",
+                                   onecli_api_url="http://private-host:7337")
+        with patch("app.services.onecli_control.get_settings", return_value=settings), patch.dict("os.environ", {
+            "PRIVATE_REF": "oc_private_value"}), patch("app.services.onecli_control.httpx.AsyncClient") as network:
+            result = connector_verification_readiness()
+        network.assert_not_called()
+        self.assertEqual(result["status"], "configured_unverified")
+        self.assertTrue(result["local_configuration_valid"])
+        for field in ("network_checked", "provider_oauth_configuration_checked", "account_authorization_checked"):
+            self.assertFalse(result[field])
+        self.assertNotIn("oc_private_value", str(result))
+        self.assertNotIn("private-host", str(result))
 
 
 if __name__ == "__main__":

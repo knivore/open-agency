@@ -122,8 +122,12 @@ class GoalEvaluator:
         criterion_kind = str(criterion.get("kind") or criterion.get("type") or "").strip().lower()
         matches: list[dict[str, Any]] = []
         for evidence in evidence_records:
-            if cls._evidence_references_criterion(evidence, criterion_ids):
-                matches.append(evidence)
+            references = cls._evidence_criterion_ids(evidence)
+            if references:
+                if references.intersection(criterion_ids):
+                    matches.append(evidence)
+                # Explicit references scope this record. Falling back to its
+                # kind would also satisfy unrelated criteria of the same kind.
                 continue
             evidence_kind = str(evidence.get("kind") or evidence.get("type") or "").strip().lower()
             if criterion_kind and evidence_kind == criterion_kind:
@@ -139,23 +143,18 @@ class GoalEvaluator:
         return f"criterion-{index + 1}"
 
     @staticmethod
-    def _evidence_references_criterion(evidence: dict[str, Any], criterion_ids: set[str]) -> bool:
-        if not criterion_ids:
-            return False
-        candidates = {
-            evidence.get("criterion_id"),
-            evidence.get("success_criterion_id"),
-            evidence.get("satisfies_criterion_id"),
-        }
-        satisfies = evidence.get("satisfies")
-        if isinstance(satisfies, list):
-            candidates.update(satisfies)
-        elif satisfies:
-            candidates.add(satisfies)
-        criteria_ids = evidence.get("criteria_ids")
-        if isinstance(criteria_ids, list):
-            candidates.update(criteria_ids)
-        return bool({str(item) for item in candidates if item}.intersection(criterion_ids))
+    def _evidence_criterion_ids(evidence: dict[str, Any]) -> set[str]:
+        references: set[str] = set()
+        for key in ("criterion_id", "success_criterion_id", "satisfies_criterion_id",
+                    "satisfies", "criteria_ids", "criterion_refs"):
+            value = evidence.get(key)
+            values = value if isinstance(value, list) else [value]
+            for item in values:
+                # Evidence is an extensible JSON object. Ignore malformed
+                # references rather than hashing dictionaries or list values.
+                if isinstance(item, (str, int, float, bool)) and item:
+                    references.add(str(item))
+        return references
 
 
 @dataclass(slots=True)
@@ -752,6 +751,12 @@ class GoalService:
             blockers=blockers,
         )
         return {
+            # Goal pickers consume the full record; retain the flattened fields
+            # for existing monitoring clients as well.
+            "goal": goal.model_dump(mode="json"),
+            "status_label": goal.status.value,
+            "autonomy": str(goal.constraints.get("autonomy") or "guarded"),
+            "stale": flags["stale"],
             "goal_id": goal.id,
             "objective": goal.objective,
             "status": goal.status.value,
@@ -930,6 +935,11 @@ class GoalService:
         merged["updated_at"] = utc_now()
         updated = await self.context.goal_repo.save(GoalDefinition.model_validate(merged))
         await self._append_goal_projection_event("goal.updated", updated, previous_goal=current)
+        # Every status-writing entry point must enforce the same run controls.
+        # Metadata-only updates from the control report must not recurse here.
+        if "status" in patch and updated.status in {GoalStatus.PAUSED, GoalStatus.CANCELLED}:
+            action = "pause" if updated.status == GoalStatus.PAUSED else "cancel"
+            return await self._control_goal_executions(updated, action=action)
         return updated
 
     async def attach_evidence(self, goal_id: str, evidence: list[dict[str, Any]]) -> GoalDefinition:
@@ -1142,6 +1152,47 @@ class GoalService:
                 "metadata": metadata,
             },
         )
+
+    async def _control_goal_executions(self, goal: GoalDefinition, *, action: str) -> GoalDefinition:
+        # Persist the goal state first so its supervisor stops scheduling work.
+        # A cancellation request is cooperative, not proof that an in-flight side
+        # effect was undone. Keep per-execution failures visible to the operator.
+        requested: list[str] = []
+        failed: list[str] = []
+        skipped_unowned_count = 0
+        executions = await self.context.execution_store.list_executions()
+        for execution in executions:
+            belongs = execution.goal_id == goal.id or (
+                    not execution.goal_id and execution.id in goal.execution_ids
+            )
+            # A persisted link is not authority to control another owner's run.
+            # Legacy ownerless records must be repaired before automatic control.
+            same_owner = bool(goal.owner_actor) and execution.created_by == goal.owner_actor
+            if not belongs or execution.status not in ACTIVE_EXECUTION_STATUSES:
+                continue
+            if not same_owner:
+                skipped_unowned_count += 1
+                continue
+            if action == "pause" and execution.status in {ExecutionStatus.PAUSED, ExecutionStatus.CANCELLING}:
+                continue
+            try:
+                await getattr(self.context.control_plane, action)(execution.id)
+                requested.append(execution.id)
+            except Exception:
+                failed.append(execution.id)
+                logger.warning("Goal %s could not %s execution %s", goal.id, action, execution.id)
+        latest = await self.get_goal(goal.id)
+        metadata = dict(latest.metadata)
+        metadata["execution_control"] = {
+            "action": action,
+            "status": "partial_failure" if failed or skipped_unowned_count else "requested",
+            "skipped_unowned_count": skipped_unowned_count,
+            "requested_execution_ids": requested,
+            "failed_execution_ids": failed,
+            "requested_at": utc_now().isoformat(),
+            "note": "Control requests are cooperative. Inspect execution states; actions already submitted cannot be undone. Resuming a goal does not automatically resume executions.",
+        }
+        return await self.update_goal(goal.id, {"metadata": metadata})
 
     async def complete_goal(
             self,

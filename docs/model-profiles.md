@@ -31,10 +31,10 @@ When a connection is edited from the FE, the UI keeps linked presets in sync by 
 credential reference fields on every model preset that references that provider id. The provider id itself is
 intentionally not editable because existing presets, agents, and workflows may reference it.
 
-Custom `openai_compatible` and `ollama` endpoints must match `MODEL_PROVIDER_ALLOWED_HOSTS`. Official provider
-families require HTTPS and remain pinned to their known service hosts so a profile cannot redirect an ambient provider
-credential to an attacker-selected destination. Local gateway keys are bound to the exact configured local endpoint,
-and runtime overrides do not inherit a saved key when the provider or endpoint changes.
+Custom `openai_compatible` and `ollama` endpoints must match `MODEL_PROVIDER_ALLOWED_HOSTS`. Official provider families
+require HTTPS and remain pinned to their known service hosts so a profile cannot redirect an ambient provider credential
+to an attacker-selected destination. Local gateway keys are bound to the exact configured local endpoint, and runtime
+overrides do not inherit a saved key when the provider or endpoint changes.
 
 ### OAuth-backed Connections
 
@@ -61,9 +61,9 @@ For `openai_codex`, `ChatGPT OAuth` and `API key` are separate runtime paths:
 - `API key` uses the public OpenAI API at `https://api.openai.com/v1` and is suitable for Docker, LAN mode, and direct
   backend LLM calls.
 - `ChatGPT OAuth` uses Codex product authentication. Direct public OpenAI API calls cannot use these tokens, so backend
-  chat requires the Codex CLI in the backend runtime. For local Codex-first chat, run `./run.sh start` so the
-  main-agent LLM call uses the host Codex CLI and host `~/.codex`. Fully Dockerized runs still need Codex CLI and auth
-  inside the backend/worker container, or should use API-key mode, Ollama, or another OpenAI-compatible provider.
+  chat requires the Codex CLI in the backend runtime. For local Codex-first chat, run `./run.sh start` so the main-agent
+  LLM call uses the host Codex CLI and host `~/.codex`. Fully Dockerized runs still need Codex CLI and auth inside the
+  backend/worker container, or should use API-key mode, Ollama, or another OpenAI-compatible provider.
 
 For `openai_codex`, each OAuth profile conceptually maps to one OpenAI account. The FE should display:
 
@@ -73,8 +73,8 @@ For `openai_codex`, each OAuth profile conceptually maps to one OpenAI account. 
 - whether the token is active or likely expired
 
 The FE should also preserve backward compatibility with old provider records that only have top-level
-`access_token` / `refresh_token` fields and no `auth_profiles` map yet. Those should be rendered as one implicit
-default OAuth profile.
+`access_token` / `refresh_token` fields and no `auth_profiles` map yet. Those should be rendered as one implicit default
+OAuth profile.
 
 ## Model Presets
 
@@ -235,17 +235,17 @@ provider_type = ollama
 base_url = http://localhost:11434
 ```
 
-When the backend runs on the host with `./run.sh start`, use `http://localhost:11434`. When the backend runs
-inside Docker and Ollama runs on the host machine, `localhost` points at the backend container itself; in that setup,
-prefer `http://host.docker.internal:11434`.
+When the backend runs on the host with `./run.sh start`, use `http://localhost:11434`. When the backend runs inside
+Docker and Ollama runs on the host machine, `localhost` points at the backend container itself; in that setup, prefer
+`http://host.docker.internal:11434`.
 
 Large local models can take longer than cloud APIs, especially on the first request while Ollama loads the model. Docker
 Compose defaults `LLM_REQUEST_TIMEOUT_SECONDS` to `180`; override it in `.env` if your hardware or model needs more
 time. Runtime executions resolve this value into `execution.metadata.runtime_policy`, where workflow, task, agent,
 trigger, or input metadata can also set `llm_request_timeout_seconds`. A single model profile can still set
-`request_timeout_seconds` in its parameters to override the app default for that profile.
-For Qwen thinking models, set `think` to `false` in profile parameters when you want normal chat responses instead of a
-separate hidden reasoning field.
+`request_timeout_seconds` in its parameters to override the app default for that profile. For Qwen thinking models, set
+`think` to `false` in profile parameters when you want normal chat responses instead of a separate hidden reasoning
+field.
 
 3. Create one or more model presets on that connection:
 
@@ -318,8 +318,8 @@ The FE behavior for `OpenAI Codex (OAuth)` should be:
 }
 ```
 
-6. If the browser lands on a redirect page that cannot be captured locally, let the user paste the full redirect URL
-   and call the same endpoint with:
+6. If the browser lands on a redirect page that cannot be captured locally, let the user paste the full redirect URL and
+   call the same endpoint with:
 
 ```json
 {
@@ -328,8 +328,8 @@ The FE behavior for `OpenAI Codex (OAuth)` should be:
 }
 ```
 
-7. For headless or blocked loopback environments, call `POST /model-providers/{provider_id}/device-authorize`, show
-   the verification URI and user code, then call `POST /model-providers/{provider_id}/device-complete`.
+7. For headless or blocked loopback environments, call `POST /model-providers/{provider_id}/device-authorize`, show the
+   verification URI and user code, then call `POST /model-providers/{provider_id}/device-complete`.
 
 After completion, refresh the provider record and render the returned OAuth profile/account metadata from provider
 config.

@@ -105,28 +105,30 @@ def _apply_parameter_contract_metadata(
 
 
 def _input_schema_for(tool_id: str, parameters_metadata: dict[str, Any]) -> dict[str, Any]:
-    schemas: dict[str, dict[str, Any]] = {
-        "agency.document.ocr": OCRDocumentInput.model_json_schema(),
-        "agency.human.ask": HumanInputRequest.model_json_schema(),
-        "agency.speech.listen": SpeechListenInput.model_json_schema(),
-        "agency.speech.speak": SpeechSpeakInput.model_json_schema(),
-        "agency.speech.continue": SpeechContinueInput.model_json_schema(),
-        "agency.voice.generate": VoiceGenerateInput.model_json_schema(),
-        "agency.media.publish": MediaPublishInput.model_json_schema(),
-        "agency.media.send": MediaSendInput.model_json_schema(),
-        "agency.http.request": CustomAPIInput.model_json_schema(),
-        "agency.document.markdown-to-word": SaveMarkdownToWordToolSchema.model_json_schema(),
-        "agency.excel.write-image": ExcelImageInput.model_json_schema(),
-        "agency.excel.write-json": ExcelJSONInput.model_json_schema(),
-        "agency.excel.write-text": ExcelTextInput.model_json_schema(),
-        "agency.browser.open": BrowserOpenInput.model_json_schema(),
-        "agency.browser.analyze-screenshot": BrowserAnalyseInput.model_json_schema(),
-        "agency.browser.extract-screenshot": BrowserExtractInput.model_json_schema(),
-        "agency.browser.scroll": BrowserScrollInput.model_json_schema(),
-        "agency.browser.click": BrowserClickInput.model_json_schema(),
-        "agency.browser.select-option": BrowserSelectInput.model_json_schema(),
-        "agency.browser.type-text": BrowserInputText.model_json_schema(),
-        "agency.browser.verify-content": BrowserVerifyInput.model_json_schema(),
+    # Generate only the selected model schema; eagerly building every schema
+    # here repeated that work for every tool and each registry construction.
+    schema_models = {
+        "agency.document.ocr": OCRDocumentInput,
+        "agency.human.ask": HumanInputRequest,
+        "agency.speech.listen": SpeechListenInput,
+        "agency.speech.speak": SpeechSpeakInput,
+        "agency.speech.continue": SpeechContinueInput,
+        "agency.voice.generate": VoiceGenerateInput,
+        "agency.media.publish": MediaPublishInput,
+        "agency.media.send": MediaSendInput,
+        "agency.http.request": CustomAPIInput,
+        "agency.document.markdown-to-word": SaveMarkdownToWordToolSchema,
+        "agency.excel.write-image": ExcelImageInput,
+        "agency.excel.write-json": ExcelJSONInput,
+        "agency.excel.write-text": ExcelTextInput,
+        "agency.browser.open": BrowserOpenInput,
+        "agency.browser.analyze-screenshot": BrowserAnalyseInput,
+        "agency.browser.extract-screenshot": BrowserExtractInput,
+        "agency.browser.scroll": BrowserScrollInput,
+        "agency.browser.click": BrowserClickInput,
+        "agency.browser.select-option": BrowserSelectInput,
+        "agency.browser.type-text": BrowserInputText,
+        "agency.browser.verify-content": BrowserVerifyInput,
     }
     schema: dict[str, Any]
     if tool_id == "agency.browser.screenshot":
@@ -206,10 +208,20 @@ def _input_schema_for(tool_id: str, parameters_metadata: dict[str, Any]) -> dict
                     "default": 24,
                     "description": "Maximum number of lines to include per file excerpt.",
                 },
+                "excerpt_start_line": {
+                    "type": ["integer", "null"],
+                    "minimum": 1,
+                    "description": "Optional 1-based excerpt start. Omit for first query-hit context, or file headers when there is no hit.",
+                },
             },
             "required": ["repo"],
             "additionalProperties": False,
         }
+    elif tool_id == "agency.browser.inspect":
+        schema = {"type": "object", "properties": {
+            "session_id": {"type": ["string", "null"], "description": "Owned retained browser session ID."},
+            "mode": {"type": "string", "enum": ["snapshot", "console", "network"], "default": "snapshot",
+                     "description": "Type of browser evidence to inspect."}}, "additionalProperties": False}
     elif tool_id == "agency.browser.close":
         schema = {
             "type": "object",
@@ -221,7 +233,8 @@ def _input_schema_for(tool_id: str, parameters_metadata: dict[str, Any]) -> dict
             },
         }
     else:
-        schema = schemas.get(tool_id) or _metadata_to_schema(parameters_metadata)
+        model = schema_models.get(tool_id)
+        schema = model.model_json_schema() if model is not None else _metadata_to_schema(parameters_metadata)
     return _apply_parameter_contract_metadata(schema, parameters_metadata)
 
 
@@ -265,8 +278,10 @@ def _output_schema_for(tool_id: str) -> dict[str, Any]:
                 "markdown": {"type": "string", "description": "Parsed Markdown when requested and available."},
                 "markdown_truncated": {"type": "boolean", "description": "Whether inline Markdown was capped."},
                 "markdown_url": {"type": ["string", "null"], "description": "Time-limited provider Markdown URL."},
-                "parse_result_url": {"type": ["string", "null"], "description": "Time-limited provider structured-result URL."},
-                "task_error": {"type": ["string", "null"], "description": "Provider failure detail when status is failed."},
+                "parse_result_url": {"type": ["string", "null"],
+                                     "description": "Time-limited provider structured-result URL."},
+                "task_error": {"type": ["string", "null"],
+                               "description": "Provider failure detail when status is failed."},
             },
             "required": ["status", "provider", "model", "task_id"],
             "additionalProperties": False,
@@ -499,10 +514,12 @@ def _output_schema_for(tool_id: str) -> dict[str, Any]:
                         "status": {"type": "string", "enum": ["ok", "error", "human_action_required"]},
                         "url": {"type": ["string", "null"], "description": "Current browser page URL."},
                         "session_id": {"type": ["string", "null"], "description": "Owned retained browser session id."},
-                        "interactive": {"type": "boolean", "description": "Whether the session has a controllable page."},
+                        "interactive": {"type": "boolean",
+                                        "description": "Whether the session has a controllable page."},
                         "engine": {"type": "string", "description": "Internal browser engine used."},
                         "title": {"type": ["string", "null"], "description": "Current page title."},
-                        "user_agent": {"type": ["string", "null"], "description": "Browser user agent used for the session."},
+                        "user_agent": {"type": ["string", "null"],
+                                       "description": "Browser user agent used for the session."},
                         "challenge_detected": {"type": ["string", "null"]},
                         "challenge": {"type": "object", "additionalProperties": True},
                         "extraction": {"type": ["object", "null"], "additionalProperties": True},
@@ -529,6 +546,7 @@ def _output_schema_for(tool_id: str) -> dict[str, Any]:
                 },
             ],
         },
+        "agency.browser.inspect": browser_action_schema,
         "agency.browser.screenshot": browser_action_schema,
         "agency.browser.analyze-screenshot": browser_action_schema,
         "agency.browser.extract-screenshot": browser_action_schema,
@@ -585,6 +603,7 @@ def _default_implementation_for(tool_id: str) -> ToolImplementationReference:
         "agency.browser.select-option": ("app.tools.implementations.browser", "select_dropdown"),
         "agency.browser.type-text": ("app.tools.implementations.browser", "send_keys"),
         "agency.browser.verify-content": ("app.tools.implementations.browser", "verify_content"),
+        "agency.browser.inspect": ("app.tools.implementations.browser", "inspect_browser"),
         "agency.browser.close": ("app.tools.implementations.browser", "terminate_browser"),
     }
     module_name, function_name = mapping[tool_id]
@@ -619,6 +638,7 @@ def _default_security_for(tool_id: str, implementation: ToolImplementationRefere
         "agency.browser.type-text",
         "agency.browser.verify-content",
         "agency.browser.close",
+        "agency.browser.inspect",
     }
     external_mutation_tools = {
         "agency.media.publish",
@@ -636,6 +656,7 @@ def _default_security_for(tool_id: str, implementation: ToolImplementationRefere
         "agency.browser.type-text",
         "agency.browser.verify-content",
         "agency.browser.close",
+        "agency.browser.inspect",
     }
     filesystem_tools = {
         "agency.document.markdown-to-word",
@@ -663,6 +684,7 @@ def _default_security_for(tool_id: str, implementation: ToolImplementationRefere
         "agency.browser.scroll",
         "agency.browser.verify-content",
         "agency.browser.close",
+        "agency.browser.inspect",
         "agency.repo.inspect",
     }
 

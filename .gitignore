@@ -175,6 +175,8 @@ cython_debug/
 *.pem
 
 .DS_Store
+# Windows Explorer folder-view metadata
+desktop.ini
 /logs/
 /.logs/
 database_exports/*.dump
@@ -189,3 +191,14 @@ database_exports/*.json
 /alembic/archived_versions/
 /AGENTS.md
 /docs/adr/
+
+!/docs/personal-second-brain.md
+!/docs/main-agent-capability-trials.md
+
+!/docs/agent-harness.md
+
+# Local Windows companion dependencies
+.venv-desktop/
+
+# Canonical local connection and reviewed-improvement setup guide
+!/docs/local-access-and-improvement.md

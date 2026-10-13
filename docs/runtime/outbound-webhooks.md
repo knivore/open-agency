@@ -8,19 +8,21 @@ Current scope:
 - supported: outbound JSON `POST` notifications from Agency to registered external targets
 - supported: retries, timeouts, idempotency headers, HMAC signing, bearer auth, audit events, and attempt persistence
 - deferred: public inbound third-party webhook endpoints that trigger or resume workflow executions
-- separate existing feature: conversation adapter webhooks under `/integrations/conversations/adapters/{provider}/webhook`
+- separate existing feature: conversation adapter webhooks under
+  `/integrations/conversations/adapters/{provider}/webhook`
 
 ## Runtime Boundary
 
-Outbound webhooks are not tool calls and are not public runtime triggers. They are service/runtime utilities used after an
-Agency event has already been recorded.
+Outbound webhooks are not tool calls and are not public runtime triggers. They are service/runtime utilities used after
+an Agency event has already been recorded.
 
 Rules:
 
 - Record workflow or callback state first.
 - Send the outbound webhook as best-effort notification.
 - Do not let a failed webhook roll back event persistence or checkpoint updates.
-- Do not store raw webhook URLs, bearer tokens, HMAC secrets, or secret values in execution events, attempt rows, or logs.
+- Do not store raw webhook URLs, bearer tokens, HMAC secrets, or secret values in execution events, attempt rows, or
+  logs.
 - Do not hardcode destination URLs in workflow definitions.
 
 ## Implementation Map
@@ -81,7 +83,8 @@ registry = WebhookTargetRegistry(
 )
 ```
 
-`url_env`, `token_env`, and `secret_env` are environment variable names. The registry resolves their values at send time.
+`url_env`, `token_env`, and `secret_env` are environment variable names. The registry resolves their values at send
+time.
 
 Supported auth modes:
 
@@ -215,8 +218,8 @@ The client sanitizes these values before returning, auditing, or persisting text
 - bearer token
 - HMAC secret
 
-Payloads are not redacted by the webhook client before they are sent to the external target. Callers must not put secrets
-inside payloads.
+Payloads are not redacted by the webhook client before they are sent to the external target. Callers must not put
+secrets inside payloads.
 
 ## Operational Checks
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlparse
 
+from app.browser_runtime.security import browser_origin, configured_local_origins, validate_browser_url
 from app.core.outbound_http import validate_outbound_http_url
 from app.tools.contracts.models import PolicyRuleResult, PolicyVerdict
 from .http import BLOCKED_HOSTS
@@ -60,7 +61,10 @@ def _evaluate_browser_open_url(payload: dict[str, Any], *, allowed_hosts: list[s
     if host in BLOCKED_HOSTS:
         return [PolicyRuleResult(id="browser-host-safety", outcome="deny", reason=f"blocked host: {host}")]
     try:
-        validate_outbound_http_url(url, allowed_hosts=allowed_hosts)
+        if browser_origin(url) in configured_local_origins():
+            validate_browser_url(url, allowed_hosts)
+        else:
+            validate_outbound_http_url(url, allowed_hosts=allowed_hosts)
     except ValueError as exc:
         return [
             PolicyRuleResult(

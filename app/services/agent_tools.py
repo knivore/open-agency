@@ -8,8 +8,6 @@ from typing import TYPE_CHECKING, Any
 from app.domain import AgentDefinition, SecuritySettings, ToolDefinition, ToolImplementationReference, ToolType
 from app.modules.registry import (
     optional_module_agent_tool_profile_builder,
-    optional_module_raw_system_tool_definition_builder,
-    optional_module_raw_system_tool_id_builder,
 )
 from app.tools.definitions import get_tool_catalog_specs
 from app.tools.system_runtime_families import graph_runtime_tool_definitions, memory_runtime_tool_definitions
@@ -19,6 +17,8 @@ from app.tools.system_specs import (
     CONNECTOR_SYSTEM_TOOL_SPECS,
     EXECUTION_SYSTEM_TOOL_SPECS,
     GOAL_SYSTEM_TOOL_SPECS,
+    PERSONA_SYSTEM_TOOL_SPECS,
+    OPERATOR_SYSTEM_TOOL_SPECS,
     TOOL_MANAGEMENT_SYSTEM_TOOL_SPECS,
     WORKFLOW_SYSTEM_TOOL_SPECS,
 )
@@ -34,18 +34,17 @@ def optional_module_tool_profile_ids(module_key: str, profile: str) -> list[str]
     return builder(profile)
 
 
-def optional_module_system_tool_definitions(module_key: str, **kwargs) -> list[ToolDefinition]:
-    builder = optional_module_raw_system_tool_definition_builder(module_key)
-    if builder is None:
-        return []
-    return builder(**kwargs)
-
-
-def optional_module_system_tool_ids(module_key: str, **kwargs) -> list[str]:
-    builder = optional_module_raw_system_tool_id_builder(module_key)
-    if builder is None:
-        return []
-    return builder(**kwargs)
+def upgrade_workflow_history_contract(existing: ToolDefinition, canonical: ToolDefinition) -> ToolDefinition | None:
+    """Add the optional input only to the recognized previous builtin schema."""
+    from copy import deepcopy
+    if existing.id != "agency.workflow.get" or existing.implementation != canonical.implementation:
+        return None
+    legacy_schema = deepcopy(canonical.input_schema)
+    legacy_schema.get("properties", {}).pop("revision", None)
+    if existing.input_schema != legacy_schema:
+        return None  # Custom or already-upgraded contracts need no silent rewrite.
+    # Security, ownership metadata, names and custom descriptions remain saved.
+    return existing.model_copy(update={"input_schema": canonical.input_schema})
 
 
 SYSTEM_WORKFLOW_LIST_TOOL_ID = "agency.workflow.list"
@@ -124,6 +123,8 @@ SYSTEM_AGENT_LIST_TOOL_ID = "agency.agent.list"
 SYSTEM_AGENT_GET_TOOL_ID = "agency.agent.get"
 SYSTEM_AGENT_PROPOSE_UPDATE_TOOL_ID = "agency.agent.propose-update"
 SYSTEM_AGENT_MANAGEMENT_TARGET = "agency.system.agent"
+SYSTEM_CONNECTOR_INSTALLATIONS_TOOL_ID = "agency.connector.installations"
+SYSTEM_CONNECTOR_SETUP_TOOL_ID = "agency.connector.setup"
 SYSTEM_CONNECTOR_CAPABILITIES_TOOL_ID = "agency.connector.capabilities"
 SYSTEM_CONNECTOR_CREDENTIALS_TOOL_ID = "agency.connector.credentials"
 SYSTEM_CONNECTOR_RESOLVE_TOOL_ID = "agency.connector.resolve"
@@ -315,6 +316,7 @@ GRAPH_NEIGHBORS_OUTPUT_SCHEMA = {
 SYSTEM_TOOL_INPUT_CONTRACTS: dict[str, dict[str, dict[str, Any]]] = {
     SYSTEM_WORKFLOW_GET_TOOL_ID: {
         "workflow_id": {"filled_by": "user_or_agent"},
+        "revision": {"filled_by": "user_or_agent"},
     },
     SYSTEM_WORKFLOW_RUN_TOOL_ID: {
         "workflow_id": {"filled_by": "user"},
@@ -1267,29 +1269,6 @@ def is_system_workflow_tool(tool: ToolDefinition) -> bool:
     )
 
 
-def is_system_goal_tool(tool: ToolDefinition) -> bool:
-    return (
-            tool.implementation.target == SYSTEM_GOAL_TOOL_TARGET
-            or tool.id
-            in {
-                SYSTEM_GOAL_LIST_TOOL_ID,
-                SYSTEM_GOAL_GET_TOOL_ID,
-                SYSTEM_GOAL_CREATE_TOOL_ID,
-                SYSTEM_GOAL_UPDATE_TOOL_ID,
-                SYSTEM_GOAL_PLAN_TOOL_ID,
-                SYSTEM_GOAL_REPLAN_TOOL_ID,
-                SYSTEM_GOAL_PAUSE_TOOL_ID,
-                SYSTEM_GOAL_RESUME_TOOL_ID,
-                SYSTEM_GOAL_CANCEL_TOOL_ID,
-                SYSTEM_GOAL_EVIDENCE_ATTACH_TOOL_ID,
-                SYSTEM_GOAL_EVALUATE_TOOL_ID,
-                SYSTEM_GOAL_SUPERVISOR_FINDINGS_TOOL_ID,
-                SYSTEM_GOAL_SUPERVISOR_DECISION_RECORD_TOOL_ID,
-                SYSTEM_GOAL_COMPLETE_TOOL_ID,
-            }
-    )
-
-
 def is_system_tool_management_tool(tool: ToolDefinition) -> bool:
     return (
             tool.implementation.target == SYSTEM_TOOL_MANAGEMENT_TARGET
@@ -1323,6 +1302,8 @@ def is_system_connector_tool(tool: ToolDefinition) -> bool:
             tool.implementation.target == SYSTEM_CONNECTOR_TOOL_TARGET
             or tool.id
             in {
+                SYSTEM_CONNECTOR_INSTALLATIONS_TOOL_ID,
+                SYSTEM_CONNECTOR_SETUP_TOOL_ID,
                 SYSTEM_CONNECTOR_CAPABILITIES_TOOL_ID,
                 SYSTEM_CONNECTOR_CREDENTIALS_TOOL_ID,
                 SYSTEM_CONNECTOR_RESOLVE_TOOL_ID,
@@ -1343,14 +1324,6 @@ def is_system_memory_tool(tool: ToolDefinition) -> bool:
                 SYSTEM_MEMORY_DELETE_TOOL_ID,
             }
     )
-
-
-def is_system_graph_tool(tool: ToolDefinition) -> bool:
-    return tool.implementation.target == SYSTEM_GRAPH_TOOL_TARGET or tool.id == SYSTEM_GRAPH_CONTEXT_TOOL_ID
-
-
-def is_system_command_tool(tool: ToolDefinition) -> bool:
-    return tool.implementation.target == SYSTEM_COMMAND_TOOL_TARGET or tool.id == SYSTEM_COMMAND_RUN_TOOL_ID
 
 
 def is_system_execution_tool(tool: ToolDefinition) -> bool:
@@ -1389,6 +1362,18 @@ class AgentToolResolver:
 
     async def ensure_workflow_system_tools(self, *, can_trigger_workflows: bool = True) -> list[ToolDefinition]:
         tools = workflow_system_tool_definitions(can_trigger_workflows=can_trigger_workflows)
+        for tool in tools:
+            await self.context.tool_repo.save(tool)
+        return tools
+
+    async def ensure_operator_system_tools(self, *, enabled: bool = True) -> list[ToolDefinition]:
+        tools = operator_system_tool_definitions(enabled=enabled)
+        for tool in tools:
+            await self.context.tool_repo.save(tool)
+        return tools
+
+    async def ensure_persona_system_tools(self, *, enabled: bool = True) -> list[ToolDefinition]:
+        tools = persona_system_tool_definitions(enabled=enabled)
         for tool in tools:
             await self.context.tool_repo.save(tool)
         return tools
@@ -1435,18 +1420,6 @@ class AgentToolResolver:
             await self.context.tool_repo.save(tool)
         return tools
 
-    async def ensure_optional_module_system_tools(
-            self,
-            module_key: str,
-            *,
-            enabled: bool = True,
-            **kwargs: Any,
-    ) -> list[ToolDefinition]:
-        tools = optional_module_system_tool_definitions(module_key, enabled=enabled, **kwargs)
-        for tool in tools:
-            await self.context.tool_repo.save(tool)
-        return tools
-
     async def ensure_execution_system_tools(self, *, can_inspect_executions: bool = True) -> list[ToolDefinition]:
         tools = execution_system_tool_definitions(can_inspect_executions=can_inspect_executions)
         for tool in tools:
@@ -1466,6 +1439,39 @@ class AgentToolResolver:
             if tool is not None:
                 tools.append(tool)
         return tools
+
+    def main_agent_catalog_tools(self, policy: dict[str, Any]) -> list[ToolDefinition]:
+        """Own all enabled app capabilities without changing operation policy."""
+        from app.tools.builtins import builtin_catalog_tool_definitions
+        from app.tools.module_visibility import filter_visible_tool_definitions
+
+        tools = filter_visible_tool_definitions(builtin_catalog_tool_definitions())
+        if not policy.get("enable_computer_use", True):
+            tools = [tool for tool in tools if not tool.id.startswith("agency.browser.")]
+        return tools
+
+    async def main_agent_additional_tools(self, policy: dict[str, Any]) -> list[ToolDefinition]:
+        """Follow registry growth for the harness, while specialists remain explicit.
+
+        Generated code still needs its reviewed, revision-pinned adoption path.
+        System families and computer-use discovery retain their existing gates.
+        Per-user visibility is checked again in each conversation.
+        """
+        from app.services.conversations.policy import MainAgentPolicyService
+        from app.tools.module_visibility import filter_visible_tool_definitions
+
+        canonical = self.main_agent_catalog_tools(policy)
+        registered = filter_visible_tool_definitions(await self.context.tool_repo.list())
+        candidates = [tool for tool in registered
+                      if not tool.implementation.target.startswith(("agency.system.", "generated_tools."))
+                      and "generated_tool" not in tool.tags
+                      and not tool.id.startswith((LEGACY_MAIN_AGENT_INTERNAL_TOOL_PREFIX, "mcp:computer-use-"))
+                      and (policy.get("enable_computer_use", True) or not tool.id.startswith("agency.browser."))]
+        visible = MainAgentPolicyService(self.context)
+        # Existing ordinary integration records retain their visibility/binding
+        # configuration. System definitions are reconciled separately above.
+        return [tool for tool in {tool.id: tool for tool in [*canonical, *candidates]}.values()
+                if visible.tool_is_visible(tool)]
 
     def optional_module_tool_profile_ids(self, module_key: str, profile: str) -> list[str]:
         return optional_module_tool_profile_ids(module_key, profile)
@@ -1493,4 +1499,23 @@ class AgentToolResolver:
             include_connectors=True,
             policy=normalized_policy,
         )
-        return list(dict.fromkeys([*tool_ids, *DEFAULT_MAIN_AGENT_SPEECH_TOOL_IDS]))
+        return list(dict.fromkeys([*tool_ids, *DEFAULT_MAIN_AGENT_SPEECH_TOOL_IDS,
+                                   *(tool.id for tool in self.main_agent_catalog_tools(policy))]))
+
+
+def persona_system_tool_ids(*, enabled: bool = True) -> list[str]:
+    return _spec_tool_ids(PERSONA_SYSTEM_TOOL_SPECS) if enabled else []
+
+
+def persona_system_tool_definitions(*, enabled: bool = True) -> list[ToolDefinition]:
+    return _materialize_system_tool_specs(PERSONA_SYSTEM_TOOL_SPECS, output_schemas={
+        "RESULT_OUTPUT_SCHEMA": RESULT_OUTPUT_SCHEMA}) if enabled else []
+
+
+def operator_system_tool_ids(*, enabled: bool = True) -> list[str]:
+    return _spec_tool_ids(OPERATOR_SYSTEM_TOOL_SPECS) if enabled else []
+
+
+def operator_system_tool_definitions(*, enabled: bool = True) -> list[ToolDefinition]:
+    return _materialize_system_tool_specs(OPERATOR_SYSTEM_TOOL_SPECS, output_schemas={
+        "RESULT_OUTPUT_SCHEMA": RESULT_OUTPUT_SCHEMA}) if enabled else []

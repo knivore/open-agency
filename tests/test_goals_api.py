@@ -452,6 +452,11 @@ class GoalsApiTests(unittest.TestCase):
         self.assertEqual(body["summary"]["automatic_action_count"], 1)
         item = body["items"][0]
         self.assertEqual(item["goal_id"], goal_id)
+        self.assertEqual(item["goal"]["id"], goal_id)
+        self.assertEqual(item["goal"]["objective"], item["objective"])
+        self.assertEqual(item["status_label"], item["goal"]["status"])
+        self.assertEqual(item["autonomy"], item["goal"]["constraints"].get("autonomy") or "guarded")
+        self.assertEqual(item["stale"], item["flags"]["stale"])
         self.assertEqual(item["active_plan_version"], 2)
         self.assertEqual(item["active_execution_count"], 1)
         self.assertEqual(item["active_executions"][0]["id"], execution.id)
@@ -936,7 +941,7 @@ class GoalsApiTests(unittest.TestCase):
             event
             for event in events
             if event.aggregate_type == "goal" and event.aggregate_id == goal_id
-            and event.event_type == "goal.memory_summary.stored"
+               and event.event_type == "goal.memory_summary.stored"
         ]
         self.assertEqual(len(summary_events), 2)
         self.assertEqual(summary_events[-1].payload["memory_id"], second_memory_id)

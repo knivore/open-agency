@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import unittest
-from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from unittest.mock import patch
 
 from app.api.context import create_test_api_context
 from app.api.routes import create_api_router
@@ -544,7 +544,8 @@ class WorkflowBuilderApiTests(unittest.TestCase):
         self.assertFalse(initial_payload["context_compaction"]["persist_context_pack"])
         self.assertFalse(initial_payload["execution_policy"]["configured"])
         self.assertEqual(initial_payload["execution_policy"]["approval_mode"], "task_policy")
-        self.assertEqual(initial_payload["operator_actions"]["update_controls"], "/workflows/workflow-1/runtime-governance")
+        self.assertEqual(initial_payload["operator_actions"]["update_controls"],
+                         "/workflows/workflow-1/runtime-governance")
 
         updated = self.client.patch(
             "/workflows/workflow-1/runtime-governance",
@@ -987,6 +988,7 @@ class WorkflowBuilderApiTests(unittest.TestCase):
             json={"description": "Updated workflow"},
         )
         self.assertEqual(update.json()["description"], "Updated workflow")
+        self.assertEqual(update.json()["versioning"]["revision"], 2)
 
         publish = self.client.post(
             "/workflows/workflow-1/publish",
@@ -999,7 +1001,7 @@ class WorkflowBuilderApiTests(unittest.TestCase):
         versions = self.client.get("/workflows/workflow-1/versions")
         self.assertEqual(versions.status_code, 200)
         version_items = versions.json()["items"]
-        self.assertEqual([item["revision"] for item in version_items], [2, 1])
+        self.assertEqual([item["revision"] for item in version_items], [3, 2, 1])
         self.assertTrue(version_items[0]["is_current"])
         self.assertEqual(version_items[0]["version"], "0.2.0")
         self.assertEqual(version_items[0]["status"], "published")
@@ -1011,6 +1013,9 @@ class WorkflowBuilderApiTests(unittest.TestCase):
         self.assertEqual(version_one.status_code, 200)
         self.assertEqual(version_one.json()["definition"]["versioning"]["version"], "0.1.0")
         self.assertFalse(version_one.json()["is_current"])
+        self.assertEqual(version_one.json()["definition"]["description"], workflow["description"])
+        version_two = self.client.get("/workflows/workflow-1/versions/2")
+        self.assertEqual(version_two.json()["definition"]["description"], "Updated workflow")
 
         unpublish = self.client.post(
             "/workflows/workflow-1/unpublish",
@@ -1023,7 +1028,7 @@ class WorkflowBuilderApiTests(unittest.TestCase):
         versions = self.client.get("/workflows/workflow-1/versions")
         self.assertEqual(versions.status_code, 200)
         version_items = versions.json()["items"]
-        self.assertEqual([item["revision"] for item in version_items], [3, 2, 1])
+        self.assertEqual([item["revision"] for item in version_items], [4, 3, 2, 1])
         self.assertTrue(version_items[0]["is_current"])
         self.assertEqual(version_items[0]["status"], "draft")
         self.assertEqual(version_items[1]["status"], "published")

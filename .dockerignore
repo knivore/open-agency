@@ -16,3 +16,7 @@ docs/archive/
 logs/
 local_storage/
 tests/__pycache__/
+
+**/node_modules/
+
+.venv-desktop/

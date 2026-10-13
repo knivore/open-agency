@@ -21,12 +21,12 @@ from app.domain import (
 )
 from app.runtime.containers import ContainerRuntimeError
 from app.runtime.native.errors import ExecutionNotFoundError, WorkflowNotFoundError
-from app.services.executions import ExecutionService
 from app.services.execution_waits import (
     ExecutionWaitConflictError,
     ExecutionWaitNotFoundError,
     ExecutionWaitService,
 )
+from app.services.executions import ExecutionService
 from app.services.goals import GoalNotFoundError
 
 
@@ -82,7 +82,8 @@ def _preferred_wait_seconds(request: Request) -> int:
         try:
             return max(0, min(60, int(value.strip().strip('"'))))
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Prefer: wait must be an integer") from exc
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="Prefer: wait must be an integer") from exc
     return 0
 
 
@@ -235,6 +236,56 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
     wait_service = ExecutionWaitService(context)
     router = APIRouter(tags=["Executions"])
     execution_router = APIRouter(prefix="/executions", tags=["Executions"])
+
+    async def browser_owner(execution_id: str, request: Request, scope: str):
+        # Browser pages can contain signed-in private data: workflow collaborators
+        # do not inherit access to another user's live browser session.
+        from app.browser_runtime.contracts import OwnerClaims
+        user = await resolve_current_user(request, context, required_scopes=[scope])
+        execution = await context.execution_store.get_execution(execution_id)
+        if execution is None or (execution.created_by != user.id and "admin" not in user.roles):
+            raise HTTPException(404, "Execution not found")
+        return OwnerClaims(execution_id=execution.id, workflow_id=execution.workflow_id)
+
+    async def browser_call(operation, *args, **kwargs):
+        from starlette.concurrency import run_in_threadpool
+        from app.browser_runtime.client import BrowserRuntimeClientError
+        try:
+            return await run_in_threadpool(operation, *args, **kwargs)
+        except BrowserRuntimeClientError as exc:
+            # Keep private runtime addresses and credentials out of the public API.
+            raise HTTPException(503, "Browser session is unavailable or has ended") from exc
+
+    @execution_router.get("/{execution_id}/browser-sessions", summary="List Owned Run Browser Sessions")
+    async def browser_sessions(execution_id: str, request: Request):
+        from app.tools.implementations.browser import get_browser_runtime_client
+        owner = await browser_owner(execution_id, request, "executions:read")
+        return JSONResponse(await browser_call(get_browser_runtime_client().status, owner=owner),
+                            headers={"Cache-Control": "no-store"})
+
+    @execution_router.get("/{execution_id}/browser-sessions/{session_id}/screenshot",
+                          summary="View Owned Browser Session")
+    async def browser_screenshot(execution_id: str, session_id: str, request: Request):
+        import base64
+        from starlette.responses import Response
+        from app.tools.implementations.browser import get_browser_runtime_client
+        owner = await browser_owner(execution_id, request, "executions:read")
+        result = await browser_call(get_browser_runtime_client().action, session_id, owner=owner, action="screenshot",
+                                    full_page=False)
+        try:
+            data = base64.b64decode(result.get("screenshot_base64", ""), validate=True)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(502, "Browser returned an invalid screenshot") from exc
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise HTTPException(502, "Browser returned an invalid screenshot")
+        return Response(data, media_type="image/png",
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    @execution_router.delete("/{execution_id}/browser-sessions/{session_id}", summary="Close Owned Browser Session")
+    async def close_browser_session(execution_id: str, session_id: str, request: Request):
+        from app.tools.implementations.browser import get_browser_runtime_client
+        owner = await browser_owner(execution_id, request, "executions:write")
+        return await browser_call(get_browser_runtime_client().close, session_id, owner=owner)
 
     @execution_router.get("", summary="List Executions")
     async def list_executions(request: Request):
@@ -679,9 +730,9 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
             # duplicate method/path routes to the first declaration, so this
             # decision must live here rather than in a second POST handler.
             is_external_request = (
-                bool(http_request.headers.get("idempotency-key"))
-                or bool(request.metadata)
-                or request.trigger.get("type") == "api"
+                    bool(http_request.headers.get("idempotency-key"))
+                    or bool(request.metadata)
+                    or request.trigger.get("type") == "api"
             )
             if is_external_request:
                 return await start_workflow_execution(workflow_id, request, http_request)
@@ -704,7 +755,8 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
-    @workflow_execution_router.post("/{workflow_id}/executions/start", summary="Create And Start Workflow Execution", include_in_schema=False)
+    @workflow_execution_router.post("/{workflow_id}/executions/start", summary="Create And Start Workflow Execution",
+                                    include_in_schema=False)
     async def start_workflow_execution(workflow_id: str, request: WorkflowExecutionRequest, http_request: Request):
         current_user = await resolve_current_user(http_request, context, required_scopes=["workflows:run"])
         await _require_workflow_run_access_for_request(
@@ -716,9 +768,9 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
         )
         try:
             is_external_request = (
-                bool(http_request.headers.get("idempotency-key"))
-                or bool(request.metadata)
-                or request.trigger.get("type") == "api"
+                    bool(http_request.headers.get("idempotency-key"))
+                    or bool(request.metadata)
+                    or request.trigger.get("type") == "api"
             )
             if not is_external_request:
                 # Preserve the operator-console launch response. External callers
@@ -748,7 +800,8 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
             correlation_id = request.metadata.get("correlation_id")
             if correlation_id is not None and not isinstance(correlation_id, str):
                 raise ValueError("metadata.correlation_id must be a string")
-            trigger = {**request.trigger, "execution_host": request.execution_host} if request.execution_host else request.trigger
+            trigger = {**request.trigger,
+                       "execution_host": request.execution_host} if request.execution_host else request.trigger
             execution, reused = await service.create_or_reuse_external_execution(
                 workflow_id=workflow_id,
                 input_payload=request.input,
@@ -811,11 +864,13 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
         await _require_execution_access(execution_id, request, context, scopes=["executions:read"])
         execution = await context.execution_store.get_execution(execution_id)
         if execution is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Execution '{execution_id}' was not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail=f"Execution '{execution_id}' was not found")
         if execution.status.value not in {"completed", "failed", "cancelled"}:
             return JSONResponse(
                 status_code=status.HTTP_202_ACCEPTED,
-                content={"execution_id": execution.id, "status": execution.status.value, "result_url": f"/executions/{execution.id}/result"},
+                content={"execution_id": execution.id, "status": execution.status.value,
+                         "result_url": f"/executions/{execution.id}/result"},
             )
         return {
             "execution_id": execution.id,

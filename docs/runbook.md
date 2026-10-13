@@ -24,14 +24,15 @@ Stop the stack:
 ```
 
 The launcher starts backend/runtime services, including the dedicated `browser-runtime`, and, when `../open-agency-fe`
-exists, starts the frontend and writes `../open-agency-fe/.env.local`. Set `AGENCY_BACKEND_ONLY=1` for backend-only startup.
-On first launch it generates `BROWSER_RUNTIME_SIGNING_SECRET` in `.env`; this is an internal capability-signing key,
-not a credential an operator needs to obtain or rotate for routine local use.
+exists, starts the frontend and writes `../open-agency-fe/.env.local`. Set `AGENCY_BACKEND_ONLY=1` for backend-only
+startup. On first launch it generates `BROWSER_RUNTIME_SIGNING_SECRET` in `.env`; this is an internal capability-signing
+key, not a credential an operator needs to obtain or rotate for routine local use.
 
 For local development and the Codex-first chat path, this launcher is the preferred entrypoint. It starts Postgres,
 Redis, OneCLI, and Langfuse with Docker Compose, creates the local Python environment when needed, builds the backend
 image for isolated worker containers, syncs host Codex OAuth into the Docker Codex volume for worker use, applies
-Alembic migrations from the host, runs headless bootstrap checks for the default main agent, and starts `uvicorn` on the host.
+Alembic migrations from the host, runs headless bootstrap checks for the default main agent, and starts `uvicorn` on the
+host.
 
 When the frontend is present, first-run local onboarding should normally happen in the browser at `/setup`: create the
 local admin, connect a model profile, and finish the main-agent bootstrap there. Keep `scripts/setup.py` for
@@ -103,8 +104,8 @@ docker compose up -d postgres
 py scripts\db_snapshot.py import --database agency --yes
 ```
 
-Do not commit raw database snapshots. They can include credentials, tokens, memory records, and local conversation
-data. Use sanitized fixtures for repository-shared test data.
+Do not commit raw database snapshots. They can include credentials, tokens, memory records, and local conversation data.
+Use sanitized fixtures for repository-shared test data.
 
 ## Runtime Bring-Up Modes
 
@@ -152,26 +153,37 @@ AGENCY_FRONTEND_COMMIT=<full-frontend-commit> \
   bash install/install-linux.sh
 ```
 
-The Linux installer can install missing Git, curl, Python, Node/npm, tar, and unzip packages on common apt/dnf/yum/pacman
-distributions. Both repository revisions must be full immutable commit IDs; use `--backend-only` when no frontend commit
-is needed. On WSL, Docker still needs to come from Docker Desktop for Windows with WSL integration enabled.
+The Linux installer can install missing Git, curl, Python, Node/npm, tar, and unzip packages on common
+apt/dnf/yum/pacman distributions. Both repository revisions must be full immutable commit IDs; use `--backend-only` when
+no frontend commit is needed. On WSL, Docker still needs to come from Docker Desktop for Windows with WSL integration
+enabled.
+
+The macOS and Windows installers enforce the same trusted full-commit pins. They verify the fetched commit object,
+check out that revision detached, and reject dirty existing targets before changing them. Do not substitute branch
+names, tags or abbreviated hashes. Set the two environment variables in the calling shell; backend-only mode omits
+the frontend requirement. macOS no longer downloads and executes Homebrew's mutable bootstrap script: install
+Homebrew using its official instructions before retrying. The existing-checkout launchers continue to use local code.
 
 ## Tunnels And Public Webhook URLs
 
-The public tunnel exposes the Agency backend as a whole, so Discord, Telegram, WhatsApp, Slack, and other chat
-adapters can all use the same public backend host with their own adapter routes.
+The public tunnel exposes the Agency backend as a whole, so Discord, Telegram, WhatsApp, Slack, and other chat adapters
+can all use the same public backend host with their own adapter routes.
 
 Public tunnel behavior:
 
-- `./agency start` or `./run-windows.sh start` first applies explicit CLI tunnel arguments, then the browser-saved preference, then tunnel-first auto detection.
-- Without a saved preference or CLI override, auto detection chooses a configured Cloudflare installation, then ngrok, then Cloudflare quick tunnel.
+- `./agency start` or `./run-windows.sh start` first applies explicit CLI tunnel arguments, then the browser-saved
+  preference, then tunnel-first auto detection.
+- Without a saved preference or CLI override, auto detection chooses a configured Cloudflare installation, then ngrok,
+  then Cloudflare quick tunnel.
 - If the selected tunnel provider cannot run, startup continues local-only and prints the provider log path.
 - `./agency start -local` or `./run-windows.sh start -local` forces local-only startup
 - `./agency start -ngrok` or `./run-windows.sh start -ngrok` starts an ngrok tunnel
 - `./agency start -cloudflare` or `./run-windows.sh start -cloudflare` starts a Cloudflare Tunnel
-- `./agency start -cloudflare --domain agency.example.com` or `./run-windows.sh start -cloudflare --domain agency.example.com` uses a reserved provider hostname for that launch
+- `./agency start -cloudflare --domain agency.example.com` or
+  `./run-windows.sh start -cloudflare --domain agency.example.com` uses a reserved provider hostname for that launch
 - The authenticated `/setup` tunnel control saves provider and custom domain to `.agency/tunnel-preference.json`.
-- A browser-saved preference is the normal default on later starts; explicit CLI tunnel arguments override it for the current launch.
+- A browser-saved preference is the normal default on later starts; explicit CLI tunnel arguments override it for the
+  current launch.
 - `AGENCY_IGNORE_SAVED_TUNNEL_PREFERENCE=true` temporarily bypasses the saved browser preference.
 - `AGENCY_PUBLIC_TUNNEL_PROVIDER=none` forces local-only startup
 - `AGENCY_PUBLIC_TUNNEL_PROVIDER=ngrok` starts an ngrok tunnel
@@ -217,8 +229,8 @@ Key operational settings:
 - `PERSONA_FACTORY_LLM_TIMEOUT_SECONDS`, default `15`
 - `PERSONA_FACTORY_LLM_RETRY_ATTEMPTS`, default `0`
 
-LLM-backed distillation requires a resolvable structured-output model. With `llm_model_source="main_agent"`, configure an
-enabled main-agent profile with a default model profile. With `llm_model_source="model_profile"`, pass
+LLM-backed distillation requires a resolvable structured-output model. With `llm_model_source="main_agent"`, configure
+an enabled main-agent profile with a default model profile. With `llm_model_source="model_profile"`, pass
 `model_profile_id`. Existing clients that send `distillation_mode="llm"` and only `model_profile_id` continue to map to
 `model_profile` source. With `llm_model_source="model"`, pass both `llm_model_provider` and `llm_model`.
 

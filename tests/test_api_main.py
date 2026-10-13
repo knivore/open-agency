@@ -27,6 +27,13 @@ class ApiMainTests(unittest.TestCase):
     def tearDown(self):
         reset_settings_cache()
 
+    def test_production_host_setting_parses_without_implicit_wildcard(self):
+        from app.core.config import Settings
+        self.assertEqual(
+            Settings(_env_file=None, AGENCY_ALLOWED_HOSTS=" Example.TEST, localhost, ").parsed_agency_allowed_hosts,
+            ["example.test", "localhost"])
+        self.assertEqual(Settings(_env_file=None, AGENCY_ALLOWED_HOSTS="").parsed_agency_allowed_hosts, [])
+
     def test_app_starts_and_openapi_generates(self):
         response = self.client.get("/openapi.json")
         self.assertEqual(response.status_code, 200)
@@ -93,7 +100,10 @@ class ApiMainTests(unittest.TestCase):
         self.assertIn("/workflows/{workflow_id}/shared-memory", schema["paths"])
         self.assertIn("/workflows/{workflow_id}/agents/{agent_id}/promote", schema["paths"])
         self.assertIn("/workflows/{workflow_id}/executions", schema["paths"])
-        self.assertIn("/workflows/{workflow_id}/executions/start", schema["paths"])
+        # The legacy start alias remains callable but is hidden from new clients.
+        legacy_start = "/workflows/{workflow_id}/executions/start"
+        self.assertNotIn(legacy_start, schema["paths"])
+        self.assertTrue(any(getattr(route, "path", None) == legacy_start for route in self.client.app.routes))
         self.assertIn("/executions/{execution_id}/artifacts/images/stream", schema["paths"])
         self.assertIn("/executions/{execution_id}/hitl/stream", schema["paths"])
         self.assertIn("/executions/{execution_id}/hitl/reply", schema["paths"])
@@ -103,12 +113,12 @@ class ApiMainTests(unittest.TestCase):
 
     def test_disabled_optional_modules_are_omitted_from_openapi(self):
         with patch.dict(
-            "os.environ",
-            {
-                "SMART_HOME_MODULE_ENABLED": "false",
-                "PHYSICAL_DEVICES_MODULE_ENABLED": "false",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "SMART_HOME_MODULE_ENABLED": "false",
+                    "PHYSICAL_DEVICES_MODULE_ENABLED": "false",
+                },
+                clear=False,
         ):
             reset_settings_cache()
             client = TestClient(create_app(context=self.context))
@@ -145,7 +155,7 @@ class ApiMainTests(unittest.TestCase):
 
     def test_core_only_mode_omits_builtin_optional_module_specs(self):
         with patch.dict("os.environ", {"AGENCY_BUILTIN_OPTIONAL_MODULES": ""}, clear=False), patch(
-            "app.modules.registry.entry_points", return_value=[]
+                "app.modules.registry.entry_points", return_value=[]
         ):
             reset_settings_cache()
             client = TestClient(create_app(context=create_test_api_context()))
@@ -169,12 +179,12 @@ class ApiMainTests(unittest.TestCase):
         from app.api.routes.capabilities import _execution_metadata
 
         with patch.dict(
-            "os.environ",
-            {
-                "AGENCY_BUILTIN_OPTIONAL_MODULES": "",
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "AGENCY_BUILTIN_OPTIONAL_MODULES": "",
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
+                },
+                clear=False,
         ):
             reset_settings_cache()
             metadata = _execution_metadata("agency.device.command")
@@ -187,12 +197,12 @@ class ApiMainTests(unittest.TestCase):
 
     def test_startup_accepts_configured_expected_optional_modules(self):
         with patch.dict(
-            "os.environ",
-            {
-                "AGENCY_EXPECTED_OPTIONAL_MODULES": "smart_home,physical_devices",
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "AGENCY_EXPECTED_OPTIONAL_MODULES": "smart_home,physical_devices",
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
+                },
+                clear=False,
         ):
             reset_settings_cache()
             with TestClient(create_app(context=self.context)) as client:
@@ -211,16 +221,17 @@ class ApiMainTests(unittest.TestCase):
 
     def test_startup_fails_when_expected_optional_module_is_disabled(self):
         with patch.dict(
-            "os.environ",
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
-                "AGENCY_EXPECTED_OPTIONAL_MODULES": "smart_home",
-                "SMART_HOME_MODULE_ENABLED": "false",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
+                    "AGENCY_EXPECTED_OPTIONAL_MODULES": "smart_home",
+                    "SMART_HOME_MODULE_ENABLED": "false",
+                },
+                clear=False,
         ):
             reset_settings_cache()
-            with self.assertRaisesRegex(RuntimeError, "expected optional module 'smart_home' is registered but unavailable"):
+            with self.assertRaisesRegex(RuntimeError,
+                                        "expected optional module 'smart_home' is registered but unavailable"):
                 with TestClient(create_app(context=self.context)):
                     pass
         reset_settings_cache()
@@ -545,7 +556,8 @@ class ApiMainTests(unittest.TestCase):
                 "os.environ",
                 {"APP_ENV": "development", "AGENCY_INTERNAL_API_KEY": "shared-test-key"},
                 clear=False,
-        ), patch("app.api.routes.storage.generate_presigned_url", return_value="https://storage.example.test/signed") as signer:
+        ), patch("app.api.routes.storage.generate_presigned_url",
+                 return_value="https://storage.example.test/signed") as signer:
             reset_settings_cache()
             client = TestClient(create_app(context=self.context))
             headers = {**self.owner_headers, "x-agency-internal-api-key": "shared-test-key"}
@@ -830,8 +842,8 @@ class ApiMainTests(unittest.TestCase):
                 "app.api.routes.health.os.path.exists",
                 side_effect=lambda path: path == "/tmp/demo.txt",
         ), patch(
-                "app.api.routes.health.FileResponse",
-                side_effect=lambda **kwargs: {"path": kwargs["path"], "filename": kwargs["filename"]},
+            "app.api.routes.health.FileResponse",
+            side_effect=lambda **kwargs: {"path": kwargs["path"], "filename": kwargs["filename"]},
         ):
             download = self.client.get(
                 "/api/local-storage/download",

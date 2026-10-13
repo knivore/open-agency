@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import unittest
 from pathlib import Path, PurePosixPath
-
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,6 +29,26 @@ class RepoHygieneTests(unittest.TestCase):
             "database_exports/*.dump, database_exports/*.json, .env, logs/, .logs/, *.log",
         )
 
+    def test_test_methods_are_not_shadowed_by_duplicate_names(self) -> None:
+        # Python silently replaces the first method; unittest then reports a
+        # passing suite without ever discovering that hidden regression case.
+        duplicates = []
+        for path in sorted((REPO_ROOT / "tests").rglob("test_*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ClassDef):
+                    continue
+                seen = set()
+                for method in node.body:
+                    if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    if not method.name.startswith("test_"):
+                        continue
+                    if method.name in seen:
+                        duplicates.append(f"{path.relative_to(REPO_ROOT)}:{method.lineno}: {method.name}")
+                    seen.add(method.name)
+        self.assertEqual(duplicates, [], "Duplicate test methods hide regression coverage")
+
     @staticmethod
     def _is_blocked_artifact(path: str) -> bool:
         candidate = PurePosixPath(path)
@@ -38,6 +58,7 @@ class RepoHygieneTests(unittest.TestCase):
                 candidate.match("database_exports/*.dump"),
                 candidate.match("database_exports/*.json"),
                 candidate.name == ".env",
+                candidate.name.lower() == "desktop.ini",
                 path_text.startswith("logs/"),
                 path_text.startswith(".logs/"),
                 candidate.suffix == ".log",

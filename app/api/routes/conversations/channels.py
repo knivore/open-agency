@@ -158,6 +158,18 @@ def create_conversation_channels_router(context: Optional[ApiContext] = None) ->
         except ConversationApprovalStateError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
+    @router.get("/adapters/whatsapp/webhook")
+    async def whatsapp_webhook_challenge(request: Request, credential_id: str):
+        from fastapi.responses import PlainTextResponse
+        from app.services.whatsapp_business import WhatsAppBusinessService
+        try:
+            await WhatsAppBusinessService(context).verify_challenge(credential_id,
+                                                                    request.query_params.get("hub.mode", ""),
+                                                                    request.query_params.get("hub.verify_token", ""))
+            return PlainTextResponse(request.query_params.get("hub.challenge", ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     @router.post("/adapters/{provider}/webhook", summary="Handle Chat Adapter Webhook")
     async def post_chat_adapter_webhook(provider: str, request: Request, credential_id: str | None = None):
         try:
@@ -172,6 +184,18 @@ def create_conversation_channels_router(context: Optional[ApiContext] = None) ->
                 body=body,
                 payload=payload,
             )
+            if provider == "telegram" and credential_id:
+                from app.services.telegram_setup import TelegramSetupService
+                pairing = await TelegramSetupService(context).handle_verified_webhook(credential_id, payload)
+                if pairing is not None:
+                    return {**pairing, "webhook_verification": verification}
+            if provider == "whatsapp" and credential_id:
+                from app.services.whatsapp_business import WhatsAppBusinessService
+                installation = await context.connector_installation_repo.get(credential_id)
+                if installation and installation.provider == "whatsapp-cloud-api" and installation.status == "active":
+                    pairing = await WhatsAppBusinessService(context).handle_verified_webhook(credential_id, payload)
+                    if pairing is not None:
+                        return {**pairing, "webhook_verification": verification}
             adapter = create_chat_channel_adapter(context, provider)
             result = await adapter.handle_webhook(payload)
             if credential_id and result.get("provider_outbound_messages"):

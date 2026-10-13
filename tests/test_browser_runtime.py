@@ -5,16 +5,15 @@ import sys
 import tempfile
 import types
 import unittest
+from fastapi.testclient import TestClient
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
-
-from app.browser_runtime.challenges import classify_challenge
-from app.browser_runtime.artifacts import ArtifactStore
-from app.browser_runtime.adapters.patchright import PatchrightAdapter, PatchrightSession, _safe_headers
 from app.browser_runtime.adapters.base import EngineNavigationError, EngineUnavailableError
+from app.browser_runtime.adapters.patchright import PatchrightAdapter, PatchrightSession, _safe_headers
+from app.browser_runtime.artifacts import ArtifactStore
+from app.browser_runtime.challenges import classify_challenge
 from app.browser_runtime.client import BrowserRuntimeClient
 from app.browser_runtime.contracts import (
     ActionRequest,
@@ -28,9 +27,9 @@ from app.browser_runtime.contracts import (
     OpenRequest,
     OwnerClaims,
 )
-from app.browser_runtime.extraction import extract_document
 from app.browser_runtime.domain_policy import DomainPolicyStore
 from app.browser_runtime.events import process_tree_resources, redact
+from app.browser_runtime.extraction import extract_document
 from app.browser_runtime.proxy import ProxyConfigurationError, ProxyResolver
 from app.browser_runtime.security import (
     BrowserCapabilityError,
@@ -106,7 +105,7 @@ class BrowserCapabilityTests(unittest.TestCase):
 
 
 class BrowserRoutePolicyTests(unittest.IsolatedAsyncioTestCase):
-    @patch("app.browser_runtime.adapters.patchright.validate_public_url")
+    @patch("app.browser_runtime.adapters.patchright.validate_browser_url")
     async def test_route_revalidates_redirect_frame_popup_and_subresource_destinations(self, validate):
         route = unittest.mock.AsyncMock()
         request = type("Request", (), {"url": "https://blocked.example/resource"})()
@@ -115,7 +114,7 @@ class BrowserRoutePolicyTests(unittest.IsolatedAsyncioTestCase):
         route.abort.assert_awaited_once_with("blockedbyclient")
         route.continue_.assert_not_awaited()
 
-    @patch("app.browser_runtime.adapters.patchright.validate_public_url")
+    @patch("app.browser_runtime.adapters.patchright.validate_browser_url")
     async def test_route_allows_patchright_synthetic_init_request_for_http_and_https(self, validate):
         for scheme in ("http", "https"):
             with self.subTest(scheme=scheme):
@@ -210,6 +209,21 @@ class BrowserArtifactTests(unittest.TestCase):
 
 
 class BrowserChallengeTests(unittest.TestCase):
+    def test_successful_cdn_page_without_article_markup_is_not_a_challenge(self):
+        result = classify_challenge(
+            title="Example Domain", body_text="This domain is for use in documentation examples.",
+            html="<html><body><h1>Example Domain</h1></body></html>", http_status=200,
+            response_headers={"cf-ray": "test-ray", "server": "cloudflare"},
+        )
+        self.assertEqual(result.kind, "none")
+
+    def test_explicit_mitigation_header_remains_a_challenge_on_200(self):
+        result = classify_challenge(
+            title="Checking", html="<html><body>Please wait</body></html>", http_status=200,
+            response_headers={"cf-mitigated": "challenge", "server": "cloudflare"},
+        )
+        self.assertEqual(result.kind, "cloudflare")
+
     def test_article_with_incidental_challenge_words_is_not_false_positive(self):
         result = classify_challenge(
             title="How Cloudflare handles CAPTCHA accessibility",
@@ -324,7 +338,8 @@ class ScraplingCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         from app.browser_runtime.adapters.scrapling import ScraplingAdapter
 
         context = unittest.mock.MagicMock()
-        context.storage_state = unittest.mock.AsyncMock(return_value={"cookies": [{"name": "clearance"}], "origins": []})
+        context.storage_state = unittest.mock.AsyncMock(
+            return_value={"cookies": [{"name": "clearance"}], "origins": []})
         client = type("Client", (), {"context": context, "_context": None, "browser": None})()
         state = await ScraplingAdapter._storage_state(client, object())
         self.assertEqual(state["cookies"][0]["name"], "clearance")
@@ -386,10 +401,13 @@ class BrowserDomainPolicyTests(unittest.TestCase):
     def test_rate_limit_retry_after_extends_cooldown_within_operator_cap(self):
         now = [100.0]
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
-                "os.environ", {"BROWSER_DOMAIN_CHALLENGE_COOLDOWN_SECONDS": "60", "BROWSER_DOMAIN_MAX_COOLDOWN_SECONDS": "300"}, clear=False
+                "os.environ",
+                {"BROWSER_DOMAIN_CHALLENGE_COOLDOWN_SECONDS": "60", "BROWSER_DOMAIN_MAX_COOLDOWN_SECONDS": "300"},
+                clear=False
         ):
             store = DomainPolicyStore(Path(tmp) / "domains.json", clock=lambda: now[0])
-            store.record("example.com", engine="patchright", success=False, challenge="rate_limited", cooldown_seconds=1_000)
+            store.record("example.com", engine="patchright", success=False, challenge="rate_limited",
+                         cooldown_seconds=1_000)
 
             self.assertEqual(store.get("example.com").cooldown_until, 400.0)
 
@@ -582,12 +600,12 @@ class PatchrightResourceGuardTests(unittest.IsolatedAsyncioTestCase):
 class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_health_exposes_release_identity_and_process_tree_resources(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
-            "os.environ",
-            {
-                "BROWSER_RUNTIME_RELEASE": "candidate-abc123",
-                "BROWSER_RUNTIME_IMAGE_REF": "registry.example/runtime@sha256:abc123",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "BROWSER_RUNTIME_RELEASE": "candidate-abc123",
+                    "BROWSER_RUNTIME_IMAGE_REF": "registry.example/runtime@sha256:abc123",
+                },
+                clear=False,
         ):
             service = BrowserRuntimeService(
                 primary=_FakeAdapter("patchright"),
@@ -625,7 +643,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(expected.issubset(substituted))
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_keep_open_returns_controllable_owner_scoped_session(self, _):
         primary = _FakeAdapter("patchright")
         fallback = _FakeAdapter("scrapling")
@@ -644,7 +662,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(fallback.started, 0)
             await service.shutdown()
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_agent_runtime_policy_is_applied_within_operator_limits(self, _):
         primary = _FakeAdapter("patchright")
         fallback = _FakeAdapter("scrapling")
@@ -707,7 +725,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.diagnostics["runtime_policy"]["domain_max_concurrency"], 1)
             await service.shutdown()
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_agent_runtime_policy_cannot_exceed_operator_limits(self, _):
         primary = _FakeAdapter("patchright", navigation_errors=2)
         fallback = _FakeAdapter("scrapling")
@@ -768,7 +786,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(policy["domain_min_interval_seconds"], 0.25)
             self.assertEqual(policy["artifact_retention_seconds"], 1000)
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_sessionless_retrieval_closes_primary_resources(self, _):
         primary = _FakeAdapter("patchright")
         fallback = _FakeAdapter("scrapling")
@@ -783,7 +801,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(primary.handles[0].closed)
             self.assertEqual(service.registry.active_count, 0)
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_scrapling_runs_only_after_bounded_primary_failures(self, _):
         primary = _FakeAdapter("patchright", navigation_errors=3)
         fallback = _FakeAdapter("scrapling")
@@ -799,7 +817,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.engine, "scrapling")
             self.assertFalse(response.interactive)
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_human_challenge_returns_owned_screenshot_handoff(self, _):
         challenge = ChallengeResult(
             kind="visual_captcha",
@@ -823,7 +841,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("challenge_screenshot_id", response.artifacts)
             await service.shutdown()
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_human_handoff_resumes_same_session_after_operator_completion(self, _):
         primary = _FakeAdapter(
             "patchright",
@@ -851,7 +869,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(resumed.interactive)
             await service.shutdown()
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_handoff_timeout_and_execution_cancellation_release_session(self, _):
         now = [100.0]
         registry = AsyncSessionRegistry(idle_ttl_seconds=5, maximum_ttl_seconds=10, clock=lambda: now[0])
@@ -886,7 +904,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(primary.handles[1].closed)
             self.assertEqual(service.registry.active_count, 0)
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_runtime_shutdown_closes_all_retained_sessions(self, _):
         primary = _FakeAdapter("patchright")
         fallback = _FakeAdapter("scrapling")
@@ -904,7 +922,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(handle.closed for handle in primary.handles))
             self.assertEqual(service.registry.active_count, 0)
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_terminal_block_never_reports_success(self, _):
         challenge = ChallengeResult(
             kind="regional_block",
@@ -928,7 +946,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(response.session_id)
             self.assertEqual(service.registry.active_count, 0)
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_sessionless_human_challenge_requires_retained_retry(self, _):
         challenge = ChallengeResult(kind="visual_captcha", confidence=0.9, human_action_required=True)
         primary = _FakeAdapter("patchright", challenge=challenge)
@@ -945,7 +963,7 @@ class BrowserRuntimeServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(response.interactive)
             self.assertIn("keep_open=true", response.message)
 
-    @patch("app.browser_runtime.service.validate_public_url", return_value="https://example.com")
+    @patch("app.browser_runtime.service.validate_browser_url", return_value="https://example.com")
     async def test_retained_scrapling_fallback_reports_only_controllable_patchright_handoff(self, _):
         primary = _FakeAdapter("patchright", navigation_errors=3)
         fallback = _FakeAdapter("scrapling")

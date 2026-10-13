@@ -22,9 +22,11 @@ from .auth import create_auth_router
 from .capabilities import create_capabilities_router
 from .connector_installations import create_connector_installations_router
 from .connectors import create_connectors_router
+from .conversation_browser import create_conversation_browser_router
 from .conversations.channels import create_conversation_channels_router
 from .conversations.core import create_conversations_router
 from .credentials import create_credentials_router
+from .desktop_browser import create_desktop_browser_router
 from .documents import create_documents_router
 from .executions import create_executions_router
 from .goals import create_goals_router
@@ -39,6 +41,7 @@ from .memory import create_memory_router
 from .models import create_models_router
 from .observability import create_observability_router
 from .onecli import create_onecli_router
+from .operators import create_operators_router
 from .persona import create_persona_router
 from .runtime_adapters import create_runtime_adapters_router
 from .schedules import create_schedules_router
@@ -51,14 +54,20 @@ from .tools import create_tools_router
 from .users import create_users_router
 from .vision import create_vision_router
 from .workflow_builder import create_workflow_builder_router
-from .workflows import create_workflows_router
-from .workflow_webhooks import create_workflow_webhooks_router
 from .workflow_inbound_webhooks import create_workflow_inbound_webhooks_router
+from .workflow_webhooks import create_workflow_webhooks_router
+from .workflows import create_workflows_router
 
 
 def create_api_router(context: Optional[ApiContext] = None) -> APIRouter:
     """Register all API, SSE, WebSocket, and protocol routers."""
     router = APIRouter()
+    from .local_access import create_local_access_router
+    router.include_router(create_local_access_router(context))
+    router.include_router(create_desktop_browser_router())
+    from app.services.desktop_apps import broker as desktop_apps_broker
+    router.include_router(create_desktop_browser_router(desktop_apps_broker, "/desktop-apps/companion"))
+    router.include_router(create_conversation_browser_router(context))
     router.include_router(create_health_router(context))
     router.include_router(create_auth_router(context))
     router.include_router(create_setup_router(context))
@@ -68,6 +77,7 @@ def create_api_router(context: Optional[ApiContext] = None) -> APIRouter:
     router.include_router(create_conversation_channels_router(context))
     router.include_router(create_users_router(context))
     router.include_router(create_goals_router(context))
+    router.include_router(create_operators_router(context))
     router.include_router(create_api_tokens_router(context))
     router.include_router(create_credentials_router(context))
     for create_optional_module_router in optional_module_route_factories():

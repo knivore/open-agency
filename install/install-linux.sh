@@ -4,6 +4,8 @@ set -euo pipefail
 
 BACKEND_REPO_URL="${AGENCY_BACKEND_REPO_URL:-https://github.com/knivore/open-agency.git}"
 FRONTEND_REPO_URL="${AGENCY_FRONTEND_REPO_URL:-https://github.com/knivore/open-agency-fe.git}"
+BACKEND_COMMIT="${AGENCY_BACKEND_COMMIT:-}"
+FRONTEND_COMMIT="${AGENCY_FRONTEND_COMMIT:-}"
 INSTALL_ROOT="${AGENCY_INSTALL_DIR:-${HOME}/OpenAgency}"
 BACKEND_DIR="${INSTALL_ROOT}/open-agency"
 FRONTEND_DIR="${INSTALL_ROOT}/open-agency-fe"
@@ -330,19 +332,44 @@ ensure_docker_ready() {
   return 1
 }
 
+require_immutable_commit() {
+  local commit_name="$1"
+  local commit="$2"
+  if [[ ! "${commit}" =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]]; then
+    echo "${commit_name} must be a full immutable Git commit hash from a trusted release." >&2
+    return 1
+  fi
+}
+
 sync_repo() {
   local url="$1"
   local dir="$2"
-
-  if [ -d "${dir}/.git" ]; then
-    echo "Updating ${dir}..."
-    git -C "${dir}" pull --ff-only
-    return 0
+  local commit="$3"
+  local commit_name="$4"
+  local status=""
+  local resolved=""
+  if ! require_immutable_commit "${commit_name}" "${commit}"; then
+    return 1
   fi
-
-  mkdir -p "$(dirname "${dir}")"
-  echo "Cloning ${url} into ${dir}..."
-  git clone "${url}" "${dir}"
+  commit="$(printf '%s' "${commit}" | tr '[:upper:]' '[:lower:]')"
+  if [ -e "${dir}/.git" ]; then
+    status="$(git -C "${dir}" status --porcelain)" || return 1
+    if [ -n "${status}" ]; then
+      echo "Refusing to change ${dir}: save or commit its local changes first." >&2
+      return 1
+    fi
+  else
+    mkdir -p "$(dirname "${dir}")"
+    git clone --no-checkout -- "${url}" "${dir}" || return 1
+  fi
+  # Prove the exact object before checkout or application bootstrap.
+  git -C "${dir}" fetch --no-tags -- "${url}" "${commit}" || return 1
+  resolved="$(git -C "${dir}" rev-parse --verify "${commit}^{commit}")" || return 1
+  if [ "${resolved}" != "${commit}" ]; then
+    echo "Requested revision is not the expected commit object." >&2
+    return 1
+  fi
+  git -C "${dir}" checkout --detach "${resolved}"
 }
 
 start_command_args() {
@@ -376,6 +403,12 @@ if [ "$(uname -s)" != "Linux" ]; then
   exit 1
 fi
 
+# Validate pins before installing prerequisites or creating checkouts.
+require_immutable_commit "AGENCY_BACKEND_COMMIT" "${BACKEND_COMMIT}"
+if [ "${CLONE_FRONTEND}" = "true" ]; then
+  require_immutable_commit "AGENCY_FRONTEND_COMMIT" "${FRONTEND_COMMIT}"
+fi
+
 echo "Installing Open Agency into ${INSTALL_ROOT}"
 if is_wsl; then
   echo "Detected WSL: $(linux_name)"
@@ -389,10 +422,10 @@ if ! ensure_docker_ready; then
   exit 1
 fi
 
-sync_repo "${BACKEND_REPO_URL}" "${BACKEND_DIR}"
+sync_repo "${BACKEND_REPO_URL}" "${BACKEND_DIR}" "${BACKEND_COMMIT}" "AGENCY_BACKEND_COMMIT"
 
 if [ "${CLONE_FRONTEND}" = "true" ]; then
-  sync_repo "${FRONTEND_REPO_URL}" "${FRONTEND_DIR}"
+  sync_repo "${FRONTEND_REPO_URL}" "${FRONTEND_DIR}" "${FRONTEND_COMMIT}" "AGENCY_FRONTEND_COMMIT"
 else
   echo "Skipping open-agency-fe clone because --backend-only was selected."
 fi

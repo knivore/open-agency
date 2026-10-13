@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
 import os
 import unittest
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.api.context import create_test_api_context
@@ -244,6 +244,75 @@ class RuntimeWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["worker_id"], "container-worker-execution-1")
         self.assertEqual(payload["heartbeat_interval_seconds"], 0.5)
         self.assertEqual(payload["execution_timeout_seconds"], 30.0)
+
+    async def test_worker_loses_lease_without_failing_successor_or_closing_its_browser(self):
+        execution = await self.context.runtime_registry.create_execution(
+            self.workflow.id, {}, {"created_by": "tester"}, runtime_adapter_id="native",
+        )
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def wait_for_work(execution_id):
+            running = await self.context.execution_store.get_execution(execution_id)
+            running.status = ExecutionStatus.RUNNING
+            running.output_payload = {"partial": "preserve this output"}
+            await self.context.execution_store.update_execution(running)
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        with patch.object(self.context.runtime_registry, "start_execution", side_effect=wait_for_work), patch(
+                "app.runtime.worker._close_browser_sessions", new_callable=AsyncMock) as close_sessions:
+            task = asyncio.create_task(run_execution_worker(
+                context=self.context, execution_id=execution.id, workflow_id=self.workflow.id,
+                runtime_revision_id="fixture-revision", runtime_adapter_id="native",
+                worker_id="old-worker", heartbeat_interval_seconds=0.01,
+            ))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                self.assertTrue(await self.context.execution_store.acquire_lock(
+                    execution.id, "successor-worker", stale_after_seconds=0))
+                before = (await self.context.execution_store.get_execution(execution.id)).model_dump(mode="json")
+                events = await self.context.execution_store.list_events(execution.id)
+                self.assertEqual(await asyncio.wait_for(task, 2), WORKER_EXIT_INFRA_FAILED)
+                self.assertTrue(cancelled.is_set())
+                self.assertEqual(
+                    (await self.context.execution_store.get_execution(execution.id)).model_dump(mode="json"), before)
+                self.assertEqual(await self.context.execution_store.list_events(execution.id), events)
+                close_sessions.assert_not_awaited()
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_timeout_monitor_cancellation_during_initial_read_cleans_adapter(self):
+        from app.runtime.worker import _run_with_active_execution_timeout
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def adapter():
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        async def blocked_read(_execution_id):
+            entered.set()
+            await asyncio.Event().wait()
+
+        adapter_task = asyncio.create_task(adapter())
+        with patch.object(self.context.execution_store, "get_execution", side_effect=blocked_read):
+            task = asyncio.create_task(_run_with_active_execution_timeout(
+                context=self.context, execution_id="fixture", execution_coro=adapter_task, timeout_seconds=60))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                self.assertTrue(cancelled.is_set())
+            finally:
+                task.cancel()
+                adapter_task.cancel()
+                await asyncio.gather(task, adapter_task, return_exceptions=True)
 
     async def test_runtime_worker_updates_heartbeat_while_running(self):
         execution = await self.context.runtime_registry.create_execution(

@@ -96,14 +96,15 @@ class ConversationsApiTests(unittest.TestCase):
                 "id": "message-1",
                 "role": "user",
                 "message_type": "user_text",
-                "plain_text": "Hello",
-                "content": {"text": "Hello"},
+                "plain_text": "Please review my status",
+                "content": {"text": "Please review my status"},
             },
         )
         self.assertEqual(append_response.status_code, 200)
         self.assertEqual(append_response.json()["message"]["conversation_id"], "conversation-1")
         self.assertEqual(append_response.json()["assistant_message"]["role"], "assistant")
-        self.assertEqual(append_response.json()["assistant_message"]["plain_text"], "Assistant reply: Hello")
+        self.assertEqual(append_response.json()["assistant_message"]["plain_text"],
+                         "Assistant reply: Please review my status")
 
         list_response = self.client.get("/conversations")
         self.assertEqual(list_response.status_code, 200)
@@ -114,7 +115,7 @@ class ConversationsApiTests(unittest.TestCase):
         get_response = self.client.get("/conversations/conversation-1")
         self.assertEqual(get_response.status_code, 200)
         self.assertEqual(get_response.json()["created_by_user_id"], "user-1")
-        self.assertEqual(get_response.json()["title"], "Hello")
+        self.assertEqual(get_response.json()["title"], "Please review my status")
 
         patch_response = self.client.patch("/conversations/conversation-1", json={"title": "Renamed thread"})
         self.assertEqual(patch_response.status_code, 200)
@@ -123,8 +124,8 @@ class ConversationsApiTests(unittest.TestCase):
         messages_response = self.client.get("/conversations/conversation-1/messages")
         self.assertEqual(messages_response.status_code, 200)
         self.assertEqual(len(messages_response.json()["items"]), 2)
-        self.assertEqual(messages_response.json()["items"][0]["plain_text"], "Hello")
-        self.assertEqual(messages_response.json()["items"][1]["plain_text"], "Assistant reply: Hello")
+        self.assertEqual(messages_response.json()["items"][0]["plain_text"], "Please review my status")
+        self.assertEqual(messages_response.json()["items"][1]["plain_text"], "Assistant reply: Please review my status")
 
     def test_active_main_agent_profile_can_switch_default_model(self) -> None:
         self._run(
@@ -380,14 +381,14 @@ class ConversationsApiTests(unittest.TestCase):
                 "id": "message-after-synthetic-history",
                 "role": "user",
                 "message_type": "user_text",
-                "plain_text": "hi",
-                "content": {"text": "hi"},
+                "plain_text": "Summarize current context",
+                "content": {"text": "Summarize current context"},
             },
         )
 
         self.assertEqual(append_response.status_code, 200)
         seen = _FakeModelClient.seen_message_contents[-1]
-        self.assertIn("hi", seen)
+        self.assertIn("Summarize current context", seen)
         self.assertFalse(any("could not reach the configured LLM" in item for item in seen))
         self.assertFalse(any(item.startswith("I received your message:") for item in seen))
 
@@ -482,7 +483,11 @@ class ConversationsApiTests(unittest.TestCase):
         self.assertEqual(approved.status_code, 200)
         self.assertEqual(approved.json()["approval_request"]["status"], "approved")
         self.assertEqual(approved.json()["tool_result"], {"echo": "clicked"})
-        self.assertEqual(approved.json()["assistant_message"]["plain_text"], "Click completed.")
+        # Approval returns the queued continuation receipt. TestClient completes
+        # background work before returning; verify the persisted response itself.
+        self.assertEqual(approved.json()["continuation_status"], "pending")
+        messages = self.client.get("/conversations/conversation-tool-approval-1/messages").json()["items"]
+        self.assertTrue(any(item.get("plain_text") == "Click completed." for item in messages))
 
 
 if __name__ == "__main__":

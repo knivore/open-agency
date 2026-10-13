@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 from pydantic import BaseModel, ValidationError
 from starlette.responses import StreamingResponse
 from typing import Any, Optional
@@ -163,6 +163,15 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
         except (MainAgentModelProfileRequiredError, MainAgentSetupInvalidError) as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         return profile.model_dump(mode="json")
+
+    @router.post("/{conversation_id}/turns/{origin_message_id}/stop", summary="Stop Assistant Turn")
+    async def stop_assistant_turn(conversation_id: str, origin_message_id: str, request: Request):
+        await require_conversation_access(request, conversation_id, scopes=["conversations:write"])
+        from app.services.conversation_turn_control import stop_turn
+        try:
+            return await stop_turn(context, conversation_id=conversation_id, origin_message_id=origin_message_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.get("/{conversation_id}", summary="Get Conversation By Id")
     async def get_conversation(conversation_id: str, request: Request):
@@ -374,7 +383,8 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
     @router.post("/approval-requests/{approval_request_id}/approve", summary="Approve Conversation Approval Request")
-    async def approve_approval_request(approval_request_id: str, payload: ApprovalDecisionRequest, request: Request):
+    async def approve_approval_request(approval_request_id: str, payload: ApprovalDecisionRequest, request: Request,
+                                       background_tasks: BackgroundTasks):
         current_user = await resolve_conversation_user(request, scopes=["conversations:write"])
         try:
             return await service.approve_request(
@@ -382,6 +392,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                 actor_user_id=current_user.id if current_user is not None else payload.user_id,
                 reason=payload.reason,
                 steering_parameters=payload.steering_parameters,
+                background_tasks=background_tasks,
             )
         except ConversationApprovalNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

@@ -10,10 +10,9 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import asdict
+from jsonschema import ValidationError as JSONSchemaValidationError, validate
 from typing import Any, Awaitable, Callable, Dict, List, Tuple
 from uuid import uuid4
-
-from jsonschema import ValidationError as JSONSchemaValidationError, validate
 
 from app.domain import (
     AgentDefinition,
@@ -24,6 +23,7 @@ from app.domain import (
     ModelProfileDefinition,
     TaskDefinition,
     ToolDefinition,
+    ToolType,
     TokenBudgetPolicy,
     TokenBudgetStatus,
     WorkflowDefinition,
@@ -48,7 +48,7 @@ from app.runtime.native.errors import (
 from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import NativeExecutionState, record_graph_context_working_set_entry
 from app.runtime.native.tool_executor import ToolExecutor
-from app.tools.names import tool_call_name
+from app.tools.consolidation import build_tool_payload, resolve_action_call
 
 MemoryPromptBuilder = Callable[
     [WorkflowDefinition, TaskDefinition, AgentDefinition, Execution, Dict[str, Any], NativeExecutionState],
@@ -94,7 +94,6 @@ ProposalToolGraphContextRetriever = Callable[
     Awaitable[dict[str, Any] | None],
 ]
 ToolDefinitionLoader = Callable[[set[str]], Awaitable[list[ToolDefinition]]]
-
 
 _RUNTIME_WORKFLOW_METADATA_KEYS = {
     "connector_bindings",
@@ -177,6 +176,7 @@ def _task_runtime_context(
         "workflow_metadata": workflow_metadata,
         "dependency_outputs": dependency_outputs,
     }
+
 
 APPROVAL_CONTINUATION_KEY = "approval_continuation"
 
@@ -387,17 +387,8 @@ class AgentExecutor:
                 tool = self.tool_executor.resolve_tool(workflow, tool_id)
             except ToolExecutionError:
                 continue
-            tools.append(
-                {
-                    "type": "function",
-                    "function": {
-                        "name": tool_call_name(tool),
-                        "description": tool.description,
-                        "parameters": tool.input_schema or {"type": "object"},
-                    },
-                }
-            )
-        return tools
+            tools.append(tool)
+        return build_tool_payload(tools)
 
     def _assert_not_interrupted(self, state: NativeExecutionState) -> None:
         if state.cancelled:
@@ -1163,14 +1154,37 @@ class AgentExecutor:
         for tool_index in range(start_index, len(tool_calls)):
             tool_call, call_id = tool_calls[tool_index]
             resolved_tool = None
+            execution_arguments = tool_call.arguments
+            allowed_tool_ids = task.tool_ids or agent.tool_ids
+            equipped_tools = [tool for tool in self.tool_executor.available_tools(workflow)
+                              if tool.id in allowed_tool_ids]
             try:
-                resolved_tool = self.tool_executor.resolve_tool(
-                    workflow,
-                    call_id,
-                    tool_name=tool_call.name,
-                )
+                action_call = resolve_action_call(equipped_tools, tool_call.name, tool_call.arguments)
+            except (ValueError, JSONSchemaValidationError) as exc:
+                detail = exc.message if isinstance(exc, JSONSchemaValidationError) else str(exc)
+                raise ToolExecutionError(f"Invalid capability action: {detail}") from exc
+            if action_call is not None:
+                resolved_tool, execution_arguments = action_call
+            consolidated_call = action_call is not None and tool_call.name.startswith("agency_capability_")
+            try:
+                if resolved_tool is None:
+                    resolved_tool = self.tool_executor.resolve_tool(
+                        workflow,
+                        call_id,
+                        tool_name=tool_call.name,
+                    )
             except Exception:
                 resolved_tool = None
+
+            # Tool advertisement is not an execution boundary: a model can
+            # still name an unadvertised canonical/catalog tool. Enforce the
+            # same effective task/agent grants before approval or any side effect,
+            # including when resuming a persisted tool-call continuation.
+            allowed_tool_ids = task.tool_ids or agent.tool_ids
+            if resolved_tool is not None and resolved_tool.id not in allowed_tool_ids:
+                raise ToolExecutionError(
+                    f"Tool '{resolved_tool.id}' is not equipped for task '{task.id}'."
+                )
 
             skip_context = first_context_already_persisted and tool_index == start_index
             if not skip_context:
@@ -1182,7 +1196,7 @@ class AgentExecutor:
                     state=state,
                     emitter=emitter,
                     tool=resolved_tool,
-                    arguments=tool_call.arguments,
+                    arguments=execution_arguments,
                     tool_call_id=call_id,
                     context_health=context_health,
                     budget_statuses=budget_statuses,
@@ -1225,10 +1239,16 @@ class AgentExecutor:
             requires_approval = bool(
                 resolved_tool is not None and resolved_tool.security.approval_required
             )
-            if requires_approval:
-                # Persist immediately before entering the approval boundary.
-                # Earlier tool results are already in messages, so resume starts
-                # at this exact call instead of replaying prior side effects.
+            may_suspend = requires_approval or bool(
+                resolved_tool is not None
+                and resolved_tool.tool_type == ToolType.WORKFLOW_TOOL
+                and (resolved_tool.id == "agency.workflow.run"
+                     or not resolved_tool.implementation.target.startswith("agency.system."))
+            )
+            if may_suspend:
+                # Child workflow tools can request a protected-target approval
+                # inside dispatch even when the outer tool needs no review.
+                # Persist at this call so resume cannot replay earlier effects.
                 await self._persist_approval_continuation(
                     execution=execution,
                     state=state,
@@ -1244,9 +1264,11 @@ class AgentExecutor:
                 workflow,
                 state,
                 emitter,
-                tool_id=call_id,
-                tool_name=tool_call.name,
-                arguments=tool_call.arguments,
+                tool_id=resolved_tool.id if consolidated_call else call_id,
+                tool_name=None if consolidated_call else tool_call.name,
+                arguments=execution_arguments,
+                invocation_iteration=iteration,
+                tool_call_id=call_id,
             )
             state.task_tool_results.setdefault(task.id, []).append(
                 {
@@ -1265,7 +1287,7 @@ class AgentExecutor:
                     tool_call_id=call_id,
                 )
             )
-            if requires_approval:
+            if may_suspend:
                 current = await self.tool_executor.approval_manager.execution_store.get_execution(execution.id)
                 if current is not None:
                     # Merge lifecycle fields changed by the approval request
@@ -1408,7 +1430,8 @@ class AgentExecutor:
 
             if finalization_grace and not finalization_prompt_added:
                 messages.append(
-                    ModelMessage(role="user", content="The tool budget is exhausted. Write the final structured output now; do not call any tools.")
+                    ModelMessage(role="user",
+                                 content="The tool budget is exhausted. Write the final structured output now; do not call any tools.")
                 )
                 finalization_prompt_added = True
             try:

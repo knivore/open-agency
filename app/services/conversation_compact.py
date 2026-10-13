@@ -708,7 +708,12 @@ class ConversationCompactService:
     @staticmethod
     def _message_to_transcript_item(message: ConversationMessage) -> dict[str, Any]:
         text = message.plain_text or ""
-        if not text and message.content:
+        # Operational display labels (often just "ok") are not continuation
+        # evidence. Preserve their stored payload for summarization and sensitivity
+        # checks; do not infer completion from the assistant's narrative.
+        if message.message_type == ConversationMessageType.TOOL_RESULT and message.content:
+            text = json.dumps(message.content, ensure_ascii=False, default=str)
+        elif not text and message.content:
             text = str(message.content)
         return {
             "id": message.id,
@@ -859,6 +864,13 @@ class ConversationCompactService:
             return ConversationCompactService._render_sections(sections)
         sections = [
             ("Current state", structured["goals"][:2] or structured["next_actions"][:1]),
+            # Keep a bounded evidence trail even when no keyword extractor matched
+            # a tool result. This is historical evidence, not an instruction to replay.
+            ("Recent tool outcomes (historical; verify current state before acting)", [
+                f"{item['id']}: {ConversationCompactService._truncate(item['text'], 500)}"
+                for item in [entry for entry in transcript
+                             if entry["message_type"] == ConversationMessageType.TOOL_RESULT.value][-4:]
+            ]),
             ("Decisions", structured["decisions"]),
             ("Constraints", structured["constraints"]),
             ("Open questions", structured["open_questions"]),

@@ -79,6 +79,18 @@ API_TOKEN_SCOPE_DEFINITIONS: tuple[ApiTokenScopeDefinition, ...] = (
         category="executions",
     ),
     ApiTokenScopeDefinition(
+        id="operators:read",
+        label="Operators read",
+        description="Read owned operator responsibilities and setup records.",
+        category="operators",
+    ),
+    ApiTokenScopeDefinition(
+        id="operators:write",
+        label="Operators write",
+        description="Create and edit owned operator setup records and standing orders.",
+        category="operators",
+    ),
+    ApiTokenScopeDefinition(
         id="goals:read",
         label="Goals read",
         description="Read durable goal records, goal links, success criteria, evidence, and supervision metadata.",

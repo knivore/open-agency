@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import secrets
 import socket
 import time
@@ -144,7 +145,8 @@ def validate_public_url(url: str, allowed_hosts: list[str] | tuple[str, ...]) ->
     if host not in approved:
         raise ValueError(f"Browser host '{host}' is not approved for this operation")
     try:
-        answers = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        answers = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80),
+                                     type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         raise ValueError(f"Browser host '{host}' could not be resolved") from exc
     addresses = {entry[4][0] for entry in answers}
@@ -156,3 +158,57 @@ def validate_public_url(url: str, allowed_hosts: list[str] | tuple[str, ...]) ->
             raise ValueError(f"Browser host '{host}' resolves to a non-public address")
     return url
 
+
+def browser_origin(url: str) -> str:
+    """Normalize exact HTTP(S) origins; wildcards and credentials are invalid."""
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http",
+                             "https"} or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise ValueError("Browser origins require HTTP(S) URLs without credentials")
+    host = parsed.hostname.lower().rstrip(".")
+    if "*" in host or "%" in host:
+        raise ValueError("Browser origins cannot contain wildcards or scoped addresses")
+    authority = f"[{host}]" if ":" in host else host
+    return f"{parsed.scheme}://{authority}:{parsed.port or (443 if parsed.scheme == 'https' else 80)}"
+
+
+def configured_local_origins() -> set[str]:
+    origins = set()
+    for value in os.getenv("BROWSER_LOCAL_ALLOWED_ORIGINS", "").split(","):
+        if not value.strip():
+            continue
+        parsed = urlsplit(value.strip())
+        if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            raise ValueError("Local browser grants must name exact origins, not paths")
+        origins.add(browser_origin(value.strip()))
+    return origins
+
+
+def validate_browser_url(url: str, allowed_hosts: list[str] | tuple[str, ...]) -> str:
+    """Local access needs BOTH an operator origin grant and a session host grant.
+
+    Metadata/link-local/reserved destinations remain blocked even if configured.
+    Public navigation retains the original DNS and host checks.
+    """
+    origin = browser_origin(url)
+    if origin not in configured_local_origins():
+        return validate_public_url(url, allowed_hosts)
+    parsed = urlsplit(url)
+    host = parsed.hostname.lower().rstrip(".")
+    if host not in {item.lower().rstrip(".") for item in allowed_hosts}:
+        raise ValueError(f"Browser host '{host}' is not approved for this operation")
+    try:
+        answers = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80),
+                                     type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError("Local browser host could not be resolved") from exc
+    networks = [ipaddress.ip_network(value) for value in
+                ("127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
+    if not answers:
+        raise ValueError("Local browser host did not resolve")
+    for answer in answers:
+        address = ipaddress.ip_address(answer[4][0])
+        if not address.is_global and not any(
+                address in network for network in networks if address.version == network.version):
+            raise ValueError("Browser metadata, link-local and reserved addresses remain blocked")
+    return url

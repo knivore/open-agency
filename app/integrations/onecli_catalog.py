@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-
 OneCLIInjectionTarget = Literal["header", "url_parameter", "url_path"]
 
 
@@ -31,6 +30,8 @@ ONECLI_NATIVE_APP_BY_CONNECTOR: dict[str, str] = {
     "github": "github",
     "gitlab": "gitlab",
     "google-drive": "google-drive",
+    "google-calendar": "google-calendar",
+    "google-tasks": "google-tasks",
     "google-workspace": "google-admin",
     "jira": "jira",
     "monday": "monday",
@@ -38,7 +39,6 @@ ONECLI_NATIVE_APP_BY_CONNECTOR: dict[str, str] = {
     "s3": "aws",
     "youtube": "youtube",
 }
-
 
 ONECLI_SECRET_PROFILE_BY_CONNECTOR: dict[str, OneCLISecretProfile] = {
     "airtable": OneCLISecretProfile(

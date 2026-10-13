@@ -3,11 +3,12 @@ from __future__ import annotations
 import os
 import unittest
 
+from app.core.config import get_settings, reset_settings_cache
 from app.db.repositories import InMemoryGraphProjectionEventRepository
 from app.domain import GraphProjectionEvent
 from app.graph.neo4j_projection import Neo4jGraphProjector, Neo4jProjectionConfig, create_neo4j_driver
 from app.graph.rebuild import Neo4jGraphRebuilder
-from app.core.config import get_settings, reset_settings_cache
+from app.modules.registry import optional_module_available
 
 
 class FakeNeo4jSession:
@@ -195,6 +196,7 @@ class Neo4jGraphProjectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("agency_adapter_id", calls)
         self.assertIn("agency_location_id", calls)
 
+    @unittest.skipUnless(optional_module_available("physical_devices"), "Requires the optional physical-devices pack")
     async def test_projects_physical_device_event_and_command_graph(self) -> None:
         repo = InMemoryGraphProjectionEventRepository()
         await repo.append(

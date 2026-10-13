@@ -11,11 +11,99 @@ from app.llm.base import ModelMessage
 from app.llm.openai_codex import OpenAICodexModelClient
 from app.utils.oauth_pkce import OAuthPKCEHandler
 
+
 class TestOpenAICodexEnhancedAuth(unittest.TestCase):
+
+    def test_cli_correction_requires_one_tool_request_then_releases_the_constraint(self):
+        from app.llm.base import ModelToolCall
+        from app.llm.registry import LLMEnvironmentConfig
+        client = OpenAICodexModelClient(ModelProfileDefinition(
+            id="corrective-fixture", name="Fixture", provider="openai_codex", model="fixture"), LLMEnvironmentConfig())
+        tools = [{"type": "function", "function": {
+            "name": "inspect", "parameters": {"type": "object"}}}]
+        messages = [ModelMessage(role="user", content="Inspect the fictional goal."),
+                    ModelMessage(role="system", name="unperformed_tool_step",
+                                 metadata={"tool_choice": "required"}, content="Continue the requested step.")]
+        _, schema, _ = client._cli_tool_contract(messages, tools)
+        self.assertEqual(schema["properties"]["action"]["enum"], ["tool_call"])
+        self.assertEqual(schema["properties"]["tool_name"]["enum"], ["inspect"])
+        messages.extend([
+            ModelMessage(role="assistant", content=None, tool_calls=[ModelToolCall(
+                id="corrected-read", name="inspect", arguments={})]),
+            ModelMessage(role="tool", name="inspect", tool_call_id="corrected-read", content='{"status":"ok"}'),
+        ])
+        _, next_schema, _ = client._cli_tool_contract(messages, tools)
+        self.assertEqual(next_schema["properties"]["action"]["enum"], ["tool_call", "final"])
+
+    def test_cli_budgets_the_wrapped_request_before_subprocess(self):
+        from app.llm.base import ModelToolCall
+        from app.llm.registry import LLMEnvironmentConfig
+        profile = ModelProfileDefinition(id="budget-fixture", name="Fixture", provider="openai_codex", model="fixture")
+        client = OpenAICodexModelClient(profile, LLMEnvironmentConfig())
+        original_arguments = {"text": "漢😀" * 30000}
+        history = [
+            ModelMessage(role="system", content="Require human approval before any mutation."),
+            ModelMessage(role="system", name="current_assistant_turn",
+                         content="Current active assistant turn: turn:fixture. Runtime Stop check passed."),
+            ModelMessage(role="user", content="Earlier constraint: do not access private sources."),
+            ModelMessage(role="assistant", content="Earlier discussion " + "x" * 100000),
+            ModelMessage(role="user", content="Inspect the saved goal and continue the requested review."),
+            ModelMessage(role="assistant", content=None, tool_calls=[ModelToolCall(
+                id="completed-read", name="current_assistant_turn", arguments=original_arguments)]),
+            ModelMessage(role="tool", name="current_assistant_turn", tool_call_id="completed-read",
+                         content=json.dumps({"status": "ok", "goal_id": "fictional-goal", "data": "漢😀" * 30000})),
+        ]
+        wrapped, _, _ = client._cli_tool_contract(history, [{"type": "function", "function": {
+            "name": "current_assistant_turn", "description": "Inspect fictional state.", "parameters": {"type": "object"}}}])
+
+        def run(command, **kwargs):
+            prompt = kwargs["input"]
+            self.assertLessEqual(len(prompt.encode("utf-8")), 16000)
+            self.assertIn("Require human approval before any mutation.", prompt)
+            self.assertIn("Earlier constraint: do not access private sources.", prompt)
+            self.assertIn("Inspect the saved goal and continue the requested review.", prompt)
+            self.assertIn("CURRENT AGENCY TURN", prompt)
+            self.assertIn("completed-read", prompt)
+            self.assertIn('"role": "user", "content": "Inspect the saved goal and continue the requested review."',
+                          prompt.split("IMMEDIATE USER REQUEST", 1)[1])
+            self.assertIn("TOOL CALL ID: completed-read", prompt)
+            self.assertTrue(prompt.endswith("Current active assistant turn: turn:fixture. Runtime Stop check passed."))
+            Path(command[command.index("--output-last-message") + 1]).write_text("Bounded response", encoding="utf-8")
+            return MagicMock(returncode=0, stderr="", stdout="")
+
+        with patch.dict("os.environ", {"CODEX_CLI_MAX_INPUT_BYTES": "16000"}), \
+                patch("app.llm.openai_codex.shutil.which", return_value="/fixture/codex"), \
+                patch("app.llm.openai_codex.subprocess.run", side_effect=run):
+            response = client._generate_text_with_codex_cli(wrapped)
+        self.assertEqual(response.content, "Bounded response")
+        self.assertTrue(response.raw_response["input_budget"]["compacted"])
+        self.assertEqual(history[-2].tool_calls[0].arguments, original_arguments)
+
+    def test_cli_failure_does_not_echo_prompt_and_explains_oversized_input(self):
+        from app.llm.registry import LLMEnvironmentConfig
+        profile = ModelProfileDefinition(id="cli-error-fixture", name="Fixture", provider="openai_codex", model="fixture")
+        client = OpenAICodexModelClient(profile, LLMEnvironmentConfig())
+        private_marker = "FICTIONAL_PRIVATE_PROMPT_MUST_NOT_BE_ECHOED"
+        for details in (private_marker + "x" * 1060000 + '\nError: {"input_error_code":"input_too_large"}',
+                        private_marker + "\nError: provider disconnected"):
+            with self.subTest(oversized="input_too_large" in details), \
+                    patch("app.llm.openai_codex.shutil.which", return_value="/fixture/codex"), \
+                    patch("app.llm.openai_codex.subprocess.run", return_value=MagicMock(
+                        returncode=1, stderr=details, stdout="")):
+                with self.assertRaises(RuntimeError) as caught:
+                    client._generate_text_with_codex_cli([ModelMessage(role="user", content="Fictional request")])
+                message = str(caught.exception)
+                self.assertLess(len(message), 500)
+                self.assertNotIn(private_marker, message)
+                if "input_too_large" in details:
+                    self.assertIn("too large", message)
+                    self.assertIn("compact", message)
+                else:
+                    self.assertIn("exit code 1", message)
 
     def test_handler_device_auth_initiate(self):
         handler = OAuthPKCEHandler(client_id="test_client")
-        
+
         with patch("httpx.AsyncClient.post") as mock_post:
             mock_post.return_value = MagicMock(
                 status_code=200,
@@ -27,9 +115,9 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
                     "interval": 5
                 }
             )
-            
+
             data = asyncio.run(handler.initiate_device_auth())
-            
+
             self.assertEqual(data["user_code"], "ABCD-1234")
             self.assertEqual(data["device_code"], "dev_123")
             mock_post.assert_called_once()
@@ -38,18 +126,19 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
 
     def test_handler_device_auth_poll(self):
         handler = OAuthPKCEHandler(client_id="test_client")
-        
+
         with patch("httpx.AsyncClient.post") as mock_post:
             # Mock pending then success
             mock_post.side_effect = [
                 MagicMock(status_code=400, json=lambda: {"error": "authorization_pending"}),
-                MagicMock(status_code=200, json=lambda: {"access_token": "acc_123", "refresh_token": "ref_123", "expires_in": 3600})
+                MagicMock(status_code=200,
+                          json=lambda: {"access_token": "acc_123", "refresh_token": "ref_123", "expires_in": 3600})
             ]
-            
+
             # Patch sleep to avoid waiting
             with patch("asyncio.sleep", return_value=None):
                 tokens = asyncio.run(handler.poll_device_token("dev_123", interval=0))
-                
+
                 self.assertEqual(tokens["access_token"], "acc_123")
                 self.assertEqual(mock_post.call_count, 2)
 
@@ -65,13 +154,13 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
             }
         )
         env_config = MagicMock()
-        
+
         client = OpenAICodexModelClient(profile, env_config)
-        
+
         self.assertEqual(client.auth_mode, "api")
         self.assertEqual(client.api_key, "sk-test-key")
         self.assertEqual(client.client.api_key, "sk-test-key")
-        
+
         # Ensure _ensure_authorized doesn't try to refresh
         asyncio.run(client._ensure_authorized())
 
@@ -91,18 +180,18 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
         env_config = MagicMock()
         env_config.model_provider_repo = AsyncMock()
         env_config.model_provider_repo.get.return_value = None
-        
+
         client = OpenAICodexModelClient(profile, env_config)
-        
+
         with patch("app.utils.oauth_pkce.OAuthPKCEHandler.refresh_token") as mock_refresh:
             mock_refresh.return_value = {
                 "access_token": "new_acc",
                 "refresh_token": "new_ref",
                 "expires_in": 3600
             }
-            
+
             asyncio.run(client._ensure_authorized())
-            
+
             self.assertEqual(client.access_token, "new_acc")
             self.assertEqual(client.client.api_key, "new_acc")
             mock_refresh.assert_called_once()
@@ -246,7 +335,7 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
 
             client = OpenAICodexModelClient(profile, env_config)
             with patch.dict(
-                "os.environ", {"CODEX_CLI_SANDBOX": "workspace-write", "CODEX_CLI_CWD": tmpdir}, clear=False
+                    "os.environ", {"CODEX_CLI_SANDBOX": "workspace-write", "CODEX_CLI_CWD": tmpdir}, clear=False
             ), patch("app.llm.openai_codex.shutil.which", return_value="codex"), patch(
                 "app.llm.openai_codex.subprocess.run",
                 side_effect=fake_run,
@@ -294,13 +383,13 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
 
             client = OpenAICodexModelClient(profile, env_config)
             with patch.dict(
-                "os.environ",
-                {
-                    "CODEX_CLI_BINARY": "operator-codex",
-                    "CODEX_CLI_SANDBOX": "workspace-write",
-                    "CODEX_CLI_CWD": tmpdir,
-                },
-                clear=False,
+                    "os.environ",
+                    {
+                        "CODEX_CLI_BINARY": "operator-codex",
+                        "CODEX_CLI_SANDBOX": "workspace-write",
+                        "CODEX_CLI_CWD": tmpdir,
+                    },
+                    clear=False,
             ), patch("app.llm.openai_codex.shutil.which", return_value="/operator/codex") as mock_which, patch(
                 "app.llm.openai_codex.subprocess.run", side_effect=fake_run
             ) as mock_run, patch("app.llm.openai_codex.tempfile.NamedTemporaryFile") as mock_tmp:
@@ -338,9 +427,9 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
 
             client = OpenAICodexModelClient(profile, env_config)
             with patch.dict(
-                "os.environ",
-                {"CODEX_CLI_SANDBOX": "danger-full-access", "CODEX_CLI_CWD": tmpdir},
-                clear=False,
+                    "os.environ",
+                    {"CODEX_CLI_SANDBOX": "danger-full-access", "CODEX_CLI_CWD": tmpdir},
+                    clear=False,
             ), patch("app.llm.openai_codex.shutil.which", return_value="codex"), patch(
                 "app.llm.openai_codex.subprocess.run", side_effect=fake_run
             ) as mock_run, patch("app.llm.openai_codex.tempfile.NamedTemporaryFile") as mock_tmp:
@@ -396,7 +485,7 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
 
             client = OpenAICodexModelClient(profile, env_config)
             with patch("app.llm.openai_codex.shutil.which", return_value="codex"), patch(
-                "app.llm.openai_codex.subprocess.run", side_effect=fake_run
+                    "app.llm.openai_codex.subprocess.run", side_effect=fake_run
             ) as mock_run, patch("app.llm.openai_codex.tempfile.NamedTemporaryFile") as mock_tmp:
                 output_handle = MagicMock()
                 output_handle.name = str(output_path)
@@ -419,6 +508,8 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
         self.assertIn("--ignore-rules", command)
         prompt = mock_run.call_args.kwargs["input"]
         self.assertIn("Agency owns all tool execution and policy checks", prompt)
+        self.assertIn("not one tool call per user request", prompt)
+        self.assertIn("approval request", prompt)
         self.assertIn("get_agency_graph_context", prompt)
 
     def test_codex_oauth_cli_returns_final_after_agency_tool_result(self):
@@ -483,8 +574,8 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
 
             client = OpenAICodexModelClient(profile, env_config)
             with patch("app.llm.openai_codex.shutil.which", return_value="codex"), patch(
-                "app.llm.openai_codex.subprocess.run",
-                side_effect=fake_run,
+                    "app.llm.openai_codex.subprocess.run",
+                    side_effect=fake_run,
             ) as mock_run, patch("app.llm.openai_codex.tempfile.NamedTemporaryFile") as mock_tmp, patch.object(
                 client.client.chat.completions,
                 "create",
@@ -540,8 +631,8 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
 
             client = OpenAICodexModelClient(profile, env_config)
             with patch("app.llm.openai_codex.shutil.which", return_value="codex"), patch(
-                "app.llm.openai_codex.subprocess.run",
-                side_effect=fake_run,
+                    "app.llm.openai_codex.subprocess.run",
+                    side_effect=fake_run,
             ) as mock_run, patch("app.llm.openai_codex.tempfile.NamedTemporaryFile") as mock_tmp, patch.object(
                 client.client.chat.completions,
                 "create",
@@ -584,7 +675,7 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
 
         client = OpenAICodexModelClient(profile, env_config)
         with patch("app.llm.openai_codex.shutil.which", return_value="/usr/local/bin/codex"), patch(
-            "app.llm.openai_codex.httpx.Client",
+                "app.llm.openai_codex.httpx.Client",
         ) as mock_client:
             health = client.health_check()
 
@@ -629,7 +720,7 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
 
         client = OpenAICodexModelClient(profile, env_config)
         with patch("app.llm.openai_codex.shutil.which", return_value="/usr/local/bin/codex"), patch(
-            "app.llm.openai_codex.httpx.Client",
+                "app.llm.openai_codex.httpx.Client",
         ) as mock_client:
             health = asyncio.run(client.ahealth_check())
 
@@ -676,6 +767,7 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
         self.assertFalse(health["reauthorization_required"])
         self.assertEqual(health["auth_action"], "update_api_key")
         self.assertEqual(health["auth_endpoint"], "/model-providers/provider-codex")
+
 
 if __name__ == "__main__":
     unittest.main()

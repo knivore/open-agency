@@ -25,6 +25,7 @@ class AgentORM(TimestampMixin, Base):
     handoff_agent_ids_json: Mapped[list] = mapped_column(JSON_VARIANT, default=list)
     guardrails_json: Mapped[list] = mapped_column(JSON_VARIANT, default=list)
     memory_json: Mapped[dict] = mapped_column(JSON_VARIANT, default=dict)
+    graph_context_json: Mapped[dict] = mapped_column(JSON_VARIANT, default=dict, nullable=False)
     framework_hints_json: Mapped[dict] = mapped_column(JSON_VARIANT, default=dict)
     metadata_json: Mapped[dict] = mapped_column(JSON_VARIANT, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

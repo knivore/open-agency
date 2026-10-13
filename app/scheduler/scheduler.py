@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from app.core.time import ensure_utc, utc_now
 from app.domain import GoalDefinition, GoalStatus, ScheduleDefinition, ScheduleType
+from app.domain.goals import TERMINAL_GOAL_STATUSES
 from app.runtime.native.errors import WorkflowNotFoundError
 from app.scheduler.jobs import ScheduledJobResult
 from app.scheduler.triggers import compute_next_fire
@@ -100,10 +101,13 @@ class WorkflowScheduler:
             source: str = "manual",
             scheduled_fire_at: datetime | None = None,
             event_payload: dict[str, Any] | None = None,
+            actor: str | None = None,
     ) -> ScheduledJobResult:
         schedule = await self.schedule_repo.get(schedule_id)
         if schedule is None:
             raise ValueError(f"Schedule '{schedule_id}' not found")
+        if actor is not None and schedule.metadata.get("schedule_owner_actor") != actor:
+            raise ValueError("Schedule belongs to another owner or has no verified owner")
         now = utc_now()
         trigger = {
             "type": "schedule",
@@ -127,6 +131,10 @@ class WorkflowScheduler:
         goal_id = goal.id if goal is not None else None
         input_payload = dict(schedule.input_template)
         if goal_id:
+            # Only schedules bound through the authenticated setup path may
+            # attribute a run to the goal owner for user-controlled Stop.
+            if goal.owner_actor and schedule.metadata.get("schedule_owner_actor") == goal.owner_actor:
+                trigger["created_by"] = goal.owner_actor
             trigger["goal_id"] = goal_id
             input_payload.setdefault("goal_id", goal_id)
         try:
@@ -139,7 +147,14 @@ class WorkflowScheduler:
                 goal_id=goal_id,
             )
             if goal is not None:
-                goal = await self._link_execution_to_goal(goal, execution.id)
+                try:
+                    goal = await self._link_execution_to_goal(goal, execution.id)
+                    self._assert_goal_runnable(await self.goal_repo.get(goal.id))
+                except Exception:
+                    # Execution creation may yield while the user stops the goal.
+                    # Never queue that newly created run after observing the stop.
+                    await self.runtime_registry.cancel_execution(execution.id)
+                    raise
             if self.execution_starter is not None:
                 await self.execution_starter(execution.id)
         except WorkflowNotFoundError:
@@ -182,6 +197,7 @@ class WorkflowScheduler:
             event_type: str,
             payload: dict[str, Any] | None = None,
             source: str = "event",
+            actor: str | None = None,
     ) -> list[ScheduledJobResult]:
         normalized_event_type = event_type.strip()
         if not normalized_event_type:
@@ -193,6 +209,8 @@ class WorkflowScheduler:
         }
         results: list[ScheduledJobResult] = []
         for schedule in await self.schedule_repo.list():
+            if actor is not None and schedule.metadata.get("schedule_owner_actor") != actor:
+                continue
             if not schedule.enabled or schedule.trigger_type != ScheduleType.EVENT_MATCH:
                 continue
             if not self._schedule_matches_event(schedule, normalized_event_type, event_payload["payload"]):
@@ -203,6 +221,7 @@ class WorkflowScheduler:
                         schedule.id,
                         source=source,
                         event_payload=event_payload,
+                        actor=actor,
                     )
                 )
             except WorkflowNotFoundError as exc:
@@ -260,6 +279,7 @@ class WorkflowScheduler:
             goal = await self.goal_repo.get(goal_id)
             if goal is None:
                 raise ValueError(f"Goal '{goal_id}' configured for schedule '{schedule.id}' was not found")
+            self._assert_goal_runnable(goal)
             return goal
 
         objective = str(goal_config.get("objective") or schedule.name).strip()
@@ -293,7 +313,20 @@ class WorkflowScheduler:
             metadata=metadata,
         )
 
+    @staticmethod
+    def _assert_goal_runnable(goal: GoalDefinition | None) -> None:
+        if goal is None or goal.status in TERMINAL_GOAL_STATUSES or goal.status == GoalStatus.PAUSED:
+            raise ValueError("Scheduled goal is missing, paused, or terminal; no continuation may start")
+
     async def _link_execution_to_goal(self, goal: GoalDefinition, execution_id: str) -> GoalDefinition:
+        # Reload after execution creation instead of overwriting a newer Stop with
+        # the snapshot selected at the start of the scheduler tick.
+        current = await self.goal_repo.get(goal.id)
+        if current is not None:
+            goal = current
+        elif not goal.metadata.get("created_by_schedule"):
+            raise ValueError("Scheduled goal disappeared before execution linking")
+        self._assert_goal_runnable(goal)
         if execution_id in goal.execution_ids:
             return goal
         return await self.goal_repo.save(

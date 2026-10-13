@@ -3454,6 +3454,8 @@ class PersonaFactoryService:
                 "match_method": evidence.get("match_method"),
                 "match_score": evidence.get("match_score"),
                 "verification_reason": evidence.get("verification_reason"),
+                "verification_scope": evidence.get("verification_scope"),
+                "span_space": evidence.get("span_space"),
             },
             "model": model,
             "merge": merge,
@@ -5239,59 +5241,6 @@ class PersonaFactoryService:
                 return layer
         return "semantic"
 
-    def _distillation_item_type(self, memory: MemoryRecord) -> PersonaDistillationItemType:
-        lowered_tags = {tag.lower() for tag in memory.tags}
-        text = f"{memory.summary or ''}\n{memory.content}".lower()
-        if memory.memory_type == MemoryType.DECISION or "decision" in lowered_tags:
-            return PersonaDistillationItemType.DECISION_PATTERN
-        if memory.memory_type == MemoryType.PREFERENCE or any(
-                token in text for token in ("tone", "style", "phrasing", "writes", "responds")
-        ):
-            return PersonaDistillationItemType.WRITING_STYLE
-        if self._looks_like_tool_usage(text):
-            return PersonaDistillationItemType.TOOL_USAGE
-        if self._looks_like_guardrail(memory.content):
-            return PersonaDistillationItemType.GUARDRAIL
-        if self._looks_like_example(memory.content):
-            return PersonaDistillationItemType.EXAMPLE
-        if any(token in text for token in ("workflow", "lifecycle", "handoff", "sequence")):
-            return PersonaDistillationItemType.WORKFLOW
-        if any(token in text for token in ("process", "procedure", "sop", "checklist", "step")):
-            return PersonaDistillationItemType.PROCEDURE
-        layer = self._memory_layer(memory)
-        if layer == "procedural":
-            return PersonaDistillationItemType.PROCEDURE
-        if layer == "social":
-            return PersonaDistillationItemType.SOCIAL_CONTEXT
-        return PersonaDistillationItemType.DOMAIN_KNOWLEDGE
-
-    def _distillation_memory_layer(
-            self,
-            memory: MemoryRecord,
-            item_type: PersonaDistillationItemType,
-    ) -> PersonaMemoryLayer:
-        if item_type == PersonaDistillationItemType.WRITING_STYLE:
-            return PersonaMemoryLayer.PERSONA
-        if item_type == PersonaDistillationItemType.TOOL_USAGE:
-            return PersonaMemoryLayer.TOOL
-        if item_type == PersonaDistillationItemType.SOCIAL_CONTEXT:
-            return PersonaMemoryLayer.SOCIAL
-        if item_type in {
-            PersonaDistillationItemType.PROCEDURE,
-            PersonaDistillationItemType.WORKFLOW,
-            PersonaDistillationItemType.DECISION_PATTERN,
-        }:
-            return PersonaMemoryLayer.PROCEDURAL
-        if item_type == PersonaDistillationItemType.EXAMPLE:
-            return PersonaMemoryLayer.EPISODIC
-        layer = self._memory_layer(memory)
-        return {
-            "semantic": PersonaMemoryLayer.SEMANTIC,
-            "procedural": PersonaMemoryLayer.PROCEDURAL,
-            "episodic": PersonaMemoryLayer.EPISODIC,
-            "social": PersonaMemoryLayer.SOCIAL,
-        }.get(layer, PersonaMemoryLayer.SEMANTIC)
-
     @staticmethod
     def _distillation_item_needs_review(
             *,
@@ -5344,25 +5293,6 @@ class PersonaFactoryService:
     def _looks_like_example(content: str) -> bool:
         lowered = content.lower()
         return "example" in lowered or "sample" in lowered
-
-    @staticmethod
-    def _looks_like_tool_usage(content: str) -> bool:
-        lowered = content.lower()
-        return any(
-            token in lowered
-            for token in (
-                "jira",
-                "servicenow",
-                "gitlab",
-                "github",
-                "opensearch",
-                "neo4j",
-                "workday",
-                "mcp",
-                "api",
-                "dashboard",
-            )
-        )
 
     @staticmethod
     def _communication_style(memories: list[MemoryRecord]) -> list[str]:

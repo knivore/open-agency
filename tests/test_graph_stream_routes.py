@@ -3,9 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import unittest
-from unittest.mock import patch
-
 from fastapi.testclient import TestClient
+from unittest.mock import patch
 
 from app.api.context import create_test_api_context
 from app.api.main import create_app
@@ -20,6 +19,7 @@ from app.core.time import utc_now
 from app.domain import GraphProjectionEvent
 from app.graph.delta import graph_projection_event_to_delta
 from app.graph.service import GRAPH_NEIGHBORHOOD_PRESETS
+from app.modules.registry import optional_module_available
 
 
 class _ConnectedRequest:
@@ -553,6 +553,7 @@ class GraphStreamRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("EMITTED_EVENT", edge_types)
         self.assertIn("HAS_BUDGET_SIGNAL", edge_types)
 
+    @unittest.skipUnless(optional_module_available("physical_devices"), "Requires the optional physical-devices pack")
     async def test_physical_device_delta_emits_room_adapter_and_location_edges(self) -> None:
         event = GraphProjectionEvent(
             event_type="physical.device.registered",
@@ -584,6 +585,7 @@ class GraphStreamRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("MANAGES_DEVICE", edge_types)
         self.assertIn("LOCATED_AT", edge_types)
 
+    @unittest.skipUnless(optional_module_available("physical_devices"), "Requires the optional physical-devices pack")
     async def test_physical_command_delta_links_actor_memory_and_device(self) -> None:
         event = GraphProjectionEvent(
             event_type="physical.device.command.sent",
@@ -634,7 +636,7 @@ class GraphStreamApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_graph_stream_route_fails_closed_without_trusted_identity_key(self) -> None:
-        with patch.dict("os.environ", {"APP_ENV": "production"}, clear=False):
+        with patch.dict("os.environ", {"APP_ENV": "production", "AGENCY_ALLOWED_HOSTS": "testserver"}, clear=False):
             reset_settings_cache()
             try:
                 context = create_test_api_context()

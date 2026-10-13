@@ -17,7 +17,7 @@ from app.domain import GraphProjectionEvent, UserDefinition, WorkflowDefinition
 from app.runtime.native.errors import WorkflowNotFoundError
 from app.services.memory import MemoryPermissionError, MemoryService
 from app.services.workflows import WorkflowAgentPromotionConflictError
-from app.services.workflows import WorkflowService
+from app.services.workflows import WorkflowRevisionConflictError, WorkflowService
 
 SHARED_MEMORY_LIMIT_KEYS = {
     "decisions",
@@ -844,15 +844,13 @@ def create_workflows_router(context: Optional[ApiContext] = None) -> APIRouter:
         if existing is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Workflow '{workflow_id}' not found")
         current_user = await resolve_current_user(request, context, required_scopes=["workflows:write"])
-        await _ensure_owner_or_admin(workflow_id, existing, current_user, context)
-        item = await context.workflow_repo.update(workflow_id, patch)
-        if item is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Workflow '{workflow_id}' not found")
-        await service.maybe_replace_active_executions_for_revision_change(
-            before=existing,
-            after=item,
-            source="workflow_update",
-        )
+        existing = await _ensure_owner_or_admin(workflow_id, existing, current_user, context)
+        try:
+            item = await service.update_workflow_definition(workflow_id, patch, expected_workflow=existing)
+        except WorkflowRevisionConflictError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         return item.model_dump(mode="json")
 
     @router.delete("/{workflow_id}", summary="Soft Delete Workflow")

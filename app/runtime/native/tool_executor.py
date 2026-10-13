@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from jsonschema import validate
 from typing import Any, Dict, Optional
 from uuid import uuid4
@@ -8,14 +9,14 @@ from uuid import uuid4
 from app.domain import ExecutionEventType, ToolDefinition, WorkflowDefinition
 from app.integrations.connectors import normalize_connector_provider_key
 from app.runtime.native.approvals import ApprovalManager
-from app.runtime.native.errors import ApprovalRequiredError, ToolExecutionError
+from app.runtime.native.errors import ApprovalRequiredError, ToolExecutionError, ExecutionPausedError, \
+    ExecutionCancelledError
 from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import NativeExecutionState
 from app.tools.cli_discovery import list_builtin_tool_definitions
 from app.tools.names import tool_matches_call_name
 from app.tools.registry import ToolRegistry, normalize_tool_arguments
 from app.tools.risk import risk_labels_for_tool_definition
-
 
 _CONNECTOR_PROVIDER_ARGUMENT_TOOL_IDS = {
     # This provider selects an external delivery adapter. Other tools, such as
@@ -49,8 +50,14 @@ class ToolExecutor:
 
     def available_tools(self, workflow: WorkflowDefinition) -> list[ToolDefinition]:
         """Compose tools without letting persisted copies weaken canonical built-ins."""
-        builtin_tools = list_builtin_tool_definitions()
-        builtin_ids = {tool.id for tool in builtin_tools}
+        from app.services.agent_tools import connector_system_tool_definitions
+        canonical = {tool.id: tool for tool in list_builtin_tool_definitions()}
+        # Connector control-plane tools are registered separately from CLI
+        # built-ins. Treat their schemas/approvals as canonical too, so an old
+        # embedded/catalog copy cannot weaken the image-transfer review gate.
+        canonical.update({tool.id: tool for tool in connector_system_tool_definitions()})
+        builtin_tools = list(canonical.values())
+        builtin_ids = set(canonical)
         workflow_tools = [tool for tool in workflow.tool_definitions if tool.id not in builtin_ids]
         workflow_tool_ids = {tool.id for tool in workflow_tools}
         catalog_tools = [
@@ -153,6 +160,15 @@ class ToolExecutor:
             tool: ToolDefinition,
             arguments: dict[str, Any],
     ) -> dict[str, Any] | None:
+        from app.services.agent_tools import connector_system_tool_ids
+        if (tool.id in connector_system_tool_ids()
+                and tool.implementation.target == "agency.system.connector"):
+            # Canonical Agency control-plane tools resolve the persisted owner
+            # and validate any selected credential in their shared handler. They
+            # inspect/setup connections rather than consume an injected external
+            # binding. Requiring one here also blocks pairing and discovery.
+            # Ordinary connector-tagged tools still require their exact binding.
+            return None
         provider_hint = self._connector_provider_hint(tool, arguments)
         explicit_credential_id = arguments.get("credential_id") or arguments.get("connector_credential_id")
         explicit_credential_id = (
@@ -216,8 +232,13 @@ class ToolExecutor:
             tool_id: str,
             arguments: Dict[str, Any],
             tool_name: Optional[str] = None,
+            invocation_iteration: int | None = None,
+            deadline_at: datetime | None = None,
+            tool_call_id: str | None = None,
     ) -> Dict[str, Any]:
         tool = self.resolve_tool(workflow, tool_id, tool_name=tool_name)
+        # Keep one identity across runtime scope, saved invocation and events.
+        invocation_id = tool_call_id or str(uuid4())
         arguments = normalize_tool_arguments(tool, arguments)
         validate(instance=arguments, schema=tool.input_schema or {"type": "object"})
         connector_binding = self._resolve_connector_binding(
@@ -245,6 +266,14 @@ class ToolExecutor:
             **connector_binding_payload,
             **risk_payload,
         }
+        from app.services.generated_tool_tools import generated_tool_approval_metadata, require_reviewed_generated_tool
+        approval_metadata.update(generated_tool_approval_metadata(tool))
+        current_execution = await emitter.store.get_execution(state.execution_id)
+        pending = (current_execution.metadata or {}).get("pending_approval") if current_execution else None
+        if isinstance(pending, dict) and pending.get("tool_id") == tool.id:
+            # Check even if a replacement definition removes approval_required.
+            # An old review must not silently authorize a different tool body.
+            require_reviewed_generated_tool(tool, pending.get("approval_metadata"))
         redacted_arguments = self._redact_value(tool, arguments)
 
         if tool.security.approval_required:
@@ -300,7 +329,7 @@ class ToolExecutor:
                         metrics={"tool_success": True, "latency_ms": 0.0},
                         agent_id=state.current_agent_id,
                         task_id=state.current_task_id,
-                        tool_call_id=tool_id,
+                        tool_call_id=invocation_id,
                     )
                     return skipped_result
                 reason = f": {decision.reason}" if decision.reason else f" for tool '{tool.id}'"
@@ -317,9 +346,10 @@ class ToolExecutor:
                     metrics={"tool_success": False, "latency_ms": 0.0},
                     agent_id=state.current_agent_id,
                     task_id=state.current_task_id,
-                    tool_call_id=tool_id,
+                    tool_call_id=invocation_id,
                 )
                 raise ApprovalRequiredError(f"Approval rejected{reason}")
+            require_reviewed_generated_tool(tool, approval_metadata)
             await emitter.emit(
                 state,
                 ExecutionEventType.APPROVAL_GRANTED,
@@ -349,12 +379,14 @@ class ToolExecutor:
             },
             agent_id=state.current_agent_id,
             task_id=state.current_task_id,
-            tool_call_id=tool_id,
+            tool_call_id=invocation_id,
         )
-        invocation_id = str(uuid4())
+        # Model call IDs may recur across turns/retries. Keep the database row
+        # identity unique and correlate it through the distinct start event.
+        invocation_record_id = str(uuid4())
         if hasattr(emitter.store, "create_tool_invocation"):
             await emitter.store.create_tool_invocation(
-                invocation_id=invocation_id,
+                invocation_id=invocation_record_id,
                 execution_id=state.execution_id,
                 tool_id=tool.id,
                 event_id=start_event.id,
@@ -362,6 +394,18 @@ class ToolExecutor:
             )
 
         try:
+            # Use the execution snapshot's actual recipient, not a canonical
+            # agent fetched later or another recipient's grant for the same ID.
+            task = next((item for item in workflow.task_definitions if item.id == state.current_task_id), None)
+            agent = next((item for item in workflow.agent_definitions if item.id == state.current_agent_id), None)
+            node = next((item for item in workflow.nodes if item.id == state.current_node_id), None)
+            recipient = task if task and task.tool_ids else agent or node
+            grant_kwargs = {}
+            if recipient is not None:
+                pins = (recipient.metadata or {}).get("generated_tool_grants") or {}
+                if tool.implementation.target.startswith(
+                        "generated_tools.") or "generated_tool" in tool.tags or tool.id in pins:
+                    grant_kwargs["generated_grant_metadata"] = recipient.metadata
             result = await self.tool_registry.execute(
                 tool,
                 arguments,
@@ -369,8 +413,13 @@ class ToolExecutor:
                 workflow_id=state.workflow_id,
                 task_id=state.current_task_id,
                 agent_id=state.current_agent_id,
-                tool_call_id=tool_id,
+                tool_call_id=invocation_id,
                 connector_binding=connector_binding,
+                node_id=state.current_node_id,
+                invocation_iteration=invocation_iteration,
+                deadline_at=deadline_at or state.current_deadline_at,
+                task_attempt=state.current_task_attempt,
+                **grant_kwargs,
             )
             redacted_result = self._redact_value(tool, result)
 
@@ -392,11 +441,11 @@ class ToolExecutor:
                 },
                 agent_id=state.current_agent_id,
                 task_id=state.current_task_id,
-                tool_call_id=tool_id,
+                tool_call_id=invocation_id,
             )
             if hasattr(emitter.store, "update_tool_invocation"):
                 await emitter.store.update_tool_invocation(
-                    invocation_id,
+                    invocation_record_id,
                     status="completed",
                     output_json=redacted_result,
                     latency_ms=int((time.perf_counter() - started_at) * 1000),
@@ -414,10 +463,20 @@ class ToolExecutor:
                 )
 
             return result
+        except (ExecutionPausedError, ExecutionCancelledError) as exc:
+            # A nested human handoff is a lifecycle transition, not tool failure.
+            # Keep its durable wait intact so the engine can checkpoint/unwind.
+            if hasattr(emitter.store, "update_tool_invocation"):
+                await emitter.store.update_tool_invocation(
+                    invocation_record_id,
+                    status="suspended" if isinstance(exc, ExecutionPausedError) else "cancelled",
+                    latency_ms=int((time.perf_counter() - started_at) * 1000),
+                )
+            raise
         except Exception as exc:
             if hasattr(emitter.store, "update_tool_invocation"):
                 await emitter.store.update_tool_invocation(
-                    invocation_id,
+                    invocation_record_id,
                     status="failed",
                     error_json={"message": str(exc)},
                     latency_ms=int((time.perf_counter() - started_at) * 1000),
@@ -434,7 +493,7 @@ class ToolExecutor:
                 },
                 agent_id=state.current_agent_id,
                 task_id=state.current_task_id,
-                tool_call_id=tool_id,
+                tool_call_id=invocation_id,
             )
             if isinstance(exc, ToolExecutionError):
                 raise

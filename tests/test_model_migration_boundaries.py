@@ -4,7 +4,7 @@ import ast
 import unittest
 from pathlib import Path
 
-from app.api.schemas import PreSignedUrlRequest
+from app.api.schemas.storage import PreSignedUrlRequest
 from app.db.models import (
     AgentORM,
     CredentialORM,

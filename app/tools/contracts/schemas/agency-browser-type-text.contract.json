@@ -25,6 +25,22 @@
           "null"
         ],
         "description": "Optional sequence number of the input element."
+      },
+      "target": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "minLength": 1,
+        "maxLength": 2000,
+        "description": "Observed MCP snapshot reference or unique selector."
+      },
+      "value": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Explicit text or MCP dropdown option value."
       }
     },
     "required": [

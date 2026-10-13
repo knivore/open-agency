@@ -44,7 +44,7 @@ class ExecutionORM(TimestampMixin, Base):
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    workflow_id: Mapped[str] = mapped_column(ForeignKey("workflows.id"), nullable=False)
+    workflow_id: Mapped[str | None] = mapped_column(ForeignKey("workflows.id"), nullable=True)
     goal_id: Mapped[str | None] = mapped_column(ForeignKey("goals.id"), nullable=True)
     workflow_version_id: Mapped[str | None] = mapped_column(ForeignKey("workflow_versions.id"), nullable=True)
     status: Mapped[str] = mapped_column(String(64), nullable=False)

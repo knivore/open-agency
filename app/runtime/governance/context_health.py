@@ -7,7 +7,7 @@ from app.domain import ContextHealth, ModelProfileDefinition
 from app.llm.base import ModelMessage
 
 ESTIMATE_METHOD = "plain_text_chars_div_4_with_message_overhead"
-ESTIMATOR_VERSION = "v1"
+ESTIMATOR_VERSION = "v2"
 
 
 def _json_dump(value: Any) -> str:
@@ -31,6 +31,8 @@ def estimate_model_messages_tokens(messages: list[ModelMessage]) -> int:
             total += 1
         if message.tool_call_id:
             total += 1
+        for call in message.tool_calls:
+            total += estimate_text_tokens({"name": call.name, "arguments": call.arguments})
         total += estimate_text_tokens(message.content)
     return total
 
@@ -81,8 +83,11 @@ def estimate_context_health(
         *,
         model_profile: ModelProfileDefinition | None,
         reserved_completion_tokens: int | None = None,
+        tools: list[dict[str, Any]] | None = None,
 ) -> ContextHealth:
     prompt_tokens = estimate_model_messages_tokens(messages)
+    if tools:
+        prompt_tokens += estimate_text_tokens(tools)
     reserved = max(int(reserved_completion_tokens or model_profile.max_tokens or 0), 0) if model_profile else 0
     total = prompt_tokens + reserved
     context_window = resolve_model_context_window(model_profile)

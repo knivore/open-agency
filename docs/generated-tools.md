@@ -1,9 +1,8 @@
 # Generated Tools
 
 Generated tools are coder-agent-authored Python tool packages that live under
-`generated_tools/` instead of `app/tools/implementations/`. The goal is to let the coder agent
-build shared tools on demand without mixing experimental or tenant-specific tool code into the core
-application implementation tree.
+`generated_tools/` instead of `app/tools/implementations/`. The goal is to let the coder agent build shared tools on
+demand without mixing experimental or tenant-specific tool code into the core application implementation tree.
 
 ## Lifecycle
 
@@ -12,9 +11,9 @@ There are two separate layers:
 1. package scaffold
 2. published tool definition
 
-A package scaffold creates files under `generated_tools/<package_id>/` and makes the Python module
-discoverable by the backend allowlist. A published tool definition is the record that workflows,
-agents, personas, and tool discovery surfaces can actually grant and execute.
+A package scaffold creates files under `generated_tools/<package_id>/` and makes the Python module discoverable by the
+backend allowlist. A published tool definition is the record that workflows, agents, personas, and tool discovery
+surfaces can actually grant and execute.
 
 Scaffolding a package alone does not make the tool available to agents.
 
@@ -27,8 +26,8 @@ Each generated package should include:
 - `README.md`
 - optional `requirements.txt`
 
-The manifest follows the same broad contract as `integrations/**/manifest.yaml`, but the module
-root must start with `generated_tools.`.
+The manifest follows the same broad contract as `integrations/**/manifest.yaml`, but the module root must start with
+`generated_tools.`.
 
 Example:
 
@@ -55,14 +54,13 @@ The backend exposes a generated-tool workspace tool family:
 - `agency.tool.workspace.scaffold`
 - `agency.tool.workspace.publish`
 
-The portal now exposes the same lifecycle through `/tools/generated` so an operator can scaffold a
-shared package or publish a generated callable without dropping to a lower-level tool execution
-surface.
+The portal now exposes the same lifecycle through `/tools/generated` so an operator can scaffold a shared package or
+publish a generated callable without dropping to a lower-level tool execution surface.
 
 ### `agency.tool.workspace.list`
 
-Lists generated packages and the published ToolDefinitions already registered against each package.
-The response now includes package-level status hints such as:
+Lists generated packages and the published ToolDefinitions already registered against each package. The response now
+includes package-level status hints such as:
 
 - `package_state`
 - `published_tool_count`
@@ -81,22 +79,21 @@ Creates or refreshes a package folder with:
 - `requirements.txt`
 - `tools.py`
 
-The scaffold keeps the initial callable small and deterministic so coder-agent edits stay local and
-reviewable.
+The scaffold keeps the initial callable small and deterministic so coder-agent edits stay local and reviewable.
 
 ### `agency.tool.workspace.publish`
 
 Validates that the callable exists in the generated package module, then writes or updates a shared
-`ToolDefinition` in the tool repository. That published definition is what other agents and personas
-can grant and invoke.
+`ToolDefinition` in the tool repository. That published definition is what other agents and personas can grant and
+invoke.
 
 Published generated tools are tagged with:
 
 - `generated_tool`
 - `generated_package:<package_id>`
 
-They also carry `framework_hints.metadata.generated_tool` so the workspace listing can map published
-tools back to the package they came from.
+They also carry `framework_hints.metadata.generated_tool` so the workspace listing can map published tools back to the
+package they came from.
 
 ## Portal API Surface
 
@@ -113,8 +110,8 @@ The write endpoints intentionally stay close to the service boundary:
 - publish validates that the generated Python callable exists before saving the shared
   `ToolDefinition`
 
-This keeps package authorship inside the generated workspace while still using the normal tool
-repository as the canonical source of agent-usable published tools.
+This keeps package authorship inside the generated workspace while still using the normal tool repository as the
+canonical source of agent-usable published tools.
 
 ## Discovery Surface
 
@@ -123,10 +120,9 @@ Published generated tools should appear in the same discovery surfaces as other 
 Current behavior:
 
 - runtime execution already resolves granted tools from the tool repository
-- `agency.tool.list` and `agency.tool.get` now include published generated tools when running with
-  API/runtime context
-- builtin-only CLI discovery remains a lower-level catalog view and should not be treated as the
-  authoritative list of published shared tools
+- `agency.tool.list` and `agency.tool.get` now include published generated tools when running with API/runtime context
+- builtin-only CLI discovery remains a lower-level catalog view and should not be treated as the authoritative list of
+  published shared tools
 
 ## Safety Model
 
@@ -139,5 +135,5 @@ Generated tools are published with conservative defaults:
 - no dangerous flag
 - module/function allowlists pinned to the generated package callable
 
-The publish step may override selected security fields, but the generated workspace service always
-re-pins the module and callable allowlists to the declared package entrypoint.
+The publish step may override selected security fields, but the generated workspace service always re-pins the module
+and callable allowlists to the declared package entrypoint.

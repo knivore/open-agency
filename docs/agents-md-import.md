@@ -13,8 +13,8 @@ without calling an LLM, returns a reviewable proposal, and only saves an agent w
 - GitHub `blob` URLs are normalized to `raw.githubusercontent.com` before fetching Markdown content.
 - Local backend-only CLI paths with `python -m app.cli agent import-preview`, `import-commit`, or `import-batch`.
 
-Remote URLs are restricted to `https`, do not follow redirects, must resolve to public network addresses, and must return
-text or Markdown-like content within the importer size limit.
+Remote URLs are restricted to `https`, do not follow redirects, must resolve to public network addresses, and must
+return text or Markdown-like content within the importer size limit.
 
 Preview and commit operations emit execution audit events. The importer creates a hidden internal workflow named
 `agent-markdown-import` on demand so database-backed execution records satisfy workflow foreign-key constraints without
@@ -59,8 +59,8 @@ Mapping rules:
 - If `name` is missing, the first H1 is used as the name.
 - Unknown frontmatter is preserved under `metadata.import.frontmatter`.
 - Style metadata such as `color`, `emoji`, `vibe`, and `tags` is copied into `framework_hints.metadata`.
-- Body sections with headings such as `Tools`, `Capabilities`, `Handoffs`, or `Specialist Agents` are scanned for
-  exact existing Agency tool and agent names. Matches become suggestions only; they are not assigned unless approved.
+- Body sections with headings such as `Tools`, `Capabilities`, `Handoffs`, or `Specialist Agents` are scanned for exact
+  existing Agency tool and agent names. Matches become suggestions only; they are not assigned unless approved.
 
 Format detection is deterministic and conservative:
 
@@ -205,8 +205,8 @@ The preview response includes `metadata.import.preview_audit_execution_id`. A co
 same audit execution and stores `metadata.import.commit_audit_execution_id` on the saved agent.
 
 Audit payloads are redacted by construction. They include source type, filename, URL, SHA-256 hash, detected format,
-agent id/name, warning codes, conflict summaries, commit strategy, and approved tool/handoff IDs. They do not include raw
-Markdown instructions or frontmatter values that could duplicate secrets.
+agent id/name, warning codes, conflict summaries, commit strategy, and approved tool/handoff IDs. They do not include
+raw Markdown instructions or frontmatter values that could duplicate secrets.
 
 ## CLI
 
@@ -252,8 +252,8 @@ normalization is requested:
 - A valid model profile records the request and returns `llm_normalization_unavailable`.
 
 The future model output contract is strict: normalized agent fields, suggested tool mappings with confidence/rationale,
-suggested handoff mappings with confidence/rationale, warnings, and assumptions. Tool and handoff suggestions will remain
-review-only after model output validation.
+suggested handoff mappings with confidence/rationale, warnings, and assumptions. Tool and handoff suggestions will
+remain review-only after model output validation.
 
 ## Deferred Work
 

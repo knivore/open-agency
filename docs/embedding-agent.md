@@ -3,8 +3,8 @@
 This guide covers the registry setup for Agency's durable-memory embedding worker.
 
 The backend already performs embedding through `MemoryService` and the configured model profile. The `Embedding` agent
-keeps that embedding-capable profile visible in the agent registry for workflows and operator setup, while durable-memory
-writes and backfills continue to use the model-profile path.
+keeps that embedding-capable profile visible in the agent registry for workflows and operator setup, while
+durable-memory writes and backfills continue to use the model-profile path.
 
 ## Setup
 

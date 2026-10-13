@@ -116,6 +116,7 @@ class SQLAgentRepository(SQLDomainRepositoryBase):
                 "handoff_agent_ids": orm.handoff_agent_ids_json,
                 "guardrails": orm.guardrails_json,
                 "memory": orm.memory_json,
+                "graph_context": orm.graph_context_json or {},
                 "framework_hints": orm.framework_hints_json,
                 "metadata": metadata,
             }
@@ -136,6 +137,7 @@ class SQLAgentRepository(SQLDomainRepositoryBase):
             handoff_agent_ids_json=item.handoff_agent_ids,
             guardrails_json=[guardrail.model_dump(mode="json") for guardrail in item.guardrails],
             memory_json=item.memory.model_dump(mode="json"),
+            graph_context_json=item.graph_context.model_dump(mode="json"),
             framework_hints_json=item.framework_hints.model_dump(mode="json"),
             metadata_json=metadata,
             enabled=item.metadata.get("enabled", True),
@@ -169,6 +171,7 @@ class SQLAgentRepository(SQLDomainRepositoryBase):
                         "handoff_agent_ids_json",
                         "guardrails_json",
                         "memory_json",
+                        "graph_context_json",
                         "framework_hints_json",
                         "metadata_json",
                         "enabled",
@@ -176,6 +179,29 @@ class SQLAgentRepository(SQLDomainRepositoryBase):
                     setattr(entity, field, getattr(source, field))
             entity = await self._commit_and_refresh(session, entity)
             return self._to_domain(entity)
+
+    async def save_if_definition(self, item: AgentDefinition, expected_definition: dict) -> bool:
+        """Atomically fence a reviewed agent update against every persisted field.
+
+        Field predicates keep this safe across processes without relying on a
+        read-then-save check or a timestamp's precision. PostgreSQL JSONB compares
+        objects structurally; SQLite fixtures use the repository's serialization.
+        """
+        expected = self._to_orm(AgentDefinition.model_validate(expected_definition))
+        proposed = self._to_orm(item)
+        fields = [column.key for column in AgentORM.__table__.columns
+                  if column.key not in {"id", "created_at", "updated_at"}]
+        predicates = [getattr(AgentORM, field) == getattr(expected, field) for field in fields]
+        async with self.session_factory() as session:
+            result = await session.execute(update(AgentORM).where(
+                AgentORM.id == item.id, AgentORM.enabled.is_(True), *predicates
+            ).values(**{field: getattr(proposed, field) for field in fields}),
+                                           execution_options={"synchronize_session": False})
+            if result.rowcount != 1:
+                await session.rollback()
+                return False
+            await session.commit()
+            return True
 
     async def list(self, *, include_deleted: bool = False) -> list[AgentDefinition]:
         async with self.session_factory() as session:
@@ -337,7 +363,9 @@ class SQLToolRepository(SQLDomainRepositoryBase):
                 "security": orm.security_json,
                 "mcp_exposure": orm.mcp_json,
                 "routing": orm.routing_json,
-                "framework_hints": {},
+                "framework_hints": orm.framework_hints_json or {},
+                "tags": orm.tags_json or [],
+                "display_name": orm.display_name,
             }
         )
 
@@ -345,6 +373,9 @@ class SQLToolRepository(SQLDomainRepositoryBase):
         return ToolORM(
             id=item.id,
             name=item.name,
+            display_name=item.display_name,
+            tags_json=item.tags,
+            framework_hints_json=item.framework_hints.model_dump(mode="json"),
             description=item.description,
             tool_type=item.tool_type.value,
             input_schema_json=item.input_schema,
@@ -374,6 +405,9 @@ class SQLToolRepository(SQLDomainRepositoryBase):
                 entity = existing
                 for field in (
                         "name",
+                        "display_name",
+                        "tags_json",
+                        "framework_hints_json",
                         "description",
                         "tool_type",
                         "input_schema_json",
@@ -838,6 +872,33 @@ class SQLConversationApprovalRequestRepository(SQLDomainRepositoryBase):
                     setattr(entity, field, getattr(source, field))
             entity = await self._commit_and_refresh(session, entity)
             return self._to_domain(entity)
+
+    async def list_pending_continuations(self, *, limit: int = 20) -> list[ApprovalRequest]:
+        async with self.session_factory() as session:
+            result = await session.execute(select(ConversationApprovalRequestORM).where(
+                ConversationApprovalRequestORM.status == "approved",
+                ConversationApprovalRequestORM.metadata_json["assistant_continuation_status"].as_string() == "pending"
+            ).order_by(ConversationApprovalRequestORM.created_at, ConversationApprovalRequestORM.id).limit(limit))
+            return [self._to_domain(item) for item in result.scalars().all()]
+
+    async def transition_continuation(self, approval_id: str, expected_status: str, status: str) -> bool:
+        async with self.session_factory() as session:
+            current = await session.get(ConversationApprovalRequestORM, approval_id)
+            if (current is None or current.status != "approved"
+                    or (current.metadata_json or {}).get("assistant_continuation_status") != expected_status):
+                return False
+            previous = dict(current.metadata_json or {})
+            result = await session.execute(update(ConversationApprovalRequestORM).where(
+                ConversationApprovalRequestORM.id == approval_id,
+                ConversationApprovalRequestORM.status == "approved",
+                ConversationApprovalRequestORM.metadata_json == previous,
+            ).values(metadata_json={**previous, "assistant_continuation_status": status}),
+                                           execution_options={"synchronize_session": False})
+            if result.rowcount != 1:
+                await session.rollback()
+                return False
+            await session.commit()
+            return True
 
     async def list(self, *, include_deleted: bool = False) -> list[ApprovalRequest]:
         async with self.session_factory() as session:
@@ -1629,6 +1690,18 @@ class SQLCredentialRepository(SQLDomainRepositoryBase):
 
 
 class SQLConnectorInstallationRepository(SQLDomainRepositoryBase):
+    async def update_metadata_if(self, item_id, expected, metadata):
+        """Only one webhook may consume a pairing transition across workers."""
+        from sqlalchemy import update
+        async with self.session_factory() as session:
+            result = await session.execute(update(ConnectorInstallationORM).where(
+                ConnectorInstallationORM.id == item_id,
+                ConnectorInstallationORM.status == "active",
+                ConnectorInstallationORM.metadata_json == expected,
+            ).values(metadata_json=metadata))
+            await session.commit()
+            return result.rowcount == 1
+
     def _to_domain(self, orm: ConnectorInstallationORM) -> ConnectorInstallation:
         return ConnectorInstallation.model_validate(
             {
@@ -1808,6 +1881,7 @@ class SQLPublicEndpointRepository(SQLDomainRepositoryBase):
         return await self.save(PublicEndpointRecord.model_validate(merged))
 
     async def soft_delete(self, item_id: str) -> bool:
+        # Endpoint history is retained; deactivate_active handles retirement.
         return False
 
     async def get_latest_active(self, endpoint_type: str) -> PublicEndpointRecord | None:
@@ -1835,16 +1909,6 @@ class SQLPublicEndpointRepository(SQLDomainRepositoryBase):
                 .values(status="inactive")
             )
             await session.commit()
-
-    async def soft_delete(self, item_id: str) -> bool:
-        async with self.session_factory() as session:
-            item = await session.get(ConnectorInstallationORM, item_id)
-            if item is None:
-                return False
-            await session.delete(item)
-            await session.commit()
-            return True
-        return None
 
 
 class SQLApiTokenRepository(SQLDomainRepositoryBase):
@@ -2649,6 +2713,33 @@ class SQLWorkflowRepository(SQLDomainRepositoryBase):
                 workflow=item,
             )
             return item
+
+    async def save_if_revision(self, item: WorkflowDefinition, expected_revision: int, *,
+                               expected_definition: dict | None = None) -> bool:
+        """Publish a supervisor revision only if its source revision is still current."""
+        if item.versioning.revision != expected_revision + 1:
+            raise ValueError("Conditional workflow update must create the next revision")
+        async with self.session_factory() as session:
+            claimed = await session.execute(update(WorkflowORM).where(
+                WorkflowORM.id == item.id, WorkflowORM.enabled.is_(True),
+                WorkflowORM.current_version == expected_revision).values(
+                current_version=item.versioning.revision, name=item.name, description=item.description))
+            if claimed.rowcount != 1:
+                await session.rollback()
+                return False
+            if expected_definition is not None:
+                source = await session.get(WorkflowVersionORM, f"{item.id}:v{expected_revision}")
+                if source is None or source.definition_json != expected_definition:
+                    await session.rollback()
+                    return False
+            session.add(WorkflowVersionORM(
+                id=f"{item.id}:v{item.versioning.revision}", workflow_id=item.id,
+                version=item.versioning.revision, status="published" if item.versioning.is_published else "draft",
+                definition_json=item.model_dump(mode="json"),
+                published_at=utc_now() if item.versioning.is_published else None))
+            await session.commit()
+        await self._append_projection_event(event_type="workflow.updated", workflow=item)
+        return True
 
     async def list(self, *, include_deleted: bool = False) -> list[WorkflowDefinition]:
         async with self.session_factory() as session:

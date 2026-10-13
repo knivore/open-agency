@@ -2,16 +2,18 @@
 
 ## Overview
 
-`open-agency` owns the canonical backend API under `app/api`. Browser and server-side callers in `open-agency-fe` should prefer
-calling those runtime and catalog routes directly whenever the frontend does not need to adapt the authenticated session
-or reshape the request for UI-specific concerns.
+`open-agency` owns the canonical backend API under `app/api`. Browser and server-side callers in `open-agency-fe` should
+prefer calling those runtime and catalog routes directly whenever the frontend does not need to adapt the authenticated
+session or reshape the request for UI-specific concerns.
 
 Current contract status:
 
 - direct backend reads and straightforward mutations should use the configured Agency runtime origin
-- explicit frontend BFF routes are reserved for session adaptation, UI aggregation, marketplace browsing, or streaming adaptation
+- explicit frontend BFF routes are reserved for session adaptation, UI aggregation, marketplace browsing, or streaming
+  adaptation
 - runtime-specific mapping, including CrewAI field translation, happens at the backend adapter boundary
-- execution creation, runtime-adapter fallback, and execution-host handling remain backend-owned behavior even when a frontend BFF route initiates the request
+- execution creation, runtime-adapter fallback, and execution-host handling remain backend-owned behavior even when a
+  frontend BFF route initiates the request
 - migration notes and retired compatibility inventories are not part of the maintained API guidance
 
 Primary frontend route groups:
@@ -113,28 +115,29 @@ Catalog endpoints:
 - `POST /persona-factory/runs/{run_id}/publish`
 - FE route: `/memory` provides manual memory CRUD for humans outside chat.
 - FE route: `/persona` should provide the Persona Factory workspace for source selection, governance labels, draft
-  review, approval, and publish. `open-agency-fe` is optional; the backend supports the same lifecycle through API/CLI calls.
+  review, approval, and publish. `open-agency-fe` is optional; the backend supports the same lifecycle through API/CLI
+  calls.
 - Document upload intelligence accepts multipart uploads through `POST /documents/intelligence`, uses the active
   main-agent model profile when available, and recommends document kind, memory scope, optional binding, tags, chunking,
   and persona governance labels before ingestion.
 - Document ingestion accepts multipart uploads with `upload_mode=vector|context|both`. Missing `upload_mode` behaves as
   `vector` for backward compatibility. `vector` creates `archive` memory chunks with document provenance metadata;
   `context` creates an uploaded-document reference for the immediate conversation turn without creating archive chunks;
-  `both` creates both. Responses include `upload_mode`, `estimated_tokens`, and `context_attachment_id` when the file can
-  be attached to a message.
+  `both` creates both. Responses include `upload_mode`, `estimated_tokens`, and `context_attachment_id` when the file
+  can be attached to a message.
 - `POST /documents/ingest` can also run the same upload intelligence path when `auto_intelligence=true`, storing the
   recommendation and applied settings in chunk metadata and uploaded-document metadata.
 - Direct-context uploads should add the returned `context_attachment_id` to the user message metadata as
-  `context_attachment_ids`. The backend loads that document text as untrusted source context for the latest turn only and
-  keeps the extracted text out of conversation message rows.
+  `context_attachment_ids`. The backend loads that document text as untrusted source context for the latest turn only
+  and keeps the extracted text out of conversation message rows.
 - Uploaded-document lists should use `GET /documents` as the primary source so context-only documents are visible.
   Memory-backed chunk grouping can still be used as a legacy fallback. `DELETE /documents/{document_id}` tombstones
-  context-only documents and clears extracted text; for `vector` and `both`, it also deletes related archive chunks.
-  UI labels should distinguish `Context only`, `Retrieval`, and `Context + retrieval`.
+  context-only documents and clears extracted text; for `vector` and `both`, it also deletes related archive chunks. UI
+  labels should distinguish `Context only`, `Retrieval`, and `Context + retrieval`.
 - All upload surfaces should use this shared document intelligence contract, including Assistant/conversation uploads,
   Memory Ops, Agent documents, Workflow documents, graph task or memory-node uploads, Tool-related knowledge surfaces,
-  and Persona Factory. Context-specific UIs can lock known scope or bindings while still letting the main agent recommend
-  tags and chunking.
+  and Persona Factory. Context-specific UIs can lock known scope or bindings while still letting the main agent
+  recommend tags and chunking.
 - Memory source intelligence lets `/operations/memory` analyze selected chunks before reuse. The review payload stores
   source classification, document kind, extraction targets, vector tags, and graph hints in memory metadata.
 - Memory records may include embedding metadata: `embedding_model_profile_id`, `embedding_model`,
@@ -159,9 +162,8 @@ tool display helper and should not show raw implementation/callable metadata in 
 
 Agent Markdown import endpoints provide preview-first ingestion for external `.md` agent files. Frontend callers should
 preview uploaded, pasted, or URL-sourced Markdown, render warnings and conflicts for review, then commit only the
-reviewed proposal. Tool and handoff suggestions are not granted unless the commit request explicitly approves them.
-See `docs/agents-md-import.md` for the full import contract, security model, audit behavior, CLI usage, and deferred
-work.
+reviewed proposal. Tool and handoff suggestions are not granted unless the commit request explicitly approves them. See
+`docs/agents-md-import.md` for the full import contract, security model, audit behavior, CLI usage, and deferred work.
 
 Persona Factory endpoints provide preview-first generation for reusable persona packages. CLI or frontend callers should
 select or upload source memory, choose a distillation mode, call `POST /persona-factory/distill`, render generated
@@ -212,9 +214,9 @@ Workflow and execution endpoints:
 - `GET /executions`
 - `GET /executions/{execution_id}`
 - `GET /executions/{execution_id}/events`
-  - Supports `after_sequence`
-  - Supports repeated `event_type` filters and comma-separated `event_types`, for example
-    `/executions/{id}/events?event_type=token.budget.warning&event_type=context.compaction.completed`
+    - Supports `after_sequence`
+    - Supports repeated `event_type` filters and comma-separated `event_types`, for example
+      `/executions/{id}/events?event_type=token.budget.warning&event_type=context.compaction.completed`
 - `GET /executions/{execution_id}/stream`
 - `GET /executions/{execution_id}/hitl/stream`
 - `POST /executions/{execution_id}/hitl/reply`
@@ -231,7 +233,7 @@ Observability and health:
 - `GET /observability/agents/{agent_id}/metrics`
 - `GET /observability/workflows/{workflow_id}/metrics`
 - `GET /observability/models/usage`
-  - Supports optional `workflow_id`, `agent_id`, `execution_id`, `provider`, and `model` filters.
+    - Supports optional `workflow_id`, `agent_id`, `execution_id`, `provider`, and `model` filters.
 
 Agency Graph read endpoints:
 
@@ -295,8 +297,8 @@ Persona-backed workflow agents:
   the currently published persona agent while preserving workflow-local graph metadata.
 - Use `POST /workflows/{workflow_id}/persona-agents/{agent_id}/keep-current` to record that the workflow should keep its
   current persona snapshot until a newer persona version is published.
-- Frontends should treat `outdated` notices as operator decisions, not automatic migrations. Show both actions: apply the
-  latest persona package or keep the current workflow snapshot.
+- Frontends should treat `outdated` notices as operator decisions, not automatic migrations. Show both actions: apply
+  the latest persona package or keep the current workflow snapshot.
 
 Typical notice payload:
 
@@ -334,8 +336,8 @@ Workflow version history:
 
 - `GET /workflows/{workflow_id}/versions` returns reverse-revision ordered items with `revision`, semantic `version`,
   `status`, `is_current`, `is_published`, timestamps, provenance, and the persisted `definition`.
-- `GET /workflows/{workflow_id}/versions/{revision}` returns one persisted revision or `404` when the workflow or revision
-  does not exist.
+- `GET /workflows/{workflow_id}/versions/{revision}` returns one persisted revision or `404` when the workflow or
+  revision does not exist.
 
 ## Execution Control Flow
 
@@ -415,8 +417,8 @@ Run detail may use narrower governance endpoints instead of pulling the full exe
 - `GET /executions/{execution_id}/usage`
 - `GET /executions/{execution_id}/context-usage`
 
-For conversation direct replies and conversation compaction LLM calls, governance events and snapshots are written to the
-conversation audit execution id `conversation-audit-{conversation_id}`. Frontend surfaces that inspect conversation
+For conversation direct replies and conversation compaction LLM calls, governance events and snapshots are written to
+the conversation audit execution id `conversation-audit-{conversation_id}`. Frontend surfaces that inspect conversation
 governance can call these same execution endpoints with that audit execution id. Use event payload `call_kind` values
 such as `direct_reply` and `conversation_compaction` to separate chat responses from context-pack generation.
 
@@ -536,6 +538,7 @@ operator payload as `runtime_governance`. Relevant editable controls include:
 `runtime_governance`. Those are useful for UI inspection, but they are not accepted by
 `POST /workflows/validate`. Frontends or scripts that validate a stored workflow definition should strip those fields
 before sending the payload back to the validator.
+
 - `contextCompaction.oversizedMessageTokens`
 - `contextCompaction.minEstimatedTokensSaved`
 - `contextCompaction.maxSummaryChars`
@@ -560,12 +563,12 @@ Example patch:
 ```
 
 This backend repository exposes the canonical fields and API contracts. The frontend implementation lives in the
-separate `open-agency-fe` repository and renders these as workflow governance fields rather than requiring raw metadata JSON
-editing. Unknown fields in the runtime-governance PATCH payload are rejected with FastAPI validation errors, so form
-controls should send only the documented keys.
+separate `open-agency-fe` repository and renders these as workflow governance fields rather than requiring raw metadata
+JSON editing. Unknown fields in the runtime-governance PATCH payload are rejected with FastAPI validation errors, so
+form controls should send only the documented keys.
 
-Observability metrics now include governance summaries for dashboards that do not need to load a single execution
-detail snapshot. `GET /observability/agents/{agent_id}/metrics` returns token/cost totals plus `context_health`,
+Observability metrics now include governance summaries for dashboards that do not need to load a single execution detail
+snapshot. `GET /observability/agents/{agent_id}/metrics` returns token/cost totals plus `context_health`,
 `budget`, and `compaction` summaries for that agent. `GET /observability/workflows/{workflow_id}/metrics` returns the
 same governance summary family at workflow scope and falls back from event `workflow_id` to the parent execution
 workflow id when needed. `GET /observability/models/usage` returns model usage buckets and echoes the active filters:
@@ -697,22 +700,22 @@ payloads. The expected UI flow is:
 5. Runtime resolves the durable wait, starts a fresh worker, resumes the saved tool-call checkpoint, and records the
    decision in execution events and approval request state.
 
-Workflow monitoring controls include `delegate_hitl_to_main_agent`. When enabled, the main-agent monitor can treat
-HITL review steering as delegated to the main agent instead of creating a human conversation approval. The run detail UI
+Workflow monitoring controls include `delegate_hitl_to_main_agent`. When enabled, the main-agent monitor can treat HITL
+review steering as delegated to the main agent instead of creating a human conversation approval. The run detail UI
 should display this as an execution governance indicator so operators can see whether HITL is human-held or delegated.
 The native runtime also uses this same opt-in policy for low-risk approval-gated tools. Delegated approvals are visible
 on `approval.granted` events through `payload.decision_metadata.mode = "delegated"` and
 `payload.decision_metadata.delegate = "main_agent"`. High-risk approval requests, including local privileged execution,
-filesystem, browser, shell, network, MCP, credential, dangerous, or mutation labels, remain manual and should continue to
-render approve/reject controls. Run detail reconstructs native approval activity from `approval.requested`,
+filesystem, browser, shell, network, MCP, credential, dangerous, or mutation labels, remain manual and should continue
+to render approve/reject controls. Run detail reconstructs native approval activity from `approval.requested`,
 `approval.granted`, `approval.rejected`, `execution.metadata.pending_approval`, and persisted rows from
 `GET /executions/{execution_id}/approvals`; conversation approvals remain a separate section because they use the
 conversation approval API.
 
 While an execution is `waiting_for_approval`, run detail should expose the active checkpoint before the general evidence
-tabs. Show the requested tool, task, wait id, whether the worker has been released, and direct **Approve and resume** and
-**Reject and resume** controls when a persisted request id exists. Keep historical and delegated decisions in the full
-Approvals tab. An event-only pending activity without a persisted request is informative, not actionable.
+tabs. Show the requested tool, task, wait id, whether the worker has been released, and direct **Approve and resume**
+and **Reject and resume** controls when a persisted request id exists. Keep historical and delegated decisions in the
+full Approvals tab. An event-only pending activity without a persisted request is informative, not actionable.
 
 `GET /executions/{execution_id}/approvals` returns the durable native approval rows for an execution:
 
@@ -770,8 +773,7 @@ Frontend behavior for the `LLM Models` page:
 1. Load provider and profile catalogs.
 2. Render OAuth status from the provider record, not from copied profile token fields.
 3. When the user starts ChatGPT OAuth, call `POST /model-providers/{provider_id}/authorize`.
-4. Preserve the returned `pkce_verifier`, `state`, `redirect_uri`, and `auth_profile_id` in UI state until
-   completion.
+4. Preserve the returned `pkce_verifier`, `state`, `redirect_uri`, and `auth_profile_id` in UI state until completion.
 5. Complete the flow with `POST /model-providers/{provider_id}/callback-complete`.
 6. If loopback capture fails, allow the user to paste the full redirect URL and send it as `redirect_url`.
 7. For headless flow, use `device-authorize` and `device-complete`.
@@ -836,7 +838,8 @@ configured model can be Codex, Ollama, or any registered provider.
 Browser chat should send `response_mode: "async"`. The backend returns `200 OK` after persisting the user message and
 includes a `stream_url`; the assistant response then arrives through `GET /conversations/{conversation_id}/stream`.
 Avoid long synchronous browser/proxy waits for LLM calls because model planning and tool use can exceed frontend reverse
-proxy timeouts. Treat the stream as the live path, but also backfill from `GET /conversations/{conversation_id}/messages`
+proxy timeouts. Treat the stream as the live path, but also backfill from
+`GET /conversations/{conversation_id}/messages`
 after async sends until a message appears after the submitted user message. This keeps the UI correct when a local/dev
 SSE connection misses an in-memory event during backend reloads or process changes.
 
@@ -859,8 +862,9 @@ should still return `200 OK` with an `assistant_text` message. The frontend shou
 }
 ```
 
-If `reauthorization_required` is true, render a model re-auth action and call `auth_endpoint` using the provider's normal
-OAuth/device-flow request shape. Do not special-case all assistant failures as Codex failures; the backend supplies
+If `reauthorization_required` is true, render a model re-auth action and call `auth_endpoint` using the provider's
+normal OAuth/device-flow request shape. Do not special-case all assistant failures as Codex failures; the backend
+supplies
 `provider_id`, `auth_action`, and `auth_endpoint` for the active model.
 
 ## Retired Runtime Namespaces

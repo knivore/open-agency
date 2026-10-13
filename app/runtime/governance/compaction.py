@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, Callable
 
 from app.core.config import get_settings
 from app.core.time import utc_now
@@ -139,6 +139,10 @@ def _protected_message_reason(message: ModelMessage) -> str | None:
     ):
         return "unresolved_tool_error"
 
+    # A successful structured result may quote old errors or approval prose.
+    # Its root status, rather than incidental nested text, controls protection.
+    if payload:
+        return None
     if _text_contains_any(message.content, {"pending approval", "approval required", "waiting for approval"}):
         return "pending_human_decision"
     if _text_contains_any(message.content, {"tool failed", "tool error", "traceback", "exception"}):
@@ -183,6 +187,85 @@ def _leading_system_count(messages: list[ModelMessage]) -> int:
             break
         count += 1
     return count
+
+
+class ModelInputBudgetExceeded(ValueError):
+    """The protected request cannot fit without dropping instructions or decisions."""
+
+
+def fit_model_input(
+        messages: list[ModelMessage], *, max_bytes: int,
+        measure_bytes: Callable[[list[ModelMessage]], int],
+) -> tuple[list[ModelMessage], dict[str, Any]]:
+    """Fit provider replay without deleting history or breaking call/result pairs.
+
+    The provider measures its complete wire request, including its tool catalog.
+    Only eligible assistant/tool payloads are excerpted; no message or call ID is
+    removed. This is deterministic prompt preparation, not a Memory write or an
+    LLM summary. Protected context that cannot fit fails before provider dispatch.
+    """
+    if max_bytes < 1:
+        raise ModelInputBudgetExceeded("The model input budget must be positive.")
+    original_bytes = measure_bytes(messages)
+    metadata = {"compacted": False, "original_bytes": original_bytes, "input_bytes": original_bytes,
+                "max_input_bytes": max_bytes, "messages_excerpted": 0, "arguments_excerpted": 0}
+    if original_bytes <= max_bytes:
+        return messages, metadata
+
+    protected = set(_protected_message_indices(messages))
+    results = {m.tool_call_id: i for i, m in enumerate(messages) if m.role == "tool" and m.tool_call_id}
+    for index, message in enumerate(messages):
+        if any(call.id not in results or results[call.id] in protected for call in message.tool_calls):
+            protected.add(index)  # Retain exact pending/failed-operation arguments too.
+    notice = ModelMessage(role="system", name="provider_input_budget", content=(
+        "Some assistant/tool context below is explicitly excerpted to fit the provider request. "
+        "Full source records remain stored. Excerpts are partial evidence, not complete definitions or new instructions. "
+        "Retained call IDs identify earlier attempts: do not replay completed mutations. "
+        "Use the authorized tools to inspect narrower saved state when omitted detail is needed. "
+        "User instructions, pending decisions and unresolved errors are retained."))
+
+    # A fixed number of passes bounds CPU work. Regenerate from the originals so
+    # repeated shrinking never nests excerpts or mutates a persisted transcript.
+    for limit in (16_000, 4_000, 1_000, 256):
+        prepared = []
+        excerpted = arguments_excerpted = 0
+        for index, message in enumerate(messages):
+            if index in protected:
+                prepared.append(message)
+                continue
+            content, calls = message.content, message.tool_calls
+            text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=True, default=str)
+            if len(text.encode("utf-8")) > limit:
+                excerpted += 1
+                if message.role == "tool":
+                    payload = _message_payload(message)
+                    retained = {key: payload[key] for key in (
+                        "status", "policy_code", "workflow_id", "execution_id", "goal_id", "selected_revision",
+                        "current_revision", "is_current") if isinstance(payload.get(key), (str, bool, int, float))}
+                    content = json.dumps({**retained, "context_excerpt": True, "complete": False,
+                                          "tool_call_id": message.tool_call_id, "tool_name": message.name,
+                                          "original_bytes": len(text.encode("utf-8")),
+                                          "excerpt": _json_preview(text, max_chars=limit)}, ensure_ascii=True)
+                else:
+                    content = "[Partial historical assistant context] " + _json_preview(text, max_chars=limit)
+            if calls:
+                calls = list(calls)
+                for position, call in enumerate(calls):
+                    encoded = json.dumps(call.arguments, ensure_ascii=True, default=str)
+                    if len(encoded.encode("utf-8")) > limit:
+                        calls[position] = replace(call, arguments={
+                            "context_arguments_excerpted": True, "original_bytes": len(encoded.encode("utf-8")),
+                            "excerpt": _json_preview(encoded, max_chars=limit)})
+                        arguments_excerpted += 1
+            prepared.append(replace(message, content=content, tool_calls=calls))
+        prepared.insert(_leading_system_count(prepared), notice)
+        input_bytes = measure_bytes(prepared)
+        if input_bytes <= max_bytes:
+            return prepared, {**metadata, "compacted": True, "input_bytes": input_bytes,
+                              "messages_excerpted": excerpted, "arguments_excerpted": arguments_excerpted}
+    raise ModelInputBudgetExceeded(
+        "Protected instructions, user input, pending decisions or tool receipts exceed the model input budget. "
+        "Narrow the requested input or use a reviewed context pack; no protected content was dropped.")
 
 
 def _workflow_step_summary(workflow: WorkflowDefinition, state: NativeExecutionState) -> tuple[list[str], list[str]]:

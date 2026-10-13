@@ -1,3 +1,8 @@
+FROM node:22.14.0-bookworm-slim AS mcp-dependencies
+WORKDIR /opt/agency-browser-mcp
+COPY docker/browser-runtime/mcp/package*.json ./
+RUN npm ci --omit=dev
+
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -42,6 +47,11 @@ COPY docker/browser-runtime/requirements.txt /tmp/browser-runtime-requirements.t
 RUN python -m pip install --upgrade pip && \
     python -m pip install -r /tmp/browser-runtime-requirements.txt && \
     python -m patchright install chromium
+
+COPY --from=mcp-dependencies /usr/local/bin/node /usr/local/bin/node
+COPY --from=mcp-dependencies /opt/agency-browser-mcp /opt/agency-browser-mcp
+COPY docker/browser-runtime/mcp/bridge.mjs /opt/agency-browser-mcp/bridge.mjs
+RUN node /opt/agency-browser-mcp/node_modules/playwright/cli.js install chromium
 
 RUN useradd --create-home --uid 10001 browser && \
     mkdir -p /var/lib/open-agency-browser /ms-playwright && \

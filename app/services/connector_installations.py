@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import httpx
 import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
-
-import httpx
 
 from app.api.context import ApiContext
 from app.core.config import get_settings
@@ -87,12 +86,6 @@ class ConnectorInstallationService:
 
     def _runtime_secret_ref(self, installation_id: str) -> str:
         return f"secret://agency/installations/{installation_id}"
-
-    def _transport_mode(self, provider: str) -> str:
-        definition = get_connector_definition(provider)
-        if definition is None:
-            return "proxy"
-        return definition.onecli_transport_mode
 
     def _device_code(self, installation_id: str) -> str:
         return installation_id.replace("-", "")[:10].upper()
@@ -202,6 +195,22 @@ class ConnectorInstallationService:
             scrubbed["webhook_secret_token_sha256"] = self._telegram_webhook_secret_hash(token)
         return scrubbed
 
+    async def telegram_api(self, owner_user_id, method):
+        """Use the owner-bound OneCLI proxy; the bot token stays inside OneCLI."""
+        if method not in {"getMe", "getWebhookInfo"}:
+            raise ValueError("Unsupported Telegram setup request")
+        kwargs = await ConnectorService(self.context).onecli_proxy_kwargs_for_owner(owner_user_id)
+        try:
+            async with httpx.AsyncClient(timeout=10.0, **kwargs) as client:
+                response = await client.get(f"https://api.telegram.org/botonecli-managed/{method}")
+            body = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ValueError("Could not reach Telegram. Check the OneCLI connection and retry.") from exc
+        if response.status_code != 200 or not isinstance(body, dict) or not body.get("ok") or not isinstance(
+                body.get("result"), dict):
+            raise ValueError("Could not verify the Telegram bot. Check its OneCLI connection and retry.")
+        return body["result"]
+
     def _telegram_webhook_request_payload(self, installation: ConnectorInstallation) -> dict[str, Any]:
         # setWebhook should point Telegram back to the launcher-discovered public
         # Agency base URL so direct bot completion works after startup.
@@ -247,6 +256,13 @@ class ConnectorInstallationService:
         return body
 
     def _setup_session_payload(self, installation: ConnectorInstallation) -> ConnectorSetupSessionPayload:
+        if installation.provider == "whatsapp-personal":
+            return ConnectorSetupSessionPayload(
+                installation=installation,
+                setup_url="/integrations?integration-tab=communications&integration-connector=communications-whatsapp-personal",
+                device_code="", onecli_credential_ref=installation.onecli_credential_ref,
+                onecli_resource_name="", expires_at=installation.setup_expires_at,
+            )
         session_id = installation.setup_session_id or installation.id
         device_code = self._device_code(session_id)
         return ConnectorSetupSessionPayload(
@@ -290,11 +306,17 @@ class ConnectorInstallationService:
             owner_user_id: str,
     ) -> ConnectorSetupSessionPayload:
         self._raise_for_raw_secret_payload(payload)
+        if isinstance(payload.get("metadata"), dict) and {"telegram_pairing", "whatsapp_pairing"}.intersection(
+                payload["metadata"]):
+            raise ValueError("Account pairing is managed by Open Agency.")
         if "onecli_credential_ref" in payload or "runtime_secret_value" in payload:
             raise ValueError(
                 "Agency creates and verifies the OneCLI setup resource; do not submit a credential ref or secret."
             )
         provider = self._resolve_provider(provider_key)
+        if provider == "whatsapp-personal":
+            from app.services.whatsapp_personal import WhatsAppPersonalService
+            return await WhatsAppPersonalService(self.context).create(owner_user_id, payload.get("name"))
         if (
                 provider not in ONECLI_NATIVE_APP_BY_CONNECTOR
                 and provider not in ONECLI_SECRET_PROFILE_BY_CONNECTOR
@@ -363,6 +385,9 @@ class ConnectorInstallationService:
             payload: dict[str, Any],
     ) -> ConnectorInstallation | None:
         self._raise_for_raw_secret_payload(payload)
+        if isinstance(payload.get("metadata"), dict) and {"telegram_pairing", "whatsapp_pairing"}.intersection(
+                payload["metadata"]):
+            raise ValueError("Account pairing is managed by Open Agency.")
         if "onecli_credential_ref" in payload or "runtime_secret_value" in payload:
             raise ValueError(
                 "Agency determines the OneCLI resource during verification; do not submit a credential ref or secret."
@@ -370,17 +395,28 @@ class ConnectorInstallationService:
         current = await self.get_for_owner(installation_id, owner_user_id)
         if current is None:
             return None
+        if current.provider == "whatsapp-personal":
+            from app.services.whatsapp_personal import WhatsAppPersonalService
+            return await WhatsAppPersonalService(self.context).verify(current.id, owner_user_id)
         metadata = current.metadata
         if isinstance(payload.get("metadata"), dict):
             metadata = {**metadata, **payload["metadata"]}
+        if current.provider == "whatsapp-cloud-api":
+            from app.services.whatsapp_business import WhatsAppBusinessService
+            onecli_credential_ref = await self._verified_onecli_ref(current)
+            metadata = await WhatsAppBusinessService(self.context).discover(owner_user_id, metadata)
         telegram_webhook_secret_token: str | None = None
         if current.provider == "telegram-bot":
             telegram_webhook_secret_token = (
-                self._telegram_webhook_secret_token(metadata) or secrets.token_urlsafe(32)
+                    self._telegram_webhook_secret_token(metadata) or secrets.token_urlsafe(32)
             )
             # Connector metadata validation still sees the transient token, but
             # the durable record below retains only its one-way verifier.
             metadata = {**metadata, "webhook_secret_token": telegram_webhook_secret_token}
+        if current.provider == "telegram-bot":
+            onecli_credential_ref = await self._verified_onecli_ref(current)
+            bot = await self.telegram_api(owner_user_id, "getMe")
+            metadata = {**metadata, "bot_user_id": str(bot["id"]), "bot_username": bot["username"]}
         metadata_errors = validate_connector_metadata(current.provider, metadata)
         if metadata_errors:
             raise ValueError(metadata_errors[0])
@@ -393,7 +429,8 @@ class ConnectorInstallationService:
 
         # The browser never chooses this reference. It is bound to the resource
         # id returned by OneCLI's metadata-only control API after exact matching.
-        onecli_credential_ref = await self._verified_onecli_ref(current)
+        if current.provider not in {"telegram-bot", "whatsapp-cloud-api"}:
+            onecli_credential_ref = await self._verified_onecli_ref(current)
 
         patch: dict[str, Any] = {
             "onecli_credential_ref": onecli_credential_ref,
@@ -447,6 +484,10 @@ class ConnectorInstallationService:
         installation = await self.get_for_owner(installation_id, owner_user_id)
         if installation is None:
             return None
+        if installation.provider == "whatsapp-personal":
+            from app.services.whatsapp_personal import WhatsAppPersonalService
+            result = await WhatsAppPersonalService(self.context).status(installation.id, owner_user_id)
+            return {"ok": result["account_connected"], "provider": installation.provider, "target_id": installation.id}
         if installation.status != "active":
             return {
                 "ok": False,
@@ -469,6 +510,9 @@ class ConnectorInstallationService:
             payload: dict[str, Any],
     ) -> ConnectorSetupSessionPayload | None:
         self._raise_for_raw_secret_payload(payload)
+        if isinstance(payload.get("metadata"), dict) and {"telegram_pairing", "whatsapp_pairing"}.intersection(
+                payload["metadata"]):
+            raise ValueError("Account pairing is managed by Open Agency.")
         if "onecli_credential_ref" in payload or "runtime_secret_value" in payload:
             raise ValueError(
                 "Agency creates a fresh OneCLI verification session; do not submit a credential ref or secret."
@@ -513,6 +557,9 @@ class ConnectorInstallationService:
         current = await self.get_for_owner(installation_id, owner_user_id)
         if current is None:
             return None
+        if current.provider == "whatsapp-personal":
+            from app.services.whatsapp_personal import WhatsAppPersonalService
+            return await WhatsAppPersonalService(self.context).disconnect(current.id, owner_user_id)
         revoked = await self.context.connector_installation_repo.update(
             installation_id,
             {
@@ -545,8 +592,8 @@ class ConnectorInstallationService:
                 continue
             try:
                 webhook_secret_token = (
-                    self._telegram_webhook_secret_token(installation.metadata)
-                    or secrets.token_urlsafe(32)
+                        self._telegram_webhook_secret_token(installation.metadata)
+                        or secrets.token_urlsafe(32)
                 )
                 result = await self._register_telegram_webhook(
                     installation,

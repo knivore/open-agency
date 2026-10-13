@@ -14,11 +14,12 @@ from app.api.context import create_test_api_context
 from app.api.main import create_app
 from app.api.routes.mcp import create_mcp_router
 from app.api.routes.tools import create_tools_router
+from app.core.config import Settings
 from app.domain import AgentDefinition, MCPServerDefinition, MCPTransportType, ModelProfileDefinition, TaskDefinition, \
     UserDefinition, WorkflowDefinition, WorkflowNodeDefinition
 from app.llm.base import ModelResponse, ModelToolCall
-from app.protocols.mcp.computer_use_adapter import adapt_computer_use_arguments, normalize_computer_use_response
 from app.protocols.mcp.client import MCPClientError, build_mcp_process_environment, resolve_mcp_command
+from app.protocols.mcp.computer_use_adapter import adapt_computer_use_arguments, normalize_computer_use_response
 from app.protocols.mcp.registry import MCPClientRegistry, MCPRegistryError
 from app.protocols.mcp.schemas import MCPToolDescriptor
 from app.protocols.mcp.tool_adapter import mcp_tool_to_definition
@@ -243,7 +244,8 @@ class MCPIntegrationTests(unittest.TestCase):
         self.assertEqual(windows_server.allowlisted_command, "uvx")
 
     def test_builtin_firecrawl_server_seed_uses_env_ref_and_npx(self):
-        with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "fc-test"}, clear=False):
+        with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "fc-test", "FIRECRAWL_MCP_ARGS": "-y firecrawl-mcp@3.22.3"},
+                        clear=False):
             seeded = asyncio.run(self.context.ensure_builtin_research_mcp_server_seed_data())
 
         server = seeded[self.context.FIRECRAWL_MCP_SERVER_ID]
@@ -255,7 +257,9 @@ class MCPIntegrationTests(unittest.TestCase):
         self.assertEqual(server.env_refs[0].key, "FIRECRAWL_API_KEY")
 
     def test_builtin_context7_server_seed_uses_npx_and_optional_env_ref(self):
-        with patch.dict(os.environ, {"CONTEXT7_API_KEY": "ctx7-test"}, clear=False):
+        with patch.dict(os.environ,
+                        {"CONTEXT7_API_KEY": "ctx7-test", "CONTEXT7_MCP_ARGS": "-y @upstash/context7-mcp@3.2.3"},
+                        clear=False):
             seeded = asyncio.run(self.context.ensure_builtin_research_mcp_server_seed_data())
 
         server = seeded[self.context.CONTEXT7_MCP_SERVER_ID]
@@ -339,8 +343,16 @@ class MCPIntegrationTests(unittest.TestCase):
         return first, second
 
     def test_builtin_computer_use_server_ids_for_host_prefers_current_platform(self):
-        self.assertEqual(self.context.builtin_computer_use_server_ids_for_host(),
-                         [self.context.COMPUTER_USE_MACOS_MCP_SERVER_ID])
+        cases = (("darwin", [self.context.COMPUTER_USE_MACOS_MCP_SERVER_ID]),
+                 ("win32", [self.context.COMPUTER_USE_WINDOWS_MCP_SERVER_ID]),
+                 ("linux", []))
+        with patch.dict(os.environ, {"COMPUTER_USE_WINDOWS_MCP_ENABLED": "true"}):
+            for platform, expected in cases:
+                with self.subTest(platform=platform), patch("app.api.context.sys.platform", platform):
+                    self.assertEqual(self.context.builtin_computer_use_server_ids_for_host(), expected)
+        with patch.dict(os.environ, {"COMPUTER_USE_WINDOWS_MCP_ENABLED": "false"}), patch(
+                "app.api.context.sys.platform", "win32"):
+            self.assertEqual(self.context.builtin_computer_use_server_ids_for_host(), [])
 
     def test_computer_use_tools_are_normalized_to_agency_names(self):
         server = MCPServerDefinition(
@@ -753,3 +765,21 @@ class MCPCatalogApiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MCPConfigurationTests(unittest.TestCase):
+    def test_allowlists_default_to_no_operator_grants_and_provider_packages_are_pinned(self):
+        with patch.dict(os.environ, {}, clear=True):
+            settings = Settings(_env_file=None)
+        self.assertEqual(settings.parsed_mcp_server_allowed_commands, [])
+        self.assertEqual(settings.parsed_mcp_server_allowed_env_vars, [])
+        self.assertEqual(settings.firecrawl_mcp_args, "-y firecrawl-mcp@3.22.3")
+        self.assertEqual(settings.context7_mcp_args, "-y @upstash/context7-mcp@3.2.3")
+
+    def test_operator_allowlists_parse_explicit_environment_configuration(self):
+        with patch.dict(os.environ, {"MCP_SERVER_ALLOWED_COMMANDS": " npx, , uvx ",
+                                     "MCP_SERVER_ALLOWED_ENV_VARS": " FIRECRAWL_API_KEY, ,CONTEXT7_API_KEY "},
+                        clear=True):
+            settings = Settings(_env_file=None)
+        self.assertEqual(settings.parsed_mcp_server_allowed_commands, ["npx", "uvx"])
+        self.assertEqual(settings.parsed_mcp_server_allowed_env_vars, ["FIRECRAWL_API_KEY", "CONTEXT7_API_KEY"])

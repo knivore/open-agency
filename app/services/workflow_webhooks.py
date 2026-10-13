@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
-import hmac
 from datetime import timedelta
 from hashlib import sha256
 from urllib.parse import urlparse
@@ -35,8 +35,9 @@ def validate_delivery_url(value: str) -> str:
 
 
 class WorkflowWebhookService:
-    def __init__(self, repository):
+    def __init__(self, repository, context=None):
         self.repository = repository
+        self.context = context
 
     async def create_endpoint(self, endpoint: WorkflowWebhookEndpoint) -> WorkflowWebhookEndpoint:
         endpoint.url = validate_delivery_url(endpoint.url)
@@ -73,23 +74,32 @@ class WorkflowWebhookService:
                 continue
         return deliveries
 
-    async def deliver_once(self, *, endpoint: WorkflowWebhookEndpoint, delivery: WorkflowWebhookDelivery, transport) -> WorkflowWebhookDelivery:
+    async def deliver_once(self, *, endpoint: WorkflowWebhookEndpoint, delivery: WorkflowWebhookDelivery,
+                           transport) -> WorkflowWebhookDelivery:
         """Send one durable item; caller schedules retries and never rolls back execution state."""
         body = json.dumps(delivery.payload, separators=(",", ":"), sort_keys=True, default=str).encode()
-        headers = {"Content-Type": "application/json", "Agency-Event-ID": delivery.event_id, "Agency-Delivery-ID": delivery.id}
+        headers = {"Content-Type": "application/json", "Agency-Event-ID": delivery.event_id,
+                   "Agency-Delivery-ID": delivery.id}
         if endpoint.signing_secret_ref:
             from app.integrations.secrets import resolve_secret_ref
             resolved = resolve_secret_ref(endpoint.signing_secret_ref)
             if not resolved.value:
-                return await self.repository.update_delivery(delivery.id, {"status": "dead_letter", "error_message": "Webhook signing secret is unavailable"})
+                return await self.repository.update_delivery(delivery.id, {"status": "dead_letter",
+                                                                           "error_message": "Webhook signing secret is unavailable"})
             timestamp = str(int(utc_now().timestamp()))
             headers["Agency-Timestamp"] = timestamp
-            headers["Agency-Signature"] = "v1=" + hmac.new(resolved.value.encode(), timestamp.encode() + b"." + body, sha256).hexdigest()
+            headers["Agency-Signature"] = "v1=" + hmac.new(resolved.value.encode(), timestamp.encode() + b"." + body,
+                                                           sha256).hexdigest()
         try:
             response = await transport.post(endpoint.url, content=body, headers=headers, timeout=10)
             if 200 <= response.status_code < 300:
                 await self.repository.update_endpoint(endpoint.id, {"consecutive_failures": 0})
-                return await self.repository.update_delivery(delivery.id, {"status": "delivered", "attempt_count": delivery.attempt_count + 1, "response_status": response.status_code, "error_message": None, "delivered_at": utc_now(), "next_attempt_at": None})
+                return await self.repository.update_delivery(delivery.id, {"status": "delivered",
+                                                                           "attempt_count": delivery.attempt_count + 1,
+                                                                           "response_status": response.status_code,
+                                                                           "error_message": None,
+                                                                           "delivered_at": utc_now(),
+                                                                           "next_attempt_at": None})
             error = f"HTTP {response.status_code}"
         except Exception as exc:
             error = str(exc)[:500]
@@ -101,6 +111,18 @@ class WorkflowWebhookService:
         if failures >= 10:
             endpoint_patch.update({"enabled": False, "disabled_at": utc_now()})
         await self.repository.update_endpoint(endpoint.id, endpoint_patch)
+        if self.context is not None and dead_letter:
+            from app.domain import ExecutionEvent, ExecutionEventType
+            from app.services.workflow_reviews import WorkflowReviewService, stable_id
+            execution = await self.context.execution_store.get_execution(delivery.execution_id)
+            workflow = await self.context.workflow_repo.get(execution.workflow_id) if execution else None
+            if workflow:
+                event = await self.context.execution_store.save_event(ExecutionEvent(
+                    id=stable_id("delivery_failed", delivery.id), execution_id=execution.id,
+                    workflow_id=workflow.id, event_type=ExecutionEventType.OUTBOUND_WEBHOOK_FAILED,
+                    payload_json={"delivery_id": delivery.id, "endpoint_id": endpoint.id,
+                                  "error": error, "attempts": attempts}))
+                await WorkflowReviewService(self.context).enqueue_event(execution, workflow, event)
         retry_at = None if dead_letter else utc_now() + timedelta(seconds=min(300, 2 ** attempts))
         return await self.repository.update_delivery(delivery.id, {
             "status": "dead_letter" if dead_letter else "queued", "attempt_count": attempts,
@@ -113,7 +135,8 @@ class WorkflowWebhookService:
         for delivery in await self.repository.list_due_deliveries():
             endpoint = await self.repository.get_endpoint(delivery.endpoint_id)
             if endpoint is None or not endpoint.enabled:
-                await self.repository.update_delivery(delivery.id, {"status": "dead_letter", "error_message": "Webhook endpoint is unavailable"})
+                await self.repository.update_delivery(delivery.id, {"status": "dead_letter",
+                                                                    "error_message": "Webhook endpoint is unavailable"})
                 processed += 1
                 continue
             await self.deliver_once(endpoint=endpoint, delivery=delivery, transport=transport)

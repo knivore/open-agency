@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
+import httpx
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
-
-import httpx
 
 from app.core.config import get_settings
 from app.integrations.onecli_catalog import OneCLISecretProfile
@@ -15,6 +14,35 @@ from app.integrations.secrets import resolve_secret_ref
 
 class OneCLIControlError(ValueError):
     """A safe, user-facing OneCLI verification failure."""
+
+
+def connector_verification_readiness() -> dict[str, Any]:
+    """Inspect local configuration without network access or disclosing secrets."""
+    settings = get_settings()
+    status = "configured_unverified"
+    next_action = "Complete provider setup in Agency, then verify the installation."
+    if settings.onecli_multi_user_mode:
+        status = "owner_control_key_mapping_unavailable"
+        next_action = "Owner-specific OneCLI control-key mapping must be implemented for multi-user verification."
+    elif not str(settings.onecli_control_api_key_secret_ref or "").strip():
+        status = "control_key_missing"
+        next_action = "Configure ONECLI_CONTROL_API_KEY_SECRET_REF securely on the Agency server, then restart Agency. Never enter the key in chat."
+    else:
+        try:
+            OneCLIControlClient.from_settings()
+        except OneCLIControlError:
+            # Resolution errors can contain deployment-specific identifiers.
+            status = "control_key_invalid_or_unresolvable"
+            next_action = "Repair the server's OneCLI control-key configuration securely, then restart Agency. Never enter the key in chat."
+    return {
+        "status": status,
+        "local_configuration_valid": status == "configured_unverified",
+        "network_checked": False,
+        "provider_oauth_configuration_checked": False,
+        "account_authorization_checked": False,
+        "next_action": next_action,
+        "limitation": "Local checks do not prove OneCLI reachability, key acceptance, provider app configuration, or account authorization.",
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,9 +92,9 @@ class OneCLIControlClient:
     async def _get(self, path: str, *, params: dict[str, str] | None = None) -> list[dict[str, Any]]:
         headers = {"Authorization": f"Bearer {self.api_key}"}
         async with httpx.AsyncClient(
-            timeout=10.0,
-            trust_env=False,
-            transport=self.transport,
+                timeout=10.0,
+                trust_env=False,
+                transport=self.transport,
         ) as client:
             try:
                 response = await client.get(f"{self.api_url}{path}", headers=headers, params=params)
@@ -114,31 +142,31 @@ class OneCLIControlClient:
             return False
         if profile.injection_target == "header":
             return (
-                config.get("headerName") == profile.header_name
-                and (config.get("valueFormat") or "{value}") == (profile.value_format or "{value}")
+                    config.get("headerName") == profile.header_name
+                    and (config.get("valueFormat") or "{value}") == (profile.value_format or "{value}")
             )
         if profile.injection_target == "url_parameter":
             return (
-                config.get("paramName") == profile.parameter_name
-                and (config.get("paramFormat") or "{value}") == (profile.parameter_format or "{value}")
+                    config.get("paramName") == profile.parameter_name
+                    and (config.get("paramFormat") or "{value}") == (profile.parameter_format or "{value}")
             )
         return config.get("pathTemplate") == profile.path_template
 
     async def verify_secret(
-        self,
-        *,
-        resource_name: str,
-        started_at: datetime,
-        profile: OneCLISecretProfile | None,
+            self,
+            *,
+            resource_name: str,
+            started_at: datetime,
+            profile: OneCLISecretProfile | None,
     ) -> VerifiedOneCLIResource:
         secrets = await self._get("/v1/secrets")
         matches = [
             item
             for item in secrets
             if item.get("type") == "generic"
-            and item.get("name") == resource_name
-            and self._created_during_session(item, "createdAt", started_at)
-            and self._matches_profile(item, profile)
+               and item.get("name") == resource_name
+               and self._created_during_session(item, "createdAt", started_at)
+               and self._matches_profile(item, profile)
         ]
         if not matches:
             raise OneCLIControlError(
@@ -151,18 +179,18 @@ class OneCLIControlClient:
         return VerifiedOneCLIResource(id=resource_id, kind="secrets")
 
     async def verify_connection(
-        self,
-        *,
-        provider: str,
-        started_at: datetime,
+            self,
+            *,
+            provider: str,
+            started_at: datetime,
     ) -> VerifiedOneCLIResource:
         connections = await self._get("/v1/connections", params={"provider": provider})
         matches = [
             item
             for item in connections
             if item.get("provider") == provider
-            and item.get("status") == "connected"
-            and self._created_during_session(item, "connectedAt", started_at)
+               and item.get("status") == "connected"
+               and self._created_during_session(item, "connectedAt", started_at)
         ]
         if not matches:
             raise OneCLIControlError(

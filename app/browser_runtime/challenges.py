@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 import time
-from email.utils import parsedate_to_datetime
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from typing import Mapping
 
 from .contracts import ChallengeResult
@@ -117,7 +117,7 @@ def classify_challenge(
         return ChallengeResult(
             kind="rate_limited", confidence=0.95 if http_status == 429 else 0.88,
             indicators=([f"http_status:{http_status}"] if http_status == 429 else [])
-            + (["retry-after"] if retry_after is not None else []),
+                       + (["retry-after"] if retry_after is not None else []),
             http_status=http_status, final_url=final_url, engine=engine,
             # A bounded cooldown is safer than immediately retrying a publisher that explicitly throttled us.
             retryable=False, retry_after_seconds=retry_after,
@@ -138,10 +138,17 @@ def classify_challenge(
         )
     if http_status == 401 or any(token in (final_url or "").lower() for token in ("/login", "/signin", "/auth/")):
         return ChallengeResult(
-            kind="auth_paywall", confidence=0.95, indicators=[f"http_status:{http_status}"] if http_status == 401 else ["login_redirect"],
+            kind="auth_paywall", confidence=0.95,
+            indicators=[f"http_status:{http_status}"] if http_status == 401 else ["login_redirect"],
             http_status=http_status, final_url=final_url, engine=engine, retryable=False, terminal=True,
+            human_action_required=True,
+            instructions="Authentication is required. Use approved sign-in or owner-provided storage state, then resume this same session. Do not bypass authentication.",
         )
-    if header_kind and (status_signal or challenge_title or article_signals == 0):
+    # CDN identity headers also appear on ordinary successful pages. Absence
+    # of article markup is not evidence of a challenge (e.g. Example Domain).
+    explicit_mitigation = headers.get("cf-mitigated") == "challenge" or headers.get("x-amzn-waf-action") in {
+        "challenge", "captcha"}
+    if header_kind and (status_signal or challenge_title or explicit_mitigation):
         human = header_kind in {"datadome", "perimeterx"}
         return ChallengeResult(
             kind=header_kind, confidence=0.92 if status_signal else 0.78, indicators=header_matches,
@@ -153,7 +160,8 @@ def classify_challenge(
         indicators = [pattern for pattern in rule.patterns if re.search(pattern, sample, re.IGNORECASE)]
         if not indicators:
             continue
-        machine_indicator = any(token in " ".join(indicators) for token in ("cf-", "captcha", "_abck", "incapsula", "_px"))
+        machine_indicator = any(
+            token in " ".join(indicators) for token in ("cf-", "captcha", "_abck", "incapsula", "_px"))
         # Articles regularly mention WAF vendors and CAPTCHA. A 200 article with
         # only lingering vendor prose is not a protection page.
         if article_signals and not status_signal and not challenge_title and all(

@@ -109,10 +109,15 @@ class PersonaDistillationPipelineTests(unittest.TestCase):
                 item_types = {candidate.item_type.value for candidate in candidates}
 
                 self.assertIn(expected_type, item_types)
-                self.assertTrue(all(self._candidate_references_memory(candidate, memory.id) for candidate in candidates))
-                self.assertTrue(all(candidate.structured_payload["extractor"] == "deterministic-multi-distiller-v1" for candidate in candidates))
+                self.assertTrue(
+                    all(self._candidate_references_memory(candidate, memory.id) for candidate in candidates))
+                self.assertTrue(all(
+                    candidate.structured_payload["extractor"] == "deterministic-multi-distiller-v1" for candidate in
+                    candidates))
                 self.assertTrue(all(candidate.structured_payload["distiller"] for candidate in candidates))
-                self.assertTrue(all(candidate.structured_payload["distiller_version"] == "specialized-distillers-v1" for candidate in candidates))
+                self.assertTrue(all(
+                    candidate.structured_payload["distiller_version"] == "specialized-distillers-v1" for candidate in
+                    candidates))
 
     def test_upload_intelligence_routes_policy_sources_to_multiple_distillers(self) -> None:
         memory = MemoryRecord(
@@ -212,3 +217,44 @@ class PersonaDistillationPipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_deterministic_evidence_preserves_literal_span_hash_and_classification_review(self):
+        import hashlib
+        memory = MemoryRecord(id="synthetic-note", scope="conversation", content=
+        "Synthetic fixture only: Maple source references  must\nbe reviewed before approval.",
+                              created_by_user_id="user-1")
+        ref = {"memory_id": memory.id, "content_sha256": "original-document-hash"}
+        classification = self.pipeline.classify(memory)
+        candidates = self.pipeline.extract(memory=memory, source_ref=ref, classification=classification)
+        self.assertTrue(candidates)
+        for candidate in candidates:
+            payload = candidate.structured_payload
+            span = payload["source_span"]
+            self.assertIsNotNone(span)
+            quote = memory.content[span["start"]:span["end"]]
+            self.assertEqual(payload["source_evidence"], quote)
+            self.assertEqual(payload["evidence"]["hash"], hashlib.sha256(quote.encode()).hexdigest())
+            self.assertTrue(payload["evidence"]["verified"])
+            self.assertIn("not factual", payload["evidence"]["verification_scope"])
+            self.assertEqual(payload["source_ref"]["memory_content_sha256"],
+                             hashlib.sha256(memory.content.encode()).hexdigest())
+            self.assertEqual(payload["source_ref"]["content_sha256"], "original-document-hash")
+            self.assertIn("low_classification_confidence", candidate.metadata["review_reasons"])
+            memory.content = "Changed after extraction"
+            self.assertNotEqual(payload["source_evidence"], memory.content)
+        self.assertNotIn("memory_content_sha256", ref)
+
+
+    def test_unsupported_candidate_has_no_invented_quote_or_verification(self):
+        from app.services.persona_distillation_pipeline import PersonaDistillationCandidate
+        from app.domain import PersonaDistillationItemType, PersonaMemoryLayer
+        memory = MemoryRecord(scope="conversation", content="Only the synthetic Maple source is provided.")
+        candidate = PersonaDistillationCandidate(item_type=PersonaDistillationItemType.DOMAIN_KNOWLEDGE,
+                                                 memory_layer=PersonaMemoryLayer.SEMANTIC, title="Unsupported",
+                                                 content="Invented source claim", confidence=0.9)
+        self.pipeline._attach_source_evidence(candidate, memory)
+        self.assertIsNone(candidate.structured_payload["source_evidence"])
+        self.assertFalse(candidate.structured_payload["evidence"]["verified"])
+        self.assertTrue(candidate.needs_review)
+        self.assertIn("evidence_not_verified", candidate.metadata["review_reasons"])

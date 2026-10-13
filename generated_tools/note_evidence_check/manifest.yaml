@@ -1,0 +1,14 @@
+id: note_evidence_check
+name: Note Evidence Check
+version: 0.1.0
+enabled: true
+module_root: generated_tools.note_evidence_check
+tool_modules:
+  - generated_tools.note_evidence_check.tools
+requirements_file: requirements.txt
+metadata:
+  owner: coder-agent
+  visibility: shared
+  description: Reusable generated-tool scaffold for checking whether a supplied note
+    has a non-empty source reference. Intended for later implementation, testing,
+    publishing, and assignment to workflow agents or main-agent use after approval.

@@ -27,6 +27,7 @@ from .main_agent_profiles import MainAgentProfileORM
 from .memory import MemoryRecordORM
 from .models import MemorySourceORM, ModelProfileORM, ModelProviderORM, PromptTemplateORM
 from .onecli import OneCLIIdentityMappingORM
+from .operators import OperatorORM
 from .personas import (
     PersonaDistillationItemORM,
     PersonaDistillationRunORM,
@@ -41,6 +42,7 @@ from .schedules import ScheduleFireClaimORM, ScheduleORM
 from .tools import ToolORM
 from .users import UserORM
 from .webhooks import OutboundWebhookAttemptORM, WorkflowWebhookDeliveryORM, WorkflowWebhookEndpointORM
+from .workflow_reviews import WorkflowReviewJobORM
 from .workflows import WorkflowORM, WorkflowVersionORM
 
 __all__ = [
@@ -66,6 +68,8 @@ __all__ = [
     "ExecutionORM",
     "ExecutionWaitORM",
     "GoalORM",
+    "OperatorORM",
+    "WorkflowReviewJobORM",
     "GraphProjectionEventORM",
     "MainAgentProfileORM",
     "MemoryRecordORM",

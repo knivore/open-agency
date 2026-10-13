@@ -690,7 +690,6 @@ class SlackChannelAdapter(ChatChannelAdapter):
         channel_user_id = str(event.get("user") or event.get("bot_id") or "").strip()
         if not channel_id or not channel_user_id:
             return None
-        thread_ts = str(event.get("thread_ts") or event.get("ts") or "").strip()
         event_id = payload.get("event_id")
         return AdapterInboundMessage(
             channel_type=self.channel_type,

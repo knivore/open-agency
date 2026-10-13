@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Connect Chrome to Open Agency</title>
+    <style>body {
+        font: 16px system-ui;
+        color: #17212e;
+        max-width: 600px;
+        margin: 64px auto;
+        padding: 24px
+    }
+
+    textarea {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 12px;
+        margin: 12px 0
+    }
+
+    button {
+        padding: 12px 20px;
+        margin: 8px 12px 0 0;
+        cursor: pointer
+    }
+
+    small {
+        display: block;
+        color: #475467
+    }
+
+    #connect {
+        background: #6d28d9;
+        color: white;
+        border: 0;
+        border-radius: 8px
+    }</style>
+</head>
+<body><h1>Connect Chrome</h1>
+<p id="request">Checking the request...</p><label for="origins">Sites Agency may access</label><textarea id="origins"
+                                                                                                         rows="5"
+                                                                                                         placeholder="https://github.com"></textarea><small>Enter
+    exact site addresses, one per line. Only these sites can be read. Clicks, typing and screenshots still require local
+    review. Access lasts up to eight hours; Stop in Agency or the extension revokes it.</small>
+<button id="connect" disabled>Allow selected sites & connect</button>
+<button id="cancel">Cancel</button>
+<p id="message" role="status"></p>
+<script src="connect.js"></script>
+</body>
+</html>

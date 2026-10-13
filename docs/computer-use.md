@@ -39,8 +39,8 @@ COMPUTER_USE_WINDOWS_MCP_ENABLED=false
 
 - the configured command must exist on the host
 - the command name must be allowlisted by the MCP registry bootstrap
-- package-manager commands must use an exact package version; the Windows adapter remains disabled until an
-  operator supplies an approved exact `windows-mcp` package/version
+- package-manager commands must use an exact package version; the Windows adapter remains disabled until an operator
+  supplies an approved exact `windows-mcp` package/version
 - the external MCP package itself must already be installable on that machine
 
 For the normalized tool contract the main agent sees, use [Tools](./tools.md).

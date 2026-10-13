@@ -244,6 +244,100 @@ class SchedulerApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated_goal.execution_ids, [execution.id])
         self.assertEqual(len(await self.context.goal_repo.list()), 1)
 
+    async def test_schedule_does_not_continue_paused_or_terminal_goals(self):
+        for status in (GoalStatus.PAUSED, GoalStatus.CANCELLED, GoalStatus.COMPLETED,
+                       GoalStatus.FAILED, GoalStatus.ABANDONED):
+            goal = await self.context.goal_repo.create(GoalDefinition(
+                id=f"stopped-{status.value}", objective="Do not continue", status=status))
+            schedule = await self.context.scheduler.create_schedule(
+                self.context.schedule_repo.model_cls.model_validate({
+                    "id": f"schedule-{status.value}", "name": "Stopped goal",
+                    "workflow_id": self.workflow.id, "schedule_type": "interval",
+                    "interval_seconds": 60,
+                    "metadata": {"goal": {"mode": "continue", "goal_id": goal.id}},
+                }))
+            with patch.object(self.context.runtime_registry, "create_execution", new_callable=AsyncMock) as create:
+                with self.assertRaisesRegex(ValueError, "paused, or terminal"):
+                    await self.context.scheduler.trigger_now(schedule.id)
+                create.assert_not_awaited()
+        self.context.scheduler.execution_starter.assert_not_awaited()
+
+    async def test_stop_during_scheduled_creation_cancels_without_reactivating_goal(self):
+        goal = await self.context.goal_repo.create(GoalDefinition(
+            id="stop-during-create", objective="Stop wins", status=GoalStatus.ACTIVE))
+        schedule = await self.context.scheduler.create_schedule(
+            self.context.schedule_repo.model_cls.model_validate({
+                "id": "schedule-stop-race", "name": "Stop race",
+                "workflow_id": self.workflow.id, "schedule_type": "interval",
+                "interval_seconds": 60,
+                "metadata": {"goal": {"mode": "continue", "goal_id": goal.id}},
+            }))
+        original_create = self.context.runtime_registry.create_execution
+
+        async def create_then_stop(*args, **kwargs):
+            execution = await original_create(*args, **kwargs)
+            await self.context.goal_repo.save(goal.model_copy(update={"status": GoalStatus.PAUSED}))
+            return execution
+
+        with patch.object(self.context.runtime_registry, "create_execution", side_effect=create_then_stop), \
+                patch.object(self.context.runtime_registry, "cancel_execution", new_callable=AsyncMock) as cancel:
+            with self.assertRaisesRegex(ValueError, "paused, or terminal"):
+                await self.context.scheduler.trigger_now(schedule.id)
+            cancel.assert_awaited_once()
+        self.context.scheduler.execution_starter.assert_not_awaited()
+        saved = await self.context.goal_repo.get(goal.id)
+        self.assertEqual(saved.status, GoalStatus.PAUSED)
+        self.assertEqual(saved.execution_ids, [])
+
+    async def test_owned_schedule_run_can_be_stopped_with_its_goal(self):
+        from app.services.schedules import ScheduleService
+        from app.services.goals import GoalService
+        owner = "schedule-owner"
+        goal = await self.context.goal_repo.create(GoalDefinition(
+            id="owned-schedule-goal", objective="Owner can stop runs", status=GoalStatus.ACTIVE,
+            owner_actor=owner))
+        schedule = await ScheduleService(self.context).create_schedule({
+            "id": "owned-schedule", "name": "Owned schedule", "workflow_id": self.workflow.id,
+            "schedule_type": "interval", "interval_seconds": 60,
+            "metadata": {"goal": {"mode": "continue", "goal_id": goal.id}},
+        }, actor=owner)
+        self.assertEqual(schedule.metadata["schedule_owner_actor"], owner)
+        result = await self.context.scheduler.trigger_now(schedule.id)
+        execution = await self.context.execution_store.get_execution(result.execution_id)
+        self.assertEqual(execution.created_by, owner)
+        self.assertEqual(execution.goal_id, goal.id)
+        stopped = await GoalService(self.context).cancel_goal(goal.id)
+        self.assertEqual(stopped.status, GoalStatus.CANCELLED)
+        self.assertEqual(stopped.metadata["execution_control"]["skipped_unowned_count"], 0)
+        self.assertIn(execution.id, stopped.metadata["execution_control"]["requested_execution_ids"])
+
+    async def test_owned_schedule_rejects_foreign_goal_and_management(self):
+        from app.services.schedules import ScheduleService
+        service = ScheduleService(self.context)
+        goal = await self.context.goal_repo.create(GoalDefinition(
+            id="foreign-owned-goal", objective="Private", owner_actor="user-one",
+            status=GoalStatus.ACTIVE))
+        payload = {
+            "id": "private-schedule", "name": "Private", "workflow_id": self.workflow.id,
+            "schedule_type": "interval", "interval_seconds": 60,
+            "metadata": {"goal": {"mode": "continue", "goal_id": goal.id},
+                         "schedule_owner_actor": "user-two"},
+        }
+        with self.assertRaisesRegex(ValueError, "only a goal owned"):
+            await service.create_schedule(payload, actor="user-two")
+        saved = await service.create_schedule(payload, actor="user-one")
+        self.assertEqual(saved.metadata["schedule_owner_actor"], "user-one")
+        for operation in (
+                lambda: service.patch_schedule(saved.id, {"name": "stolen"}, actor="user-two"),
+                lambda: service.enable_schedule(saved.id, actor="user-two"),
+                lambda: service.disable_schedule(saved.id, actor="user-two"),
+                lambda: service.trigger_now(saved.id, actor="user-two"),
+                lambda: service.delete_schedule(saved.id, actor="user-two"),
+        ):
+            with self.assertRaisesRegex(ValueError, "another owner"):
+                await operation()
+        self.context.scheduler.execution_starter.assert_not_awaited()
+
     async def test_event_schedule_can_create_goal_and_wake_supervisor(self):
         wake = AsyncMock()
         self.context.scheduler.goal_supervisor_waker = wake
@@ -630,6 +724,45 @@ class SchedulerRouteTests(unittest.TestCase):
         trigger = self.client.post("/schedules/schedule-api/trigger-now")
         self.assertEqual(trigger.status_code, 200)
         self.assertTrue(trigger.json()["execution_id"])
+
+    def test_schedule_read_and_event_dispatch_respect_verified_owner(self):
+        own = {
+            "name": "Owner event", "workflow_id": "workflow-schedule",
+            "trigger_type": "event_match", "trigger_config": {"event_type": "owner.test"},
+            "input_template": {},
+        }
+        first = self.client.post("/schedules", json={**own, "id": "owner-one-event"})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["metadata"]["schedule_owner_actor"], "user-schedules")
+
+        asyncio.run(self.context.user_repo.create(
+            UserDefinition(id="user-two", email="two@example.com", display_name="Other User")))
+        other = TestClient(self.client.app)
+        other.headers.update({"x-agency-user-id": "user-two", "x-agency-user-email": "two@example.com"})
+        second = other.post("/schedules", json={**own, "id": "owner-two-event"})
+        self.assertEqual(second.status_code, 200)
+
+        # Legacy records have no verified owner and cannot be silently claimed.
+        asyncio.run(self.context.scheduler.create_schedule(
+            self.context.schedule_repo.model_cls.model_validate({
+                **own, "id": "ownerless-event"})))
+        self.assertEqual([item["id"] for item in self.client.get("/schedules").json()["items"]],
+                         ["owner-one-event"])
+        self.assertEqual(self.client.get("/schedules/owner-two-event").status_code, 404)
+        self.assertEqual(self.client.get("/schedules/ownerless-event").status_code, 404)
+        self.assertEqual(self.client.patch("/schedules/ownerless-event", json={"enabled": False}).status_code, 403)
+        self.assertEqual(self.client.post("/schedules/owner-two-event/trigger-now").status_code, 403)
+
+        result = self.client.post("/schedules/events/dispatch",
+                                  json={"event_type": "owner.test", "payload": {}})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["count"], 1)
+        self.assertEqual(result.json()["items"][0]["schedule"]["id"], "owner-one-event")
+        other_result = other.post("/schedules/events/dispatch",
+                                  json={"event_type": "owner.test", "payload": {}})
+        self.assertEqual(other_result.status_code, 200)
+        self.assertEqual(other_result.json()["count"], 1)
+        self.assertEqual(other_result.json()["items"][0]["schedule"]["id"], "owner-two-event")
 
     def test_schedule_event_dispatch_route(self):
         create = self.client.post(

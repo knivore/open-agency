@@ -18,9 +18,11 @@ from app.domain import (
     VersionDefinition,
     WorkflowDefinition,
 )
-from app.llm.base import ModelResponse
+from app.llm.base import ModelResponse, ModelToolCall
 from app.llm.registry import LLMEnvironmentConfig
 from app.services.agent_tools import (
+    SYSTEM_CONNECTOR_INSTALLATIONS_TOOL_ID,
+    SYSTEM_CONNECTOR_SETUP_TOOL_ID,
     SYSTEM_CONNECTOR_CAPABILITIES_TOOL_ID,
     SYSTEM_CONNECTOR_CREDENTIALS_TOOL_ID,
     SYSTEM_CONNECTOR_RESOLVE_TOOL_ID,
@@ -28,6 +30,7 @@ from app.services.agent_tools import (
     SYSTEM_EXECUTION_PAUSE_TOOL_ID,
 )
 from app.services.conversations.core import ConversationService
+from app.services.conversations.transcript import build_model_messages
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 
 
@@ -90,6 +93,26 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
                 "channel_type": "api",
             }
         )
+
+    async def test_workflow_inspection_distinguishes_hidden_saved_workflow_from_missing(self):
+        hidden = WorkflowDefinition.model_validate(self._workflow_payload(
+            workflow_id="hidden-saved", name="Hidden saved workflow"))
+        hidden.metadata = {"visible_to_main_agent": False, "private_fixture": "do-not-expose"}
+        await self.context.workflow_repo.save(hidden)
+        result = await self.service._get_workflow_for_tool({"workflow_id": hidden.id})
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["policy_code"], "workflow_hidden")
+        self.assertEqual(result["resource_state"], "exists_but_not_visible")
+        self.assertIn("Do not recreate", result["next_action"])
+        self.assertIn("Main agent access", result["next_action"])
+        self.assertIn("autosave", result["next_action"])
+        self.assertIn("explicit policy denials", result["next_action"])
+        self.assertNotIn("workflow", result)
+        self.assertNotIn("do-not-expose", str(result))
+        self.assertEqual((await self.context.workflow_repo.get(hidden.id)).model_dump(), hidden.model_dump())
+        missing = await self.service._get_workflow_for_tool({"workflow_id": "missing-workflow"})
+        self.assertEqual(missing["resource_state"], "not_found")
+        self.assertEqual(missing["policy_code"], "workflow_not_found")
 
     def _workflow_payload(self, *, workflow_id: str, name: str, description: str = "Workflow description") -> dict:
         return {
@@ -240,6 +263,36 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         ]
         return workflow
 
+    async def test_explicit_workflow_create_preserves_tool_grants_despite_prohibited_actions(self) -> None:
+        # The live proposal expanded an empty task grant from negative verbs,
+        # adding filesystem and connector tools despite an explicit definition.
+        workflow = self._workflow_payload(workflow_id="bounded-create", name="Bounded review")
+        workflow["task_definitions"][0]["tool_ids"] = []
+        workflow["task_definitions"][0]["instructions"] = (
+            "Use supplied notes only. Do not write files, connect accounts or use a browser."
+        )
+        workflow["agent_definitions"] = [
+            {"id": "bounded-reviewer", "name": "Bounded Reviewer", "tool_ids": [], "model_profile_id": "profile-fake"}]
+        workflow["task_definitions"][0]["agent_id"] = "bounded-reviewer"
+        with patch("app.services.workflow_builder.WorkflowBuilderService.enrich_with_existing_tools",
+                   new=AsyncMock()) as enrich:
+            requested = await self.service.post_message("conversation-1", {"message": {
+                "id": "bounded-create-message", "role": "user", "message_type": "user_text",
+                "plain_text": "Create only this bounded workflow",
+                "content": {"workflow_proposal": {"summary": "No filesystem or connectors", "workflow": workflow}},
+            }})
+        enrich.assert_not_awaited()
+        self.assertEqual(requested["assistant_message"]["message_type"], "workflow_proposal")
+        self.assertIsNone(await self.context.workflow_repo.get("bounded-create"))
+        approved = await self.service.approve_request(requested["approval_request"]["id"], actor_user_id="user-1",
+                                                      reason="Review bounded grants")
+        saved = await self.context.workflow_repo.get("bounded-create")
+        self.assertEqual(approved["approval_request"]["status"], "approved")
+        self.assertEqual(saved.task_definitions[0].tool_ids, [])
+        self.assertEqual(saved.agent_definitions[0].tool_ids, [])
+        self.assertEqual(saved.tool_definitions, [])
+        self.assertNotIn("repo_write_permission", saved.metadata)
+
     async def test_approved_create_persists_workflow_with_provenance(self) -> None:
         requested = await self.service.post_message(
             "conversation-1",
@@ -275,6 +328,47 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(workflow.metadata["owner_ids"], ["user-1"])
         self.assertEqual(workflow.metadata["provenance"]["approval_request_id"], requested["approval_request"]["id"])
         self.assertEqual(workflow.metadata["provenance"]["decision"], "approved")
+        history = await self.context.conversation_message_repo.list_by_conversation("conversation-1")
+        receipts = [m for m in history if m.metadata.get("source") == "setup_mutation_receipt"]
+        self.assertEqual(len(receipts), 1)
+        self.assertEqual(receipts[0].content["status"], "persisted")
+        self.assertEqual(receipts[0].content["resource_id"], "workflow-create")
+        self.assertNotIn("Workflow description", receipts[0].plain_text)
+        prompt = build_model_messages(instructions=None, history=history)
+        self.assertTrue(any("Approved setup mutation saved by the backend" in str(m.content) for m in prompt))
+
+    async def test_new_workflow_proposal_defaults_visibility_but_preserves_explicit_choice(self) -> None:
+        for choice in (None, False):
+            with self.subTest(choice=choice):
+                workflow_id = "visibility-" + str(choice)
+                workflow = self._workflow_payload(workflow_id=workflow_id, name="Visibility trial")
+                workflow["metadata"] = {} if choice is None else {"visible_to_main_agent": choice}
+                requested = await self.service.post_message("conversation-1", {"message": {
+                    "id": workflow_id + "-message", "role": "user", "message_type": "user_text",
+                    "plain_text": "Create bounded workflow", "content": {"workflow_proposal": {"workflow": workflow}},
+                }})
+                proposal = requested["approval_request"]["proposed_payload"]["workflow"]
+                self.assertEqual(proposal["metadata"]["visible_to_main_agent"], choice is None)
+                self.assertNotIn("mutable_by_main_agent", proposal["metadata"])
+                self.assertIsNone(await self.context.workflow_repo.get(workflow_id))
+                await self.service.approve_request(requested["approval_request"]["id"], actor_user_id="user-1",
+                                                   reason="Review visibility")
+                saved = await self.context.workflow_repo.get(workflow_id)
+                self.assertEqual(self.service._policy().workflow_is_visible(saved), choice is None)
+
+    async def test_accepted_but_failed_save_does_not_emit_persisted_receipt(self) -> None:
+        requested = await self.service.post_message("conversation-1", {"message": {
+            "id": "create-save-failure", "role": "user", "message_type": "user_text",
+            "plain_text": "Create workflow", "content": {"workflow_proposal": {
+                "workflow": self._workflow_payload(workflow_id="failed-save", name="Failure trial")}},
+        }})
+        with patch.object(self.context.workflow_repo, "save", new=AsyncMock(side_effect=RuntimeError("save failed"))):
+            with self.assertRaisesRegex(RuntimeError, "save failed"):
+                await self.service.approve_request(requested["approval_request"]["id"], actor_user_id="user-1",
+                                                   reason="Review")
+        history = await self.context.conversation_message_repo.list_by_conversation("conversation-1")
+        self.assertFalse(any(m.metadata.get("source") == "setup_mutation_receipt" for m in history))
+        self.assertIsNone(await self.context.workflow_repo.get("failed-save"))
 
     async def test_workflow_create_with_command_tool_requires_repo_write_permission(self) -> None:
         requested = await self.service.post_message(
@@ -328,8 +422,8 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
 
     async def test_plain_text_run_inspect_goes_to_llm_tools(self) -> None:
         with patch(
-            "app.services.conversations.core.ExecutionService.get_execution",
-            new=AsyncMock(),
+                "app.services.conversations.core.ExecutionService.get_execution",
+                new=AsyncMock(),
         ) as get_execution:
             response = await self.service.post_message(
                 "conversation-1",
@@ -448,8 +542,8 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
             self._workflow_payload(workflow_id="workflow-plain-text", name="Plain Text Workflow")
         )
         with patch(
-            "app.services.conversations.core.WorkflowBuilderService.build_workflow_definition",
-            new=AsyncMock(return_value=workflow),
+                "app.services.conversations.core.WorkflowBuilderService.build_workflow_definition",
+                new=AsyncMock(return_value=workflow),
         ) as build_workflow:
             requested = await self.service.post_message(
                 "conversation-1",
@@ -471,8 +565,8 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
 
     async def test_plain_text_workflow_create_fallback_is_not_used_before_llm(self) -> None:
         with patch.dict("os.environ", {"TZ": "Asia/Singapore"}), patch(
-            "app.services.conversations.core.WorkflowBuilderService.build_workflow_definition",
-            new=AsyncMock(side_effect=RuntimeError("missing_scope: model.request")),
+                "app.services.conversations.core.WorkflowBuilderService.build_workflow_definition",
+                new=AsyncMock(side_effect=RuntimeError("missing_scope: model.request")),
         ) as build_workflow:
             requested = await self.service.post_message(
                 "conversation-1",
@@ -493,7 +587,7 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
                         },
                     }
                 },
-        )
+            )
 
         self.assertEqual(requested["assistant_message"]["message_type"], "assistant_text")
         self.assertEqual(requested["assistant_message"]["plain_text"], "direct reply")
@@ -611,8 +705,8 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         )
         await self.context.workflow_repo.save(current)
         with patch(
-            "app.services.conversations.core.WorkflowBuilderService.update_workflow_definition",
-            new=AsyncMock(),
+                "app.services.conversations.core.WorkflowBuilderService.update_workflow_definition",
+                new=AsyncMock(),
         ) as update_workflow:
             requested = await self.service.post_message(
                 "conversation-1",
@@ -665,8 +759,8 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         await self.context.workflow_repo.save(current)
 
         with patch(
-            "app.services.conversations.core.WorkflowBuilderService.update_workflow_definition",
-            new=AsyncMock(),
+                "app.services.conversations.core.WorkflowBuilderService.update_workflow_definition",
+                new=AsyncMock(),
         ) as update_workflow:
             requested = await self.service.post_message(
                 "conversation-1",
@@ -950,7 +1044,7 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
                         "workflow_update_proposal": {
                             "workflow_id": "workflow-discord-auto-resolve",
                             "summary": "Post research to Discord.",
-                                "workflow": {
+                            "workflow": {
                                 **self._workflow_payload_with_http_request_tool(
                                     workflow_id="workflow-discord-auto-resolve",
                                     name="Discord Workflow",
@@ -1201,7 +1295,7 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         model_repaired_payload["task_definitions"][0]["agent_id"] = "agent-format-validator"
 
         with patch("app.services.conversations.core.WorkflowBuilderService.repair_workflow_definition", new=AsyncMock(
-            return_value=WorkflowDefinition.model_validate(model_repaired_payload)
+                return_value=WorkflowDefinition.model_validate(model_repaired_payload)
         )):
             requested = await self.service.post_message(
                 "conversation-1",
@@ -1565,6 +1659,22 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         )
 
         self.assertEqual(self.service._tool_id_from_message_context(origin), "selected-tool")
+
+    async def test_generated_package_listing_dispatches_from_chat(self) -> None:
+        from app.tools.cli_discovery import list_builtin_tool_definitions
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        tool = next(item for item in list_builtin_tool_definitions() if item.id == "agency.tool.workspace.list")
+        packages = {"packages": [{"package_id": "alpha"}, {"package_id": "beta"}], "count": 2}
+        with patch("app.services.generated_tool_workspace.GeneratedToolWorkspaceService.list_packages_with_registry",
+                   new=AsyncMock(return_value=packages)) as listing:
+            result = await self.service._execute_conversation_tool_management_tool(
+                profile=profile, conversation_id="conversation-1", tool=tool,
+                arguments={"package_id": "beta"}, origin_message_id="package-list-trial",
+            )
+        listing.assert_awaited_once()
+        self.assertEqual(result["result"]["status"], "ok")
+        self.assertEqual(result["result"]["packages"], [{"package_id": "beta"}])
+        self.assertEqual(result["result"]["count"], 1)
 
     async def test_tool_management_update_uses_selected_tool_context_and_patch(self) -> None:
         await self.context.tool_repo.create(
@@ -2139,11 +2249,23 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
             },
         )
 
-        approved = await self.service.approve_request(
-            requested["approval_request"]["id"],
-            actor_user_id="user-1",
-            reason="Apply it",
-        )
+        from starlette.background import BackgroundTasks
+        background = BackgroundTasks()
+        with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})) as reply:
+            approved = await self.service.approve_request(
+                requested["approval_request"]["id"],
+                actor_user_id="user-1",
+                reason="Apply it",
+                background_tasks=background,
+            )
+            self.assertEqual(approved["continuation_status"], "pending")
+            reply.assert_not_awaited()
+            persisted = await self.context.agent_repo.get("agent-update")
+            self.assertEqual(persisted.instructions, "Updated instructions")
+            await background()
+            reply.assert_awaited_once()
+        saved_approval = await self.context.conversation_approval_repo.get(requested["approval_request"]["id"])
+        self.assertEqual(saved_approval.metadata["assistant_continuation_status"], "completed")
 
         self.assertEqual(approved["approval_request"]["status"], "approved")
         self.assertEqual(approved["agent"]["description"], "Updated description")
@@ -2335,6 +2457,241 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         self.assertNotIn("approval_request", result)
         self.assertEqual(result["assistant_message"]["plain_text"], "direct reply")
 
+    async def test_connector_setup_tool_prepares_owned_secret_free_handoff(self) -> None:
+        tool = await self.context.tool_repo.get(SYSTEM_CONNECTOR_SETUP_TOOL_ID)
+        self.assertIsNotNone(tool)
+        self.assertTrue(tool.security.requires_approval)
+        result = await self.service._execute_conversation_connector_tool(
+            conversation_id="conversation-1", tool=tool,
+            arguments={"provider": "github", "name": "Personal GitHub"},
+        )
+        payload = result["result"]
+        self.assertEqual(payload["status"], "setup_pending")
+        self.assertFalse(payload["account_connected"])
+        self.assertFalse(payload["memory_import_started"])
+        self.assertIn("developer-github", payload["agency_setup_path"])
+        installation = await self.context.connector_installation_repo.get(payload["installation_id"])
+        self.assertEqual(installation.owner_user_id, "user-1")
+        self.assertNotIn("onecli_credential_ref", payload)
+        self.assertNotIn("device_code", payload)
+
+    async def test_connector_setup_tool_rejects_secrets_and_unsupported_provider(self) -> None:
+        tool = await self.context.tool_repo.get(SYSTEM_CONNECTOR_SETUP_TOOL_ID)
+        for arguments, expected in (
+                ({"provider": "github", "token": "never-store-me"}, "error"),
+                ({"provider": "outlook-email"}, "blocked"),
+        ):
+            result = await self.service._execute_conversation_connector_tool(
+                conversation_id="conversation-1", tool=tool, arguments=arguments,
+            )
+            self.assertEqual(result["result"]["status"], expected)
+            self.assertNotIn("never-store-me", str(result))
+
+    async def test_tool_budget_reserves_a_final_answer_without_more_tools(self) -> None:
+        seen = []
+
+        def generate(client, messages, **kwargs):
+            seen.append(kwargs.get("tools"))
+            if kwargs.get("tools"):
+                return ModelResponse(content="", tool_calls=[ModelToolCall(
+                    id="capabilities-1", name="list_connector_capabilities", arguments={},
+                )])
+            self.assertTrue(any(item.role == "tool" for item in messages))
+            return ModelResponse(content="Capabilities inspected. Account setup is still pending.")
+
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        model = await self.context.model_profile_repo.get("profile-fake")
+        tool = await self.context.tool_repo.get(SYSTEM_CONNECTOR_CAPABILITIES_TOOL_ID)
+        with patch.object(_FakeModelClient, "generate_text", new=generate):
+            outcome = await self.service._call_direct_reply_model(
+                profile=profile, instructions="Inspect capabilities", model_profile=model,
+                history=[], conversation_id="conversation-1", tools=[tool], max_tool_iterations=1,
+            )
+        self.assertEqual(len(seen), 2)
+        self.assertFalse(seen[-1])
+        self.assertEqual(outcome["text"], "Capabilities inspected. Account setup is still pending.")
+
+    async def test_installation_tool_lists_only_owner_pending_sessions_without_secrets(self) -> None:
+        from app.services.connector_installations import ConnectorInstallationService
+        service = ConnectorInstallationService(self.context)
+        own = await service.create_setup_session(provider_key="github", payload={}, owner_user_id="user-1")
+        await service.create_setup_session(provider_key="notion", payload={}, owner_user_id="user-1")
+        await service.create_setup_session(provider_key="github", payload={}, owner_user_id="user-2")
+        tool = await self.context.tool_repo.get(SYSTEM_CONNECTOR_INSTALLATIONS_TOOL_ID)
+        result = await self.service._execute_conversation_connector_tool(
+            conversation_id="conversation-1", tool=tool, arguments={"provider": "github"},
+        )
+        self.assertEqual(result["result"]["count"], 1)
+        item = result["result"]["items"][0]
+        self.assertEqual(item["id"], own.installation.id)
+        self.assertEqual(item["status"], "setup_pending")
+        self.assertFalse(item["setup_expired"])
+        self.assertNotIn("onecli_credential_ref", item)
+        self.assertNotIn("metadata", item)
+
+    async def test_desktop_browser_tool_is_available_and_uses_conversation_owner(self):
+        from app.services.desktop_browser import broker
+        tool = await self.context.tool_repo.get("agency.connector.desktop_browser")
+        self.assertIsNotNone(tool)
+        with patch.object(broker, "command", new_callable=AsyncMock, return_value={"status": "not_paired"}) as command:
+            result = await self.service._execute_conversation_connector_tool(
+                conversation_id="conversation-1", tool=tool, arguments={"action": "status"},
+            )
+        command.assert_awaited_once_with("user-1", {"action": "status"})
+        self.assertEqual(result["result"]["status"], "not_paired")
+
+    async def test_persona_approval_uses_owner_scoped_handler(self):
+        from app.domain import ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType, UserDefinition
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="owner@example.test"))
+        tool = await self.context.tool_repo.get("agency.persona.prepare")
+        self.assertIsNotNone(tool)
+        self.assertTrue(tool.security.requires_approval)
+        approval = ApprovalRequest(approval_type=ApprovalType.TOOL_EXECUTE, target_type=ApprovalTargetType.TOOL,
+                                   target_id=tool.id, requested_by_agent_id="main-agent",
+                                   conversation_id="conversation-1", origin_message_id="message-1",
+                                   summary="Create draft", status=ApprovalStatus.APPROVED,
+                                   proposed_payload={"tool_id": tool.id,
+                                                     "arguments": {"action": "create", "name": "Draft"}},
+                                   metadata={"action": "tool_execution"})
+        with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})):
+            result = await self.service._maybe_execute_tool_from_approval(approval)
+        self.assertEqual(result["tool_result"]["status"], "draft")
+        persona = await self.context.persona_repo.get(result["tool_result"]["persona"]["id"])
+        self.assertEqual(persona.created_by_user_id, "user-1")
+
+    async def test_approved_tool_returns_before_model_continuation(self):
+        from starlette.background import BackgroundTasks
+        from app.domain import ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType, UserDefinition
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="owner@example.test"))
+        tool = await self.context.tool_repo.get("agency.persona.prepare")
+        approval = ApprovalRequest(approval_type=ApprovalType.TOOL_EXECUTE, target_type=ApprovalTargetType.TOOL,
+                                   target_id=tool.id, requested_by_agent_id="main-agent",
+                                   conversation_id="conversation-1", origin_message_id="message-1",
+                                   summary="Create draft", status=ApprovalStatus.APPROVED,
+                                   proposed_payload={"tool_id": tool.id,
+                                                     "arguments": {"action": "create", "name": "Deferred draft"}},
+                                   metadata={"action": "tool_execution"})
+        await self.context.conversation_approval_repo.create(approval)
+        background = BackgroundTasks()
+        with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})) as reply:
+            result = await self.service._maybe_execute_tool_from_approval(approval, background_tasks=background)
+            reply.assert_not_awaited()
+            self.assertEqual(result["tool_result"]["status"], "draft")
+            self.assertEqual(result["continuation_status"], "pending")
+            await background()
+            reply.assert_awaited_once()
+        saved = await self.context.conversation_approval_repo.get(approval.id)
+        self.assertEqual(saved.metadata["assistant_continuation_status"], "completed")
+
+    async def test_chat_launch_links_execution_to_goal_and_honors_pause(self):
+        from app.services.goals import GoalService
+        goals = GoalService(self.context)
+        goal = await goals.create_goal({"objective": "Review test notes", "owner_actor": "user-1"})
+        workflow = await self.context.workflow_repo.get("main-workflow")
+        profile = await self.service._resolve_main_profile("conversation-1")
+        with patch.object(ConversationService, "_ensure_execution_completion_watch"):
+            result = await self.service._launch_execution_from_request(workflow=workflow, profile=profile,
+                                                                       conversation_id="conversation-1",
+                                                                       origin_message_id="message-1", input_payload={},
+                                                                       runtime_adapter_id=None, goal_id=goal.id)
+        self.assertEqual(result["execution"]["goal_id"], goal.id)
+        self.assertEqual(result["execution"]["created_by"], "user-1")
+        tool = await self.context.tool_repo.get("agency.execution.get")
+        readback = await self.service._execute_conversation_execution_tool(tool=tool, arguments={
+            "execution_id": result["execution"]["id"]}, owner_user_id="user-1")
+        self.assertEqual(readback["result"]["status"], "ok")
+        denied = await self.service._execute_conversation_execution_tool(tool=tool, arguments={
+            "execution_id": result["execution"]["id"]}, owner_user_id="other-user")
+        self.assertEqual(denied["result"]["status"], "error")
+        saved = await goals.get_goal(goal.id)
+        self.assertIn(result["execution"]["id"], saved.execution_ids)
+        await goals.pause_goal(goal.id)
+        with patch.object(type(self.context.runtime_registry), "create_execution", new=AsyncMock()) as create:
+            with self.assertRaisesRegex(ValueError, "paused goal"):
+                await self.service._launch_execution_from_request(workflow=workflow, profile=profile,
+                                                                  conversation_id="conversation-1",
+                                                                  origin_message_id="message-2", input_payload={},
+                                                                  runtime_adapter_id=None, goal_id=goal.id)
+            create.assert_not_awaited()
+
+    async def test_approved_execution_control_uses_conversation_owner(self):
+        from app.domain import ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType
+        execution = await self.context.runtime_registry.create_execution("main-workflow", {}, {"created_by": "user-1"})
+        approval = ApprovalRequest(approval_type=ApprovalType.TOOL_EXECUTE, target_type=ApprovalTargetType.TOOL,
+                                   target_id="agency.execution.cancel", requested_by_agent_id="main-agent",
+                                   conversation_id="conversation-1", origin_message_id="message-1",
+                                   summary="Cancel test run", status=ApprovalStatus.APPROVED,
+                                   proposed_payload={"tool_id": "agency.execution.cancel",
+                                                     "arguments": {"execution_id": execution.id}},
+                                   metadata={"action": "tool_execution"})
+        with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})):
+            result = await self.service._maybe_execute_tool_from_approval(approval)
+        self.assertEqual(result["tool_result"]["status"], "ok")
+        saved = await self.context.execution_store.get_execution(execution.id)
+        self.assertIn(saved.status.value, {"cancelled", "cancelling"})
+
+    async def test_workflow_approval_schedules_verification_after_saving(self):
+        from contextlib import ExitStack
+        from starlette.background import BackgroundTasks
+        from app.domain import ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType
+        approval = ApprovalRequest(approval_type=ApprovalType.WORKFLOW_CREATE, target_type=ApprovalTargetType.WORKFLOW,
+                                   target_id="new-workflow", requested_by_agent_id="main-agent",
+                                   conversation_id="conversation-1", origin_message_id="message-1",
+                                   summary="Create review", status=ApprovalStatus.PENDING, proposed_payload={
+                "workflow": self._workflow_payload(workflow_id="new-workflow", name="Review")},
+                                   metadata={"action": "workflow_create"})
+        await self.context.conversation_approval_repo.create(approval)
+        background = BackgroundTasks()
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(ConversationService, "_assert_may_resolve_approval", new=AsyncMock()))
+            stack.enter_context(patch.object(ConversationService, "_maybe_apply_workflow_mutation_from_approval",
+                                             new=AsyncMock(return_value={"id": "new-workflow"})))
+            for name in ("_maybe_apply_tool_mutation_from_approval", "_maybe_apply_agent_mutation_from_approval",
+                         "_maybe_apply_supervisor_steering_from_approval", "_maybe_launch_execution_from_approval",
+                         "_maybe_execute_tool_from_approval"):
+                stack.enter_context(patch.object(ConversationService, name, new=AsyncMock(return_value=None)))
+            reply = stack.enter_context(
+                patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})))
+            result = await self.service.approve_request(approval.id, actor_user_id="user-1", reason="requested",
+                                                        background_tasks=background)
+            self.assertEqual(result["workflow"]["id"], "new-workflow")
+            self.assertEqual(result["continuation_status"], "pending")
+            reply.assert_not_awaited()
+            await background()
+            reply.assert_awaited_once()
+
+    async def test_failed_continuation_does_not_replay_approved_tool(self):
+        from app.domain import ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType
+        approval = ApprovalRequest(approval_type=ApprovalType.TOOL_EXECUTE, target_type=ApprovalTargetType.TOOL,
+                                   target_id="tool-1", requested_by_agent_id="main-agent",
+                                   conversation_id="conversation-1", origin_message_id="message-1",
+                                   summary="Finished action", status=ApprovalStatus.APPROVED,
+                                   metadata={"action": "tool_execution", "assistant_continuation_status": "pending"})
+        await self.context.conversation_approval_repo.create(approval)
+        with patch.object(ConversationService, "_generate_assistant_reply",
+                          new=AsyncMock(side_effect=RuntimeError("provider unavailable"))), patch.object(
+                ConversationService, "_maybe_execute_tool_from_approval", new=AsyncMock()) as execute:
+            await self.service._continue_approved_tool_reply(approval)
+            execute.assert_not_awaited()
+        saved = await self.context.conversation_approval_repo.get(approval.id)
+        self.assertEqual(saved.status, ApprovalStatus.APPROVED)
+        self.assertEqual(saved.metadata["assistant_continuation_status"], "failed")
+
+    async def test_approved_connector_setup_uses_conversation_owner(self):
+        from app.domain import ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType
+        tool = await self.context.tool_repo.get(SYSTEM_CONNECTOR_SETUP_TOOL_ID)
+        approval = ApprovalRequest(approval_type=ApprovalType.TOOL_EXECUTE, target_type=ApprovalTargetType.TOOL,
+                                   target_id=tool.id, requested_by_agent_id="main-agent",
+                                   conversation_id="conversation-1", origin_message_id="message-1",
+                                   summary="Prepare GitHub", status=ApprovalStatus.APPROVED,
+                                   proposed_payload={"tool_id": tool.id, "arguments": {"provider": "github"}},
+                                   metadata={"action": "tool_execution"})
+        with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})):
+            result = await self.service._maybe_execute_tool_from_approval(approval)
+        self.assertEqual(result["tool_result"]["status"], "setup_pending")
+        installation = await self.context.connector_installation_repo.get(result["tool_result"]["installation_id"])
+        self.assertEqual(installation.owner_user_id, "user-1")
+
     async def test_connector_capabilities_tool_returns_registry(self) -> None:
         tool = await self.context.tool_repo.get(SYSTEM_CONNECTOR_CAPABILITIES_TOOL_ID)
 
@@ -2347,6 +2704,9 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
 
         payload = result["result"]
         self.assertEqual(payload["status"], "ok")
+        self.assertIn("deployment_verification", payload)
+        self.assertFalse(payload["deployment_verification"]["network_checked"])
+        self.assertFalse(payload["connectors"]["github"]["healthSupported"])
         self.assertIn("telegram-bot", payload["connectors"])
         self.assertTrue(payload["connectors"]["telegram-bot"]["healthSupported"])
 
@@ -2392,8 +2752,8 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
 
     async def test_connector_resolve_tool_returns_match_or_ambiguity(self) -> None:
         for credential_id, repo in (
-            ("credential-github-api", "api"),
-            ("credential-github-web", "web"),
+                ("credential-github-api", "api"),
+                ("credential-github-web", "web"),
         ):
             await self.context.credential_repo.create(
                 CredentialDefinition(
@@ -2423,3 +2783,422 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         )
         self.assertEqual(ambiguous["result"]["status"], "ambiguous")
         self.assertEqual(ambiguous["result"]["match_count"], 2)
+
+    async def test_operator_approval_uses_conversation_owner_and_readback(self):
+        from app.domain import ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType, UserDefinition
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="owner@example.test"))
+        tool = await self.context.tool_repo.get("agency.operator.prepare")
+        self.assertIsNotNone(tool)
+        self.assertTrue(tool.security.requires_approval)
+        approval = ApprovalRequest(approval_type=ApprovalType.TOOL_EXECUTE, target_type=ApprovalTargetType.TOOL,
+                                   target_id=tool.id, requested_by_agent_id="main-agent",
+                                   conversation_id="conversation-1", origin_message_id="message-1",
+                                   summary="Create operator draft", status=ApprovalStatus.APPROVED,
+                                   proposed_payload={"tool_id": tool.id,
+                                                     "arguments": {"action": "create", "workspace_id": "personal",
+                                                                   "payload": {"name": "Review",
+                                                                               "purpose": "Review supplied notes"}}},
+                                   metadata={"action": "tool_execution"})
+        with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})):
+            result = await self.service._maybe_execute_tool_from_approval(approval)
+        record = result["tool_result"]["record"]
+        self.assertEqual(record["operator"]["created_by_actor_id"], "user-1")
+        self.assertEqual(record["operator"]["status"], "draft")
+        inspect = await self.context.tool_repo.get("agency.operator.inspect")
+        readback = await self.service._execute_conversation_persona_tool(conversation_id="conversation-1", tool=inspect,
+                                                                         arguments={"action": "get",
+                                                                                    "workspace_id": "personal",
+                                                                                    "operator_id": record["id"]})
+        self.assertEqual(readback["record"]["id"], record["id"])
+
+    async def test_goal_approval_assigns_owner_and_denies_foreign_readback(self):
+        from app.domain import ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType, UserDefinition
+        from app.services.goals import GoalService
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="owner@example.test"))
+        tool = await self.context.tool_repo.get("agency.goal.create")
+        approval = ApprovalRequest(approval_type=ApprovalType.TOOL_EXECUTE, target_type=ApprovalTargetType.TOOL,
+                                   target_id=tool.id, requested_by_agent_id="main-agent",
+                                   conversation_id="conversation-1", origin_message_id="message-1",
+                                   summary="Create owned goal", status=ApprovalStatus.APPROVED,
+                                   proposed_payload={"tool_id": tool.id,
+                                                     "arguments": {"objective": "Set up an assistant"}},
+                                   metadata={"action": "tool_execution"})
+        with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})):
+            result = await self.service._maybe_execute_tool_from_approval(approval)
+        self.assertEqual(result["tool_result"]["goal"]["owner_actor"], "user-1")
+        foreign = await GoalService(self.context).create_goal({"objective": "Private", "owner_actor": "someone-else"})
+        get_tool = await self.context.tool_repo.get("agency.goal.get")
+        response = await self.service._execute_conversation_persona_tool(conversation_id="conversation-1",
+                                                                         tool=get_tool,
+                                                                         arguments={"goal_id": foreign.id})
+        self.assertEqual(response["status"], "not_found")
+        list_tool = await self.context.tool_repo.get("agency.goal.list")
+        response = await self.service._execute_conversation_persona_tool(conversation_id="conversation-1",
+                                                                         tool=list_tool, arguments={})
+        self.assertEqual([item["owner_actor"] for item in response["items"]], ["user-1"])
+
+    async def test_chat_launch_rejects_foreign_goal_before_creating_execution(self):
+        from app.services.goals import GoalService
+        goal = await GoalService(self.context).create_goal({"objective": "Other user's goal", "owner_actor": "other"})
+        workflow = await self.context.workflow_repo.get("main-workflow")
+        profile = await self.service._resolve_main_profile("conversation-1")
+        with patch.object(type(self.context.runtime_registry), "create_execution", new=AsyncMock()) as create:
+            with self.assertRaisesRegex(ValueError, "Owned goal not found"):
+                await self.service._launch_execution_from_request(workflow=workflow, profile=profile,
+                                                                  conversation_id="conversation-1",
+                                                                  origin_message_id="message-1", input_payload={},
+                                                                  runtime_adapter_id=None, goal_id=goal.id)
+            create.assert_not_awaited()
+
+    async def test_browser_approvals_keep_a_stable_conversation_scope(self):
+        from app.domain import ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType
+        from app.services.conversation_browser_scope import conversation_browser_execution_id
+        scopes = []
+
+        async def execute(tool, arguments, **kwargs):
+            scopes.append(kwargs["execution_id"])
+            return {"status": "ok", "session_id": "same-page"}
+
+        with patch.object(self.context.tool_service.tool_registry, "execute",
+                          new=AsyncMock(side_effect=execute)), patch.object(ConversationService,
+                                                                            "_generate_assistant_reply",
+                                                                            new=AsyncMock(return_value={})):
+            for tool_id, arguments in [("agency.browser.open", {"url": "https://example.com", "keep_open": True}),
+                                       ("agency.browser.close", {"session_id": "same-page"})]:
+                tool = await self.context.tool_repo.get(tool_id)
+                if tool is None:
+                    from app.tools.cli_discovery import list_builtin_tool_definitions
+                    tool = next(item for item in list_builtin_tool_definitions() if item.id == tool_id)
+                    await self.context.tool_repo.save(tool)
+                approval = ApprovalRequest(approval_type=ApprovalType.TOOL_EXECUTE, target_type=ApprovalTargetType.TOOL,
+                                           target_id=tool_id, requested_by_agent_id="main-agent",
+                                           conversation_id="conversation-1", origin_message_id="message-1",
+                                           summary="Browser scope test", status=ApprovalStatus.APPROVED,
+                                           proposed_payload={"tool_id": tool_id, "arguments": arguments},
+                                           metadata={"action": "tool_execution"})
+                await self.service._maybe_execute_tool_from_approval(approval)
+        self.assertEqual(scopes, [conversation_browser_execution_id("conversation-1")] * 2)
+        self.assertNotEqual(scopes[0], conversation_browser_execution_id("conversation-2"))
+
+    async def test_generated_scaffold_requires_approval_and_dispatches_after_acceptance(self):
+        from app.domain import ApprovalRequest, ApprovalStatus
+        from app.tools.cli_discovery import list_builtin_tool_definitions
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        tool = next(t for t in list_builtin_tool_definitions() if t.id == "agency.tool.workspace.scaffold")
+        await self.context.tool_repo.save(tool)
+        with patch("app.services.generated_tool_workspace.GeneratedToolWorkspaceService.scaffold_package",
+                   return_value={"package_id": "trial"}) as scaffold:
+            proposal = await self.service._execute_conversation_tool_management_tool(
+                profile=profile, conversation_id="conversation-1", tool=tool,
+                arguments={"package_id": "trial", "name": "Trial"}, origin_message_id="message-1",
+            )
+            scaffold.assert_not_called()
+            approval = ApprovalRequest.model_validate(proposal["approval_payload"]["approval_request"])
+            approval = approval.model_copy(update={"status": ApprovalStatus.APPROVED})
+            with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})):
+                result = await self.service._maybe_execute_tool_from_approval(approval)
+            scaffold.assert_called_once_with(package_id="trial", name="Trial")
+            self.assertEqual(result["tool_result"]["status"], "ok")
+            self.assertFalse(result["tool_result"]["code_executed"])
+
+    async def test_generated_registration_requires_approval_and_dispatches_after_acceptance(self):
+        from app.domain import ApprovalRequest, ApprovalStatus
+        from app.tools.cli_discovery import list_builtin_tool_definitions
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        tool = next(t for t in list_builtin_tool_definitions() if t.id == "agency.tool.workspace.publish")
+        await self.context.tool_repo.save(tool)
+        arguments = {"package_id": "trial", "tool_id": "generated.trial", "name": "trial_tool", "description": "Trial",
+                     "callable_name": "run", "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}
+        with patch("app.services.generated_tool_workspace.GeneratedToolWorkspaceService.publish_tool",
+                   new=AsyncMock(return_value=tool)) as publish:
+            proposal = await self.service._execute_conversation_tool_management_tool(
+                profile=profile, conversation_id="conversation-1", tool=tool,
+                arguments=arguments, origin_message_id="message-1",
+            )
+            publish.assert_not_awaited()
+            approval = ApprovalRequest.model_validate(proposal["approval_payload"]["approval_request"])
+            approval = approval.model_copy(update={"status": ApprovalStatus.APPROVED})
+            with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})):
+                result = await self.service._maybe_execute_tool_from_approval(approval)
+            publish.assert_awaited_once_with(**arguments)
+            self.assertEqual(result["tool_result"]["status"], "ok")
+            self.assertFalse(result["tool_result"]["runtime_tests_verified"])
+
+    async def test_agent_tool_additions_preserve_existing_grants(self):
+        current = AgentDefinition(id="additive-agent", name="Additive", tool_ids=["existing.one", "existing.two"],
+                                  instructions="Keep instructions")
+        proposed = self.service._agent_from_update_request(current=current, request={
+            "patch": {"add_tool_ids": ["generated.note_evidence_check", "existing.one"]}})
+        self.assertEqual(proposed.tool_ids, ["existing.one", "existing.two", "generated.note_evidence_check"])
+        self.assertEqual(proposed.instructions, current.instructions)
+        self.assertEqual(current.tool_ids, ["existing.one", "existing.two"])
+        with self.assertRaisesRegex(ValueError, "not both"):
+            self.service._agent_from_update_request(current=current,
+                                                    request={"patch": {"add_tool_ids": ["new"], "tool_ids": []}})
+
+    async def test_operator_create_repairs_invalid_payload_before_approval(self):
+        from app.services.agent_tools import operator_system_tool_definitions
+        calls = []
+
+        def generate(client, messages, **kwargs):
+            calls.append(messages)
+            payload = {"name": "Steward", "purpose": "Review supplied notes"}
+            if len(calls) == 1:
+                payload["standing_instructions"] = "Invalid field from live trial"
+            else:
+                self.assertTrue(
+                    any(item.role == "tool" and "approval_created" in str(item.content) for item in messages))
+                payload["standing_order"] = {"instructions": "Review supplied notes only"}
+            return ModelResponse(content="", tool_calls=[
+                ModelToolCall(id=f"operator-{len(calls)}", name="prepare_operator",
+                              arguments={"action": "create", "workspace_id": "personal", "payload": payload})])
+
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        model = await self.context.model_profile_repo.get("profile-fake")
+        tool = next(tool for tool in operator_system_tool_definitions() if tool.id == "agency.operator.prepare")
+        with patch.object(_FakeModelClient, "generate_text", new=generate):
+            await self.service._call_direct_reply_model(profile=profile, instructions="Create steward",
+                                                        model_profile=model, history=[],
+                                                        conversation_id="conversation-1", tools=[tool],
+                                                        max_tool_iterations=3)
+        self.assertEqual(len(calls), 2)
+        approvals = await self.context.conversation_approval_repo.list_by_conversation("conversation-1")
+        self.assertEqual(len(approvals), 1)
+        self.assertIn("standing_order", approvals[0].proposed_payload["arguments"]["payload"])
+        self.assertEqual(await self.context.operator_repo.list(), [])
+
+    async def test_operator_simulation_repairs_invalid_payload_before_approval(self):
+        from app.services.agent_tools import operator_system_tool_definitions
+        calls = []
+
+        def generate(client, messages, **kwargs):
+            calls.append(messages)
+            payload = {}
+            if len(calls) == 1:
+                payload["sample_signal_summary"] = "Synthetic trial"
+            else:
+                self.assertTrue(
+                    any(item.role == "tool" and "approval_created" in str(item.content) for item in messages))
+                payload["payload_summary"] = "Synthetic trial"
+            return ModelResponse(content="", tool_calls=[
+                ModelToolCall(id=f"operator-{len(calls)}", name="prepare_operator",
+                              arguments={"action": "simulate", "operator_id": "draft-operator",
+                                         "workspace_id": "personal", "payload": payload})])
+
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        model = await self.context.model_profile_repo.get("profile-fake")
+        tool = next(tool for tool in operator_system_tool_definitions() if tool.id == "agency.operator.prepare")
+        with patch.object(_FakeModelClient, "generate_text", new=generate):
+            await self.service._call_direct_reply_model(profile=profile, instructions="Create steward",
+                                                        model_profile=model, history=[],
+                                                        conversation_id="conversation-1", tools=[tool],
+                                                        max_tool_iterations=3)
+        self.assertEqual(len(calls), 2)
+        approvals = await self.context.conversation_approval_repo.list_by_conversation("conversation-1")
+        self.assertEqual(len(approvals), 1)
+        self.assertIn("payload_summary", approvals[0].proposed_payload["arguments"]["payload"])
+        self.assertEqual(await self.context.operator_repo.list(), [])
+
+    async def test_agent_assignment_checks_registry_again_at_approval(self):
+        from app.services.conversations.core import ConversationApprovalStateError
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        current = AgentDefinition(id="assignment-target", name="Target", instructions="Keep")
+        await self.context.agent_repo.save(current)
+        request = {"agent_id": current.id, "patch": {"add_tool_ids": ["generated.assignment"]}}
+        result = await self.service._create_agent_update_proposal(
+            profile=profile, conversation_id="conversation-1", origin_message_id="message-1", request=request)
+        self.assertNotIn("approval_request", result)
+        self.assertIn("not registered", result["assistant_message"]["plain_text"])
+        tool = ToolDefinition(id="generated.assignment", name="assignment", description="Fixture",
+                              input_schema={"type": "object"}, output_schema={"type": "object"},
+                              implementation=ToolImplementationReference(implementation_type="python_function",
+                                                                         target="fixture", callable_name="run"))
+        await self.context.tool_repo.save(tool)
+        result = await self.service._create_agent_update_proposal(
+            profile=profile, conversation_id="conversation-1", origin_message_id="message-1", request=request)
+        approval_id = result["approval_request"]["id"]
+        await self.context.tool_repo.soft_delete(tool.id)
+        with self.assertRaisesRegex(ConversationApprovalStateError, "not registered"):
+            await self.service.approve_request(approval_id, actor_user_id="user-1", reason="test")
+        approval = await self.context.conversation_approval_repo.get(approval_id)
+        self.assertEqual(approval.status.value, "pending")
+        self.assertEqual((await self.context.agent_repo.get(current.id)).tool_ids, [])
+
+    async def test_stale_agent_approval_preserves_concurrent_edit(self):
+        from app.services.conversations.core import ConversationApprovalStateError
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        current = AgentDefinition(id="stale-target", name="Target", instructions="Original")
+        await self.context.agent_repo.save(current)
+        result = await self.service._create_agent_update_proposal(profile=profile,
+                                                                  conversation_id="conversation-1",
+                                                                  origin_message_id="message-1",
+                                                                  request={"agent_id": current.id,
+                                                                           "patch": {"instructions": "Proposal"}})
+        await self.context.agent_repo.save(current.model_copy(update={"instructions": "Concurrent edit"}))
+        with self.assertRaisesRegex(ConversationApprovalStateError, "changed"):
+            await self.service.approve_request(result["approval_request"]["id"], actor_user_id="user-1", reason="test")
+        self.assertEqual((await self.context.agent_repo.get(current.id)).instructions, "Concurrent edit")
+
+    async def test_agent_edit_racing_approval_is_retained_as_conflict(self):
+        from app.services.conversations.core import ConversationApprovalStateError
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        current = AgentDefinition(id="race-target", name="Target", instructions="Original")
+        await self.context.agent_repo.save(current)
+        result = await self.service._create_agent_update_proposal(profile=profile,
+                                                                  conversation_id="conversation-1",
+                                                                  origin_message_id="message-1",
+                                                                  request={"agent_id": current.id,
+                                                                           "patch": {"instructions": "Proposal"}})
+
+        async def competing_write(*args):
+            await self.context.agent_repo.save(current.model_copy(update={"instructions": "Concurrent edit"}))
+            return False
+
+        with patch.object(self.context.agent_repo, "save_if_definition", side_effect=competing_write):
+            with self.assertRaisesRegex(ConversationApprovalStateError, "during approval"):
+                await self.service.approve_request(result["approval_request"]["id"], actor_user_id="user-1",
+                                                   reason="test")
+        approval = await self.context.conversation_approval_repo.get(result["approval_request"]["id"])
+        self.assertEqual(approval.status.value, "approved")
+        self.assertEqual(approval.metadata["agent_mutation_status"], "conflict")
+        self.assertEqual((await self.context.agent_repo.get(current.id)).instructions, "Concurrent edit")
+
+    async def test_partial_knowledge_settings_proposal_preserves_other_fields_until_approval(self):
+        from app.domain.agents import GraphContextSettings
+        current = AgentDefinition(id="knowledge-target", name="Knowledge", instructions="Keep instructions",
+                                  tool_ids=["existing.tool"], graph_context=GraphContextSettings(enabled=False,
+                                                                                                 include_memories=False,
+                                                                                                 default_budget="brief",
+                                                                                                 default_intent="audit",
+                                                                                                 config={
+                                                                                                     "fixture": "maple"}))
+        await self.context.agent_repo.save(current)
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        result = await self.service._create_agent_update_proposal(profile=profile,
+                                                                  conversation_id="conversation-1",
+                                                                  origin_message_id="message-1",
+                                                                  request={"agent_id": current.id, "patch": {
+                                                                      "graph_context": {"default_budget": "balanced",
+                                                                                        "max_records": 7}}})
+        approval = result["approval_request"]
+        self.assertEqual((await self.context.agent_repo.get(current.id)).graph_context.default_budget, "brief")
+        proposed = AgentDefinition.model_validate(approval["proposed_payload"]["agent"])
+        self.assertFalse(proposed.graph_context.enabled)
+        self.assertFalse(proposed.graph_context.include_memories)
+        self.assertEqual(proposed.graph_context.config, {"fixture": "maple"})
+        self.assertEqual(proposed.graph_context.default_intent, "audit")
+        self.assertEqual(proposed.tool_ids, current.tool_ids)
+        self.assertEqual(proposed.instructions, current.instructions)
+        diff = self.service._agent_update_diff_summary(current, proposed)
+        self.assertIn("default_budget: 'brief' -> 'balanced'", diff)
+        self.assertIn("max_records: None -> 7", diff)
+        with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock()):
+            await self.service.approve_request(approval["id"], actor_user_id="user-1",
+                                               reason="Synthetic settings review")
+        saved = await self.context.agent_repo.get(current.id)
+        self.assertEqual(saved.graph_context.default_budget, "balanced")
+        self.assertEqual(saved.graph_context.max_records, 7)
+        self.assertEqual(saved.graph_context.config, {"fixture": "maple"})
+        self.assertFalse(saved.graph_context.enabled)
+
+    async def test_invalid_knowledge_patch_is_rejected_instead_of_silently_ignored(self):
+        current = AgentDefinition(id="invalid-knowledge", name="Knowledge")
+        for settings in (None, [], {"default_budget": "unlimited"}, {"unknown_field": True}):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                self.service._agent_from_update_request(current=current, request={"patch": {"graph_context": settings}})
+
+    async def _embedded_settings_fixture(self):
+        payload = self._workflow_payload(workflow_id="embedded-fixture", name="Embedded fixture")
+        payload["metadata"]["created_by"] = "user-1"
+        payload["agent_definitions"] = [{"id": "local-agent", "name": "Local", "instructions": "Synthetic only",
+                                         "model_profile_id": "profile-fake",
+                                         "graph_context": {"enabled": False, "include_memories": False}}]
+        payload["task_definitions"][0]["agent_id"] = "local-agent"
+        workflow = WorkflowDefinition.model_validate(payload)
+        await self.context.workflow_repo.save(workflow)
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        profile = profile.model_copy(update={"policy": {**profile.policy, "can_update_workflows": True}})
+        await self.context.main_agent_profile_repo.save(profile)
+        result = await self.service._create_agent_update_proposal(profile=profile,
+                                                                  conversation_id="conversation-1",
+                                                                  origin_message_id="message-1",
+                                                                  request={"workflow_id": workflow.id,
+                                                                           "agent_id": "local-agent",
+                                                                           "patch": {"graph_context": {
+                                                                               "default_budget": "brief",
+                                                                               "max_records": 7}}})
+        self.assertIn("approval_request", result, result)
+        return workflow, result["approval_request"]
+
+    async def test_embedded_agent_settings_apply_as_one_reviewed_workflow_revision(self):
+        workflow, approval = await self._embedded_settings_fixture()
+        self.assertIsNone(await self.context.agent_repo.get("local-agent"))
+        self.assertIsNone(
+            (await self.context.workflow_repo.get(workflow.id)).agent_definitions[0].graph_context.max_records)
+        with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock()):
+            await self.service.approve_request(approval["id"], actor_user_id="user-1", reason="Fixture review")
+        saved = await self.context.workflow_repo.get(workflow.id)
+        self.assertEqual(saved.versioning.revision, 2)
+        agent = saved.agent_definitions[0]
+        self.assertEqual(agent.graph_context.max_records, 7)
+        self.assertEqual(agent.graph_context.default_budget, "brief")
+        self.assertFalse(agent.graph_context.enabled)
+        self.assertFalse(agent.graph_context.include_memories)
+        self.assertIsNone(await self.context.agent_repo.get(agent.id))
+
+    async def test_embedded_agent_review_rejects_stale_and_foreign_workflow(self):
+        from app.services.conversations.core import ConversationApprovalStateError
+        workflow, approval = await self._embedded_settings_fixture()
+        await self.context.workflow_repo.save(workflow.model_copy(update={"description": "Concurrent edit"}))
+        with self.assertRaisesRegex(ConversationApprovalStateError, "changed"):
+            await self.service.approve_request(approval["id"], actor_user_id="user-1", reason="Old review")
+        self.assertEqual((await self.context.conversation_approval_repo.get(approval["id"])).status.value, "pending")
+        workflow.metadata["created_by"] = "other"
+        await self.context.workflow_repo.save(workflow)
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        result = await self.service._create_agent_update_proposal(profile=profile,
+                                                                  conversation_id="conversation-1",
+                                                                  origin_message_id="message-1",
+                                                                  request={"workflow_id": workflow.id,
+                                                                           "agent_id": "local-agent",
+                                                                           "patch": {"description": "Do not apply"}})
+        self.assertEqual(result["status"], "blocked")
+
+    async def test_embedded_agent_proposal_obeys_profile_policy_and_source_stop(self):
+        from app.domain import Execution, ExecutionStatus
+        from app.services.conversations.core import ConversationApprovalStateError
+        workflow, approval = await self._embedded_settings_fixture()
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        denied = profile.model_copy(update={"policy": {**profile.policy, "can_update_workflows": False}})
+        result = await self.service._create_agent_update_proposal(profile=denied,
+                                                                  conversation_id="conversation-1",
+                                                                  origin_message_id="message-1",
+                                                                  request={"workflow_id": workflow.id,
+                                                                           "agent_id": "local-agent",
+                                                                           "patch": {"description": "Forbidden"}})
+        self.assertEqual(result["status"], "blocked")
+        await self.context.execution_store.save_execution(Execution(id="stopped-source", workflow_id=workflow.id,
+                                                                    runtime_adapter_id="native", created_by="user-1",
+                                                                    status=ExecutionStatus.CANCELLED))
+        saved = await self.context.conversation_approval_repo.get(approval["id"])
+        await self.context.conversation_approval_repo.update(saved.id, {"metadata": {
+            **saved.metadata, "source_execution_id": "stopped-source"}})
+        with self.assertRaisesRegex(ConversationApprovalStateError, "stopped"):
+            await self.service.approve_request(saved.id, actor_user_id="user-1", reason="Do not execute")
+        self.assertEqual((await self.context.conversation_approval_repo.get(saved.id)).status.value, "pending")
+
+    async def test_chat_agent_update_exposes_workflow_policy_block_reason(self):
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        denied = profile.model_copy(update={"policy": {**profile.policy, "can_update_workflows": False}})
+        tool = await self.context.tool_repo.get("agency.agent.propose-update")
+        result = await self.service._execute_conversation_agent_management_tool(profile=denied,
+                                                                                conversation_id="conversation-1",
+                                                                                origin_message_id="message-1",
+                                                                                tool=tool,
+                                                                                arguments={"workflow_id": "fixture",
+                                                                                           "agent_id": "local",
+                                                                                           "patch": {"graph_context": {
+                                                                                               "max_records": 7}}})
+        self.assertEqual(result["result"]["status"], "blocked")
+        self.assertIn("policy disables workflow editing", result["result"]["error"])
+        self.assertEqual(await self.context.conversation_approval_repo.list_by_conversation("conversation-1"), [])

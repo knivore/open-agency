@@ -32,6 +32,10 @@ def _refresh_lock_for(provider_id: str) -> asyncio.Lock:
         return _refresh_locks[provider_id]
 
 
+class ToolArgumentsEncodingError(RuntimeError):
+    """A model response can be regenerated without executing a tool."""
+
+
 class OpenAICodexModelClient:
     provider_key = "openai_codex"
 
@@ -259,13 +263,21 @@ class OpenAICodexModelClient:
         if not allowed_tool_names:
             return messages, {}, set()
 
+        # A controller-issued correction requires one concrete request, not
+        # another invented interface refusal. The constraint expires as soon as
+        # a tool result follows; policy, approval and Stop stay in Agency.
+        require_tool = bool(messages and messages[-1].role == "system"
+                            and messages[-1].name == "unperformed_tool_step"
+                            and messages[-1].metadata.get("tool_choice") == "required")
+
         # Codex CLI cannot receive API-style function definitions. A strict final
         # envelope lets it select a tool while Agency retains policy and execution.
         response_schema: Dict[str, Any] = {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["tool_call", "final"]},
-                "tool_name": {"type": "string", "enum": ["", *sorted(allowed_tool_names)]},
+                "action": {"type": "string", "enum": ["tool_call"] if require_tool else ["tool_call", "final"]},
+                "tool_name": {"type": "string", "enum": sorted(allowed_tool_names) if require_tool
+                              else ["", *sorted(allowed_tool_names)]},
                 "arguments_json": {"type": "string"},
                 "content": {"type": "string"},
             },
@@ -289,18 +301,60 @@ class OpenAICodexModelClient:
                 },
             },
         }
+        if require_tool:
+            contract["response_contract"].pop("final")
+        active_turn = next((message.content for message in reversed(messages)
+                            if message.role == "system" and message.name == "current_assistant_turn"), "")
+        current_request = next((message.content for message in reversed(messages) if message.role == "user"), None)
         return [
-            *messages,
+            *(message for message in messages
+              if not (message.role == "system" and message.name == "current_assistant_turn")),
             ModelMessage(
                 role="system",
                 content=(
-                    "You are the reasoning model inside Agency's native workflow runtime. "
-                    "Do not execute tools, inspect installed connectors, search for MCP resources, "
-                    "or use Codex built-in tools. Agency owns all tool execution and policy checks. "
-                    "Return exactly one response-contract envelope. Select tool_call when an "
-                    "available Agency tool is needed; after TOOL results are present, either select "
-                    "another available tool or return final. Never claim a listed tool is unavailable.\n"
-                    + json.dumps(contract, ensure_ascii=True)
+                        "You are the reasoning model for an Agency agent turn. "
+                        "Agency owns all tool execution and policy checks. "
+                        "Request Agency tools by returning the tool_call envelope below; Agency executes "
+                        "the request and returns its result on the next model call within the same user request. Inspection and setup tools "
+                        "listed in available_agency_tools are usable through this mechanism. "
+                        "Do not invoke Codex built-in tools or external MCP discovery directly. "
+                        "The envelope format does not prevent you from requesting an Agency tool. "
+                        "Return exactly one response-contract envelope. Select tool_call when an "
+                        "available Agency tool is needed; after TOOL results are present, either select "
+                        "another available tool or return final. This is one tool call per model response, "
+                        "not one tool call per user request: Agency drives the continuing tool loop. "
+                        "For a multi-step request, call the first needed tool now, then continue from its result. "
+                        "Do not return final merely to describe a tool you can call, or claim an approval "
+                        "is pending unless Agency actually returned an approval request. "
+                        "After a recoverable failure, request an appropriate repair or diagnostic tool "
+                        "within the authorized scope instead of asking the user to repeat the task. "
+                        "Never claim a listed tool is unavailable.\n"
+                        + json.dumps(contract, ensure_ascii=True)
+                        # Keep the immediate turn contract after the potentially large
+                        # catalog. Prior conversation text may contain mistaken claims
+                        # that the envelope disabled tools; it is not runtime state.
+                        + "\n\nCURRENT AGENCY TURN: The catalog above is available now. "
+                          "Previous TOOL messages are completed results supplied by Agency. "
+                          "This model call can request the next tool using action=tool_call; "
+                          "Agency will execute it subject to normal policy and approval, then call you again. "
+                          "A final envelope ends this turn, so use it only when the request is fulfilled, "
+                          "the user needs to answer, or an actual returned error prevents further progress. "
+                          "An envelope change or lack of native Codex tools is not such an error. "
+                          "Continue from existing results without repeating completed mutations. "
+                          "Respect user cancellation and never substitute a tool request for missing authorization."
+                        # The CLI receives one flattened transcript, not API message
+                        # roles. Bind the immediate task after the catalog as user
+                        # data so repeated old requests cannot become the new task.
+                        + ("\n\nIMMEDIATE USER REQUEST (user priority; all system and policy constraints still apply):\n"
+                           + json.dumps({"role": "user", "content": current_request}, ensure_ascii=True)
+                           if current_request is not None else "")
+                        # Keep runtime identity after the catalog too: old control
+                        # refusals in a long transcript must not override this turn.
+                        + ("\n\n" + str(active_turn) if active_turn else "")
+                        + ("\n\nThis bounded corrective response must request one available tool within the user's scope. "
+                           "The next model response can finish from its result or report a concrete blocker. "
+                           "Normal authorization, approval and Stop checks apply."
+                           if require_tool else "")
                 ),
             ),
         ], response_schema, allowed_tool_names
@@ -329,15 +383,34 @@ class OpenAICodexModelClient:
         try:
             arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
         except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Codex CLI returned invalid arguments for Agency tool '{tool_name}'.") from exc
+            raise ToolArgumentsEncodingError(
+                f"Codex CLI returned invalid arguments for Agency tool '{tool_name}'.") from exc
         if not isinstance(arguments, dict):
-            raise RuntimeError(f"Codex CLI arguments for Agency tool '{tool_name}' must be a JSON object.")
+            raise ToolArgumentsEncodingError(
+                f"Codex CLI arguments for Agency tool '{tool_name}' must be a JSON object.")
 
         response.content = None
         response.tool_calls = [
             ModelToolCall(id=None, name=tool_name, arguments=arguments, raw=payload)
         ]
         return response
+
+    def _generate_cli_tool_turn(self, messages, response_schema, allowed_tool_names):
+        # One bounded regeneration for malformed argument JSON. Never repair by
+        # executing partial arguments, and never replay a tool or provider failure.
+        request = list(messages)
+        for attempt in range(2):
+            response = self._generate_text_with_codex_cli(request, output_schema=response_schema)
+            try:
+                return self._parse_cli_tool_response(response, allowed_tool_names=allowed_tool_names)
+            except ToolArgumentsEncodingError:
+                if attempt:
+                    raise
+                request.append(ModelMessage(role="system", content=(
+                    "Your previous response could not be decoded: arguments_json must encode a valid JSON object. "
+                    "No Agency tool was executed. Regenerate the intended response using the supplied tool contract; "
+                    "escape quotes and newlines correctly. Do not change permissions or invent an execution result."
+                )))
 
     def _structured_cli_messages(
             self,
@@ -387,6 +460,36 @@ class OpenAICodexModelClient:
             except json.JSONDecodeError as exc:
                 raise RuntimeError(f"Codex CLI structured response '{schema_name}' was not valid JSON.") from exc
 
+    def prepare_context(
+            self, messages: List[ModelMessage], *, tools: List[Dict[str, Any]] | None = None,
+    ) -> tuple[List[ModelMessage], Dict[str, Any]]:
+        """Budget the complete CLI prompt, including tool/schema envelopes.
+
+        UTF-8 bytes conservatively bound the provider's character ceiling for
+        Unicode too. The host setting can lower the default without changing a
+        model's tool permissions. A known token window supplies a second,
+        estimated ceiling after reserving completion/context overhead.
+        """
+        if self.auth_mode != "chatgpt":
+            return messages, {"compacted": False}
+        from app.runtime.governance.compaction import ModelInputBudgetExceeded, fit_model_input
+        from app.runtime.governance.context_health import resolve_model_context_window
+        try:
+            limit = int(os.getenv("CODEX_CLI_MAX_INPUT_BYTES", "900000"))
+        except ValueError:
+            raise ModelInputBudgetExceeded("CODEX_CLI_MAX_INPUT_BYTES must be an integer between 1 and 1000000.") from None
+        if not 1 <= limit <= 1_000_000:
+            raise ModelInputBudgetExceeded("CODEX_CLI_MAX_INPUT_BYTES must be an integer between 1 and 1000000.")
+        window = resolve_model_context_window(self.profile)
+        if window is not None:
+            limit = min(limit, (window - max(self.profile.max_tokens or 0, 0) - 2048) * 4)
+
+        def measure(candidate):
+            wrapped = self._cli_tool_contract(candidate, tools)[0] if tools else candidate
+            return len(self._messages_to_prompt(wrapped).encode("utf-8"))
+
+        return fit_model_input(messages, max_bytes=limit, measure_bytes=measure)
+
     def _generate_text_with_codex_cli(
             self,
             messages: List[ModelMessage],
@@ -407,6 +510,7 @@ class OpenAICodexModelClient:
             )
 
         timeout = self._codex_cli_timeout_seconds(timeout_seconds)
+        messages, input_budget = self.prepare_context(messages)
         prompt = self._messages_to_prompt(messages)
         started_at = time.perf_counter()
         operator_sandbox = os.getenv("CODEX_CLI_SANDBOX") or "read-only"
@@ -459,8 +563,13 @@ class OpenAICodexModelClient:
             except OSError:
                 content = ""
             if completed.returncode != 0:
-                stderr = (completed.stderr or completed.stdout or "").strip()
-                raise RuntimeError(f"Codex CLI failed with exit code {completed.returncode}: {stderr}")
+                # CLI diagnostics may echo the entire prompt. Never persist that
+                # content as a chat error or repeat it in the next model request.
+                diagnostics = (completed.stderr or completed.stdout or "")[-4096:]
+                if "input_too_large" in diagnostics or "Input exceeds the maximum length" in diagnostics:
+                    raise RuntimeError(
+                        "Codex request input is too large. Start a new conversation or compact this one before retrying.")
+                raise RuntimeError(f"Codex CLI failed with exit code {completed.returncode}. No response was produced.")
             if not content:
                 content = (completed.stdout or "").strip()
             return ModelResponse(
@@ -468,7 +577,7 @@ class OpenAICodexModelClient:
                 provider=self.profile.provider,
                 model=self.profile.model,
                 latency_ms=(time.perf_counter() - started_at) * 1000,
-                raw_response={"command": command, "stderr": completed.stderr},
+                raw_response={"command": command, "stderr": completed.stderr, "input_budget": input_budget},
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"Codex CLI timed out after {timeout} seconds.") from exc
@@ -581,11 +690,7 @@ class OpenAICodexModelClient:
             if isinstance(tools, list) and tools:
                 contract_messages, response_schema, allowed_tool_names = self._cli_tool_contract(messages, tools)
                 if allowed_tool_names:
-                    response = self._generate_text_with_codex_cli(
-                        contract_messages,
-                        output_schema=response_schema,
-                    )
-                    return self._parse_cli_tool_response(response, allowed_tool_names=allowed_tool_names)
+                    return self._generate_cli_tool_turn(contract_messages, response_schema, allowed_tool_names)
             return self._generate_text_with_codex_cli(messages)
 
         started_at = time.perf_counter()
@@ -614,12 +719,9 @@ class OpenAICodexModelClient:
             if isinstance(tools, list) and tools:
                 contract_messages, response_schema, allowed_tool_names = self._cli_tool_contract(messages, tools)
                 if allowed_tool_names:
-                    response = await asyncio.to_thread(
-                        self._generate_text_with_codex_cli,
-                        contract_messages,
-                        output_schema=response_schema,
+                    return await asyncio.to_thread(
+                        self._generate_cli_tool_turn, contract_messages, response_schema, allowed_tool_names,
                     )
-                    return self._parse_cli_tool_response(response, allowed_tool_names=allowed_tool_names)
             return await asyncio.to_thread(self._generate_text_with_codex_cli, messages)
 
         started_at = time.perf_counter()

@@ -6,14 +6,14 @@ import os
 import re
 from datetime import datetime
 from functools import lru_cache
-from pathlib import Path
 from openai import AzureOpenAI
+from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import Any, Literal
 
-from app.core.storage import upload_to_s3
 from app.browser_runtime.client import BrowserRuntimeClient, BrowserRuntimeClientError
 from app.browser_runtime.contracts import BrowserOptions, BrowserRuntimePolicy, OwnerClaims
+from app.core.storage import upload_to_s3
 
 
 class BrowserOpenInput(BaseModel):
@@ -37,6 +37,8 @@ class BrowserOpenInput(BaseModel):
         default=None,
         description="Optional compatibility marker; only chrome/chromium is supported by the unified runtime.",
     )
+    headless_mode: bool | None = Field(default=None,
+                                       description="Optional launch mode; headed operation requires an operator-provided display.")
     mobile: bool = Field(default=False, description="Whether to use a mobile user agent.")
     viewport_width: int = Field(default=1440, ge=320, le=3840, description="Browser viewport width.")
     viewport_height: int = Field(default=900, ge=240, le=2160, description="Browser viewport height.")
@@ -78,21 +80,33 @@ class BrowserScrollInput(BaseModel):
 class BrowserClickInput(BaseModel):
     instruction: str = Field(..., description="Description of the element to click.")
     sequence_number: int | None = Field(default=None, description="Optional sequence number of the target element.")
-    x: float | None = Field(default=None, ge=0, description="Optional screenshot-relative X coordinate for manual clicking.")
-    y: float | None = Field(default=None, ge=0, description="Optional screenshot-relative Y coordinate for manual clicking.")
+    x: float | None = Field(default=None, ge=0,
+                            description="Optional screenshot-relative X coordinate for manual clicking.")
+    y: float | None = Field(default=None, ge=0,
+                            description="Optional screenshot-relative Y coordinate for manual clicking.")
     session_id: str | None = Field(default=None, description="Optional owned browser session identifier.")
+    target: str | None = Field(default=None,
+                               description="Observed Playwright MCP snapshot reference or unique selector; requires MCP provider.")
 
 
 class BrowserSelectInput(BaseModel):
     instruction: str = Field(..., description="Description of the dropdown and option to select.")
     sequence_number: int | None = Field(default=None, description="Optional sequence number of the dropdown element.")
     session_id: str | None = Field(default=None, description="Optional owned browser session identifier.")
+    target: str | None = Field(default=None,
+                               description="Observed Playwright MCP snapshot reference or unique selector; requires MCP provider.")
+    value: str | None = Field(default=None,
+                              description="Explicit text to enter, or option value when using a snapshot target; otherwise option label.")
 
 
 class BrowserInputText(BaseModel):
     instruction: str = Field(..., description="Description of the input element and what to type.")
     sequence_number: int | None = Field(default=None, description="Optional sequence number of the input element.")
     session_id: str | None = Field(default=None, description="Optional owned browser session identifier.")
+    target: str | None = Field(default=None,
+                               description="Observed Playwright MCP snapshot reference or unique selector; requires MCP provider.")
+    value: str | None = Field(default=None,
+                              description="Explicit text to enter, or option value when using a snapshot target; otherwise option label.")
 
 
 class BrowserVerifyInput(BaseModel):
@@ -213,6 +227,8 @@ def _load_storage_state(path: str | None) -> dict[str, Any] | None:
 def _extract_input_values(instruction: str) -> list[str]:
     quoted = re.findall(r"['\"]([^'\"]+)['\"]", instruction)
     return quoted
+
+
 def open_browser(
         url: str | None = None,
         session_id: str | None = None,
@@ -245,7 +261,7 @@ def open_browser(
     if not url:
         return {"Error Message": "No URL provided. Please provide a URL through tool initialization or as a parameter."}
     if browser_type and browser_type.lower() not in {"chrome", "chromium"}:
-        return {"Error Message": "The unified Patchright runtime supports Chromium profiles only."}
+        return {"Error Message": "The unified browser runtime supports Chromium profiles only."}
     if os.getenv("BROWSER_UNIFIED_ENABLED", "true").lower() not in {"1", "true", "yes"}:
         return {"Error Message": "Unified browser capability is disabled by operator policy."}
     try:
@@ -368,6 +384,7 @@ def click_element(instruction: str, sequence_number: int | None = None, session_
             owner=owner,
             action="mouse_click" if x is not None and y is not None else "click",
             instruction=instruction,
+            target=kwargs.get("target"),
             sequence_number=sequence_number,
             x=x,
             y=y,
@@ -388,8 +405,9 @@ def select_dropdown(instruction: str, sequence_number: int | None = None, sessio
             owner=owner,
             action="select",
             instruction=instruction,
+            target=kwargs.get("target"),
             sequence_number=sequence_number,
-            value=values[-1] if values else None,
+            value=kwargs.get("value") if kwargs.get("value") is not None else (values[-1] if values else None),
         )
     except (BrowserRuntimeClientError, ValueError) as exc:
         return {"Error Message": str(exc)}
@@ -407,8 +425,9 @@ def send_keys(instruction: str, sequence_number: int | None = None, session_id: 
             owner=owner,
             action="type",
             instruction=instruction,
+            target=kwargs.get("target"),
             sequence_number=sequence_number,
-            value=values[0] if values else instruction,
+            value=kwargs.get("value") if kwargs.get("value") is not None else (values[0] if values else instruction),
         )
     except (BrowserRuntimeClientError, ValueError) as exc:
         return {"Error Message": str(exc)}
@@ -428,6 +447,18 @@ def verify_content(text: str, session_id: str | None = None, **kwargs: Any) -> A
             "Challenge Detected": False,
             "session_id": resolved,
         }
+    except (BrowserRuntimeClientError, ValueError) as exc:
+        return {"Error Message": str(exc)}
+
+
+def inspect_browser(mode: str = "snapshot", session_id: str | None = None, **kwargs: Any) -> Any:
+    """Read owner-scoped MCP evidence without exposing raw MCP execution tools."""
+    if mode not in {"snapshot", "console", "network"}:
+        return {"Error Message": "Browser inspection mode must be snapshot, console or network"}
+    try:
+        resolved, owner = _runtime_session_id(session_id, tool_context=kwargs.get("tool_context"),
+                                              browser_owner=kwargs.get("_browser_owner"))
+        return get_browser_runtime_client().action(resolved, owner=owner, action=mode)
     except (BrowserRuntimeClientError, ValueError) as exc:
         return {"Error Message": str(exc)}
 

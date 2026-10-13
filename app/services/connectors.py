@@ -8,9 +8,9 @@ from uuid import uuid4
 
 from app.api.context import ApiContext
 from app.core.config import get_settings
-from app.core.tls import onecli_tls_verify
-from app.core.tls import direct_tls_verify
 from app.core.time import utc_now
+from app.core.tls import direct_tls_verify
+from app.core.tls import onecli_tls_verify
 from app.domain import (
     ConnectorHealthHistoryItem,
     ConnectorHealthHistoryPayload,
@@ -53,7 +53,7 @@ class ConnectorService:
         return {
             "token": token,
             "phone_number_id": self._metadata_value(metadata, "phone_number_id"),
-            "api_version": self._metadata_value(metadata, "api_version", "v20.0"),
+            "api_version": self._metadata_value(metadata, "api_version", "v25.0"),
         }
 
     def _headers_for(self, auth_scheme: str, token: str) -> dict[str, str] | None:

@@ -5,9 +5,8 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
-
 from sqlalchemy.exc import IntegrityError
+from typing import Any
 
 from app.api.context import ApiContext
 from app.core.time import ensure_utc, utc_now
@@ -23,7 +22,6 @@ from app.domain import (
 from app.runtime.native.errors import ExecutionNotFoundError
 from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import NativeExecutionState
-
 
 WAIT_EXECUTION_STATUS = {
     ExecutionWaitKind.INPUT: ExecutionStatus.WAITING_FOR_INPUT,
@@ -99,12 +97,14 @@ class ExecutionWaitService:
 
         durable_checkpoint = deepcopy(checkpoint)
         if durable_checkpoint is None:
-            durable_checkpoint = deepcopy(execution.output_payload) if isinstance(execution.output_payload, dict) else {}
+            durable_checkpoint = deepcopy(execution.output_payload) if isinstance(execution.output_payload,
+                                                                                  dict) else {}
         wait = ExecutionWait(
             execution_id=execution_id,
             kind=kind,
             idempotency_key=normalized_key,
-            correlation_key=correlation_key.strip() if isinstance(correlation_key, str) and correlation_key.strip() else None,
+            correlation_key=correlation_key.strip() if isinstance(correlation_key,
+                                                                  str) and correlation_key.strip() else None,
             checkpoint=durable_checkpoint,
             request_payload=deepcopy(request_payload or {}),
             policy=deepcopy(policy or {}),
@@ -203,6 +203,18 @@ class ExecutionWaitService:
                 raise ExecutionWaitConflictError(
                     f"Execution '{execution_id}' is no longer suspended on wait '{wait.id}'."
                 )
+            if wait.metadata.get("source") == "child_workflow":
+                execution = execution.model_copy(deep=True)
+                child = await self._validate_child_wait(wait, execution,
+                                                        require_result=status == ExecutionWaitStatus.RESOLVED)
+                if status == ExecutionWaitStatus.RESOLVED:
+                    resolution_payload = {"child_execution_id": child.id, "child_status": child.status.value}
+                else:
+                    await self.context.control_plane.cancel(child.id)
+                return await self._resolve_child_wait(wait, execution,
+                                                      resolution_key=normalized_key, status=status,
+                                                      resolution_payload=resolution_payload or {},
+                                                      resolved_by=resolved_by, resume=resume)
             if (
                     resume
                     and status == ExecutionWaitStatus.RESOLVED
@@ -273,14 +285,228 @@ class ExecutionWaitService:
             "execution": resumed_execution,
         }
 
+    async def _validate_child_wait(self, wait, parent, *, require_result: bool):
+        """Use persisted identity and authority, never a caller's completion body."""
+        from app.domain.goals import GoalStatus, TERMINAL_GOAL_STATUSES
+        from app.runtime.registry import require_child_launch_identity
+        expected = wait.metadata.get("launch_identity")
+        child = await self.context.execution_store.get_execution(wait.metadata.get("child_execution_id"))
+        if child is None or not isinstance(expected, dict):
+            raise ExecutionWaitConflictError("Child wait has no matching launch receipt")
+        require_child_launch_identity(child, expected)
+        if (list((parent.created_by, parent.goal_id, parent.workflow_id)) != wait.metadata.get("parent_identity")
+                or child.created_by != parent.created_by or child.goal_id != parent.goal_id
+                or child.trigger_payload.get("parent_execution_id") != parent.id):
+            raise ExecutionWaitConflictError("Child wait ownership or source changed")
+        if require_result:
+            if child.status not in {ExecutionStatus.COMPLETED, ExecutionStatus.FAILED, ExecutionStatus.CANCELLED}:
+                raise ExecutionWaitConflictError("Child workflow has not finished")
+            now = utc_now()
+            if wait.deadline_at and wait.deadline_at <= now:
+                raise ExecutionWaitConflictError("Child caller deadline expired")
+            if parent.worker_id and parent.last_heartbeat_at and (
+                    now - parent.last_heartbeat_at).total_seconds() <= self.context.control_plane.stale_after_seconds:
+                raise ExecutionWaitConflictError("Parent worker has not released its checkpoint")
+            if parent.goal_id:
+                goal = await self.context.goal_repo.get(parent.goal_id)
+                if (goal is None or goal.owner_actor != parent.created_by
+                        or goal.status == GoalStatus.PAUSED or goal.status in TERMINAL_GOAL_STATUSES):
+                    raise ExecutionWaitConflictError("Source goal no longer permits work")
+        return child
+
+    async def _resolve_child_wait(self, wait, parent, *, resolution_key, status,
+                                  resolution_payload, resolved_by, resume):
+        # Save intent BEFORE claiming the wait. A crash on either side of the
+        # ledger update leaves a queryable continuation, rather than an orphan.
+        intent = {"wait_id": wait.id, "resolution_key": resolution_key,
+                  "status": status.value, "resume": bool(resume), "phase": "resolving"}
+        updated = parent.model_copy(deep=True)
+        updated.metadata["child_wait_continuation"] = intent
+        if not await self.context.execution_store.transition_wait_execution(parent, updated):
+            raise ExecutionWaitConflictError("Parent changed before child wait resolution")
+        resolved, claimed = await self.context.execution_store.resolve_execution_wait(
+            wait.id, status=status, resolution_key=resolution_key,
+            resolution_payload=deepcopy(resolution_payload), resolved_by=resolved_by)
+        if resolved is None:
+            raise ExecutionWaitConflictError("Child wait was claimed by another resolution")
+        execution = await self._continue_child_wait(resolved)
+        return {"wait": resolved, "claimed": claimed, "resumed": execution is not None, "execution": execution}
+
+    async def _continue_child_wait(self, wait):
+        store = self.context.execution_store
+        parent = await store.get_execution(wait.execution_id)
+        if parent is None:
+            return None
+        parent = parent.model_copy(deep=True)
+        intent = parent.metadata.get("child_wait_continuation") or {}
+        if (intent.get("wait_id") != wait.id or intent.get("resolution_key") != wait.resolution_key
+                or intent.get("status") != wait.status.value or wait.status == ExecutionWaitStatus.PENDING):
+            return None
+        phase = intent.get("phase")
+        expected_status = {"resolving": WAIT_EXECUTION_STATUS[wait.kind],
+                           "ready": ExecutionStatus.PAUSED, "queued": ExecutionStatus.QUEUED}.get(phase)
+        if parent.status != expected_status:
+            return None
+        resume = intent.get("resume") is True and wait.status == ExecutionWaitStatus.RESOLVED
+        if resume:
+            try:
+                await self._validate_child_wait(wait, parent, require_result=True)
+            except ExecutionWaitConflictError:
+                # A deadline/source control may change while dispatch is down.
+                # Drop automatic intent; retain the completed ledger for audit.
+                blocked = parent.model_copy(deep=True)
+                blocked.metadata.pop("child_wait_continuation", None)
+                blocked.metadata.pop("active_wait", None)
+                blocked.metadata["child_continuation_blocked"] = {"wait_id": wait.id,
+                                                                  "reason": "authority_or_deadline_changed"}
+                blocked.status = ExecutionStatus.PAUSED
+                await store.transition_wait_execution(parent, blocked)
+                return None
+        if phase == "resolving":
+            active = parent.metadata.get("active_wait") or {}
+            if active.get("wait_id") != wait.id:
+                return None
+            updated = parent.model_copy(deep=True)
+            updated.metadata.pop("active_wait", None)
+            updated.metadata["last_resolved_wait"] = {"wait_id": wait.id, "kind": wait.kind.value,
+                                                      "status": wait.status.value,
+                                                      "resolution_key": wait.resolution_key,
+                                                      "resolved_at": wait.resolved_at.isoformat() if wait.resolved_at else None}
+            updated.input_payload.setdefault("wait_resolutions", {})[wait.id] = {
+                "kind": wait.kind.value, "status": wait.status.value,
+                "payload": deepcopy(wait.resolution_payload or {}),
+                "resolved_at": wait.resolved_at.isoformat() if wait.resolved_at else None}
+            updated.status = ExecutionStatus.PAUSED
+            if resume:
+                updated.metadata["child_wait_continuation"] = {**intent, "phase": "ready"}
+            else:
+                updated.metadata.pop("child_wait_continuation", None)
+            if not await store.transition_wait_execution(parent, updated):
+                return None
+            await self._emit(execution_id=parent.id, workflow_id=parent.workflow_id,
+                             event_type=ExecutionEventType.EXECUTION_WOKEN,
+                             payload={"wait_id": wait.id, "kind": wait.kind.value, "status": wait.status.value,
+                                      "resolution_key": wait.resolution_key, "resume_requested": resume})
+            if not resume:
+                return None
+            # Event projection can update metadata: re-read before conditional
+            # dispatch, so a control action during event emission still wins.
+            return await self._continue_child_wait(wait)
+        if phase == "ready":
+            updated = parent.model_copy(deep=True)
+            updated.status = ExecutionStatus.QUEUED
+            updated.metadata["child_wait_continuation"] = {**intent, "phase": "queued"}
+            if not await store.transition_wait_execution(parent, updated):
+                return None
+            await self._emit(execution_id=parent.id, workflow_id=parent.workflow_id,
+                             event_type=ExecutionEventType.EXECUTION_RESUMED,
+                             payload={"execution_id": parent.id, "wait_id": wait.id,
+                                      "source": "child_wait_continuation"})
+        return await self.context.control_plane.dispatch_queued_continuation(parent.id)
+
+    async def recover_child_continuations(self, *, limit=100):
+        candidates = [run for run in await self.context.execution_store.list_active_executions()
+                      if "child_wait_continuation" in (run.metadata or {})][:limit]
+        outcomes = []
+        for parent in candidates:
+            intent = parent.metadata["child_wait_continuation"]
+            # A live/healthy worker already owns queued work; leave it alone.
+            if parent.worker_id and parent.last_heartbeat_at and (
+                    utc_now() - parent.last_heartbeat_at).total_seconds() <= self.context.control_plane.stale_after_seconds:
+                continue
+            worker = self.context.control_plane._tasks.get(parent.id)
+            if worker is not None and not worker.done():
+                continue
+            try:
+                wait = await self.get_wait(parent.id, intent.get("wait_id"))
+                if wait.metadata.get("source") != "child_workflow" or wait.status == ExecutionWaitStatus.PENDING:
+                    continue
+                resumed = await self._continue_child_wait(wait)
+                outcomes.append(
+                    {"wait_id": wait.id, "execution_id": parent.id, "recovered": True, "resumed": resumed is not None})
+            except Exception as exc:
+                outcomes.append({"wait_id": intent.get("wait_id"), "execution_id": parent.id, "error": str(exc)})
+        return {"scanned": len(candidates), "items": outcomes}
+
+    async def wake_child_waits(self, *, now: datetime | None = None, limit: int = 100) -> dict[str, Any]:
+        """Observe saved children; a parent worker is not retained during waits.
+
+        No model-authored event can satisfy this condition: inspect the actual
+        child row and its bound launch receipt before claiming the continuation.
+        """
+        from app.domain.goals import GoalStatus, TERMINAL_GOAL_STATUSES
+        from app.runtime.registry import require_child_launch_identity
+        current_time = now or utc_now()
+        outcomes = []
+        candidates = [execution for execution in await self.context.execution_store.list_active_executions()
+                      if execution.status == ExecutionStatus.WAITING_FOR_EVENT
+                      and ((execution.metadata or {}).get("active_wait") or {}).get("source") == "child_workflow"][
+            :limit]
+        for parent in candidates:
+            active = parent.metadata["active_wait"]
+            wait_id = active.get("wait_id")
+            try:
+                wait = await self.get_wait(parent.id, wait_id)
+                if wait.status != ExecutionWaitStatus.PENDING or wait.metadata.get("source") != "child_workflow":
+                    continue
+                # A healthy suspending worker must finish saving its checkpoint
+                # and release its lease before another worker can resume it.
+                heartbeat = parent.last_heartbeat_at
+                if parent.worker_id and heartbeat and (
+                        current_time - heartbeat).total_seconds() <= self.context.control_plane.stale_after_seconds:
+                    continue
+                if list((parent.created_by, parent.goal_id, parent.workflow_id)) != wait.metadata.get(
+                        "parent_identity"):
+                    raise ExecutionWaitConflictError("Child wait parent ownership or goal changed")
+                child = await self.context.execution_store.get_execution(wait.metadata.get("child_execution_id"))
+                expected = wait.metadata.get("launch_identity")
+                if child is None or not isinstance(expected, dict):
+                    raise ExecutionWaitConflictError("Child wait has no matching launch receipt")
+                require_child_launch_identity(child, expected)
+                if child.created_by != parent.created_by or child.goal_id != parent.goal_id or child.trigger_payload.get(
+                        "parent_execution_id") != parent.id:
+                    raise ExecutionWaitConflictError("Child wait target is not owned by this parent")
+                goal = await self.context.goal_repo.get(parent.goal_id) if parent.goal_id else None
+                stopped_goal = parent.goal_id and (goal is None or goal.owner_actor != parent.created_by
+                                                   or goal.status == GoalStatus.PAUSED or goal.status in TERMINAL_GOAL_STATUSES)
+                expired = wait.deadline_at is not None and wait.deadline_at <= current_time
+                if stopped_goal or expired:
+                    await self.context.control_plane.cancel(child.id)
+                    status = ExecutionWaitStatus.EXPIRED if expired else ExecutionWaitStatus.CANCELLED
+                    outcome = await self.resolve_wait(execution_id=parent.id, wait_id=wait.id,
+                                                      resolution_key=f"child-guard:{wait.id}:{status.value}",
+                                                      status=status,
+                                                      resolution_payload={
+                                                          "reason": "Child caller deadline expired" if expired else "Source goal no longer permits work"},
+                                                      resolved_by="child_workflow_reconciler", resume=False)
+                elif child.status in {ExecutionStatus.COMPLETED, ExecutionStatus.FAILED, ExecutionStatus.CANCELLED}:
+                    outcome = await self.resolve_wait(execution_id=parent.id, wait_id=wait.id,
+                                                      resolution_key=f"child-result:{child.id}:{child.status.value}",
+                                                      resolution_payload={"child_execution_id": child.id,
+                                                                          "child_status": child.status.value},
+                                                      resolved_by="child_workflow_reconciler", resume=True)
+                else:
+                    continue
+                outcomes.append({"wait_id": wait.id, "execution_id": parent.id,
+                                 "claimed": outcome["claimed"], "resumed": outcome["resumed"],
+                                 "status": outcome["wait"].status.value})
+            except Exception as exc:
+                outcomes.append({"wait_id": wait_id, "execution_id": parent.id, "error": str(exc)})
+        return {"scanned": len(candidates), "items": outcomes}
+
     async def wake_due_waits(self, *, now: datetime | None = None, limit: int = 100) -> dict[str, Any]:
         current_time = now or utc_now()
+        recovered = await self.recover_child_continuations(limit=limit)
+        children = await self.wake_child_waits(now=current_time, limit=limit)
         expired = await self.context.execution_store.list_expired_execution_waits(
             before=current_time,
             limit=limit,
         )
         outcomes: list[dict[str, Any]] = []
         for wait in expired:
+            if wait.metadata.get("source") == "child_workflow":
+                # Child reconciliation owns cancellation and parent source checks.
+                continue
             try:
                 outcome = await self.resolve_wait(
                     execution_id=wait.execution_id,
@@ -332,10 +558,12 @@ class ExecutionWaitService:
                     "error": str(exc),
                 })
         return {
-            "scanned": len(expired) + len(due),
+            "scanned": len(expired) + len(due) + children["scanned"] + recovered["scanned"],
             "expired_scanned": len(expired),
             "due_scanned": len(due),
-            "items": outcomes,
+            "child_scanned": children["scanned"],
+            "continuation_scanned": recovered["scanned"],
+            "items": outcomes + children["items"] + recovered["items"],
         }
 
     async def wake_event(
@@ -357,7 +585,10 @@ class ExecutionWaitService:
             normalized_correlation,
             limit=limit,
         )
-        event_waits = [wait for wait in candidates if wait.kind == ExecutionWaitKind.EVENT]
+        # Workflow completion is an internal observed condition, never an
+        # externally supplied event (even when its correlation key is known).
+        event_waits = [wait for wait in candidates if wait.kind == ExecutionWaitKind.EVENT
+                       and wait.metadata.get("source") != "child_workflow"]
         outcomes: list[dict[str, Any]] = []
         for wait in event_waits:
             try:

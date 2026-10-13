@@ -44,6 +44,14 @@ class BaseCatalogRepository(Generic[T]):
 
 
 class InMemoryCatalogRepository(BaseCatalogRepository[T]):
+    async def update_metadata_if(self, item_id, expected, metadata):
+        """Fence one-use connector linking transitions without yielding mid-update."""
+        payload = self._items.get(item_id)
+        if not payload or payload.get("status") != "active" or payload.get("metadata") != expected:
+            return False
+        payload["metadata"] = metadata
+        return True
+
     def __init__(self, model_cls: Type[T]):
         self.model_cls = model_cls
         self._items: Dict[str, Dict[str, Any]] = {}
@@ -73,6 +81,20 @@ class InMemoryCatalogRepository(BaseCatalogRepository[T]):
         payload["_updated_at"] = utc_now().isoformat()
         self._items[payload["id"]] = payload
         return self._deserialize(payload)
+
+    async def save_if_definition(self, item: T, expected_definition: dict) -> bool:
+        """Replace an existing catalog item only while its reviewed state matches."""
+        current = self._items.get(item.id)
+        if not current or current.get("_deleted_at"):
+            return False
+        if self._deserialize(current).model_dump(mode="json") != expected_definition:
+            return False
+        # No awaits between comparison and write: atomic in this in-memory store.
+        payload = self._serialize(item)
+        payload["_deleted_at"] = None
+        payload["_updated_at"] = utc_now().isoformat()
+        self._items[item.id] = payload
+        return True
 
     async def list(self, *, include_deleted: bool = False) -> List[T]:
         items = []
@@ -286,6 +308,24 @@ class WorkflowCatalogRepository(MongoCatalogRepository[WorkflowDefinition]):
         await self._remember_version(saved)
         return saved
 
+    async def save_if_revision(self, item: WorkflowDefinition, expected_revision: int, *,
+                               expected_definition: dict | None = None) -> bool:
+        """Fence the current Mongo definition before appending its next version."""
+        if item.versioning.revision != expected_revision + 1:
+            raise ValueError("Conditional workflow update must create the next revision")
+        query = {"id": item.id, "_deleted_at": None, "versioning.revision": expected_revision}
+        if expected_definition is not None:
+            # Compare literal field values, including metadata containing $ keys.
+            query["$and"] = [{key: {"$eq": value}} for key, value in expected_definition.items()]
+        payload = {**self._serialize(item), "_deleted_at": None, "_updated_at": utc_now().isoformat()}
+        result = await self.collection.update_one(query, {"$set": payload})
+        if result.matched_count != 1:
+            return False
+        # Mongo's current document and history are separate writes. A crash
+        # between them still needs reconciliation; this is not a transaction.
+        await self._remember_version(item)
+        return True
+
     async def update(self, item_id: str, patch: Dict[str, Any]) -> Optional[WorkflowDefinition]:
         updated = await super().update(item_id, patch)
         if updated is not None:
@@ -364,6 +404,22 @@ class InMemoryWorkflowCatalogRepository(InMemoryCatalogRepository[WorkflowDefini
         saved = await super().save(item)
         self._remember_version(saved)
         return saved
+
+    async def save_if_revision(self, item: WorkflowDefinition, expected_revision: int, *,
+                               expected_definition: dict | None = None) -> bool:
+        if item.versioning.revision != expected_revision + 1:
+            raise ValueError("Conditional workflow update must create the next revision")
+        current = self._items.get(item.id)
+        if not current or current.get("_deleted_at") or current["versioning"]["revision"] != expected_revision:
+            return False
+        if expected_definition is not None:
+            definition = {key: value for key, value in current.items() if not key.startswith("_")}
+            if definition != expected_definition:
+                return False
+        # The in-memory serialization and replacement have no suspension point.
+        self._items[item.id] = {**self._serialize(item), "_deleted_at": None, "_updated_at": utc_now().isoformat()}
+        self._remember_version(item)
+        return True
 
     async def update(self, item_id: str, patch: Dict[str, Any]) -> Optional[WorkflowDefinition]:
         updated = await super().update(item_id, patch)

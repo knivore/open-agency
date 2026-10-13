@@ -7,11 +7,11 @@ import httpx
 import json
 import time
 import unittest
-from unittest.mock import AsyncMock, patch
-from urllib.parse import urlencode, urlparse
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
+from unittest.mock import AsyncMock, patch
+from urllib.parse import urlencode, urlparse
 
 from app.api.context import create_test_api_context
 from app.api.main import create_app
@@ -32,7 +32,6 @@ from app.domain import (
 )
 from app.llm.base import ModelResponse, ModelToolCall
 from app.llm.registry import LLMEnvironmentConfig
-from app.services.runtime_secrets import seal_runtime_secret
 from app.services.conversations.channel_adapters import (
     AdapterInboundMessage,
     create_channel_outbound_formatter,
@@ -40,6 +39,7 @@ from app.services.conversations.channel_adapters import (
 )
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 from app.services.persona_factory import PersonaFactoryService
+from app.services.runtime_secrets import seal_runtime_secret
 
 
 class _FakeModelClient:
@@ -153,12 +153,12 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         self.client = TestClient(create_app(context=self.context))
 
     def _trust_channel_user(
-        self,
-        *,
-        user_id: str,
-        channel_type: str,
-        channel_user_id: str,
-        channel_display_name: str | None = None,
+            self,
+            *,
+            user_id: str,
+            channel_type: str,
+            channel_user_id: str,
+            channel_display_name: str | None = None,
     ) -> None:
         asyncio.run(
             self.context.user_repo.save(
@@ -179,11 +179,11 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         self.assertEqual(mapping.status_code, 200)
 
     def _publish_minimal_persona(
-        self,
-        *,
-        user_id: str,
-        persona_name: str,
-        memory_id: str,
+            self,
+            *,
+            user_id: str,
+            persona_name: str,
+            memory_id: str,
     ) -> dict:
         asyncio.run(
             self.context.user_repo.save(
@@ -218,17 +218,17 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         run_id = distill["run"]["id"]
         asyncio.run(factory.approve_item(item_id))
         asyncio.run(factory.synthesize_package_from_items(run_id))
-        approved = asyncio.run(factory.approve_run(run_id, current_user=asyncio.run(self.context.user_repo.get(user_id))))
+        asyncio.run(factory.approve_run(run_id, current_user=asyncio.run(self.context.user_repo.get(user_id))))
         return asyncio.run(factory.publish_run(run_id, current_user=asyncio.run(self.context.user_repo.get(user_id))))
 
     def _create_delivery_user_and_credential(
-        self,
-        *,
-        user_id: str,
-        credential_id: str,
-        provider: str,
-        secret_ref: str,
-        metadata: dict | None = None,
+            self,
+            *,
+            user_id: str,
+            credential_id: str,
+            provider: str,
+            secret_ref: str,
+            metadata: dict | None = None,
     ) -> None:
         asyncio.run(
             self.context.user_repo.save(
@@ -370,9 +370,9 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict(
-            "os.environ",
-            {"TELEGRAM_WEBHOOK_SECRET": "telegram-webhook-secret"},
-            clear=False,
+                "os.environ",
+                {"TELEGRAM_WEBHOOK_SECRET": "telegram-webhook-secret"},
+                clear=False,
         ):
             rejected = self.client.post(
                 "/integrations/conversations/adapters/telegram/webhook",
@@ -450,8 +450,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "telegram-token"}, clear=False), patch(
-            "app.api.routes.conversations.channels.ChannelOutboundDeliveryService.deliver_for_owner",
-            new=AsyncMock(return_value={"ok": True, "deliveries": []}),
+                "app.api.routes.conversations.channels.ChannelOutboundDeliveryService.deliver_for_owner",
+                new=AsyncMock(return_value={"ok": True, "deliveries": []}),
         ) as delivery_mock:
             response = self.client.post(
                 "/integrations/conversations/adapters/telegram/webhook",
@@ -486,8 +486,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "telegram-token"}, clear=False), patch(
-            "app.api.routes.conversations.channels.ChannelOutboundDeliveryService.deliver_for_owner",
-            new=AsyncMock(side_effect=RuntimeError("temporary network failure")),
+                "app.api.routes.conversations.channels.ChannelOutboundDeliveryService.deliver_for_owner",
+                new=AsyncMock(side_effect=RuntimeError("temporary network failure")),
         ):
             response = self.client.post(
                 "/integrations/conversations/adapters/telegram/webhook",
@@ -620,8 +620,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         self.assertEqual(mapping.status_code, 200)
 
         with patch(
-            "app.services.conversations.channel_webhooks.ChannelWebhookVerificationService.verify",
-            new=AsyncMock(return_value={"verified": True, "required": True, "provider": "discord"}),
+                "app.services.conversations.channel_webhooks.ChannelWebhookVerificationService.verify",
+                new=AsyncMock(return_value={"verified": True, "required": True, "provider": "discord"}),
         ):
             response = self.client.post(
                 "/integrations/conversations/adapters/discord/webhook",
@@ -709,31 +709,31 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         self.assertEqual(mapping.status_code, 200)
 
         with patch(
-            "app.services.conversations.channel_webhooks.ChannelWebhookVerificationService.verify",
-            new=AsyncMock(return_value={"verified": True, "required": True, "provider": "whatsapp"}),
+                "app.services.conversations.channel_webhooks.ChannelWebhookVerificationService.verify",
+                new=AsyncMock(return_value={"verified": True, "required": True, "provider": "whatsapp"}),
         ):
             response = self.client.post(
                 "/integrations/conversations/adapters/whatsapp/webhook",
                 json={
-                "entry": [
-                    {
-                        "changes": [
-                            {
-                                "value": {
-                                    "metadata": {"phone_number_id": "phone-number-1"},
-                                    "contacts": [{"wa_id": "15551234567", "profile": {"name": "WhatsApp User"}}],
-                                    "messages": [
-                                        {
-                                            "id": "wamid.1",
-                                            "from": "15551234567",
-                                            "text": {"body": "Hello through WhatsApp adapter"},
-                                        }
-                                    ],
+                    "entry": [
+                        {
+                            "changes": [
+                                {
+                                    "value": {
+                                        "metadata": {"phone_number_id": "phone-number-1"},
+                                        "contacts": [{"wa_id": "15551234567", "profile": {"name": "WhatsApp User"}}],
+                                        "messages": [
+                                            {
+                                                "id": "wamid.1",
+                                                "from": "15551234567",
+                                                "text": {"body": "Hello through WhatsApp adapter"},
+                                            }
+                                        ],
+                                    }
                                 }
-                            }
-                        ]
-                    }
-                ]
+                            ]
+                        }
+                    ]
                 },
             )
         self.assertEqual(response.status_code, 200)
@@ -1099,7 +1099,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         self.assertEqual(outbound["payload"]["channel_id"], "teams-channel-1")
         self.assertEqual(outbound["payload"]["content_type"], "html")
         self.assertIn("approval:approve:approval-teams-1", outbound["payload"]["content"])
-        self.assertEqual(outbound["payload"]["attachments"][0]["contentType"], "application/vnd.microsoft.card.adaptive")
+        self.assertEqual(outbound["payload"]["attachments"][0]["contentType"],
+                         "application/vnd.microsoft.card.adaptive")
 
     def test_teams_adapter_webhook_verifies_signature_when_credential_supplied(self) -> None:
         self._create_delivery_user_and_credential(
@@ -1184,8 +1185,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         conversation_id = conversation_response.json()["id"]
 
         with patch.dict("os.environ", {"SLACK_BOT_TOKEN": "slack-token"}, clear=False), patch(
-            "app.services.conversations.channel_delivery.httpx.request",
-            return_value=httpx.Response(200, json={"ok": True, "ts": "1712345678.000500"}),
+                "app.services.conversations.channel_delivery.httpx.request",
+                return_value=httpx.Response(200, json={"ok": True, "ts": "1712345678.000500"}),
         ) as request_mock:
             response = self.client.post(
                 f"/integrations/conversations/channels/{conversation_id}/deliver",
@@ -1371,35 +1372,35 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         approval_id = response.json()["result"]["approval_request"]["id"]
 
         with patch(
-            "app.services.conversations.channel_webhooks.ChannelWebhookVerificationService.verify",
-            new=AsyncMock(return_value={"verified": True, "required": True, "provider": "whatsapp"}),
+                "app.services.conversations.channel_webhooks.ChannelWebhookVerificationService.verify",
+                new=AsyncMock(return_value={"verified": True, "required": True, "provider": "whatsapp"}),
         ):
             callback = self.client.post(
                 "/integrations/conversations/adapters/whatsapp/webhook",
                 json={
-                "entry": [
-                    {
-                        "changes": [
-                            {
-                                "value": {
-                                    "metadata": {"phone_number_id": "phone-number-approval"},
-                                    "messages": [
-                                        {
-                                            "id": "wamid.approval",
-                                            "from": "15557654321",
-                                            "interactive": {
-                                                "button_reply": {
-                                                    "id": f"approval:approve:{approval_id}",
-                                                    "title": "Approve",
-                                                }
-                                            },
-                                        }
-                                    ],
+                    "entry": [
+                        {
+                            "changes": [
+                                {
+                                    "value": {
+                                        "metadata": {"phone_number_id": "phone-number-approval"},
+                                        "messages": [
+                                            {
+                                                "id": "wamid.approval",
+                                                "from": "15557654321",
+                                                "interactive": {
+                                                    "button_reply": {
+                                                        "id": f"approval:approve:{approval_id}",
+                                                        "title": "Approve",
+                                                    }
+                                                },
+                                            }
+                                        ],
+                                    }
                                 }
-                            }
-                        ]
-                    }
-                ]
+                            ]
+                        }
+                    ]
                 },
             )
         self.assertEqual(callback.status_code, 200)
@@ -1421,8 +1422,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "telegram-token"}, clear=False), patch(
-            "app.services.conversations.channel_delivery.httpx.request",
-            return_value=httpx.Response(200, json={"ok": True, "result": {"message_id": 1}}),
+                "app.services.conversations.channel_delivery.httpx.request",
+                return_value=httpx.Response(200, json={"ok": True, "result": {"message_id": 1}}),
         ) as request_mock:
             response = self.client.post(
                 "/integrations/conversations/adapters/telegram/deliver",
@@ -1470,7 +1471,7 @@ class ConversationChannelsRouterTests(unittest.TestCase):
 
         with patch("app.services.conversations.channel_delivery.httpx.request",
                    return_value=httpx.Response(200, json={"ok": True, "result": {"message_id": 1}}),
-        ) as request_mock:
+                   ) as request_mock:
             response = self.client.post(
                 "/integrations/conversations/adapters/telegram/deliver",
                 headers={"x-agency-user-id": "user-telegram-delivery-runtime"},
@@ -1505,9 +1506,9 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict(
-            "os.environ",
-            {"TELEGRAM_BOT_TOKEN": "telegram-token", "SSL_CERT_FILE": "/tmp/agency-ca.pem"},
-            clear=False,
+                "os.environ",
+                {"TELEGRAM_BOT_TOKEN": "telegram-token", "SSL_CERT_FILE": "/tmp/agency-ca.pem"},
+                clear=False,
         ), patch(
             "app.core.tls.macos_direct_ca_bundle",
             return_value="/tmp/agency-direct-ca-merged.pem",
@@ -1542,8 +1543,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict("os.environ", {"DISCORD_BOT_TOKEN": "discord-token"}, clear=False), patch(
-            "app.services.conversations.channel_delivery.httpx.request",
-            return_value=httpx.Response(200, json={"id": "discord-message-delivery"}),
+                "app.services.conversations.channel_delivery.httpx.request",
+                return_value=httpx.Response(200, json={"id": "discord-message-delivery"}),
         ) as request_mock:
             response = self.client.post(
                 "/integrations/conversations/adapters/discord/deliver",
@@ -1596,14 +1597,14 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict(
-            "os.environ",
-            {
-                "ONECLI_ENABLED": "true",
-                "ONECLI_GATEWAY_URL": "http://onecli:10255",
-                "ONECLI_AGENT_TOKEN_SECRET_REF": "env://ONECLI_AGENT_TOKEN",
-                "ONECLI_AGENT_TOKEN": "test-onecli-agent-token",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "ONECLI_ENABLED": "true",
+                    "ONECLI_GATEWAY_URL": "http://onecli:10255",
+                    "ONECLI_AGENT_TOKEN_SECRET_REF": "env://ONECLI_AGENT_TOKEN",
+                    "ONECLI_AGENT_TOKEN": "test-onecli-agent-token",
+                },
+                clear=False,
         ), patch(
             "app.services.conversations.channel_delivery.httpx.request",
             return_value=httpx.Response(200, json={"id": "discord-message-projection"}),
@@ -1661,8 +1662,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         )[0]
 
         with patch.dict("os.environ", {"TEAMS_BOT_TOKEN": "teams-token"}, clear=False), patch(
-            "app.services.conversations.channel_delivery.httpx.request",
-            return_value=httpx.Response(200, json={"id": "teams-message-delivery"}),
+                "app.services.conversations.channel_delivery.httpx.request",
+                return_value=httpx.Response(200, json={"id": "teams-message-delivery"}),
         ) as request_mock:
             response = self.client.post(
                 "/integrations/conversations/adapters/microsoft-teams/deliver",
@@ -1681,7 +1682,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         )
         self.assertEqual(request_kwargs["headers"], {"Authorization": "Bearer teams-token"})
         self.assertIn("attachments", request_kwargs["json"])
-        self.assertEqual(request_kwargs["json"]["attachments"][0]["contentType"], "application/vnd.microsoft.card.adaptive")
+        self.assertEqual(request_kwargs["json"]["attachments"][0]["contentType"],
+                         "application/vnd.microsoft.card.adaptive")
 
     def test_delivery_hook_sends_whatsapp_outbound_messages_with_phone_number_metadata(self) -> None:
         self._create_delivery_user_and_credential(
@@ -1702,8 +1704,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict("os.environ", {"WHATSAPP_TOKEN": "whatsapp-token"}, clear=False), patch(
-            "app.services.conversations.channel_delivery.httpx.request",
-            return_value=httpx.Response(200, json={"messages": [{"id": "wamid.delivery"}]}),
+                "app.services.conversations.channel_delivery.httpx.request",
+                return_value=httpx.Response(200, json={"messages": [{"id": "wamid.delivery"}]}),
         ) as request_mock:
             response = self.client.post(
                 "/integrations/conversations/adapters/whatsapp/deliver",
@@ -1737,8 +1739,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict("os.environ", {"SLACK_BOT_TOKEN": "slack-token"}, clear=False), patch(
-            "app.services.conversations.channel_delivery.httpx.request",
-            return_value=httpx.Response(200, json={"ok": True, "ts": "123.456"}),
+                "app.services.conversations.channel_delivery.httpx.request",
+                return_value=httpx.Response(200, json={"ok": True, "ts": "123.456"}),
         ) as request_mock:
             response = self.client.post(
                 "/integrations/conversations/adapters/slack/deliver",
@@ -1772,8 +1774,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict("os.environ", {"TWILIO_AUTH_TOKEN": "twilio-token"}, clear=False), patch(
-            "app.services.conversations.channel_delivery.httpx.request",
-            return_value=httpx.Response(201, json={"sid": "SM123"}),
+                "app.services.conversations.channel_delivery.httpx.request",
+                return_value=httpx.Response(201, json={"sid": "SM123"}),
         ) as request_mock:
             response = self.client.post(
                 "/integrations/conversations/adapters/twilio/deliver",
@@ -1812,14 +1814,14 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict(
-            "os.environ",
-            {
-                "ONECLI_ENABLED": "true",
-                "ONECLI_GATEWAY_URL": "http://onecli:10255",
-                "ONECLI_AGENT_TOKEN_SECRET_REF": "env://ONECLI_AGENT_TOKEN",
-                "ONECLI_AGENT_TOKEN": "test-onecli-agent-token",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "ONECLI_ENABLED": "true",
+                    "ONECLI_GATEWAY_URL": "http://onecli:10255",
+                    "ONECLI_AGENT_TOKEN_SECRET_REF": "env://ONECLI_AGENT_TOKEN",
+                    "ONECLI_AGENT_TOKEN": "test-onecli-agent-token",
+                },
+                clear=False,
         ), patch(
             "app.services.conversations.channel_delivery.httpx.request",
             return_value=httpx.Response(200, json={"id": "discord-message-onecli"}),
@@ -1875,12 +1877,12 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         }
 
         with patch.dict(
-            "os.environ",
-            {
-                "ONECLI_ENABLED": "true",
-                "ONECLI_GATEWAY_URL": "http://onecli:10255",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "ONECLI_ENABLED": "true",
+                    "ONECLI_GATEWAY_URL": "http://onecli:10255",
+                },
+                clear=False,
         ), patch(
             "app.services.conversations.channel_delivery.httpx.request",
             return_value=httpx.Response(200, json={"messages": [{"id": "wamid.onecli"}]}),
@@ -1926,12 +1928,12 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         )
 
         with patch.dict(
-            "os.environ",
-            {
-                "ONECLI_ENABLED": "true",
-                "ONECLI_GATEWAY_URL": "http://onecli:10255",
-            },
-            clear=False,
+                "os.environ",
+                {
+                    "ONECLI_ENABLED": "true",
+                    "ONECLI_GATEWAY_URL": "http://onecli:10255",
+                },
+                clear=False,
         ), patch(
             "app.services.conversations.channel_delivery.httpx.request",
             return_value=httpx.Response(200, json={"ok": True, "result": {"message_id": 1}}),
@@ -2008,8 +2010,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         conversation_id = conversation_response.json()["id"]
 
         with patch.dict("os.environ", {"DISCORD_BOT_TOKEN": "discord-token"}, clear=False), patch(
-            "app.services.conversations.channel_delivery.httpx.request",
-            return_value=httpx.Response(200, json={"id": "discord-message-bound"}),
+                "app.services.conversations.channel_delivery.httpx.request",
+                return_value=httpx.Response(200, json={"id": "discord-message-bound"}),
         ) as request_mock:
             response = self.client.post(
                 f"/integrations/conversations/channels/{conversation_id}/deliver",
@@ -2048,8 +2050,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         conversation_id = conversation_response.json()["id"]
 
         with patch.dict("os.environ", {"TELEGRAM_BOT_TOKEN": "telegram-token"}, clear=False), patch(
-            "app.services.conversations.channel_delivery.httpx.request",
-            return_value=httpx.Response(200, json={"ok": True, "result": {"message_id": 1}}),
+                "app.services.conversations.channel_delivery.httpx.request",
+                return_value=httpx.Response(200, json={"ok": True, "result": {"message_id": 1}}),
         ) as request_mock:
             response = self.client.post(
                 f"/integrations/conversations/channels/{conversation_id}/deliver",
@@ -2091,8 +2093,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
         conversation_id = conversation_response.json()["id"]
 
         with patch.dict("os.environ", {"WHATSAPP_ACCESS_TOKEN": "whatsapp-token"}, clear=False), patch(
-            "app.services.conversations.channel_delivery.httpx.request",
-            return_value=httpx.Response(200, json={"messages": [{"id": "wamid.bound"}]}),
+                "app.services.conversations.channel_delivery.httpx.request",
+                return_value=httpx.Response(200, json={"messages": [{"id": "wamid.bound"}]}),
         ) as request_mock:
             response = self.client.post(
                 f"/integrations/conversations/channels/{conversation_id}/deliver",
@@ -2381,7 +2383,8 @@ class ConversationChannelsRouterTests(unittest.TestCase):
             },
         )
         self.assertEqual(approved.status_code, 200)
-        self.assertEqual(approved.json()["result"]["approval_request"]["approved_by_user_id"], "external:telegram-user-anon")
+        self.assertEqual(approved.json()["result"]["approval_request"]["approved_by_user_id"],
+                         "external:telegram-user-anon")
 
     def test_channel_identity_mapping_api_lists_updates_and_deletes_mappings(self) -> None:
         asyncio.run(

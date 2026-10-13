@@ -9,6 +9,7 @@ and call this boundary for runtime state transitions.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from typing import Any, Optional
 from uuid import uuid4
@@ -17,6 +18,7 @@ from app.core.config import get_settings
 from app.core.time import utc_now
 from app.domain import ExecutionEventType, ExecutionStatus, ExecutionWaitKind, ExecutionWaitStatus
 from app.runtime.containers import ContainerRuntimeError, RuntimeContainerSpec
+from app.runtime.execution_lease import ExecutionLeaseLostError, run_with_execution_lease
 from app.runtime.execution_lifecycle import resolve_execution_runtime_policy
 from app.runtime.lifecycle import RuntimeLifecycleEventEmitter, RuntimeContainerState
 from app.runtime.native.approvals import ApprovalManager
@@ -24,7 +26,10 @@ from app.runtime.native.errors import ExecutionNotFoundError
 from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import NativeExecutionState
 from app.runtime.registry import EXECUTION_HOST_DOCKER, EXECUTION_HOST_LOCAL, RuntimeAdapterRegistry
+from app.runtime.workflow_snapshot import resolve_execution_workflow
 from app.services.execution_classification import classify_execution_staleness
+
+logger = logging.getLogger(__name__)
 
 ACTIVE_REPLACEMENT_STATUSES = {
     "queued",
@@ -93,8 +98,9 @@ def onecli_worker_environment(settings) -> dict[str, str]:
     if node_bootstrap_path:
         env["NODE_OPTIONS"] = f"{node_options} --require {node_bootstrap_path}".strip()
         env["ONECLI_NODE_PROXY_BOOTSTRAP_PATH"] = node_bootstrap_path
-    # Only HTTPS gateways need their private CA injected into worker clients.
-    if settings.onecli_gateway_ca_bundle_path and settings.onecli_gateway_url.lower().startswith("https://"):
+    # The configured CA is also needed for destination TLS handled through an
+    # HTTP proxy. Proxy transport scheme does not determine destination trust.
+    if settings.onecli_gateway_ca_bundle_path:
         ca_path = settings.onecli_gateway_ca_bundle_container_path
         env.update(
             {
@@ -250,17 +256,54 @@ class ExecutionControlPlane:
             self._tasks[execution_id] = asyncio.create_task(self._run_execution(execution_id))
         return execution
 
+    async def dispatch_queued_continuation(self, execution_id: str):
+        """Dispatch a saved wait continuation without rewriting lifecycle state.
+
+        Reconciliation may retry after process loss between QUEUED persistence
+        and task creation. The lease and queued-status check own actual dispatch.
+        """
+        execution = await self.execution_store.get_execution(execution_id)
+        if execution is None or execution.status != ExecutionStatus.QUEUED:
+            return None
+        await self._reject_unresolved_wait(execution_id)
+        if execution_id not in self._tasks or self._tasks[execution_id].done():
+            self._tasks[execution_id] = asyncio.create_task(self._run_execution(execution_id))
+        return execution
+
+    async def _invalidate_child_continuation(self, execution, *, status):
+        # Control actions and wait dispatch compete through the same conditional
+        # persistence boundary, including when resolution has not claimed yet.
+        for _ in range(5):
+            active = (execution.metadata or {}).get("active_wait") or {}
+            if active.get("source") != "child_workflow" and "child_wait_continuation" not in execution.metadata:
+                return execution
+            if execution.status.value in TERMINAL_EXECUTION_STATUSES:
+                return execution
+            updated = execution.model_copy(deep=True)
+            updated.metadata.pop("child_wait_continuation", None)
+            if active.get("source") == "child_workflow":
+                updated.metadata.pop("active_wait", None)
+            updated.status = status
+            if await self.execution_store.transition_wait_execution(execution, updated):
+                return await self.execution_store.get_execution(execution.id)
+            execution = await self.execution_store.get_execution(execution.id)
+        raise RuntimeError("Execution changed while applying control; retry the control action")
+
     async def _run_execution(self, execution_id: str):
-        acquired = await self.execution_store.acquire_lock(
-            execution_id,
-            self.worker_id,
-            stale_after_seconds=self.stale_after_seconds,
-        )
-        if not acquired:
-            return
+        acquired = False
         try:
+            acquired = await self.execution_store.acquire_lock(
+                execution_id,
+                self.worker_id,
+                stale_after_seconds=self.stale_after_seconds,
+            )
+            if not acquired:
+                return
             execution = await self.execution_store.get_execution(execution_id)
-            if execution is None:
+            if execution is None or execution.status.value != "queued":
+                # A Stop/pause/wait can win while this task is waiting for its
+                # lease. Dispatch only the still-queued record; never resurrect
+                # a cancelled run or overwrite a durable human wait.
                 return
             execution_host = self._execution_host_for(execution)
             if execution_host == EXECUTION_HOST_DOCKER:
@@ -274,42 +317,23 @@ class ExecutionControlPlane:
             execution.worker_id = self.worker_id
             execution.last_heartbeat_at = utc_now()
             await self.execution_store.update_execution(execution)
-            stop_heartbeat = asyncio.Event()
-            heartbeat_task = asyncio.create_task(
-                self._heartbeat_while_local_execution_runs(
-                    execution_id=execution_id,
-                    worker_id=self.worker_id,
-                    stop_signal=stop_heartbeat,
-                )
-            )
             try:
-                await self.runtime_registry.start_execution(execution_id)
-            finally:
-                stop_heartbeat.set()
-                heartbeat_task.cancel()
-                try:
-                    await heartbeat_task
-                except asyncio.CancelledError:
-                    pass
+                await run_with_execution_lease(
+                    execution_store=self.execution_store, execution_id=execution_id, worker_id=self.worker_id,
+                    operation=lambda: self.runtime_registry.start_execution(execution_id),
+                    interval_seconds=max(1.0, float(self.stale_after_seconds) / 3.0),
+                )
+            except ExecutionLeaseLostError:
+                logger.warning("Local worker '%s' lost authority over execution '%s'", self.worker_id, execution_id)
         finally:
-            await self.execution_store.release_lock(execution_id, self.worker_id)
-            self._tasks.pop(execution_id, None)
-
-    async def _heartbeat_while_local_execution_runs(
-            self,
-            *,
-            execution_id: str,
-            worker_id: str,
-            stop_signal: asyncio.Event,
-    ) -> None:
-        # Local runs execute in-process, so a long model/tool call can otherwise leave
-        # the run looking dead even though the event loop is still healthy.
-        interval_seconds = max(1.0, float(self.stale_after_seconds) / 3.0)
-        while not stop_signal.is_set():
-            await asyncio.sleep(interval_seconds)
-            if stop_signal.is_set():
-                break
-            await self.execution_store.heartbeat(execution_id, worker_id)
+            try:
+                if acquired:
+                    await self.execution_store.release_lock(execution_id, self.worker_id)
+            finally:
+                # A rejected/interrupted claim must not leave a dead handle.
+                # Never remove a replacement task registered during cleanup.
+                if self._tasks.get(execution_id) is asyncio.current_task():
+                    self._tasks.pop(execution_id, None)
 
     def _execution_host_for(self, execution) -> str:
         if self.execution_isolation_enabled:
@@ -329,6 +353,14 @@ class ExecutionControlPlane:
         execution = await self.execution_store.get_execution(execution_id)
         if execution is None:
             raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
+        child_wait = ((execution.metadata or {}).get("active_wait") or {}).get("source") == "child_workflow"
+        execution = await self._invalidate_child_continuation(execution, status=ExecutionStatus.PAUSED)
+        if child_wait:
+            # Pausing an in-flight child call previously requested its cleanup.
+            # Preserve that rule after the parent worker has durably suspended.
+            await self._close_pending_waits(execution, reason="operator_pause", kinds={ExecutionWaitKind.EVENT},
+                                            set_paused=True)
+            await self._cancel_descendant_executions(execution)
         if execution.status == ExecutionStatus.SLEEPING:
             await self._close_pending_waits(
                 execution,
@@ -367,11 +399,61 @@ class ExecutionControlPlane:
             )
 
     async def cancel(self, execution_id: str):
+        root = await self.execution_store.get_execution(execution_id)
+        if root is None:
+            raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
+        root_error = None
+        try:
+            result = await self._cancel_single_execution(execution_id)
+        except Exception as exc:
+            root_error = exc
+            result = await self.execution_store.get_execution(execution_id) or root
+        await self._cancel_descendant_executions(root)
+        if root_error is not None:
+            raise root_error
+        return await self.execution_store.get_execution(execution_id) or result
+
+    async def _cancel_descendant_executions(self, root):
+        if not hasattr(self.execution_store, "list_executions"):
+            return
+        executions = await self.execution_store.list_executions()
+        children = {}
+        for item in executions:
+            parent_id = (item.trigger_payload or {}).get("parent_execution_id")
+            if parent_id and item.created_by == root.created_by:
+                children.setdefault(parent_id, []).append(item)
+        pending = [root.id]
+        visited = {root.id}
+        requested, failed = [], []
+        while pending:
+            parent_id = pending.pop()
+            for child in children.get(parent_id, []):
+                if child.id in visited:
+                    continue
+                visited.add(child.id)
+                pending.append(child.id)
+                if child.status.value in TERMINAL_EXECUTION_STATUSES:
+                    continue
+                try:
+                    await self._cancel_single_execution(child.id)
+                    requested.append(child.id)
+                except Exception:
+                    failed.append(child.id)
+        if requested or failed:
+            latest = await self.execution_store.get_execution(root.id) or root
+            latest.metadata = {**(latest.metadata or {}), "descendant_control": {
+                "action": "cancel", "status": "partial_failure" if failed else "requested",
+                "requested_execution_ids": requested, "failed_execution_ids": failed,
+            }}
+            await self.execution_store.update_execution(latest)
+
+    async def _cancel_single_execution(self, execution_id: str):
         execution = await self.execution_store.get_execution(execution_id)
         if execution is None:
             raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
         if execution.status.value in TERMINAL_EXECUTION_STATUSES or execution.status.value == "cancelling":
             return execution
+        execution = await self._invalidate_child_continuation(execution, status=ExecutionStatus.CANCELLING)
         await self._close_pending_waits(execution, reason="operator_cancel")
         execution = await self.execution_store.get_execution(execution_id) or execution
         preservation = await self._partial_result_preservation_snapshot(execution, reason="cancel_requested")
@@ -744,7 +826,7 @@ class ExecutionControlPlane:
         }
         if checkpoint_terminal_node_ids:
             return checkpoint_terminal_node_ids.issubset(completed_node_ids)
-        workflow = await self.runtime_registry.workflow_repository.get_workflow(execution.workflow_id)
+        workflow = await resolve_execution_workflow(self.runtime_registry.workflow_repository, execution)
         if workflow is None or not workflow.nodes:
             return False
         task_node_ids = {
@@ -866,7 +948,7 @@ class ExecutionControlPlane:
                     reason=invalidated_revision.invalidation_reason,
                 )
             execution = await self._handle_outdated_executions(execution, revision.id)
-            workflow = await self.runtime_registry.workflow_repository.get_workflow(execution.workflow_id)
+            workflow = await resolve_execution_workflow(self.runtime_registry.workflow_repository, execution)
             runtime_policy = resolve_execution_runtime_policy(
                 settings=settings,
                 workflow=workflow,

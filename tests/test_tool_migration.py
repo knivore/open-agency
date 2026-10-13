@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from openpyxl import Workbook, load_workbook
 from pathlib import Path
+from pydantic import BaseModel
 from unittest.mock import patch
 
 from app.domain import SecuritySettings, ToolDefinition, ToolImplementationReference, ToolType
@@ -42,6 +43,22 @@ class ToolDefinitionMigrationTests(unittest.TestCase):
     def test_tool_catalog_specs_load_from_app_owned_config(self):
         self.assertIn("agency.file.write-text", load_agency_tool_registry_config().get("app_tools", {}))
         self.assertIn("agency.http.request", get_tool_catalog_specs())
+
+    def test_catalog_schema_generation_scales_with_selected_tools(self):
+        generated = []
+        original = BaseModel.model_json_schema.__func__
+
+        def generate(model, *args, **kwargs):
+            generated.append(model)
+            return original(model, *args, **kwargs)
+
+        with patch.object(BaseModel, "model_json_schema", classmethod(generate)):
+            specs = get_tool_catalog_specs()
+
+        # Count expensive work rather than wall-clock time. Building the entire
+        # model map per tool previously generated 546 schemas for 26 tools.
+        self.assertTrue(generated)
+        self.assertLessEqual(len(generated), len(specs))
 
     def test_tool_catalog_specs_point_to_app_owned_implementations(self):
         specs = get_tool_catalog_specs()

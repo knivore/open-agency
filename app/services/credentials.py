@@ -1,11 +1,10 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import re
-from typing import Any
-
 from pydantic import ValidationError
+from typing import Any
 
 from app.api.context import ApiContext
 from app.core.config import get_settings
@@ -287,7 +286,7 @@ class CredentialService:
                 return resolve_secret_ref(secret_ref)
             try:
                 value = open_runtime_secret(sealed_value)
-            except ValueError as exc:
+            except ValueError:
                 return resolve_secret_ref(secret_ref)
             if value is None:
                 return resolve_secret_ref(secret_ref)

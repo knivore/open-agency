@@ -186,7 +186,8 @@ NEXT_PUBLIC_AGENCY_DEV_AUTH_ENABLED=false
 Change backend routing to:
 
 - prefer the public API origin, for example `NEXT_PUBLIC_AGENCY_API_BASE_URL=https://api.example.com`
-- set `AGENCY_ALLOWED_ORIGINS` on the backend to the exact `open-agency-fe` origin, for example `https://app.example.com`
+- set `AGENCY_ALLOWED_ORIGINS` on the backend to the exact `open-agency-fe` origin, for example
+  `https://app.example.com`
 - do not enable `AGENCY_FE_ENABLE_BACKEND_REWRITE` in production or internet-facing deployments
 - set `AGENCY_INTERNAL_API_BASE_URL` only for explicit server-side BFF routes that need a private backend service URL
 - expose the backend only through the production ingress or API gateway, not directly from a developer laptop

@@ -502,6 +502,8 @@ ensure_cloudflared_installed() {
 
 ensure_host_backend_env_files() {
   ensure_env_file
+  load_dotenv_preserving_cli_tunnel_overrides
+  ensure_internal_api_key
   ensure_browser_runtime_signing_secret
   mkdir -p "${ROOT_DIR}/.logs"
 }
@@ -611,9 +613,13 @@ upsert_env_value() {
   local file="$1"
   local key="$2"
   local value="$3"
+  # Escape sed replacement metacharacters so configured tokens are copied literally.
+  local replacement="${value//\\/\\\\}"
+  replacement="${replacement//&/\\&}"
+  replacement="${replacement//|/\\|}"
 
   if grep -q "^${key}=" "${file}"; then
-    sed -i.bak "s|^${key}=.*|${key}=${value}|" "${file}"
+    sed -i.bak "s|^${key}=.*|${key}=${replacement}|" "${file}"
   else
     printf '%s=%s\n' "${key}" "${value}" >>"${file}"
   fi
@@ -680,6 +686,8 @@ configure_frontend_env() {
   upsert_env_value "${env_file}" "NEXT_PUBLIC_AGENCY_API_BASE_URL" "/backend"
   upsert_env_value "${env_file}" "LOCAL_BACKEND" "/backend"
   upsert_env_value "${env_file}" "AGENCY_INTERNAL_API_BASE_URL" "http://127.0.0.1:${BACKEND_PORT}"
+  upsert_env_value "${env_file}" "AGENCY_FE_BFF_IDENTITY_KEY" "${AGENCY_INTERNAL_API_KEY}"
+  upsert_env_value "${env_file}" "AGENCY_BACKEND_INTERNAL_API_KEY" "${AGENCY_INTERNAL_API_KEY}"
 
   rm -f "${env_file}.bak"
 }
@@ -1356,7 +1364,6 @@ start_background() {
   local startup_url=""
 
   ensure_host_backend_env_files
-  load_dotenv_preserving_cli_tunnel_overrides
   resolve_frontend_workspace_choice
 
   if frontend_available; then

@@ -1,6 +1,8 @@
 # Persona Factory CLI/API Workflow
 
-Persona is Agency's canonical product and API term for a reusable identity/expertise package. Other platforms may call a similar package a "skill"; in Agency, a persona can include style, expertise, memory provenance, workflows, decision patterns, tools, examples, and guardrails.
+Persona is Agency's canonical product and API term for a reusable identity/expertise package. Other platforms may call a
+similar package a "skill"; in Agency, a persona can include style, expertise, memory provenance, workflows, decision
+patterns, tools, examples, and guardrails.
 
 Backend developer guidance lives in `docs/persona-factory.md`. Platform operator entry points live in `docs/runbook.md`.
 This file is a curl-oriented appendix and should shrink over time as stable steps are folded into the platform runbook
@@ -17,14 +19,16 @@ Persona Factory is built on Agency's existing memory and agent primitives:
 - Persona is who or what the agent acts as.
 - Persona Factory is how source material becomes a governed, reusable persona.
 
-A persona is therefore not a replacement for memory or agents. It is a reviewed package of instructions, distilled memory,
-style, decision patterns, workflows, optional tool bindings, provenance, governance labels, and version state. Publishing a
-persona can materialize or bind an agent, while the persona remains the source of truth for the simulated identity or
-expertise.
+A persona is therefore not a replacement for memory or agents. It is a reviewed package of instructions, distilled
+memory, style, decision patterns, workflows, optional tool bindings, provenance, governance labels, and version state.
+Publishing a persona can materialize or bind an agent, while the persona remains the source of truth for the simulated
+identity or expertise.
 
 ## Setup
 
-Use trusted identity headers for local development, or create a bearer API token for headless usage. Persona Factory write calls require `personas:write`; catalog reads require `personas:read`. Memory listing requires `memory:read`, and manual memory/document creation requires `memory:write`.
+Use trusted identity headers for local development, or create a bearer API token for headless usage. Persona Factory
+write calls require `personas:write`; catalog reads require `personas:read`. Memory listing requires `memory:read`, and
+manual memory/document creation requires `memory:write`.
 
 ```bash
 API=http://localhost:8000
@@ -43,17 +47,22 @@ AUTH=(-H "x-agency-user-id: $USER_ID" -H "x-agency-user-email: $USER_EMAIL")
 JSON=(-H "Content-Type: application/json")
 ```
 
-If `AGENCY_INTERNAL_API_KEY` is configured, also send `x-agency-internal-api-key` to `/users/sync`. For bearer-token automation, call `POST /api-tokens` as a real user and request `personas:read`, `personas:write`, `memory:read`, and `memory:write` as needed.
+If `AGENCY_INTERNAL_API_KEY` is configured, also send `x-agency-internal-api-key` to `/users/sync`. For bearer-token
+automation, call `POST /api-tokens` as a real user and request `personas:read`, `personas:write`, `memory:read`, and
+`memory:write` as needed.
 
 ## Common Operations
 
-- Start from uploaded files: `POST /documents/intelligence`, then `POST /documents/ingest`, then `POST /persona-factory/distill`.
+- Start from uploaded files: `POST /documents/intelligence`, then `POST /documents/ingest`, then
+  `POST /persona-factory/distill`.
 - Resume backend work: `GET /persona-factory/runs`, then `GET /persona-factory/runs/{run_id}`.
 - Review extracted records: `GET /persona-factory/runs/{run_id}/items`.
-- Review source routing: `GET /persona-factory/runs/{run_id}/source-map`, then `GET /persona-factory/runs/{run_id}/sources/{source_key}`.
+- Review source routing: `GET /persona-factory/runs/{run_id}/source-map`, then
+  `GET /persona-factory/runs/{run_id}/sources/{source_key}`.
 - Correct source routing: `PATCH /persona-factory/runs/{run_id}/sources/{source_key}/classification`.
 - Rebuild one source after correction: `POST /persona-factory/runs/{run_id}/sources/{source_key}/redistill`.
-- Publish the persona: approve items, `POST /persona-factory/runs/{run_id}/synthesize-package`, `POST /persona-factory/runs/{run_id}/approve`, then `POST /persona-factory/runs/{run_id}/publish`.
+- Publish the persona: approve items, `POST /persona-factory/runs/{run_id}/synthesize-package`,
+  `POST /persona-factory/runs/{run_id}/approve`, then `POST /persona-factory/runs/{run_id}/publish`.
 
 For a backend-only lifecycle smoke test against a local API, run:
 
@@ -61,8 +70,8 @@ For a backend-only lifecycle smoke test against a local API, run:
 API=http://localhost:8000 bash scripts/persona_factory_smoke.sh
 ```
 
-The script creates one source memory, distills a persona, corrects source routing, re-distills that source, bulk-approves
-reviewable items, synthesizes, approves, publishes, and reads graph context.
+The script creates one source memory, distills a persona, corrects source routing, re-distills that source,
+bulk-approves reviewable items, synthesizes, approves, publishes, and reads graph context.
 
 By default the smoke persona is preserved so you can inspect it in `/persona`, call
 `GET /persona/{persona_id}/graph-context`, or wait for graph projection to catch up. For validation runs that should not
@@ -134,7 +143,8 @@ and persona governance labels. The document response returns `memory_ids`; pass 
 
 ## 2. Distill A Persona Draft
 
-`POST /persona-factory/distill` creates a persona if `persona_id` is omitted. Governance labels are part of the draft package and should be reviewed before publishing.
+`POST /persona-factory/distill` creates a persona if `persona_id` is omitted. Governance labels are part of the draft
+package and should be reviewed before publishing.
 
 ```bash
 curl -sS -X POST "$API/persona-factory/distill" \
@@ -157,7 +167,8 @@ PERSONA_ID=$(jq -r '.persona.id' distill.json)
 jq '.items[] | {item_type, memory_layer, title, confidence, needs_review}' distill.json
 ```
 
-Distillation mode is optional. If omitted, the backend uses `PERSONA_FACTORY_DEFAULT_DISTILLATION_MODE`, which defaults to
+Distillation mode is optional. If omitted, the backend uses `PERSONA_FACTORY_DEFAULT_DISTILLATION_MODE`, which defaults
+to
 `llm`.
 
 Deterministic mode runs the bounded local extraction pipeline:
@@ -199,8 +210,8 @@ curl -sS -X POST "$API/persona-factory/distill" \
   }'
 ```
 
-Hybrid mode runs deterministic and LLM extraction, then merges duplicate, complementary, and conflicting candidates into a
-reviewable item set:
+Hybrid mode runs deterministic and LLM extraction, then merges duplicate, complementary, and conflicting candidates into
+a reviewable item set:
 
 ```bash
 curl -sS -X POST "$API/persona-factory/distill" \
@@ -214,18 +225,19 @@ curl -sS -X POST "$API/persona-factory/distill" \
 
 The deterministic pipeline classifies each selected memory chunk, runs specialized extractors, normalizes duplicates,
 validates review state, and stores small structured items. One source memory can produce multiple records, such as
-`workflow`, `decision_pattern`, `tool_usage`, `writing_style`, `guardrail`, and `example`. LLM and hybrid modes write the
-same item contract, with extra metadata for model provenance, evidence grounding, extraction source, review flags,
+`workflow`, `decision_pattern`, `tool_usage`, `writing_style`, `guardrail`, and `example`. LLM and hybrid modes write
+the same item contract, with extra metadata for model provenance, evidence grounding, extraction source, review flags,
 distillers, and conflict groups.
 
 Persona Factory reuses document intelligence produced during ingestion or memory review. It first honors stored
 `metadata.source_intelligence.classification`, then falls back to `metadata.upload_intelligence`, then to deterministic
-source heuristics. Extracted items keep the distiller name/version, routing payload, source classification, and source refs
-so reviewers can see why a chunk became knowledge, workflow, decision, guardrail, tool, style, or example memory.
+source heuristics. Extracted items keep the distiller name/version, routing payload, source classification, and source
+refs so reviewers can see why a chunk became knowledge, workflow, decision, guardrail, tool, style, or example memory.
 
-If `model_profile_id` is supplied and source intelligence is not already present, Persona Factory uses that model profile
-for optional structured source classification before deterministic extraction. Model responses are schema-validated before
-any item is persisted; invalid labels or malformed structured responses fail the run instead of falling back silently.
+If `model_profile_id` is supplied and source intelligence is not already present, Persona Factory uses that model
+profile for optional structured source classification before deterministic extraction. Model responses are
+schema-validated before any item is persisted; invalid labels or malformed structured responses fail the run instead of
+falling back silently.
 
 The model classifier returns source intelligence for each selected chunk:
 
@@ -255,12 +267,13 @@ Persona Factory enforces safe per-run limits before creating a persona. Defaults
 Large source sets should be split into multiple distillation runs, reviewed in batches, and synthesized into later
 persona versions.
 
-For personal or entertainment personas, use governance labels such as `persona_type: "personal"`, `capability_mode: "persona_only"`, `source_basis: "chat_export"`, `sensitivity_level: "intimate"`, and `visibility: "private"` when appropriate.
-Generated packages include default governance guardrails for simulated personas, including no claim to be the actual
-person. Personal, self, and public-figure personas also receive defaults against unsupported private facts and
-overconfident responses when source support is weak.
-Identity-like source claims, such as family relationships, intimate relationships, self-representation, or private-person
-simulation language, are forced to `needs_review` even when the source classification is otherwise high confidence.
+For personal or entertainment personas, use governance labels such as `persona_type: "personal"`,
+`capability_mode: "persona_only"`, `source_basis: "chat_export"`, `sensitivity_level: "intimate"`, and
+`visibility: "private"` when appropriate. Generated packages include default governance guardrails for simulated
+personas, including no claim to be the actual person. Personal, self, and public-figure personas also receive defaults
+against unsupported private facts and overconfident responses when source support is weak. Identity-like source claims,
+such as family relationships, intimate relationships, self-representation, or private-person simulation language, are
+forced to `needs_review` even when the source classification is otherwise high confidence.
 
 Use the catalog endpoint when building CLI prompts or UI controls:
 
@@ -271,11 +284,11 @@ curl -sS "$API/persona-factory/governance-labels" "${AUTH[@]}" \
 
 Governance validation is conservative. Personal personas require explicit, self, or unverified-private-person consent.
 Unverified private-person personas must remain private. Marketplace personas must use standard sensitivity and cannot be
-based only on private memory records, uploaded private material, or chat exports. Public-figure marketplace personas must
-be based on public sources with `public_material` consent.
+based only on private memory records, uploaded private material, or chat exports. Public-figure marketplace personas
+must be based on public sources with `public_material` consent.
 
-Persona Factory lifecycle actions emit `persona` graph projection/audit events for distillation, item edits, item review,
-normalization, package synthesis, package approval, publishing, and runtime invocation.
+Persona Factory lifecycle actions emit `persona` graph projection/audit events for distillation, item edits, item
+review, normalization, package synthesis, package approval, publishing, and runtime invocation.
 
 ## 3. Review And Edit The Package
 
@@ -400,12 +413,11 @@ curl -sS -X POST "$API/persona-factory/runs/$RUN_ID/items/bulk-review" \
   | jq '{action, count, matched_count, reviewable_count, has_more}'
 ```
 
-Normalize after extraction or manual edits when sources may contain repeated claims. Normalization merges duplicate active
-items, carries all source references into the surviving item, marks merged duplicates as `superseded`, and flags simple
-conflicts as `needs_review`.
-For runs created with `model_profile_id`, normalization also asks the model for strictly schema-validated updates,
-duplicate marks, and conflict groups after deterministic normalization. Any model-suggested content or title changes are
-forced back to `needs_review` before they can be published.
+Normalize after extraction or manual edits when sources may contain repeated claims. Normalization merges duplicate
+active items, carries all source references into the surviving item, marks merged duplicates as `superseded`, and flags
+simple conflicts as `needs_review`. For runs created with `model_profile_id`, normalization also asks the model for
+strictly schema-validated updates, duplicate marks, and conflict groups after deterministic normalization. Any
+model-suggested content or title changes are forced back to `needs_review` before they can be published.
 
 ```bash
 curl -sS -X POST "$API/persona-factory/runs/$RUN_ID/normalize" \
@@ -414,7 +426,8 @@ curl -sS -X POST "$API/persona-factory/runs/$RUN_ID/normalize" \
 jq '.normalization' normalized.json
 ```
 
-After item review and optional normalization, synthesize the package from active items. Rejected and superseded items are excluded.
+After item review and optional normalization, synthesize the package from active items. Rejected and superseded items
+are excluded.
 
 ```bash
 curl -sS -X POST "$API/persona-factory/runs/$RUN_ID/synthesize-package" \
@@ -447,9 +460,10 @@ The package must keep `schema_version: 1`, a `persona` object, and `memory_layer
 
 ## 4. Approve And Publish
 
-Approval freezes the reviewed package into a version. Publishing marks it active, materializes an `AgentDefinition`, and writes persona-scoped memory with provenance.
-When the package was synthesized from reviewed items, only approved item entries are written as persona-scoped memory;
-rejected or superseded items remain in the run for audit but are not injected at runtime.
+Approval freezes the reviewed package into a version. Publishing marks it active, materializes an `AgentDefinition`, and
+writes persona-scoped memory with provenance. When the package was synthesized from reviewed items, only approved item
+entries are written as persona-scoped memory; rejected or superseded items remain in the run for audit but are not
+injected at runtime.
 
 ```bash
 curl -sS -X POST "$API/persona-factory/runs/$RUN_ID/approve" \
@@ -475,8 +489,8 @@ curl -sS "$API/persona/$PERSONA_ID/sources" "${AUTH[@]}" \
 ## 5. Use Published Personas In Workflows
 
 Publishing a persona materializes a canonical `AgentDefinition`, but workflows embed a copy of that agent under
-`agent_definitions`. The embedded copy is the workflow runtime snapshot. It does not silently change when a newer persona
-version is published.
+`agent_definitions`. The embedded copy is the workflow runtime snapshot. It does not silently change when a newer
+persona version is published.
 
 To find workflows that use a persona:
 
@@ -613,23 +627,24 @@ curl -sS -X POST "$API/persona/import" \
   }'
 ```
 
-Imports create a draft Persona version using `skill-style-import-v1` provenance. Review and publish it through the normal
-Persona Factory lifecycle before runtime use.
+Imports create a draft Persona version using `skill-style-import-v1` provenance. Review and publish it through the
+normal Persona Factory lifecycle before runtime use.
 
 ## 8. Invoke At Runtime
 
-Mention the published persona slug with `@slug` in a conversation message. Runtime loads the published persona package, persona-scoped memory, and generated agent instructions before asking the model to answer.
-Unknown mentions return a `persona_error: "not_found"` assistant message. Existing personas that are still draft,
-in review, approved-but-unpublished, or archived return `persona_error: "not_published"`; runtime loads only published
-persona versions by default.
-Use `@slug:version` to target a specific published persona version by version label or version id, for example
+Mention the published persona slug with `@slug` in a conversation message. Runtime loads the published persona package,
+persona-scoped memory, and generated agent instructions before asking the model to answer. Unknown mentions return a
+`persona_error: "not_found"` assistant message. Existing personas that are still draft, in review,
+approved-but-unpublished, or archived return `persona_error: "not_published"`; runtime loads only published persona
+versions by default. Use `@slug:version` to target a specific published persona version by version label or version id,
+for example
 `@audit-manager-persona:1.0.0`. If the requested version is not published or does not exist, runtime returns
-`persona_error: "version_not_found"`.
-Persona assistant messages include `metadata.persona_provenance` with package strategy, distillation run, source memory
-IDs, distillation item IDs, source references, and runtime context trace data for audit/debug. The runtime context trace
-shows whether the answer prompt used approved persona memory, raw source-memory fallback, graph context, or a combination.
-Persona package runtime settings may include `memory_layer_filter`, such as `["semantic", "tool"]`, to restrict which
-persona-scoped memory layers can be injected at invocation time.
+`persona_error: "version_not_found"`. Persona assistant messages include `metadata.persona_provenance` with package
+strategy, distillation run, source memory IDs, distillation item IDs, source references, and runtime context trace data
+for audit/debug. The runtime context trace shows whether the answer prompt used approved persona memory, raw
+source-memory fallback, graph context, or a combination. Persona package runtime settings may include
+`memory_layer_filter`, such as `["semantic", "tool"]`, to restrict which persona-scoped memory layers can be injected at
+invocation time.
 
 Conversation runtime requires an active main-agent profile/model setup.
 
@@ -661,15 +676,21 @@ curl -sS -X POST "$API/conversations/conversation-persona-demo/messages" \
 jq '{persona, assistant_message: .assistant_message.plain_text}' persona-response.json
 ```
 
-A successful persona-routed response includes `persona.slug` and assistant message metadata with `delivery: "persona"`, `persona_id`, `persona_slug`, and `persona_version_id`.
+A successful persona-routed response includes `persona.slug` and assistant message metadata with `delivery: "persona"`,
+`persona_id`, `persona_slug`, and `persona_version_id`.
 
 ## Graph Projection
 
-Persona Factory lifecycle actions emit graph projection events for Agency Brain and the realtime graph stream. The projection models `Persona`, `PersonaVersion`, `DistillationRun`, `DistillationItem`, and `SourceMemory`, plus package-level `Tool`, `Workflow`, and `Artifact` nodes when reviewed items synthesize those sections.
+Persona Factory lifecycle actions emit graph projection events for Agency Brain and the realtime graph stream. The
+projection models `Persona`, `PersonaVersion`, `DistillationRun`, `DistillationItem`, and `SourceMemory`, plus
+package-level `Tool`, `Workflow`, and `Artifact` nodes when reviewed items synthesize those sections.
 
-Key relationships include `PERSONA_HAS_VERSION`, `PERSONA_HAS_DISTILLATION_RUN`, `RUN_EXTRACTED_ITEM`, `ITEM_DERIVED_FROM_MEMORY`, `PERSONA_USES_TOOL`, `PERSONA_FOLLOWS_WORKFLOW`, and `PERSONA_PRODUCES_ARTIFACT`. Runtime invocation also projects the published persona to its generated agent and conversation context.
+Key relationships include `PERSONA_HAS_VERSION`, `PERSONA_HAS_DISTILLATION_RUN`, `RUN_EXTRACTED_ITEM`,
+`ITEM_DERIVED_FROM_MEMORY`, `PERSONA_USES_TOOL`, `PERSONA_FOLLOWS_WORKFLOW`, and `PERSONA_PRODUCES_ARTIFACT`. Runtime
+invocation also projects the published persona to its generated agent and conversation context.
 
-Graph read presets are available through `GET /graph/read/presets/{preset}` with `preset=persona_lineage` or `preset=persona_capability_map`.
+Graph read presets are available through `GET /graph/read/presets/{preset}` with `preset=persona_lineage` or
+`preset=persona_capability_map`.
 
 Persona runtime uses a fixed Graph RAG policy by default:
 
@@ -677,9 +698,12 @@ Persona runtime uses a fixed Graph RAG policy by default:
 - Runtime limit: `24` nodes/edges
 - Source priority: persona package, approved persona memory, persona graph context, then conversation context
 - Fallback: skip graph context without failing the persona invocation when Neo4j is disabled, unavailable, or empty
-- Conflict rule: if graph context conflicts with approved persona memory or the published package, prefer the approved memory/package
+- Conflict rule: if graph context conflicts with approved persona memory or the published package, prefer the approved
+  memory/package
 
-The `persona_capability_map` preset is intended for inspection and UI/CLI explainability. Use it when you want to show what the persona can use, follow, or produce; keep `persona_lineage` as the runtime default because it preserves source lineage and reviewed-memory provenance.
+The `persona_capability_map` preset is intended for inspection and UI/CLI explainability. Use it when you want to show
+what the persona can use, follow, or produce; keep `persona_lineage` as the runtime default because it preserves source
+lineage and reviewed-memory provenance.
 
 Inspect the graph context that runtime persona invocation can use:
 
@@ -695,8 +719,9 @@ curl -sS "$API/persona/$PERSONA_ID/graph-context?limit=24&preset=persona_capabil
   | jq '{persona: .persona.slug, policy: .policy, nodes: (.graph.nodes | length), edges: (.graph.edges | length)}'
 ```
 
-Freshly published personas can return an available but empty graph context until pending projection events are processed.
-For local validation, run the default projector service, or run one manual projection pass and repeat the inspection:
+Freshly published personas can return an available but empty graph context until pending projection events are
+processed. For local validation, run the default projector service, or run one manual projection pass and repeat the
+inspection:
 
 ```bash
 NEO4J_ENABLED=true GRAPH_CONTEXT_AUTO_RETRIEVAL_ENABLED=true docker compose up -d graph-projector
@@ -732,7 +757,8 @@ Before publishing, reviewers should confirm:
 
 - Every material memory item has source provenance and confidence.
 - Item-synthesized packages have no active `needs_review` items.
-- Personal, intimate, regulated, self, public-figure, or unverified-private-person personas have every active item explicitly approved.
+- Personal, intimate, regulated, self, public-figure, or unverified-private-person personas have every active item
+  explicitly approved.
 - `persona_type` and `capability_mode` match the intended use.
 - Consent and source basis are explicit for personal, intimate, or identity-like personas.
 - Sensitive or private personas use restrictive visibility.
@@ -761,7 +787,8 @@ The canonical Persona APIs are:
 - `GET /persona-factory/runs`
 - `GET /persona-factory/runs/{run_id}`
 - `GET /persona-factory/runs/{run_id}/items`
-  - Query filters: `source_key`, `item_type`, `memory_layer`, `review_status`, `needs_review`, `min_confidence`, `max_confidence`, `limit`, `offset`.
+    - Query filters: `source_key`, `item_type`, `memory_layer`, `review_status`, `needs_review`, `min_confidence`,
+      `max_confidence`, `limit`, `offset`.
 - `GET /persona-factory/runs/{run_id}/source-map`
 - `GET /persona-factory/runs/{run_id}/sources/{source_key}`
 - `PATCH /persona-factory/runs/{run_id}/sources/{source_key}/classification`
@@ -780,4 +807,5 @@ The canonical Persona APIs are:
 - `POST /workflows/{workflow_id}/persona-agents/{agent_id}/use-latest`
 - `POST /workflows/{workflow_id}/persona-agents/{agent_id}/keep-current`
 
-Do not add `/skills`, `/skill-factory`, or `/personas` compatibility endpoints. If Agency later imports or exports external skill-style packages, that should be an explicit adapter around the canonical Persona model.
+Do not add `/skills`, `/skill-factory`, or `/personas` compatibility endpoints. If Agency later imports or exports
+external skill-style packages, that should be an explicit adapter around the canonical Persona model.

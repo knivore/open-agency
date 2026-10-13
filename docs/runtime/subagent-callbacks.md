@@ -1,13 +1,13 @@
 # Internal Sub-Agent Callbacks
 
-Sub-agent callbacks are internal runtime events that let a sub-agent report progress, completion, failure, input needs, or
-approval needs back to the supervisor/main-agent runtime.
+Sub-agent callbacks are internal runtime events that let a sub-agent report progress, completion, failure, input needs,
+or approval needs back to the supervisor/main-agent runtime.
 
 Current scope:
 
 - supported: internal service calls through `SubAgentCallbackService`
-- supported: execution event persistence, checkpoint updates, dispatcher pause/resume hooks, idempotency, retry metadata,
-  and optional outbound webhook notifications
+- supported: execution event persistence, checkpoint updates, dispatcher pause/resume hooks, idempotency, retry
+  metadata, and optional outbound webhook notifications
 - supported: durable input and approval wait records linked to callback checkpoints
 - deferred: public third-party runtime webhook ingestion
 - forbidden: sub-agents directly calling supervisor/main-agent functions to mutate state
@@ -200,7 +200,8 @@ Each runtime event envelope includes:
 - payload SHA-256
 - created timestamp
 
-The current implementation maps runtime event envelopes into the existing execution event stream. `source`, `status`, and
+The current implementation maps runtime event envelopes into the existing execution event stream. `source`, `status`,
+and
 `payload_sha256` are persisted on execution events rather than in a separate `runtime_events` table.
 
 ## Checkpoint Metadata

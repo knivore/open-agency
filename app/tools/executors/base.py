@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from app.domain import ToolDefinition, ToolType
@@ -15,6 +16,7 @@ class ToolExecutionContext:
     task_id: str | None = None
     agent_id: str | None = None
     tool_call_id: str | None = None
+    actor_user_id: str | None = None
     runtime_registry: Any | None = None
     approval_manager: ApprovalManager | None = None
     mcp_registry: MCPClientRegistry | None = None
@@ -25,6 +27,11 @@ class ToolExecutionContext:
     # Connector-backed adapters use this binding to avoid ambiguous credential
     # selection when several instances of the same provider are configured.
     connector_binding: dict[str, Any] | None = None
+    # Stable native call coordinates; never inferred from model arguments.
+    node_id: str | None = None
+    invocation_iteration: int | None = None
+    deadline_at: datetime | None = None
+    task_attempt: int = 1
 
     def safe_metadata(self) -> dict[str, str | None]:
         return {

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Awaitable
 
 from app.core.time import utc_now
 from app.domain import ExecutionEventType, ExecutionStatus
+from app.runtime.execution_lease import ExecutionLeaseLostError, run_with_execution_lease
 from app.runtime.native.errors import ExecutionNotFoundError
 from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import NativeExecutionState
@@ -86,13 +87,10 @@ async def run_execution_worker(
         execution_timeout_seconds: float | None = None,
 ) -> int:
     if runtime_adapter_id != "native":
-        execution = await context.execution_store.get_execution(execution_id)
-        if execution is not None:
-            await _mark_worker_failure(
-                context,
-                execution,
-                f"Isolated worker does not support runtime adapter '{runtime_adapter_id}'",
-            )
+        # Bootstrap rejection is local to this process. It has not acquired
+        # authority to fail the shared execution or append its failure events.
+        logger.error("Worker '%s' rejected adapter '%s' for execution '%s' before lease acquisition",
+                     worker_id, runtime_adapter_id, execution_id)
         return WORKER_EXIT_BOOTSTRAP_FAILED
 
     deadline = asyncio.get_running_loop().time() + lock_retry_seconds
@@ -104,30 +102,19 @@ async def run_execution_worker(
         await asyncio.sleep(lock_retry_interval_seconds)
 
     if not acquired:
-        execution = await context.execution_store.get_execution(execution_id)
-        if execution is not None:
-            await _mark_worker_failure(context, execution, "Timed out acquiring execution lock inside worker")
+        # Another worker may own a healthy run. The exit code and process log
+        # describe this failed claimant, not a failure of the owned execution.
+        logger.error("Worker '%s' timed out acquiring the lease for execution '%s'",
+                     worker_id, execution_id)
         return WORKER_EXIT_BOOTSTRAP_FAILED
 
-    # Record an initial heartbeat as soon as the isolated worker owns the lock so
-    # stale detection can distinguish a live startup from a dead container.
-    await context.execution_store.heartbeat(execution_id, worker_id)
-    stop_heartbeat = asyncio.Event()
-    heartbeat_task = asyncio.create_task(
-        _heartbeat_loop(
-            context=context,
-            execution_id=execution_id,
-            worker_id=worker_id,
-            interval_seconds=heartbeat_interval_seconds,
-            stop_signal=stop_heartbeat,
-        )
-    )
-    try:
+    async def run_claimed_execution():
         execution = await context.execution_store.get_execution(execution_id)
         if execution is None:
             raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
+        if execution.worker_id != worker_id:
+            raise ExecutionLeaseLostError("Execution ownership changed during worker startup")
         execution.runtime_revision_id = runtime_revision_id
-        execution.runtime_fingerprint = execution.runtime_fingerprint
         worker_context = dict(execution.metadata.get("worker_context") or {})
         worker_context.update(
             {
@@ -151,48 +138,54 @@ async def run_execution_worker(
             )
         else:
             result = await execution_coro
+        return result
+
+    try:
+        result = await run_with_execution_lease(
+            execution_store=context.execution_store, execution_id=execution_id, worker_id=worker_id,
+            operation=run_claimed_execution, interval_seconds=heartbeat_interval_seconds,
+        )
         exit_code = _exit_code_for_execution(result)
         if exit_code != WORKER_EXIT_SUSPENDED:
             await _close_browser_sessions(execution_id)
         return exit_code
+    except ExecutionLeaseLostError:
+        # The successor owns its lifecycle and browser. Only this process exits.
+        logger.warning("Worker '%s' lost authority over execution '%s'", worker_id, execution_id)
+        return WORKER_EXIT_INFRA_FAILED
     except asyncio.TimeoutError:
         execution = await context.execution_store.get_execution(execution_id)
-        if execution is not None:
-            await _mark_worker_failure(
-                context,
-                execution,
-                f"Execution worker timed out after {execution_timeout_seconds} seconds",
-            )
+        if execution is None or execution.worker_id != worker_id:
+            return WORKER_EXIT_INFRA_FAILED
+        await _mark_worker_failure(
+            context,
+            execution,
+            f"Execution worker timed out after {execution_timeout_seconds} seconds",
+        )
         await _close_browser_sessions(execution_id)
         return WORKER_EXIT_INFRA_FAILED
     except ExecutionNotFoundError:
-        await _close_browser_sessions(execution_id)
         return WORKER_EXIT_BOOTSTRAP_FAILED
     except Exception as exc:
         logger.exception("Execution worker failed for execution '%s'", execution_id)
         execution = await context.execution_store.get_execution(execution_id)
         traceback_text = traceback.format_exc(limit=20)
-        if execution is not None:
-            execution.metadata.setdefault("runtime_diagnostics", {})["worker_exception"] = {
-                "error_type": exc.__class__.__name__,
-                "message": str(exc),
-                "traceback": traceback_text.splitlines()[-20:],
-            }
-            await _mark_worker_failure(
-                context,
-                execution,
-                f"Execution worker failed before completion: {exc.__class__.__name__}: {exc}",
-            )
+        if execution is None or execution.worker_id != worker_id:
+            return WORKER_EXIT_INFRA_FAILED
+        execution.metadata.setdefault("runtime_diagnostics", {})["worker_exception"] = {
+            "error_type": exc.__class__.__name__,
+            "message": str(exc),
+            "traceback": traceback_text.splitlines()[-20:],
+        }
+        await _mark_worker_failure(
+            context,
+            execution,
+            f"Execution worker failed before completion: {exc.__class__.__name__}: {exc}",
+        )
         traceback.print_exc()
         await _close_browser_sessions(execution_id)
         return WORKER_EXIT_INFRA_FAILED
     finally:
-        stop_heartbeat.set()
-        heartbeat_task.cancel()
-        try:
-            await heartbeat_task
-        except asyncio.CancelledError:
-            pass
         await context.execution_store.release_lock(execution_id, worker_id)
 
 
@@ -205,16 +198,16 @@ async def _run_with_active_execution_timeout(
 ):
     """Enforce worker compute time without charging time spent waiting on a human."""
     task = asyncio.ensure_future(execution_coro)
-    loop = asyncio.get_running_loop()
-    remaining_seconds = timeout_seconds
-    # Let the execution coroutine publish an immediate approval wait before the
-    # first timeout interval is classified as active work.
-    await asyncio.sleep(0)
-    current = await context.execution_store.get_execution(execution_id)
-    waiting_for_approval = current is not None and current.status == ExecutionStatus.WAITING_FOR_APPROVAL
-    last_checked_at = loop.time()
-    poll_interval_seconds = min(0.1, max(0.01, timeout_seconds / 4))
     try:
+        loop = asyncio.get_running_loop()
+        remaining_seconds = timeout_seconds
+        # Let the execution coroutine publish an immediate approval wait before the
+        # first timeout interval is classified as active work.
+        await asyncio.sleep(0)
+        current = await context.execution_store.get_execution(execution_id)
+        waiting_for_approval = current is not None and current.status == ExecutionStatus.WAITING_FOR_APPROVAL
+        last_checked_at = loop.time()
+        poll_interval_seconds = min(0.1, max(0.01, timeout_seconds / 4))
         while True:
             wait_seconds = poll_interval_seconds if waiting_for_approval else min(
                 poll_interval_seconds,
@@ -264,21 +257,6 @@ def _exit_code_for_execution(execution) -> int:
         # a fresh worker and resumes from the persisted checkpoint.
         return WORKER_EXIT_SUSPENDED
     return WORKER_EXIT_INFRA_FAILED
-
-
-async def _heartbeat_loop(
-        *,
-        context: "ApiContext",
-        execution_id: str,
-        worker_id: str,
-        interval_seconds: float,
-        stop_signal: asyncio.Event,
-) -> None:
-    while not stop_signal.is_set():
-        await asyncio.sleep(interval_seconds)
-        if stop_signal.is_set():
-            break
-        await context.execution_store.heartbeat(execution_id, worker_id)
 
 
 async def _close_browser_sessions(execution_id: str) -> None:

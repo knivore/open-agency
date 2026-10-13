@@ -1,0 +1,77 @@
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Agency browser</title>
+    <style>body {
+        font: 14px system-ui;
+        width: 350px;
+        padding: 16px;
+        color: #17212e
+    }
+
+    h1 {
+        font-size: 20px
+    }
+
+    label {
+        display: block;
+        margin-top: 12px
+    }
+
+    input, textarea {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 8px;
+        margin-top: 4px
+    }
+
+    button {
+        padding: 10px;
+        margin: 8px 4px 0 0;
+        cursor: pointer
+    }
+
+    #stop {
+        background: #a02020;
+        color: white;
+        border: 0;
+        width: 100%;
+        font-weight: bold
+    }
+
+    pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 200px;
+        overflow: auto
+    }
+
+    small {
+        display: block;
+        margin-top: 8px;
+        color: #475467
+    }</style>
+</head>
+<body><h1>Agency browser</h1>
+<p id="status">Checking connection…</p>
+<button id="stop">Stop / Take over</button>
+<small>Stops future commands. Actions already submitted cannot be undone. To resume, request a fresh pairing code from
+    JARVIS.</small>
+<section id="review" hidden><h2>Review action</h2>
+    <pre id="preview"></pre>
+    <button id="approve">Allow this action</button>
+    <button id="reject">Reject</button>
+</section>
+<hr>
+<label>One-time pairing code<input id="code" autocomplete="off" type="password"></label><label>Allowed sites, one per
+    line<textarea id="origins" rows="3"
+                  placeholder="https://github.com&#10;https://www.notion.so"></textarea></label><small>Only these exact
+    sites can be read or controlled. Clicks, typing and screenshots require review here. For a screenshot, select the
+    requested tab and open this extension on that tab before allowing it. Pairing lasts up to eight hours and ends on
+    browser or Agency restart.</small>
+<button id="pair">Pair Chrome with Agency</button>
+<p id="message" role="status"></p>
+<script src="popup.js"></script>
+</body>
+</html>

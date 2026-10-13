@@ -69,10 +69,6 @@ def _dangerous_paths(payload: dict[str, Any]) -> list[PolicyRuleResult]:
     return [PolicyRuleResult(id="no-dangerous-paths", outcome="ok")]
 
 
-def _path_blocked(path: str) -> bool:
-    return path_blocked(path, include_edit_only=True)
-
-
 def _likely_secrets(payload: dict[str, Any]) -> list[PolicyRuleResult]:
     deny_hits: list[str] = []
     warn_hits: list[str] = []

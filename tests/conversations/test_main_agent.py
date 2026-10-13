@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, patch
 
 from app.api.context import create_test_api_context
 from app.core.config import reset_settings_cache
-from app.graph.neo4j_read import GraphReadDocument, GraphReadEdge, GraphReadNode
 from app.domain import (
     AgentDefinition,
     ChannelIdentityMapping,
@@ -31,9 +30,9 @@ from app.domain import (
     UserDefinition,
     WorkflowDefinition,
 )
+from app.graph.neo4j_read import GraphReadDocument, GraphReadEdge, GraphReadNode
 from app.llm.base import ModelResponse, ModelToolCall
 from app.llm.registry import LLMEnvironmentConfig
-from app.services.conversations.core import ConversationService
 from app.services.agent_tools import (
     DEFAULT_MAIN_AGENT_SPEECH_TOOL_IDS,
     command_system_tool_ids,
@@ -46,6 +45,7 @@ from app.services.agent_tools import (
     tool_management_system_tool_ids,
     workflow_system_tool_ids,
 )
+from app.services.conversations.core import ConversationService
 from app.services.main_agent_setup.service import (
     MainAgentSetupConfig,
     MainAgentSetupRequiredError,
@@ -113,7 +113,8 @@ class _FakeModelClient:
                 else "Grade observations by evidence quality"
             )
             source_content = (
-                str(memory_payload.get("content") or "Grade observations by risk and evidence quality before escalating.")
+                str(memory_payload.get(
+                    "content") or "Grade observations by risk and evidence quality before escalating.")
                 if isinstance(memory_payload, dict)
                 else "Grade observations by risk and evidence quality before escalating."
             )
@@ -817,6 +818,577 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["role"] for item in messages["items"]], ["user", "assistant"])
         self.assertIsNotNone(_FakeModelClient.last_system_message)
 
+    async def test_unverified_tool_interface_deferral_rechecks_tools_and_continues(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"id": "deferral-chat", "created_by_user_id": "user-1"})
+        _FakeModelClient.responses = [
+            ModelResponse(
+                content="I need fresh read calls, but this call arrived in final-only form instead of letting me request the next tool.",
+                provider="fake", model="fake"),
+            ModelResponse(content=None,
+                          tool_calls=[ModelToolCall(id="inspect-current", name="list_tools", arguments={})],
+                          provider="fake", model="fake"),
+            ModelResponse(
+                content="I inspected the current catalog. Tool definitions are available; no mutation was performed.",
+                provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": "Inspect the current tool catalog",
+                                                              "content": {"text": "Inspect the current tool catalog"}}})
+        self.assertIn("inspected the current catalog", result["assistant_message"]["plain_text"])
+        messages = (await self.service.list_messages(conversation.id))["items"]
+        self.assertTrue(any(item["message_type"] == "tool_result" for item in messages))
+        self.assertFalse(any(
+            item["message_type"] == "assistant_text" and "final-only form" in (item.get("plain_text") or "") for
+            item in messages))
+        self.assertTrue(any(
+            "That claim is unverified" in str(content) for batch in _FakeModelClient.seen_messages for role, content, _
+            in batch if role == "system"))
+
+    async def test_tool_interface_repair_is_bounded_and_preserves_permission_refusals(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation(
+            {"id": "bounded-deferral-chat", "created_by_user_id": "user-1"})
+        deferral = "I cannot continue because the tool interface is unavailable."
+        _FakeModelClient.responses = [ModelResponse(content=deferral, provider="fake", model="fake") for _ in range(3)]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": "Inspect current tools",
+                                                              "content": {"text": "Inspect current tools"}}})
+        self.assertEqual(result["assistant_message"]["plain_text"], deferral)
+        self.assertEqual(len(_FakeModelClient.responses), 1)  # At most one repair, not an unbounded retry loop.
+        _FakeModelClient.responses = [
+            ModelResponse(content="I cannot reveal credentials or bypass permissions.", provider="fake", model="fake")]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": "Inspect access requirements",
+                                                              "content": {"text": "Inspect access requirements"}}})
+        self.assertEqual(result["assistant_message"]["plain_text"],
+                         "I cannot reveal credentials or bypass permissions.")
+        self.assertEqual(len(_FakeModelClient.responses), 0)
+
+    async def test_tool_interface_repair_does_not_replace_an_observed_unknown_tool_error(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation(
+            {"id": "observed-tool-error-chat", "created_by_user_id": "user-1"})
+        deferral = "I cannot continue because the tool interface is unavailable."
+        _FakeModelClient.responses = [
+            ModelResponse(content=None,
+                          tool_calls=[ModelToolCall(id="unknown-call", name="missing_fixture_tool", arguments={})],
+                          provider="fake", model="fake"),
+            ModelResponse(content=deferral, provider="fake", model="fake"),
+            ModelResponse(content="This extra request should not occur", provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": "Inspect a fictional fixture tool",
+                                                              "content": {"text": "Inspect a fictional fixture tool"}}})
+        self.assertEqual(result["assistant_message"]["plain_text"], deferral)
+        self.assertEqual(len(_FakeModelClient.responses), 1)
+        messages = (await self.service.list_messages(conversation.id))["items"]
+        self.assertTrue(
+            any(item["message_type"] == "tool_result" and "not available" in str(item["content"]) for item in messages))
+
+    async def test_named_next_read_only_check_continues_after_preliminary_tool(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"id": "next-check-chat", "created_by_user_id": "user-1"})
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(id="catalog-read", name="list_tools", arguments={})],
+                          provider="fake", model="fake"),
+            ModelResponse(
+                content="I inspected the catalog. The next read-only check needed is get_tool for agency.goal.get.",
+                provider="fake", model="fake"),
+            ModelResponse(content=None, tool_calls=[
+                ModelToolCall(id="definition-read", name="get_tool", arguments={"tool_id": "agency.goal.get"})],
+                          provider="fake", model="fake"),
+            ModelResponse(content="I inspected the catalog and the actual goal tool definition. No goal was changed.",
+                          provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": "Inspect the catalog and goal tool definition now",
+                                                              "content": {
+                                                                  "text": "Inspect the catalog and goal tool definition now"}}})
+        self.assertIn("actual goal tool definition", result["assistant_message"]["plain_text"])
+        calls = [item for item in (await self.service.list_messages(conversation.id))["items"] if
+                 item["message_type"] == "tool_call"]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(_FakeModelClient.responses), 0)
+
+    async def test_gated_tool_request_prepares_review_without_mutating_goal(self) -> None:
+        from app.domain import GoalDefinition
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        goal = await self.context.goal_repo.create(
+            GoalDefinition(objective="Unchanged synthetic goal", owner_actor="user-1"))
+        tool = await self.context.tool_repo.get("agency.goal.update")
+        self.assertIsNotNone(tool)
+        original_description = tool.description
+        payload = self.service._build_direct_reply_tool_payload([tool])
+        self.assertIn("prepare human review", payload[0]["function"]["description"])
+        self.assertIn("not executed until approved", payload[0]["function"]["description"])
+        self.assertEqual(tool.description, original_description)
+        self.assertTrue(tool.security.requires_approval)
+        conversation = await self.service.create_conversation(
+            {"id": "review-contract-chat", "created_by_user_id": "user-1"})
+        _FakeModelClient.responses = [ModelResponse(content=None, tool_calls=[ModelToolCall(
+            id="review-goal-patch", name="update_goal",
+            arguments={"goal_id": goal.id, "patch": {"objective": "Reviewed replacement"}})], provider="fake",
+                                                    model="fake")]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": "Prepare the reviewed goal objective change",
+                                                              "content": {
+                                                                  "text": "Prepare the reviewed goal objective change"}}})
+        self.assertIn("approval_request", result)
+        self.assertEqual((await self.context.goal_repo.get(goal.id)).objective, "Unchanged synthetic goal")
+        saved = (await self.service.list_messages(conversation.id))["items"]
+        self.assertTrue(any(item["message_type"] == "approval_request" for item in saved))
+
+    async def test_historical_stop_control_is_not_replayed_into_a_new_request(self) -> None:
+        from app.services.conversation_turn_control import stop_turn
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation(
+            {"id": "historical-stop-chat", "created_by_user_id": "user-1"})
+        old = await self.context.conversation_message_repo.create(ConversationMessage(
+            id="old-stopped-request", conversation_id=conversation.id, role=ConversationRole.USER,
+            message_type=ConversationMessageType.USER_TEXT, plain_text="Old read-only inspection",
+            content={"text": "Old read-only inspection"}))
+        await stop_turn(self.context, conversation_id=conversation.id, origin_message_id=old.id)
+        cancelled = await self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=conversation.id, role=ConversationRole.ASSISTANT,
+            message_type=ConversationMessageType.ASSISTANT_TEXT,
+            plain_text="Stopped this assistant turn. Completed actions are retained.",
+            metadata={"turn_id": f"turn:{old.id}", "assistant_turn_status": "cancelled"}))
+        unverified = await self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=conversation.id, role=ConversationRole.ASSISTANT,
+            message_type=ConversationMessageType.ASSISTANT_TEXT,
+            plain_text="I cannot complete this request because this turn is stopped. HISTORICAL_FALSE_STOP_FIXTURE",
+            metadata={"turn_id": "turn:older-unstopped-request"}))
+        old_interface_claim = await self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=conversation.id, role=ConversationRole.ASSISTANT,
+            message_type=ConversationMessageType.ASSISTANT_TEXT,
+            plain_text="This call arrived in final-only form instead of letting me request tools. HISTORICAL_INTERFACE_FIXTURE",
+            metadata={"turn_id": "turn:older-interface-claim"}))
+        _FakeModelClient.responses = [
+            ModelResponse(content="I cannot complete that request because the system indicates this turn is stopped.",
+                          provider="fake", model="fake"),
+            ModelResponse(content=None,
+                          tool_calls=[ModelToolCall(id="new-catalog-read", name="list_tools", arguments={})],
+                          provider="fake", model="fake"),
+            ModelResponse(content="New request inspected the catalog; old Stop remains scoped to the prior turn.",
+                          provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": "Inspect the catalog for this new request",
+                                                              "content": {
+                                                                  "text": "Inspect the catalog for this new request"}}})
+        self.assertIn("New request inspected", result["assistant_message"]["plain_text"])
+        self.assertFalse(any(role == "system" and "Stop requested for this assistant turn" in str(content)
+                             for batch in _FakeModelClient.seen_messages for role, content, _ in batch))
+        self.assertFalse(any("Stopped this assistant turn" in str(content)
+                             for batch in _FakeModelClient.seen_messages for _, content, _ in batch))
+        self.assertFalse(any("HISTORICAL_FALSE_STOP_FIXTURE" in str(content)
+                             for batch in _FakeModelClient.seen_messages for _, content, _ in batch))
+        self.assertFalse(any("HISTORICAL_INTERFACE_FIXTURE" in str(content)
+                             for batch in _FakeModelClient.seen_messages for _, content, _ in batch))
+        saved = (await self.service.list_messages(conversation.id))["items"]
+        self.assertTrue(any(item["id"].startswith("turn-stop:") for item in saved))
+        self.assertTrue(any(item["id"] == cancelled.id for item in saved))
+        self.assertTrue(any(item["id"] == unverified.id for item in saved))
+        self.assertTrue(any(item["id"] == old_interface_claim.id for item in saved))
+        self.assertTrue(any(item["message_type"] == "tool_result" for item in saved))
+
+    def test_stop_claim_correction_does_not_override_a_user_stop_request(self) -> None:
+        from app.services.agent_tools import goal_system_tool_definitions
+        from app.services.conversations.core import _unverified_tool_deferral_reason
+        for request in ("Stop this turn now.", "Stop this trial and report four fresh tool-call receipts.",
+                        "Only explain a plan for four fresh reads.", "Do not perform four fresh reads."):
+            with self.subTest(request=request):
+                self.assertIsNone(_unverified_tool_deferral_reason(
+                    "This turn is stopped.", goal_system_tool_definitions(), request,
+                    attempted_tool_ids=[], attempted_call_names=set(), current_tool_call_ids=set()))
+
+    async def test_admitted_missing_check_runs_before_final_reply(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation(
+            {"id": "admitted-check-chat", "created_by_user_id": "user-1"})
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(id="catalog-first", name="list_tools", arguments={})],
+                          provider="fake", model="fake"),
+            ModelResponse(
+                content="I inspected the catalog but did not complete the second required check. I should have called get_tool before answering.",
+                provider="fake", model="fake"),
+            ModelResponse(content=None, tool_calls=[
+                ModelToolCall(id="definition-second", name="get_tool", arguments={"tool_id": "agency.goal.get"})],
+                          provider="fake", model="fake"),
+            ModelResponse(content="Both read-only checks are complete with actual tool results.", provider="fake",
+                          model="fake"),
+        ]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": "Do both read-only checks now: catalog and goal definition",
+                                                              "content": {
+                                                                  "text": "Do both read-only checks now: catalog and goal definition"}}})
+        self.assertEqual(result["assistant_message"]["plain_text"],
+                         "Both read-only checks are complete with actual tool results.")
+        self.assertEqual(len(_FakeModelClient.responses), 0)
+
+    async def test_next_inspection_correction_does_not_replay_a_completed_read(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation(
+            {"id": "no-replayed-read-chat", "created_by_user_id": "user-1"})
+        draft = "I inspected the catalog. The next read-only check needed is list_tools, already completed."
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(id="one-read", name="list_tools", arguments={})],
+                          provider="fake", model="fake"),
+            ModelResponse(content=draft, provider="fake", model="fake"),
+            ModelResponse(content="Should not run", provider="fake", model="fake")]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": "Inspect the catalog",
+                                                              "content": {"text": "Inspect the catalog"}}})
+        self.assertEqual(result["assistant_message"]["plain_text"], draft)
+        self.assertEqual(len(_FakeModelClient.responses), 1)
+
+    async def test_next_inspection_correction_preserves_plan_only_requests(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"id": "plan-only-chat", "created_by_user_id": "user-1"})
+        draft = "The next read-only check needed is get_tool for agency.goal.get."
+        _FakeModelClient.responses = [ModelResponse(content=draft, provider="fake", model="fake"),
+                                      ModelResponse(content="Should not run", provider="fake", model="fake")]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": "Only explain the plan; do not execute any tools",
+                                                              "content": {
+                                                                  "text": "Only explain the plan; do not execute any tools"}}})
+        self.assertEqual(result["assistant_message"]["plain_text"], draft)
+        self.assertEqual(len(_FakeModelClient.responses), 1)
+        self.assertFalse(any(item["message_type"] == "tool_call" for item in
+                             (await self.service.list_messages(conversation.id))["items"]))
+
+    async def test_unattempted_review_continues_after_goal_read_without_follow_up(self) -> None:
+        from app.domain import GoalDefinition
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        goal = await self.context.goal_repo.create(
+            GoalDefinition(objective="Synthetic continuation trial", owner_actor="user-1"))
+        for name in ("agency_capability_goals_write_review", "attach_goal_evidence"):
+            with self.subTest(name=name):
+                conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+                arguments = {"goal_id": goal.id, "evidence": [{"id": "fictional-review", "summary": "Fictional proof"}]}
+                if name.startswith("agency_capability_"):
+                    arguments["action"] = "goal_evidence_attach"
+                _FakeModelClient.responses = [
+                    ModelResponse(content=None, tool_calls=[ModelToolCall(
+                        id="read-before-review", name="get_goal", arguments={"goal_id": goal.id})],
+                        provider="fake", model="fake"),
+                    ModelResponse(content=f"I am blocked because the available tool is {name}, but I have not yet called it.",
+                                  provider="fake", model="fake"),
+                    ModelResponse(content=None, tool_calls=[ModelToolCall(
+                        id="prepare-review", name=name, arguments=arguments)], provider="fake", model="fake"),
+                ]
+                result = await self.service.post_message(conversation.id, {"message": {
+                    "role": "user", "message_type": "user_text", "plain_text": "Read the goal and prepare fictional evidence for review."}})
+                self.assertIn("approval_request", result)
+                approval = result["approval_request"]
+                self.assertEqual(approval["target_id"], "agency.goal.evidence.attach")
+                self.assertEqual(approval["proposed_payload"]["arguments"]["evidence"][0]["id"], "fictional-review")
+                self.assertEqual((await self.context.goal_repo.get(goal.id)).evidence, [])
+                self.assertEqual(len(_FakeModelClient.responses), 0)
+
+    async def test_natural_evidence_review_deferral_after_three_reads_continues(self) -> None:
+        from app.domain import GoalDefinition
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        goal = await self.context.goal_repo.create(GoalDefinition(objective="Fictional review", owner_actor="user-1"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(id="catalog-read", name="list_tools", arguments={})],
+                          provider="fake", model="fake"),
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="definition-read", name="get_tool", arguments={"tool_id": "agency.goal.get"})],
+                          provider="fake", model="fake"),
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="goal-read", name="get_goal", arguments={"goal_id": goal.id})], provider="fake", model="fake"),
+            ModelResponse(content="I have not yet attached the new evidence marker or verified it afterward in this latest tool loop.",
+                          provider="fake", model="fake"),
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="natural-review", name="attach_goal_evidence",
+                arguments={"goal_id": goal.id, "evidence": [{"id": "fictional-natural-review", "summary": "Partial trial"}]})],
+                          provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text",
+            "plain_text": "Inspect the catalog, definition and goal. Prepare one goal-evidence attachment for review."}})
+        self.assertIn("approval_request", result)
+        self.assertEqual(result["approval_request"]["target_id"], "agency.goal.evidence.attach")
+        self.assertEqual((await self.context.goal_repo.get(goal.id)).evidence, [])
+        self.assertEqual(len(_FakeModelClient.responses), 0)
+        self.assertEqual(len([item for item in (await self.service.list_messages(conversation.id))["items"]
+                              if item["message_type"] == "tool_result"]), 3)
+
+    def test_natural_evidence_deferral_requires_requested_unattempted_review(self) -> None:
+        from app.services.agent_tools import goal_system_tool_definitions
+        from app.services.conversations.core import _unverified_tool_deferral_reason
+        draft = "I have not yet attached the new evidence marker."
+        for request, attempted in [
+            ("Only explain the plan for preparing evidence for review.", []),
+            ("Inspect the goal. Do not prepare evidence for review.", []),
+            ("Inspect the goal.", []),
+            ("Prepare evidence for review.", ["agency.goal.evidence.attach"]),
+        ]:
+            with self.subTest(request=request, attempted=attempted):
+                self.assertIsNone(_unverified_tool_deferral_reason(
+                    draft, goal_system_tool_definitions(), request, attempted_tool_ids=attempted,
+                    attempted_call_names={"get_goal"}))
+
+    async def test_fresh_receipt_claims_continue_only_after_distinct_successful_reads(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        stale = "Completed three fresh reads: tool-call-old-catalog, tool-call-old-goal-read, tool-call-old-workflow-read."
+        def call(call_id, name, arguments):
+            return ModelResponse(content=None, tool_calls=[ModelToolCall(id=call_id, name=name, arguments=arguments)],
+                                 provider="fake", model="fake")
+        _FakeModelClient.responses = [
+            call("tool-call-current-catalog", "list_tools", {}),
+            ModelResponse(content=stale, provider="fake", model="fake"),
+            call("tool-call-current-goal-tool", "get_tool", {"tool_id": "agency.goal.get"}),
+            ModelResponse(content=stale, provider="fake", model="fake"),
+            call("tool-call-current-workflow-tool", "get_tool", {"tool_id": "agency.workflow.get"}),
+            ModelResponse(content="Completed three fresh reads: tool-call-current-catalog, tool-call-current-goal-tool, tool-call-current-workflow-tool.",
+                          provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text",
+            "plain_text": "Perform three fresh tool reads: list the catalog, inspect agency.goal.get, then agency.workflow.get. Report three actual fresh tool-call receipts."}})
+        self.assertIn("tool-call-current-workflow-tool", result["assistant_message"]["plain_text"])
+        self.assertNotIn("tool-call-old-", result["assistant_message"]["plain_text"])
+        self.assertEqual(len(_FakeModelClient.responses), 0)
+
+    async def test_repeated_reads_cannot_renew_fresh_receipt_correction(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        stale = "Completed three fresh reads: tool-call-old-catalog, tool-call-old-goal-read, tool-call-old-workflow-read."
+        def call(call_id, name, arguments):
+            return ModelResponse(content=None, tool_calls=[ModelToolCall(id=call_id, name=name, arguments=arguments)],
+                                 provider="fake", model="fake")
+        _FakeModelClient.responses = [
+            call("tool-call-current-catalog", "list_tools", {}),
+            ModelResponse(content=stale, provider="fake", model="fake"),
+            call("tool-call-current-goal-tool", "get_tool", {"tool_id": "agency.goal.get"}),
+            ModelResponse(content=stale, provider="fake", model="fake"),
+            call("tool-call-current-repeat", "get_tool", {"tool_id": "agency.goal.get"}),
+            ModelResponse(content=stale, provider="fake", model="fake"),
+            ModelResponse(content="Must not continue without new progress", provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text",
+            "plain_text": "Perform three fresh tool reads and report three actual fresh tool-call receipts."}})
+        self.assertIn("incomplete", result["assistant_message"]["plain_text"])
+        self.assertNotIn("Completed three", result["assistant_message"]["plain_text"])
+        self.assertEqual(len(_FakeModelClient.responses), 1)
+
+    async def test_missing_result_deferral_does_not_retry_an_attempted_tool(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        draft = "I have not received a successful get_goal result; the owned goal was not found."
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="missing-goal", name="get_goal", arguments={"goal_id": "missing"})], provider="fake", model="fake"),
+            ModelResponse(content=draft, provider="fake", model="fake"),
+            ModelResponse(content="Must not retry", provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": "Read the specified goal."}})
+        self.assertEqual(result["assistant_message"]["plain_text"], draft)
+        self.assertEqual(len(_FakeModelClient.responses), 1)
+
+    async def test_missing_tool_deferral_preserves_plan_only_scope(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        draft = "I have not yet called get_goal; this is the plan only."
+        _FakeModelClient.responses = [ModelResponse(content=draft, provider="fake", model="fake"),
+                                      ModelResponse(content="Must not continue", provider="fake", model="fake")]
+        result = await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": "Only explain the plan; do not execute any tools."}})
+        self.assertEqual(result["assistant_message"]["plain_text"], draft)
+        self.assertEqual(len(_FakeModelClient.responses), 1)
+
+    async def test_stop_during_corrective_model_call_prevents_review(self) -> None:
+        from app.domain import GoalDefinition
+        from app.services.conversation_turn_control import stop_turn
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        goal = await self.context.goal_repo.create(GoalDefinition(objective="Fictional Stop trial", owner_actor="user-1"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        correcting = asyncio.Event()
+        calls = 0
+
+        async def generate(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return ModelResponse(content=None, tool_calls=[ModelToolCall(
+                    id="initial-read", name="get_goal", arguments={"goal_id": goal.id})], provider="fake", model="fake")
+            if calls == 2:
+                return ModelResponse(content="I cannot prepare the review because this turn is stopped.",
+                                     provider="fake", model="fake")
+            correcting.set()
+            await asyncio.Event().wait()
+
+        client = _FakeModelClient(await self.context.model_profile_repo.get("profile-fake"), None)
+        client.agenerate_text = generate
+        self.context.llm_provider_registry.register("fake", lambda profile, env: client)
+        task = asyncio.create_task(self.service.post_message(conversation.id, {"message": {
+            "id": "corrective-stop-origin", "role": "user", "message_type": "user_text",
+            "plain_text": "Read the goal and prepare fictional evidence for review."}}))
+        try:
+            await asyncio.wait_for(correcting.wait(), 4)
+            await stop_turn(self.context, conversation_id=conversation.id, origin_message_id="corrective-stop-origin")
+            result = await asyncio.wait_for(task, 3)
+            self.assertEqual(result["assistant_message"]["metadata"]["assistant_turn_status"], "cancelled")
+            saved = (await self.service.list_messages(conversation.id))["items"]
+            self.assertFalse(any(m["message_type"] == "approval_request" for m in saved))
+            self.assertEqual((await self.context.goal_repo.get(goal.id)).evidence, [])
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_legacy_oversized_provider_error_is_safe_to_display_without_rewriting_history(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        text = ("I could not reach the configured LLM for this main agent. "
+                + "FICTIONAL_PRIVATE_PROMPT " * 50000 + " input_too_large")
+        error = await self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=conversation.id, role=ConversationRole.ASSISTANT,
+            message_type=ConversationMessageType.ASSISTANT_TEXT, plain_text=text, content={"text": text}))
+        normal = await self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=conversation.id, role=ConversationRole.ASSISTANT,
+            message_type=ConversationMessageType.ASSISTANT_TEXT, plain_text="Actual report " * 1000))
+        displayed = (await self.service.list_messages(conversation.id))["items"]
+        safe = next(item for item in displayed if item["id"] == error.id)
+        self.assertLess(len(safe["plain_text"]), 500)
+        self.assertTrue(safe["metadata"]["legacy_provider_error_omitted"])
+        self.assertNotIn("FICTIONAL_PRIVATE_PROMPT", str(safe))
+        self.assertEqual(self.service.serialize_message_event(error)["message"], safe)
+        self.assertEqual((await self.context.conversation_message_repo.get(error.id)).plain_text, text)
+        self.assertEqual(next(item for item in displayed if item["id"] == normal.id)["plain_text"], normal.plain_text)
+
+    async def test_stop_during_input_budget_preparation_prevents_model_dispatch(self) -> None:
+        from app.services.conversation_turn_control import stop_turn
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        prepared = asyncio.Event()
+        client = _FakeModelClient(await self.context.model_profile_repo.get("profile-fake"), None)
+        client.prepare_context = lambda messages, **kwargs: (messages, {"compacted": True})
+        self.context.llm_provider_registry.register("fake", lambda profile, env: client)
+        publish = self.service.publish_activity_event
+
+        async def activity(service, *args, **kwargs):
+            result = await publish(*args, **kwargs)
+            if len(args) > 2 and args[2] == "Fitting context to the model request":
+                prepared.set()
+                await asyncio.Event().wait()
+            return result
+
+        with patch.object(ConversationService, "publish_activity_event", new=activity):
+            task = asyncio.create_task(self.service.post_message(conversation.id, {"message": {
+                "id": "budget-stop-origin", "role": "user", "message_type": "user_text",
+                "plain_text": "Inspect the saved goal."}}))
+            try:
+                await asyncio.wait_for(prepared.wait(), 4)
+                await stop_turn(self.context, conversation_id=conversation.id, origin_message_id="budget-stop-origin")
+                result = await asyncio.wait_for(task, 3)
+                self.assertEqual(result["assistant_message"]["metadata"]["assistant_turn_status"], "cancelled")
+                self.assertEqual(_FakeModelClient.seen_tools, [])
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_tool_deferral_does_not_extend_exhausted_round_budget(self) -> None:
+        from app.services.agent_tools import goal_system_tool_definitions
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        origin = ConversationMessage(conversation_id=conversation.id, role=ConversationRole.USER,
+                                     message_type=ConversationMessageType.USER_TEXT,
+                                     plain_text="Read a goal and prepare evidence for review.")
+        draft = "I have not yet called agency_capability_goals_write_review."
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="budget-read", name="get_goal", arguments={"goal_id": "missing"})], provider="fake", model="fake"),
+            ModelResponse(content=draft, provider="fake", model="fake"),
+            ModelResponse(content="Must not exceed budget", provider="fake", model="fake"),
+        ]
+        result = await self.service._call_direct_reply_model(
+            profile=await self.service._resolve_main_profile(conversation.id), instructions=None,
+            model_profile=await self.context.model_profile_repo.get("profile-fake"), history=[origin],
+            conversation_id=conversation.id, tools=goal_system_tool_definitions(), max_tool_iterations=2)
+        self.assertEqual(result["text"], draft)
+        self.assertEqual(len(_FakeModelClient.responses), 1)
+        self.assertEqual(len(_FakeModelClient.seen_tools), 2)
+
+    def test_deferral_does_not_reoffer_group_containing_attempted_mutation(self) -> None:
+        from app.services.agent_tools import goal_system_tool_definitions
+        from app.services.conversations.core import _unverified_tool_deferral_reason
+        reason = _unverified_tool_deferral_reason(
+            "I have not yet called agency_capability_goals_write_review.", goal_system_tool_definitions(),
+            "Prepare the evidence review", attempted_tool_ids=["agency.goal.evidence.attach"],
+            attempted_call_names={"attach_goal_evidence"})
+        self.assertIsNone(reason)
+
+    async def test_missing_result_for_available_tool_is_inspected_before_final_reply(self) -> None:
+        from app.domain import GoalDefinition
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        goal = await self.context.goal_repo.create(
+            GoalDefinition(objective="Synthetic inspection", owner_actor="user-1"))
+        conversation = await self.service.create_conversation(
+            {"id": "missing-goal-result-chat", "created_by_user_id": "user-1"})
+        _FakeModelClient.responses = [
+            ModelResponse(content="I need to inspect the goal, but I didn’t receive a fresh get_goal result yet.",
+                          provider="fake", model="fake"),
+            ModelResponse(content=None, tool_calls=[
+                ModelToolCall(id="goal-inspection", name="get_goal", arguments={"goal_id": goal.id})], provider="fake",
+                          model="fake"),
+            ModelResponse(
+                content="I inspected the saved goal. It remains incomplete and no background work was started.",
+                provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(conversation.id,
+                                                 {"message": {"role": "user", "message_type": "user_text",
+                                                              "plain_text": f"Inspect saved goal {goal.id}",
+                                                              "content": {"text": f"Inspect saved goal {goal.id}"}}})
+        self.assertIn("inspected the saved goal", result["assistant_message"]["plain_text"])
+        messages = (await self.service.list_messages(conversation.id))["items"]
+        self.assertTrue(
+            any(item["message_type"] == "tool_result" and goal.id in str(item["content"]) for item in messages))
+        self.assertEqual((await self.context.goal_repo.get(goal.id)).status.value, "created")
+
     async def test_post_message_returns_exact_greetings_without_calling_the_model(self) -> None:
         await self.setup_service.create_main_agent(
             MainAgentSetupConfig(
@@ -836,12 +1408,12 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch.dict(
-            os.environ,
-            {
-                "MAIN_AGENT_ROUTER_ENABLED": "false",
-                "MAIN_AGENT_ROUTER_FAST_PATH_ENABLED": "true",
-                "MAIN_AGENT_ROUTER_FAST_PATH_RULES": "greeting",
-            },
+                os.environ,
+                {
+                    "MAIN_AGENT_ROUTER_ENABLED": "false",
+                    "MAIN_AGENT_ROUTER_FAST_PATH_ENABLED": "true",
+                    "MAIN_AGENT_ROUTER_FAST_PATH_RULES": "greeting",
+                },
         ):
             reset_settings_cache()
             result = await self.service.post_message(
@@ -1013,7 +1585,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime_context["graph_context"]["edge_count"], 2)
         self.assertEqual(runtime_context["graph_context"]["policy"]["invocation_type"], "persona_runtime")
         self.assertEqual(runtime_context["graph_context"]["policy"]["preset"], "persona_lineage")
-        self.assertEqual(runtime_context["graph_context"]["policy"]["fallback"], "skip_graph_context_without_failing_invocation")
+        self.assertEqual(runtime_context["graph_context"]["policy"]["fallback"],
+                         "skip_graph_context_without_failing_invocation")
         self.assertIn("# Persona Graph Context", _FakeModelClient.last_system_message or "")
         self.assertIn("Policy: preset=persona_lineage", _FakeModelClient.last_system_message or "")
         self.assertIn("Audit Review Workflow", _FakeModelClient.last_system_message or "")
@@ -1245,8 +1818,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         package.setdefault("runtime", {})["memory_layer_filter"] = ["tool"]
         await self.context.persona_version_repo.save(version.model_copy(update={"package": package}))
         for memory_id, layer, content in (
-            ("persona-layer-semantic-memory", "semantic", "Semantic-only persona memory should be filtered out."),
-            ("persona-layer-tool-memory", "tool", "Tool-layer persona memory should be injected."),
+                ("persona-layer-semantic-memory", "semantic", "Semantic-only persona memory should be filtered out."),
+                ("persona-layer-tool-memory", "tool", "Tool-layer persona memory should be injected."),
         ):
             await self.context.memory_repo.create(
                 MemoryRecord(
@@ -1380,6 +1953,25 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["assistant_message"]["metadata"]["persona_error"], "not_found")
         self.assertIn("could not find", result["assistant_message"]["plain_text"])
         self.assertIsNone(_FakeModelClient.last_system_message)
+
+    async def test_persona_mention_cannot_load_another_owners_published_package(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use owned resources", model_profile_id="profile-fake"))
+        published = await self._publish_minimal_persona(user_id="foreign-persona-owner",
+                                                        persona_name="Private Fixture Persona",
+                                                        memory_id="foreign-fixture-source")
+        conversation = await self.service.create_conversation(
+            {"id": "other-owner-chat", "created_by_user_id": "user-1"})
+        slug = published["persona"]["slug"]
+        with patch.object(ConversationService, "_resolve_persona_invocation_version", new=AsyncMock()) as load_version:
+            result = await self.service.post_message(conversation.id,
+                                                     {"message": {"role": "user", "message_type": "user_text",
+                                                                  "plain_text": f"@{slug} explain your source knowledge",
+                                                                  "content": {
+                                                                      "text": f"@{slug} explain your source knowledge"}}})
+        self.assertEqual(result["assistant_message"]["metadata"]["persona_error"], "not_found")
+        load_version.assert_not_awaited()
+        self.assertEqual(_FakeModelClient.seen_messages, [])
 
     async def test_post_message_reports_unpublished_persona_mention(self) -> None:
         user = await self.context.user_repo.create(
@@ -1589,7 +2181,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                 "assistant_message": {"id": "assistant-later"},
             }
 
-        with patch.object(ConversationService, "_complete_user_text_response", new=AsyncMock(side_effect=slow_complete)):
+        with patch.object(ConversationService, "_complete_user_text_response",
+                          new=AsyncMock(side_effect=slow_complete)):
             result = await self.service.post_message(
                 conversation.id,
                 {
@@ -1679,19 +2272,18 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
             tool["function"]["name"]
             for tool in (_FakeModelClient.seen_tools[-1] or [])
         ]
-        self.assertIn("get_workflow", tool_names)
-        self.assertIn("list_workflows", tool_names)
-        self.assertIn("propose_workflow_create", tool_names)
-        self.assertIn("propose_workflow_update", tool_names)
-        self.assertIn("run_workflow", tool_names)
-        self.assertIn("list_tools", tool_names)
-        self.assertIn("get_tool", tool_names)
-        self.assertIn("propose_tool_create", tool_names)
-        self.assertIn("propose_tool_update", tool_names)
-        self.assertIn("list_memories", tool_names)
-        self.assertIn("remember_memory", tool_names)
-        self.assertIn("update_memory", tool_names)
-        self.assertIn("delete_memory", tool_names)
+        actions = {action for item in (_FakeModelClient.seen_tools[-1] or [])
+                   for action in item["function"]["parameters"].get("properties", {}).get("action", {}).get("enum", [])}
+        for name, action in [
+            ("get_workflow", "workflow_get"), ("list_workflows", "workflow_list"),
+            ("propose_workflow_create", "workflow_propose_create"),
+            ("propose_workflow_update", "workflow_propose_update"),
+            ("run_workflow", "workflow_run"), ("list_tools", "tool_list"), ("get_tool", "tool_get"),
+            ("propose_tool_create", "tool_propose_create"), ("propose_tool_update", "tool_propose_update"),
+            ("list_memories", "memory_list"), ("remember_memory", "memory_remember"),
+            ("update_memory", "memory_update"), ("delete_memory", "memory_delete"),
+        ]:
+            self.assertTrue(name in tool_names or action in actions, name)
         messages = await self.service.list_messages(conversation.id)
         self.assertEqual(
             [item["message_type"] for item in messages["items"]],
@@ -2168,7 +2760,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                 content="Older discussion has already been compacted into this handoff pack.",
                 summary="History compaction pack.",
                 memory_type="context_pack",
-                metadata={"mode": "handoff"},
+                metadata={"mode": "handoff", "source_message_start_id": "message-history-compaction-00",
+                          "source_message_end_id": "message-history-compaction-09"},
                 tags=["context_pack", "conversation", "handoff"],
             )
         )
@@ -2245,7 +2838,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                 content="Token-heavy older discussion is already compacted.",
                 summary="Token threshold pack.",
                 memory_type="context_pack",
-                metadata={"mode": "handoff"},
+                metadata={"mode": "handoff", "source_message_start_id": "message-token-compaction-00",
+                          "source_message_end_id": "message-token-compaction-02"},
                 tags=["context_pack", "conversation", "handoff"],
             )
         )
@@ -2459,16 +3053,13 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
             *graph_system_tool_ids(),
             *goal_system_tool_ids(),
         ]
+        # Default system-tool families evolve independently of this computer-use
+        # test; require the baseline and assert the exact visible computer grants.
+        self.assertTrue(set([*expected_system_tool_ids, *DEFAULT_MAIN_AGENT_SPEECH_TOOL_IDS])
+                        .issubset(set(agent.tool_ids)))
         self.assertEqual(
-            sorted(agent.tool_ids),
-            sorted(
-                [
-                    *expected_system_tool_ids,
-                    *DEFAULT_MAIN_AGENT_SPEECH_TOOL_IDS,
-                    "mcp:computer-use-macos:press_key",
-                    "mcp:computer-use-macos:snapshot",
-                ]
-            ),
+            sorted(tool_id for tool_id in agent.tool_ids if tool_id.startswith("mcp:computer-use-")),
+            ["mcp:computer-use-macos:press_key", "mcp:computer-use-macos:snapshot"],
         )
 
     async def test_post_message_executes_safe_tool_calls_and_persists_tool_messages(self) -> None:
@@ -2937,8 +3528,10 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         messages = await self.service.list_messages(conversation.id)
         self.assertEqual(
             [item["message_type"] for item in messages["items"]],
-            ["user_text", "tool_call", "workflow_proposal", "tool_result", "approval_result"],
+            ["user_text", "tool_call", "workflow_proposal", "tool_result", "approval_result", "system_note"],
         )
+        self.assertEqual(messages["items"][-1]["metadata"]["source"], "setup_mutation_receipt")
+        self.assertEqual(messages["items"][-1]["content"]["status"], "persisted")
         self.assertEqual(messages["items"][3]["content"]["result"]["status"], "approval_requested")
         self.assertEqual(
             messages["items"][3]["content"]["result"]["approval_request_id"],
@@ -2987,7 +3580,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
-        self.assertEqual(result["assistant_message"]["plain_text"], "Main-agent workflow mutation is disabled by policy.")
+        self.assertEqual(result["assistant_message"]["plain_text"],
+                         "Main-agent workflow mutation is disabled by policy.")
         self.assertNotIn("approval_request", result)
         self.assertIsNone(await self.context.workflow_repo.get("workflow-kill-switch"))
 
@@ -3373,8 +3967,10 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         messages = await self.service.list_messages(conversation.id)
         self.assertEqual(
             [item["message_type"] for item in messages["items"]],
-            ["user_text", "tool_call", "workflow_update_proposal", "tool_result", "approval_result"],
+            ["user_text", "tool_call", "workflow_update_proposal", "tool_result", "approval_result", "system_note"],
         )
+        self.assertEqual(messages["items"][-1]["metadata"]["source"], "setup_mutation_receipt")
+        self.assertEqual(messages["items"][-1]["content"]["status"], "persisted")
         self.assertEqual(messages["items"][3]["content"]["result"]["status"], "approval_requested")
         self.assertEqual(
             messages["items"][3]["content"]["result"]["approval_request_id"],
@@ -3521,8 +4117,10 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         messages = await self.service.list_messages(conversation.id)
         self.assertEqual(
             [item["message_type"] for item in messages["items"]],
-            ["user_text", "tool_call", "workflow_update_proposal", "tool_result", "approval_result"],
+            ["user_text", "tool_call", "workflow_update_proposal", "tool_result", "approval_result", "system_note"],
         )
+        self.assertEqual(messages["items"][-1]["metadata"]["source"], "setup_mutation_receipt")
+        self.assertEqual(messages["items"][-1]["content"]["status"], "persisted")
         self.assertEqual(messages["items"][3]["content"]["result"]["status"], "approval_requested")
         self.assertEqual(messages["items"][3]["content"]["result"]["approval_request_id"], approval["id"])
 
@@ -4194,7 +4792,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["assistant_message"]["plain_text"].startswith("Generated:"))
         self.assertNotIn("approval_request", result)
         self.assertEqual(len(_FakeModelClient.seen_messages), 1)
-        self.assertEqual(_FakeModelClient.seen_messages[0][-1][1], request_text)
+        self.assertEqual(next(content for role, content, _ in reversed(_FakeModelClient.seen_messages[0])
+                              if role == "user"), request_text)
 
     async def test_plain_text_workflow_update_does_not_use_builder_before_llm(self) -> None:
         await self.context.workflow_repo.save(
@@ -4364,7 +4963,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["assistant_message"]["plain_text"].startswith("Generated:"))
         self.assertNotIn("approval_request", result)
         self.assertEqual(len(_FakeModelClient.seen_messages), 1)
-        self.assertEqual(_FakeModelClient.seen_messages[0][-1][1], request_text)
+        self.assertEqual(next(content for role, content, _ in reversed(_FakeModelClient.seen_messages[0])
+                              if role == "user"), request_text)
 
     async def test_direct_reply_surfaces_codex_reauth_without_model_call(self) -> None:
         await self.context.model_profile_repo.save(
@@ -4542,8 +5142,10 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         messages = await self.service.list_messages(conversation.id)
         self.assertEqual(
             [item["message_type"] for item in messages["items"]],
-            ["user_text", "tool_call", "approval_request", "tool_result", "approval_result"],
+            ["user_text", "tool_call", "approval_request", "tool_result", "approval_result", "system_note"],
         )
+        self.assertEqual(messages["items"][-1]["metadata"]["source"], "setup_mutation_receipt")
+        self.assertEqual(messages["items"][-1]["content"]["status"], "persisted")
         self.assertEqual(messages["items"][3]["content"]["result"]["status"], "approval_requested")
         self.assertEqual(
             messages["items"][3]["content"]["result"]["approval_request_id"],
@@ -5264,7 +5866,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
 
         replayed_assistant_tool_calls = [
             tool_calls
-            for message, tool_calls in zip(_FakeModelClient.seen_messages[-1], _FakeModelClient.seen_message_tool_calls[-1])
+            for message, tool_calls in
+            zip(_FakeModelClient.seen_messages[-1], _FakeModelClient.seen_message_tool_calls[-1])
             if message[0] == "assistant" and tool_calls
         ]
         self.assertEqual(replayed_assistant_tool_calls, [[("tool-call-2", "echo_tool")]])

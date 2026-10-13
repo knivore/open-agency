@@ -5,9 +5,8 @@ import json
 import os
 import unittest
 from dataclasses import dataclass
-from unittest.mock import patch
-
 from pydantic import ValidationError
+from unittest.mock import patch
 
 from app.api.context import create_test_api_context
 from app.core.config import Settings, reset_settings_cache
@@ -29,6 +28,13 @@ from app.domain import (
     ModelProfileDefinition,
 )
 from app.llm.base import ModelResponse, ModelToolCall
+from app.services.agent_tools import AgentToolResolver
+from app.services.agent_tools import (
+    memory_system_tool_definitions,
+    tool_management_system_tool_definitions,
+    workflow_system_tool_definitions,
+)
+from app.services.conversations.core import ConversationService
 from app.services.conversations.intent_routing import (
     DeterministicFastPathClassifier,
     LightweightIntentRouter,
@@ -38,15 +44,9 @@ from app.services.conversations.intent_routing import (
     redact_routing_text,
     routing_cache_key,
 )
-from app.services.conversations.core import ConversationService
 from app.services.conversations.policy import MainAgentPolicyService
-from app.services.agent_tools import AgentToolResolver
-from app.services.agent_tools import (
-    memory_system_tool_definitions,
-    tool_management_system_tool_definitions,
-    workflow_system_tool_definitions,
-)
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
+from app.tools.consolidation import build_tool_payload
 from app.tools.names import tool_call_name
 from app.tools.routing import compact_tool_groups, resolve_tool_groups, tool_catalogue_version
 
@@ -547,12 +547,12 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_authoritative_direct_route_sends_no_tool_schemas(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "MAIN_AGENT_ROUTER_ENABLED": "true",
-                "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
-                "MAIN_AGENT_ROUTER_DIRECT_RESPONSE_ENABLED": "true",
-            },
+                os.environ,
+                {
+                    "MAIN_AGENT_ROUTER_ENABLED": "true",
+                    "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+                    "MAIN_AGENT_ROUTER_DIRECT_RESPONSE_ENABLED": "true",
+                },
         ):
             reset_settings_cache()
             await self.setup.create_main_agent(
@@ -583,11 +583,11 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_authoritative_selected_route_exposes_only_approved_group(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "MAIN_AGENT_ROUTER_ENABLED": "true",
-                "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
-            },
+                os.environ,
+                {
+                    "MAIN_AGENT_ROUTER_ENABLED": "true",
+                    "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+                },
         ):
             reset_settings_cache()
             profile = await self.setup.create_main_agent(
@@ -618,19 +618,20 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(selected_payload), len(agent.tool_ids))
         available_tools = await AgentToolResolver(self.context).resolve_agent_tools(agent)
         expected_names = {
-            tool_call_name(tool)
-            for tool in self.context.tool_service.tool_registry.resolve_tool_groups(available_tools, ["memory.read"])
+            item["function"]["name"]
+            for item in build_tool_payload(
+                self.context.tool_service.tool_registry.resolve_tool_groups(available_tools, ["memory.read"]))
         }
         self.assertEqual({item["function"]["name"] for item in selected_payload}, expected_names)
 
     async def test_shadow_mode_records_selection_without_changing_full_tool_payload(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "MAIN_AGENT_ROUTER_ENABLED": "true",
-                "MAIN_AGENT_ROUTER_SHADOW_MODE": "true",
-                "MAIN_AGENT_ROUTER_DIRECT_RESPONSE_ENABLED": "true",
-            },
+                os.environ,
+                {
+                    "MAIN_AGENT_ROUTER_ENABLED": "true",
+                    "MAIN_AGENT_ROUTER_SHADOW_MODE": "true",
+                    "MAIN_AGENT_ROUTER_DIRECT_RESPONSE_ENABLED": "true",
+                },
         ):
             reset_settings_cache()
             profile = await self.setup.create_main_agent(
@@ -649,7 +650,8 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["assistant_message"]["plain_text"], "Hello from the main agent")
         self.assertIsNotNone(_TextModelClient.seen_tools[-1])
         agent = await self.context.agent_repo.get(profile.agent_id)
-        self.assertEqual(len(_TextModelClient.seen_tools[-1]), len(agent.tool_ids))
+        self.assertEqual(_TextModelClient.seen_tools[-1], build_tool_payload(
+            await AgentToolResolver(self.context).resolve_agent_tools(agent), approval_hint=True))
         events = await self.context.execution_store.list_events(f"conversation-audit-{conversation.id}")
         routing_event = next(event for event in events if event.event_type.value == "routing.decision.recorded")
         self.assertEqual(routing_event.metrics["selected_tool_count"], 0)
@@ -678,12 +680,12 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "reason_code": "repository_specialist",
         }
         with patch.dict(
-            os.environ,
-            {
-                "MAIN_AGENT_ROUTER_ENABLED": "true",
-                "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
-                "MAIN_AGENT_ROUTER_SPECIALIST_ENABLED": "true",
-            },
+                os.environ,
+                {
+                    "MAIN_AGENT_ROUTER_ENABLED": "true",
+                    "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+                    "MAIN_AGENT_ROUTER_SPECIALIST_ENABLED": "true",
+                },
         ):
             reset_settings_cache()
             profile = await self.setup.create_main_agent(
@@ -720,12 +722,12 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_repeated_read_route_uses_hashed_pattern_cache(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "MAIN_AGENT_ROUTER_ENABLED": "true",
-                "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
-                "MAIN_AGENT_ROUTER_CACHE_ENABLED": "true",
-            },
+                os.environ,
+                {
+                    "MAIN_AGENT_ROUTER_ENABLED": "true",
+                    "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+                    "MAIN_AGENT_ROUTER_CACHE_ENABLED": "true",
+                },
         ):
             reset_settings_cache()
             await self.setup.create_main_agent(
@@ -751,12 +753,12 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_zero_percent_rollout_keeps_authoritative_change_in_shadow(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "MAIN_AGENT_ROUTER_ENABLED": "true",
-                "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
-                "MAIN_AGENT_ROUTER_ROLLOUT_PERCENT": "0",
-            },
+                os.environ,
+                {
+                    "MAIN_AGENT_ROUTER_ENABLED": "true",
+                    "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+                    "MAIN_AGENT_ROUTER_ROLLOUT_PERCENT": "0",
+                },
         ):
             reset_settings_cache()
             profile = await self.setup.create_main_agent(
@@ -777,7 +779,8 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
         main_agent = await self.context.agent_repo.get(profile.agent_id)
-        self.assertEqual(len(_TextModelClient.seen_tools[-1]), len(main_agent.tool_ids))
+        self.assertEqual(_TextModelClient.seen_tools[-1], build_tool_payload(
+            await AgentToolResolver(self.context).resolve_agent_tools(main_agent), approval_hint=True))
         events = await self.context.execution_store.list_events(f"conversation-audit-{conversation.id}")
         routing_event = next(event for event in events if event.event_type.value == "routing.decision.recorded")
         self.assertFalse(routing_event.payload["rollout_selected"])
@@ -793,11 +796,11 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "reason_code": "missing_workflow_target",
         }
         with patch.dict(
-            os.environ,
-            {
-                "MAIN_AGENT_ROUTER_ENABLED": "true",
-                "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
-            },
+                os.environ,
+                {
+                    "MAIN_AGENT_ROUTER_ENABLED": "true",
+                    "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+                },
         ):
             reset_settings_cache()
             await self.setup.create_main_agent(
@@ -826,11 +829,11 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_routing_evaluation_compares_selection_with_actual_tool_call(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "MAIN_AGENT_ROUTER_ENABLED": "true",
-                "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
-            },
+                os.environ,
+                {
+                    "MAIN_AGENT_ROUTER_ENABLED": "true",
+                    "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+                },
         ):
             reset_settings_cache()
             await self.setup.create_main_agent(
@@ -877,11 +880,11 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "reason_code": "uncertain",
         }
         with patch.dict(
-            os.environ,
-            {
-                "MAIN_AGENT_ROUTER_ENABLED": "true",
-                "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
-            },
+                os.environ,
+                {
+                    "MAIN_AGENT_ROUTER_ENABLED": "true",
+                    "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+                },
         ):
             reset_settings_cache()
             profile = await self.setup.create_main_agent(
@@ -920,7 +923,8 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIn("/stream?after=", response["stream_url"])
         main_agent = await self.context.agent_repo.get(profile.agent_id)
-        self.assertEqual(len(_TextModelClient.seen_tools[-1]), len(main_agent.tool_ids))
+        self.assertEqual(_TextModelClient.seen_tools[-1], build_tool_payload(
+            await AgentToolResolver(self.context).resolve_agent_tools(main_agent), approval_hint=True))
         self.assertGreaterEqual(_TextModelClient.seen_message_counts[-1], 4)
 
 

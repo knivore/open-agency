@@ -21,6 +21,11 @@ class _RecordingStore:
         self.created: dict | None = None
         self.updated: dict | None = None
 
+    async def get_execution(self, execution_id: str):
+        # Tool execution now checks saved pending-review metadata before calling
+        # a tool; these redaction fixtures have no previously pending approval.
+        return SimpleNamespace(id=execution_id, metadata={})
+
     async def create_tool_invocation(self, **kwargs) -> None:
         self.created = kwargs
 

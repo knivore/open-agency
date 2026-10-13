@@ -181,6 +181,7 @@ from app.tools.implementations.browser import (
     select_dropdown,
     send_keys,
     terminate_browser,
+    inspect_browser,
     verify_content,
 )
 from app.tools.implementations.custom.files import write_text_file
@@ -311,6 +312,7 @@ class ToolRuntimeExecutor:
             SYSTEM_GOAL_PAUSE_TOOL_ID,
             SYSTEM_GOAL_RESUME_TOOL_ID,
             SYSTEM_GOAL_CANCEL_TOOL_ID,
+            "agency.goal.stop",
             SYSTEM_GOAL_EVIDENCE_ATTACH_TOOL_ID,
             SYSTEM_GOAL_EVALUATE_TOOL_ID,
             SYSTEM_GOAL_SUPERVISOR_FINDINGS_TOOL_ID,
@@ -389,6 +391,7 @@ class ToolRuntimeExecutor:
             SYSTEM_GOAL_PAUSE_TOOL_ID,
             SYSTEM_GOAL_RESUME_TOOL_ID,
             SYSTEM_GOAL_CANCEL_TOOL_ID,
+            "agency.goal.stop",
             SYSTEM_GOAL_EVIDENCE_ATTACH_TOOL_ID,
             SYSTEM_GOAL_EVALUATE_TOOL_ID,
             SYSTEM_GOAL_SUPERVISOR_FINDINGS_TOOL_ID,
@@ -499,6 +502,8 @@ class ToolRuntimeExecutor:
             response = await self._run_goal_pause(payload, actor=actor)
         elif tool_name == SYSTEM_GOAL_RESUME_TOOL_ID:
             response = await self._run_goal_resume(payload, actor=actor)
+        elif tool_name == "agency.goal.stop":
+            response = await self._run_goal_stop(payload, actor=actor)
         elif tool_name == SYSTEM_GOAL_CANCEL_TOOL_ID:
             response = await self._run_goal_cancel(payload, actor=actor)
         elif tool_name == SYSTEM_GOAL_EVIDENCE_ATTACH_TOOL_ID:
@@ -1559,6 +1564,24 @@ class ToolRuntimeExecutor:
                 dry_run=True,
                 actor=actor,
             )
+        if "revision" in payload:
+            from app.services.conversations.policy import MainAgentPolicyService
+            from app.services.workflow_inspection import inspect_workflow_revision
+            if policy_verdict.outcome == "deny":
+                result = {"status": "blocked", "error": "Workflow inspection denied by tool policy."}
+            else:
+                result = await inspect_workflow_revision(self.context.workflow_repo, workflow,
+                                                         payload["revision"],
+                                                         policy=MainAgentPolicyService(self.context))
+            if result.get("status") == "ok":
+                result["summary"] = _workflow_summary(result["workflow"])
+            return build_tool_run_response(
+                verdict=policy_verdict.outcome if result.get(
+                    "status") == "ok" or policy_verdict.outcome == "deny" else "warn",
+                policy_verdict=policy_verdict, result=result, patch=None,
+                errors=[] if result.get("status") == "ok" else [result["error"]],
+                dry_run=True, actor=actor,
+            )
         workflow_payload = workflow.model_dump(mode="json")
         return build_tool_run_response(
             verdict=policy_verdict.outcome,
@@ -1607,10 +1630,18 @@ class ToolRuntimeExecutor:
             goal = await GoalService(self.context).get_goal(goal_id)
         except GoalNotFoundError as exc:
             return self._goal_error_response(tool_name, policy_verdict, str(exc), actor=actor, dry_run=True)
+        automation = None
+        if payload.get("include_automation"):
+            from app.services.goal_automation import inspect_goal_automation
+            try:
+                automation = await inspect_goal_automation(self.context, goal, owner_user_id=actor)
+            except LookupError as exc:
+                return self._goal_error_response(tool_name, policy_verdict, str(exc), actor=actor, dry_run=True)
         return build_tool_run_response(
             verdict=policy_verdict.outcome,
             policy_verdict=policy_verdict,
-            result={"status": "ok", "goal": goal.model_dump(mode="json")},
+            result={"status": "ok", "goal": goal.model_dump(mode="json"),
+                    **({"automation": automation} if automation is not None else {})},
             patch=None,
             dry_run=True,
             actor=actor,
@@ -1724,6 +1755,22 @@ class ToolRuntimeExecutor:
             payload,
             actor=actor,
             action=lambda service, goal_id: service.resume_goal(goal_id),
+        )
+
+    async def _run_goal_stop(self, payload: dict[str, Any], *, actor: str | None) -> ToolRunResponse:
+        from app.services.goal_tools import run_goal_tool
+        tool_name = "agency.goal.stop"
+        policy_verdict = self.policy_engine.evaluate(tool_name, payload, actor=actor)
+        self._publish_policy_event(tool_name, policy_verdict, actor=actor)
+        if self.context is None:
+            return self._context_required_response(tool_name, actor=actor)
+        if policy_verdict.outcome == "deny":
+            result = {"status": "blocked", "error": "Goal stop denied by policy"}
+        else:
+            result = await run_goal_tool(self.context, owner_user_id=actor, tool_id=tool_name, arguments=payload)
+        return build_tool_run_response(
+            verdict=policy_verdict.outcome, policy_verdict=policy_verdict,
+            result=result, patch=None, dry_run=False, actor=actor,
         )
 
     async def _run_goal_cancel(self, payload: dict[str, Any], *, actor: str | None) -> ToolRunResponse:
@@ -1922,7 +1969,7 @@ class ToolRuntimeExecutor:
         workflow_id = _optional_string(payload.get("workflow_id"))
         enabled_filter = payload.get("enabled") if "enabled" in payload else None
         limit = _bounded_int(payload.get("limit") or 50, minimum=1, maximum=200)
-        schedules = await self.context.schedule_repo.list()
+        schedules = await ScheduleService(self.context).list_schedules(actor=actor)
         items = []
         for schedule in schedules:
             if workflow_id and schedule.workflow_id != workflow_id:
@@ -1946,7 +1993,7 @@ class ToolRuntimeExecutor:
         if self.context is None:
             return self._context_required_response(tool_name, actor=actor)
         schedule_id = str(payload.get("schedule_id") or "")
-        schedule = await self.context.schedule_repo.get(schedule_id)
+        schedule = await ScheduleService(self.context).get_schedule(schedule_id, actor=actor)
         if schedule is None:
             error = f"Schedule '{schedule_id}' was not found."
             return build_tool_run_response(
@@ -1974,7 +2021,7 @@ class ToolRuntimeExecutor:
         if self.context is None:
             return self._context_required_response(tool_name, actor=actor)
         try:
-            created = await ScheduleService(self.context).create_schedule(payload.get("schedule") or {})
+            created = await ScheduleService(self.context).create_schedule(payload.get("schedule") or {}, actor=actor)
         except Exception as exc:
             return build_tool_run_response(
                 verdict="warn",
@@ -2005,6 +2052,7 @@ class ToolRuntimeExecutor:
             updated = await ScheduleService(self.context).patch_schedule(
                 schedule_id,
                 payload.get("patch") if isinstance(payload.get("patch"), dict) else {},
+                actor=actor,
             )
         except Exception as exc:
             return build_tool_run_response(
@@ -2043,7 +2091,14 @@ class ToolRuntimeExecutor:
         if self.context is None:
             return self._context_required_response(tool_name, actor=actor)
         schedule_id = str(payload.get("schedule_id") or "")
-        deleted = await self.context.schedule_repo.soft_delete(schedule_id)
+        try:
+            deleted = await ScheduleService(self.context).delete_schedule(schedule_id, actor=actor)
+        except ValueError as exc:
+            return build_tool_run_response(
+                verdict="warn", policy_verdict=policy_verdict,
+                result={"status": "error", "error": str(exc)},
+                patch=None, errors=[str(exc)], dry_run=False, actor=actor,
+            )
         if not deleted:
             error = f"Schedule '{schedule_id}' was not found."
             return build_tool_run_response(
@@ -2072,7 +2127,7 @@ class ToolRuntimeExecutor:
             return self._context_required_response(tool_name, actor=actor)
         schedule_id = str(payload.get("schedule_id") or "")
         try:
-            result = await ScheduleService(self.context).trigger_now(schedule_id)
+            result = await ScheduleService(self.context).trigger_now(schedule_id, actor=actor)
         except (ValueError, ScheduleConcurrencyError) as exc:
             return build_tool_run_response(
                 verdict="warn",
@@ -3279,15 +3334,15 @@ class ToolRuntimeExecutor:
         can_run = bool(
             workflow is not None
             and (
-                (current_user is None and bool(actor))
-                or (
-                    current_user is not None
-                    and (
-                        "admin" in getattr(current_user, "roles", [])
-                        or current_user.id in normalized_owner_ids
-                        or created_by == current_user.id
+                    (current_user is None and bool(actor))
+                    or (
+                            current_user is not None
+                            and (
+                                    "admin" in getattr(current_user, "roles", [])
+                                    or current_user.id in normalized_owner_ids
+                                    or created_by == current_user.id
+                            )
                     )
-                )
             )
         )
         if not can_run:
@@ -5697,6 +5752,7 @@ def _execute_browser_tool(
         "agency.browser.type-text": send_keys,
         "agency.browser.verify-content": verify_content,
         "agency.browser.close": terminate_browser,
+        "agency.browser.inspect": inspect_browser,
     }
     handler = handlers.get(tool_name)
     if handler is None:

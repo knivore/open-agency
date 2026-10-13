@@ -1,4 +1,4 @@
-"""Unified orchestration across Patchright, extraction, recovery, and fallback."""
+"""Agency orchestration across managed providers, extraction and recovery."""
 
 from __future__ import annotations
 
@@ -7,15 +7,15 @@ import base64
 import os
 import shutil
 import time
+from bs4 import BeautifulSoup
+from bs4.element import Tag
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from bs4 import BeautifulSoup
-from bs4.element import Tag
-
 from .adapters import EngineNavigationError, PatchrightAdapter, ScraplingAdapter
 from .adapters.base import BrowserEngineAdapter, EngineSession, EngineUnavailableError
+from .adapters.playwright_mcp import PlaywrightMCPAdapter
 from .artifacts import ArtifactStore
 from .contracts import (
     ActionRequest,
@@ -27,10 +27,10 @@ from .contracts import (
     OpenRequest,
     OwnerClaims,
 )
-from .events import BrowserTelemetry, cgroup_resources, process_tree_resources
 from .domain_policy import DomainPolicyStore
+from .events import BrowserTelemetry, cgroup_resources, process_tree_resources
 from .proxy import ProxyResolver
-from .security import validate_public_url
+from .security import validate_browser_url
 from .session_registry import AsyncSessionRegistry, SessionRecord
 
 
@@ -47,7 +47,11 @@ class BrowserRuntimeService:
     ) -> None:
         self.runtime_root = Path(runtime_root or os.getenv("BROWSER_RUNTIME_ROOT", "/tmp/agency-browser-runtime"))
         self.runtime_root.mkdir(parents=True, exist_ok=True)
-        self.primary = primary or PatchrightAdapter(runtime_root=self.runtime_root / "engines")
+        provider = os.getenv("BROWSER_PROVIDER", "patchright").strip().lower()
+        if primary is None and provider not in {"patchright", "playwright-mcp"}:
+            raise ValueError("BROWSER_PROVIDER must be patchright or playwright-mcp")
+        adapter = PlaywrightMCPAdapter if provider == "playwright-mcp" else PatchrightAdapter
+        self.primary = primary or adapter(runtime_root=self.runtime_root / "engines")
         self.fallback = fallback or ScraplingAdapter(runtime_root=self.runtime_root / "engines")
         self.registry = registry or AsyncSessionRegistry()
         self.proxy_resolver = proxy_resolver or ProxyResolver()
@@ -97,14 +101,14 @@ class BrowserRuntimeService:
             policy: dict[str, int | float],
     ) -> BrowserResponse:
         started = time.perf_counter()
-        await asyncio.to_thread(validate_public_url, request.url, request.allowed_hosts)
+        await asyncio.to_thread(validate_browser_url, request.url, request.allowed_hosts)
         if request.session_id:
             return await self._navigate_existing(request, owner=owner, started=started, policy=policy)
         domain = urlsplit(request.url).hostname or ""
         history = self.domain_policy.get(domain)
         if history and history.last_challenge and history.cooldown_until > time.time():
             # A recent confirmed block is useful evidence for rotating a sticky
-            # pool assignment, while Patchright remains the mandatory first engine.
+            # pool assignment, while the selected provider remains the first engine.
             self.proxy_resolver.invalidate(domain)
             self.telemetry.emit(
                 "domain_challenge_history_applied",
@@ -242,11 +246,13 @@ class BrowserRuntimeService:
                 started=started,
                 policy=policy,
             )
-            handoff.diagnostics["attempts"] = attempts + [{"engine": self.primary.name, "attempt": "handoff", "outcome": handoff.status}]
+            handoff.diagnostics["attempts"] = attempts + [
+                {"engine": self.primary.name, "attempt": "handoff", "outcome": handoff.status}]
             return handoff
         except Exception as exc:
             last_error = exc
-            attempts.append({"engine": self.fallback.name, "attempt": 1, "outcome": "error", "type": type(exc).__name__})
+            attempts.append(
+                {"engine": self.fallback.name, "attempt": 1, "outcome": "error", "type": type(exc).__name__})
         finally:
             if fallback_session is not None:
                 await fallback_session.close()
@@ -682,7 +688,8 @@ class BrowserRuntimeService:
             policy: dict[str, int | float],
     ) -> BrowserResponse:
         fallback_state = getattr(fallback_session, "storage_state", None)
-        handoff_options = request.options.model_copy(update={"storage_state": fallback_state or request.options.storage_state})
+        handoff_options = request.options.model_copy(
+            update={"storage_state": fallback_state or request.options.storage_state})
         session = await self.primary.start(
             options=handoff_options,
             proxy=self.proxy_resolver.resolve(
@@ -729,7 +736,8 @@ class BrowserRuntimeService:
                 }
                 if not state_preserved:
                     if response.session_id:
-                        await self.registry.close(owner=owner, session_id=response.session_id, status="handoff_state_mismatch")
+                        await self.registry.close(owner=owner, session_id=response.session_id,
+                                                  status="handoff_state_mismatch")
                     response.session_id = None
                     response.interactive = False
                     response.status = "error"

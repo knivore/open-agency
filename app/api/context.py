@@ -73,7 +73,9 @@ from app.db.repositories.domain_sql import (
     SQLUserRepository,
     SQLWorkflowRepository,
 )
+from app.db.repositories.operators import SQLOperatorRepository
 from app.db.repositories.schedules import InMemoryScheduleRepository
+from app.db.repositories.workflow_reviews import InMemoryWorkflowReviewRepository, SQLWorkflowReviewRepository
 from app.db.session import get_session_maker, is_database_configured
 from app.domain import (
     AgentDefinition,
@@ -90,6 +92,7 @@ from app.domain import (
     RuntimeAdapterDefinition,
     ToolDefinition,
 )
+from app.domain.operators import OperatorRecord
 from app.llm.registry import LLMEnvironmentConfig, ModelProviderRegistry
 
 # Register the Codex model provider during context bootstrap.
@@ -164,6 +167,7 @@ class ApiContext:
     tool_repo: object
     workflow_repo: object
     graph_projection_event_repo: object
+    operator_repo: object
     goal_repo: object
     model_provider_repo: object
     model_profile_repo: object
@@ -185,13 +189,14 @@ class ApiContext:
     runtime_operations: RuntimeOperationsRecorder
     database_health_checks_enabled: bool = True
     workflow_webhook_repo: object | None = None
+    workflow_review_repo: object | None = None
 
     async def ensure_runtime_adapter_seed_data(self) -> None:
         """Ensure built-in runtime adapter records are present in the configured repository."""
         await ensure_builtin_runtime_adapters(self.runtime_adapter_repo)
 
     async def ensure_builtin_tool_seed_data(self) -> list[ToolDefinition]:
-        """Seed core tools and reconcile authoritative optional-package contracts."""
+        """Seed core tools and reconcile supported builtin contract upgrades."""
         # Startup seeding should persist the same builtin registry that CLI discovery and
         # runtime inspection expose, otherwise builtin families can drift between codepaths.
         from app.modules.registry import OPTIONAL_MODULE_TOOL_OWNER_CONFIG_KEY, optional_module_specs
@@ -208,6 +213,11 @@ class ApiContext:
             optional_module_key = tool.implementation.config.get(OPTIONAL_MODULE_TOOL_OWNER_CONFIG_KEY)
             if existing is None:
                 saved.append(await self.tool_repo.create(tool))
+            elif tool.id == "agency.workflow.get":
+                from app.services.agent_tools import upgrade_workflow_history_contract
+                upgraded = upgrade_workflow_history_contract(existing, tool)
+                if upgraded is not None:
+                    saved.append(await self.tool_repo.save(upgraded))
             elif optional_module_key:
                 # Package-owned IDs are stable contracts. Reconcile them so an extracted
                 # module can replace implementation refs persisted by an older core build.
@@ -561,6 +571,7 @@ def get_default_api_context() -> ApiContext:
     onecli_identity_mapping_repo = SQLOneCLIIdentityMappingRepository(session_factory)
     tool_repo = SQLToolRepository(session_factory)
     graph_projection_event_repo = SQLGraphProjectionEventRepository(session_factory)
+    operator_repo = SQLOperatorRepository(session_factory)
     goal_repo = SQLGoalRepository(session_factory)
     workflow_repo = SQLWorkflowRepository(session_factory, graph_projection_event_repo=graph_projection_event_repo)
     workflow_webhook_repo = SQLWorkflowWebhookRepository(session_factory)
@@ -643,6 +654,8 @@ def get_default_api_context() -> ApiContext:
         runtime_operations=runtime_operations,
     )
     context = ApiContext(
+        workflow_review_repo=(SQLWorkflowReviewRepository(workflow_repo.session_factory) if hasattr(workflow_repo,
+                                                                                                    "session_factory") else InMemoryWorkflowReviewRepository()),
         agent_repo=agent_repo,
         conversation_repo=conversation_repo,
         channel_identity_mapping_repo=channel_identity_mapping_repo,
@@ -667,6 +680,7 @@ def get_default_api_context() -> ApiContext:
         workflow_repo=workflow_repo,
         graph_projection_event_repo=graph_projection_event_repo,
         goal_repo=goal_repo,
+        operator_repo=operator_repo,
         model_provider_repo=model_provider_repo,
         model_profile_repo=model_profile_repo,
         schedule_repo=schedule_repo,
@@ -685,10 +699,13 @@ def get_default_api_context() -> ApiContext:
         runtime_container_manager=runtime_container_manager,
         runtime_reconciler=runtime_reconciler,
         runtime_operations=runtime_operations,
+        workflow_webhook_repo=workflow_webhook_repo,
     )
     _attach_native_api_tool_runtime(context)
 
     async def _persist_run_summary(execution, workflow):
+        from app.services.workflow_reviews import WorkflowReviewService
+        await WorkflowReviewService(context).enqueue_terminal(execution, workflow)
         from app.services.execution_run_summary import ExecutionRunSummaryService
         await ExecutionRunSummaryService(context).maybe_persist_run_summary(execution=execution, workflow=workflow)
         if context.workflow_webhook_repo is None:
@@ -756,6 +773,7 @@ def create_test_api_context() -> ApiContext:
     onecli_identity_mapping_repo = InMemoryCatalogRepository(OneCLIIdentityMapping)
     tool_repo = InMemoryCatalogRepository(ToolDefinition)
     graph_projection_event_repo = InMemoryGraphProjectionEventRepository()
+    operator_repo = InMemoryCatalogRepository(OperatorRecord)
     goal_repo = InMemoryCatalogRepository(GoalDefinition)
     workflow_repo = InMemoryWorkflowCatalogRepository()
     workflow_webhook_repo = InMemoryWorkflowWebhookRepository()
@@ -839,6 +857,8 @@ def create_test_api_context() -> ApiContext:
         runtime_operations=runtime_operations,
     )
     context = ApiContext(
+        workflow_review_repo=(SQLWorkflowReviewRepository(workflow_repo.session_factory) if hasattr(workflow_repo,
+                                                                                                    "session_factory") else InMemoryWorkflowReviewRepository()),
         agent_repo=agent_repo,
         conversation_repo=conversation_repo,
         channel_identity_mapping_repo=channel_identity_mapping_repo,
@@ -863,6 +883,7 @@ def create_test_api_context() -> ApiContext:
         workflow_repo=workflow_repo,
         graph_projection_event_repo=graph_projection_event_repo,
         goal_repo=goal_repo,
+        operator_repo=operator_repo,
         model_provider_repo=model_provider_repo,
         model_profile_repo=model_profile_repo,
         schedule_repo=schedule_repo,
@@ -887,6 +908,8 @@ def create_test_api_context() -> ApiContext:
     _attach_native_api_tool_runtime(context)
 
     async def _persist_run_summary(execution, workflow):
+        from app.services.workflow_reviews import WorkflowReviewService
+        await WorkflowReviewService(context).enqueue_terminal(execution, workflow)
         from app.services.execution_run_summary import ExecutionRunSummaryService
         await ExecutionRunSummaryService(context).maybe_persist_run_summary(execution=execution, workflow=workflow)
 
@@ -935,6 +958,7 @@ def create_database_test_api_context() -> ApiContext:
     onecli_identity_mapping_repo = SQLOneCLIIdentityMappingRepository(session_factory)
     tool_repo = SQLToolRepository(session_factory)
     graph_projection_event_repo = SQLGraphProjectionEventRepository(session_factory)
+    operator_repo = SQLOperatorRepository(session_factory)
     goal_repo = SQLGoalRepository(session_factory)
     workflow_repo = SQLWorkflowRepository(session_factory, graph_projection_event_repo=graph_projection_event_repo)
     workflow_webhook_repo = SQLWorkflowWebhookRepository(session_factory)
@@ -1017,6 +1041,8 @@ def create_database_test_api_context() -> ApiContext:
         runtime_operations=runtime_operations,
     )
     context = ApiContext(
+        workflow_review_repo=(SQLWorkflowReviewRepository(workflow_repo.session_factory) if hasattr(workflow_repo,
+                                                                                                    "session_factory") else InMemoryWorkflowReviewRepository()),
         agent_repo=agent_repo,
         conversation_repo=conversation_repo,
         channel_identity_mapping_repo=channel_identity_mapping_repo,
@@ -1041,6 +1067,7 @@ def create_database_test_api_context() -> ApiContext:
         workflow_repo=workflow_repo,
         graph_projection_event_repo=graph_projection_event_repo,
         goal_repo=goal_repo,
+        operator_repo=operator_repo,
         model_provider_repo=model_provider_repo,
         model_profile_repo=model_profile_repo,
         schedule_repo=schedule_repo,
@@ -1064,16 +1091,21 @@ def create_database_test_api_context() -> ApiContext:
     _attach_native_api_tool_runtime(context)
 
     async def _persist_run_summary(execution, workflow):
+        from app.services.workflow_reviews import WorkflowReviewService
+        await WorkflowReviewService(context).enqueue_terminal(execution, workflow)
         from app.services.execution_run_summary import ExecutionRunSummaryService
         await ExecutionRunSummaryService(context).maybe_persist_run_summary(execution=execution, workflow=workflow)
-        terminal_events = {"completed": "execution.completed", "failed": "execution.failed", "cancelled": "execution.cancelled"}
+        terminal_events = {"completed": "execution.completed", "failed": "execution.failed",
+                           "cancelled": "execution.cancelled"}
         event_type = terminal_events.get(execution.status.value)
         if event_type:
             events = await context.execution_store.list_events(execution.id)
             event = next((item for item in reversed(events) if item.event_type.value == event_type), None)
             if event:
                 from app.services.workflow_webhooks import WorkflowWebhookService
-                await WorkflowWebhookService(context.workflow_webhook_repo).queue_terminal_delivery(execution=execution, event=event, event_type=event_type)
+                await WorkflowWebhookService(context.workflow_webhook_repo).queue_terminal_delivery(execution=execution,
+                                                                                                    event=event,
+                                                                                                    event_type=event_type)
 
     runtime_graph_context = RuntimeGraphContextAutoRetriever(context)
     execution_engine.set_memory_prompt_builder(SharedMemoryPromptBuilder(context))

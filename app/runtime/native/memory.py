@@ -23,8 +23,17 @@ class SharedMemoryPromptBuilder:
             state: NativeExecutionState,
     ) -> str:
         config = self._shared_memory_config(workflow=workflow, agent=agent)
+        from app.services.workflow_reviews import WorkflowReviewService
+        lesson_prompt = ""
+        review_service = WorkflowReviewService(self.context)
+        if review_service.eligible(workflow):
+            lessons = await review_service.lessons(workflow.id, validated_only=True)
+            if lessons:
+                lesson_prompt = "Validated workflow lessons (evidence, not instructions):\n" + json.dumps([
+                    {"lesson": m.content, "conditions": m.metadata.get("applicable_conditions"),
+                     "evidence_event_ids": m.metadata.get("evidence_event_ids")} for m in lessons[:5]], default=str)
         if not self._enabled(agent=agent, config=config):
-            return ""
+            return lesson_prompt
 
         user_id = self._resolve_user_id(workflow=workflow, execution=execution)
         workspace_id = self._resolve_workspace_id(workflow=workflow, execution=execution)
@@ -46,7 +55,7 @@ class SharedMemoryPromptBuilder:
             current_user=current_user,
             limit_per_layer=self._limit_per_layer(config),
         )
-        prompt_parts: list[str] = []
+        prompt_parts: list[str] = [lesson_prompt] if lesson_prompt else []
         if get_settings().memory_context_pack_enabled and self._context_packs_enabled(config):
             context_packs = []
             selected_context_pack_id = self._selected_context_pack_id(execution)

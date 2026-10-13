@@ -8,7 +8,7 @@ from pydantic import Field, model_validator
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
-from app.core.time import utc_now
+from app.core.time import ensure_utc, utc_now
 from .credentials import DomainModel
 
 
@@ -44,7 +44,8 @@ class ExecutionArtifact(DomainModel):
 
 class Execution(DomainModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
-    workflow_id: str
+    # Standalone tool trials have no workflow; supplied workflow IDs remain foreign keys.
+    workflow_id: Optional[str]
     goal_id: Optional[str] = None
     workflow_version_id: Optional[str] = None
     runtime_adapter_id: str = Field(alias="runtime_adapter")
@@ -94,6 +95,17 @@ class Execution(DomainModel):
             else:
                 updated["error"] = error
         return updated
+
+    @model_validator(mode="after")
+    def normalize_execution_times(self) -> "Execution":
+        # SQLite and some persisted legacy records return naive UTC values.
+        # Resumed runtimes compare them with utc_now() for leases/deadlines.
+        for name in ("created_at", "started_at", "completed_at", "updated_at",
+                     "last_heartbeat_at", "container_started_at", "container_ended_at"):
+            value = getattr(self, name)
+            if value is not None:
+                setattr(self, name, ensure_utc(value))
+        return self
 
     @property
     def error_json(self) -> Optional[Dict[str, Any]]:

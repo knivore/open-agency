@@ -123,7 +123,7 @@ class ConnectorHealthApiTests(unittest.TestCase):
 
         with patch("app.services.connectors.httpx.request",
                    return_value=_HttpxResponse(200, {"ok": True, "result": {"id": 123, "username": "agency_bot"}}),
-        ) as mock_request:
+                   ) as mock_request:
             response = self.client.get(
                 "/integrations/connectors/credential-telegram-runtime/health",
                 headers=self.owner_headers,
@@ -155,9 +155,9 @@ class ConnectorHealthApiTests(unittest.TestCase):
         )
 
         with patch.dict(
-            "os.environ",
-            {"TELEGRAM_BOT_TOKEN": "telegram-token", "SSL_CERT_FILE": "/tmp/agency-ca.pem"},
-            clear=False,
+                "os.environ",
+                {"TELEGRAM_BOT_TOKEN": "telegram-token", "SSL_CERT_FILE": "/tmp/agency-ca.pem"},
+                clear=False,
         ), patch(
             "app.core.tls.macos_direct_ca_bundle",
             return_value="/tmp/agency-direct-ca-merged.pem",
@@ -257,8 +257,8 @@ class ConnectorHealthApiTests(unittest.TestCase):
                 },
                 clear=False,
         ), patch(
-                "app.services.connectors.httpx.request",
-                return_value=_HttpxResponse(200, {"id": "discord-bot-id"}),
+            "app.services.connectors.httpx.request",
+            return_value=_HttpxResponse(200, {"id": "discord-bot-id"}),
         ) as mock_request:
             from app.core.config import reset_settings_cache
 
@@ -322,8 +322,8 @@ class ConnectorHealthApiTests(unittest.TestCase):
                 },
                 clear=False,
         ), patch(
-                "app.services.connectors.httpx.request",
-                return_value=_HttpxResponse(200, {"id": "discord-bot-id"}),
+            "app.services.connectors.httpx.request",
+            return_value=_HttpxResponse(200, {"id": "discord-bot-id"}),
         ) as mock_request:
             from app.core.config import reset_settings_cache
 
@@ -398,7 +398,7 @@ class ConnectorHealthApiTests(unittest.TestCase):
                     name="WhatsApp OneCLI",
                     provider="whatsapp",
                     secret_ref="onecli://whatsapp/dev-phone",
-                    metadata={"phone_number_id": "1234567890"},
+                    metadata={"phone_number_id": "1234567890", "api_version": "v20.0"},
                 )
             )
         )
@@ -414,8 +414,8 @@ class ConnectorHealthApiTests(unittest.TestCase):
                 },
                 clear=False,
         ), patch(
-                "app.services.connectors.httpx.request",
-                return_value=_HttpxResponse(200, {"id": "1234567890", "display_phone_number": "+15551234567"}),
+            "app.services.connectors.httpx.request",
+            return_value=_HttpxResponse(200, {"id": "1234567890", "display_phone_number": "+15551234567"}),
         ) as mock_request:
             from app.core.config import reset_settings_cache
 

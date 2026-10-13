@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from jsonschema import validate
 from typing import Any
 
@@ -45,7 +46,7 @@ def normalize_tool_arguments(tool: ToolDefinition, arguments: dict[str, Any]) ->
         items_schema = property_schema.get("items")
         field_type = property_schema.get("type")
         is_array = field_type == "array" or (
-            isinstance(field_type, list) and "array" in field_type
+                isinstance(field_type, list) and "array" in field_type
         )
         is_string_item = isinstance(items_schema, dict) and items_schema.get("type") == "string"
         if is_array and is_string_item and isinstance(value, str):
@@ -138,9 +139,37 @@ class ToolRegistry:
             agent_id: str | None = None,
             tool_call_id: str | None = None,
             connector_binding: dict[str, Any] | None = None,
+            actor_user_id: str | None = None,
+            generated_grant_metadata: dict[str, Any] | None = None,
+            node_id: str | None = None,
+            invocation_iteration: int | None = None,
+            deadline_at: datetime | None = None,
+            task_attempt: int = 1,
     ) -> dict[str, Any]:
         arguments = normalize_tool_arguments(tool, arguments)
         self.validate_input(tool, arguments)
+        is_trial = False
+        api_context = getattr(self.api_tool_runtime_executor, "context", None)
+        if tool.implementation.target.startswith("generated_tools.") or "generated_tool" in tool.tags:
+            # All composed chat/workflow calls share this evidence boundary.
+            # The low-level Python loader independently checks source bytes.
+            from app.services.generated_tool_tools import require_generated_runtime_evidence
+            api_context = getattr(self.api_tool_runtime_executor, "context", None)
+            if api_context is None:
+                raise ToolExecutionError("Generated tool runtime evidence context is unavailable")
+            is_trial = await require_generated_runtime_evidence(api_context, tool,
+                                                                execution_id=execution_id, workflow_id=workflow_id,
+                                                                actor_user_id=actor_user_id)
+        if not is_trial:
+            grant_metadata = generated_grant_metadata
+            grant_tool_ids = None
+            if grant_metadata is None and workflow_id is None and agent_id and api_context:
+                acting_agent = await api_context.agent_repo.get(agent_id)
+                grant_metadata = acting_agent.metadata if acting_agent else {}
+                grant_tool_ids = acting_agent.tool_ids if acting_agent else []
+            if grant_metadata is not None:
+                from app.services.agent_tool_assignments import require_equipped_generated_revision
+                require_equipped_generated_revision(tool, grant_metadata, tool_ids=grant_tool_ids)
         executor = self._executors.get(tool.tool_type)
         if executor is None:
             raise ToolExecutionError(f"Unsupported tool type '{tool.tool_type.value}'")
@@ -150,12 +179,17 @@ class ToolRegistry:
             task_id=task_id,
             agent_id=agent_id,
             tool_call_id=tool_call_id,
+            actor_user_id=actor_user_id,
             runtime_registry=self.runtime_registry,
             approval_manager=self.approval_manager,
             mcp_registry=self.mcp_registry,
             execution_store=self.execution_store,
             api_tool_runtime_executor=self.api_tool_runtime_executor,
             connector_binding=connector_binding,
+            node_id=node_id,
+            invocation_iteration=invocation_iteration,
+            deadline_at=deadline_at,
+            task_attempt=task_attempt,
         )
         if getattr(executor, "async_execution", False):
             return await executor.aexecute(tool, arguments, context)

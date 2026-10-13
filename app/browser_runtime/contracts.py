@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field, field_validator, model_validator
-
-
 ExtractMode = Literal["auto", "text", "markdown", "article", "html", "none"]
-BrowserAction = Literal["screenshot", "scroll", "click", "select", "type", "verify", "mouse_click", "key_press"]
+BrowserAction = Literal[
+    "screenshot", "scroll", "click", "select", "type", "verify", "mouse_click", "key_press", "snapshot", "console", "network"]
 
 
 class OwnerClaims(BaseModel):
@@ -120,6 +119,7 @@ class ExtractRequest(BaseModel):
 class ActionRequest(BaseModel):
     action: BrowserAction
     instruction: str | None = None
+    target: str | None = Field(default=None, min_length=1, max_length=2000)
     sequence_number: int | None = None
     scroll_direction: str | None = None
     value: str | None = None

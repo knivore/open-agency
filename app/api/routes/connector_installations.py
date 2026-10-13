@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import Response, APIRouter, HTTPException, Request, status
 from pydantic import ValidationError
 from typing import Any, Optional
 
@@ -151,5 +151,84 @@ def create_connector_installations_router(context: Optional[ApiContext] = None) 
         if item is None:
             raise _not_found()
         return item
+
+    @router.get("/installations/{installation_id}/telegram-link")
+    async def telegram_link_status(installation_id: str, request: Request):
+        user = await resolve_current_user(request, context, required_scopes=["integrations:read"])
+        from app.services.telegram_setup import TelegramSetupService
+        try:
+            return await TelegramSetupService(context).status(installation_id, user.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/installations/{installation_id}/telegram-link")
+    async def telegram_link(installation_id: str, request: Request):
+        user = await resolve_current_user(request, context, required_scopes=["integrations:write"])
+        from app.services.telegram_setup import TelegramSetupService
+        try:
+            return await TelegramSetupService(context).start(installation_id, user.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/installations/{installation_id}/telegram-link/enable")
+    async def enable_telegram_notifications(installation_id: str, request: Request):
+        user = await resolve_current_user(request, context, required_scopes=["integrations:write", "workflows:write"])
+        from app.services.telegram_setup import TelegramSetupService
+        try:
+            return await TelegramSetupService(context).enable(installation_id, user.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/personal-whatsapp/events")
+    async def personal_whatsapp_event(request: Request):
+        from app.services.whatsapp_bridge import verify_bridge_event
+        from app.services.whatsapp_personal import WhatsAppPersonalService
+        import json
+        body = await request.body()
+        try:
+            verify_bridge_event(request.headers, body)
+            payload = json.loads(body)
+            if not isinstance(payload, dict):
+                raise ValueError("Bridge event must be an object.")
+            return await WhatsAppPersonalService(context).handle_event(payload)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/installations/{installation_id}/whatsapp-setup")
+    async def whatsapp_setup_status(installation_id: str, request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        user = await resolve_current_user(request, context, required_scopes=["integrations:read"])
+        from app.services.whatsapp_personal import WhatsAppPersonalService
+        try:
+            item = await service.get_for_owner(installation_id, user.id)
+            if item and item.provider == "whatsapp-cloud-api":
+                from app.services.whatsapp_business import WhatsAppBusinessService
+                return await WhatsAppBusinessService(context).status(installation_id, user.id)
+            return await WhatsAppPersonalService(context).status(installation_id, user.id, include_qr=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/installations/{installation_id}/whatsapp-setup/{action}")
+    async def whatsapp_setup_action(installation_id: str, action: str, request: Request):
+        scopes = ["integrations:write"] + (["workflows:write"] if action == "enable" else [])
+        user = await resolve_current_user(request, context, required_scopes=scopes)
+        from app.services.whatsapp_personal import WhatsAppPersonalService
+        setup_service = WhatsAppPersonalService(context)
+        item = await ConnectorInstallationService(context).get_for_owner(installation_id, user.id)
+        if item and item.provider == "whatsapp-cloud-api":
+            from app.services.whatsapp_business import WhatsAppBusinessService
+            setup_service = WhatsAppBusinessService(context)
+            if action not in {"start", "enable"}:
+                raise HTTPException(status_code=400, detail="Use credential verification for Business WhatsApp.")
+            handlers = {"start": setup_service.start, "enable": setup_service.enable}
+        else:
+            handlers = {"start": setup_service.start, "verify": setup_service.verify, "test": setup_service.test,
+                        "enable": setup_service.enable, "disconnect": setup_service.disconnect}
+        if action not in handlers:
+            raise HTTPException(status_code=400, detail="Unsupported setup action.")
+        try:
+            return await handlers[action](installation_id, user.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return router

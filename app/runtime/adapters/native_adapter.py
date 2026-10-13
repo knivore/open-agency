@@ -34,6 +34,9 @@ class NativeRuntimeAdapter(BaseRuntimeAdapter):
     async def prepare_execution(self, execution: Execution) -> Execution:
         return await self.engine.prepare_execution(execution)
 
+    async def prepare_execution_once(self, execution: Execution) -> Execution:
+        return await self.engine.prepare_execution_once(execution)
+
     async def start_execution(self, execution_id: str) -> Execution:
         return await self.engine.start_execution(execution_id)
 

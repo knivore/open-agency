@@ -7,7 +7,6 @@ from unittest.mock import patch
 from app.core.config import reset_settings_cache
 from app.modules.registry import (
     OPTIONAL_MODULE_ENTRY_POINT_GROUP,
-    optional_module_available,
     optional_module_alembic_version_locations,
     optional_module_adapter_factory,
     optional_module_capabilities,
@@ -52,9 +51,9 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_configured_module_spec_ref_is_loaded(self) -> None:
         with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:example_module_spec"},
-            clear=False,
+                os.environ,
+                {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:example_module_spec"},
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -85,8 +84,8 @@ class OptionalModuleRegistryTests(unittest.TestCase):
     def test_entry_point_module_spec_is_loaded(self) -> None:
         entry_point = _FakeEntryPoint("example-pack", lambda: _fixture_attr("example_module_spec"))
         with patch.dict(os.environ, {"AGENCY_OPTIONAL_MODULE_ENTRY_POINTS_ENABLED": "true"}, clear=False), patch(
-            "app.modules.registry.entry_points",
-            return_value=[entry_point],
+                "app.modules.registry.entry_points",
+                return_value=[entry_point],
         ):
             reset_settings_cache()
             specs = optional_module_specs()
@@ -103,8 +102,8 @@ class OptionalModuleRegistryTests(unittest.TestCase):
     def test_entry_point_module_specs_are_disabled_by_default(self) -> None:
         entry_point = _FakeEntryPoint("example-pack", lambda: _fixture_attr("example_module_spec"))
         with patch.dict(os.environ, {"AGENCY_OPTIONAL_MODULE_ENTRY_POINTS_ENABLED": "false"}, clear=False), patch(
-            "app.modules.registry.entry_points",
-            return_value=[entry_point],
+                "app.modules.registry.entry_points",
+                return_value=[entry_point],
         ):
             reset_settings_cache()
             specs = optional_module_specs()
@@ -114,8 +113,8 @@ class OptionalModuleRegistryTests(unittest.TestCase):
     def test_entry_point_can_return_multiple_specs(self) -> None:
         entry_point = _FakeEntryPoint("example-packs", lambda: _fixture_attr("multiple_module_specs"))
         with patch.dict(os.environ, {"AGENCY_OPTIONAL_MODULE_ENTRY_POINTS_ENABLED": "true"}, clear=False), patch(
-            "app.modules.registry.entry_points",
-            return_value=[entry_point],
+                "app.modules.registry.entry_points",
+                return_value=[entry_point],
         ):
             reset_settings_cache()
             specs = optional_module_specs()
@@ -125,8 +124,8 @@ class OptionalModuleRegistryTests(unittest.TestCase):
     def test_entry_point_specs_are_loaded_without_core_builtins(self) -> None:
         entry_point = _FakeEntryPoint("home-pack", lambda: _fixture_attr("external_home_pack_specs"))
         with patch.dict(os.environ, {"AGENCY_OPTIONAL_MODULE_ENTRY_POINTS_ENABLED": "true"}, clear=False), patch(
-            "app.modules.registry.entry_points",
-            return_value=[entry_point],
+                "app.modules.registry.entry_points",
+                return_value=[entry_point],
         ):
             reset_settings_cache()
             specs = optional_module_specs()
@@ -145,20 +144,21 @@ class OptionalModuleRegistryTests(unittest.TestCase):
         )
         home_pack_entry_point = _FakeEntryPoint("home-pack", lambda: _fixture_attr("external_home_pack_specs"))
         with patch.dict(
-            os.environ,
-            {"AGENCY_BUILTIN_OPTIONAL_MODULES": "", "AGENCY_OPTIONAL_MODULE_ENTRY_POINTS_ENABLED": "true"},
-            clear=False,
+                os.environ,
+                {"AGENCY_BUILTIN_OPTIONAL_MODULES": "", "AGENCY_OPTIONAL_MODULE_ENTRY_POINTS_ENABLED": "true"},
+                clear=False,
         ):
             reset_settings_cache()
-            with patch("app.modules.registry.entry_points", return_value=[duplicate_entry_point, home_pack_entry_point]):
+            with patch("app.modules.registry.entry_points",
+                       return_value=[duplicate_entry_point, home_pack_entry_point]):
                 with self.assertRaisesRegex(RuntimeError, "Duplicate optional module key 'smart_home'"):
                     optional_module_specs()
 
     def test_config_ref_external_home_pack_loads_when_core_has_no_builtins(self) -> None:
         with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs"},
-            clear=False,
+                os.environ,
+                {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs"},
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -169,12 +169,12 @@ class OptionalModuleRegistryTests(unittest.TestCase):
     def test_config_ref_overrides_same_entry_point_module_key(self) -> None:
         entry_point = _FakeEntryPoint("home-pack", lambda: _fixture_attr("external_home_pack_specs"))
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
-                "AGENCY_OPTIONAL_MODULE_ENTRY_POINTS_ENABLED": "true",
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
+                    "AGENCY_OPTIONAL_MODULE_ENTRY_POINTS_ENABLED": "true",
+                },
+                clear=False,
         ), patch("app.modules.registry.entry_points", return_value=[entry_point]):
             reset_settings_cache()
 
@@ -184,12 +184,12 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_builtin_optional_module_specs_can_be_replaced_by_external_home_pack(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_BUILTIN_OPTIONAL_MODULES": "",
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_BUILTIN_OPTIONAL_MODULES": "",
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
+                },
+                clear=False,
         ), patch("app.modules.registry.entry_points", return_value=[]):
             reset_settings_cache()
 
@@ -214,9 +214,9 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_external_style_pack_loads_through_config_ref(self) -> None:
         with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.external_module_pack.manifest:module_spec"},
-            clear=False,
+                os.environ,
+                {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.external_module_pack.manifest:module_spec"},
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -303,12 +303,12 @@ class OptionalModuleRegistryTests(unittest.TestCase):
         self.assertIn("external_example_pack", observability_manifests)
 
         with patch.dict(
-            os.environ,
-            {
-                **config_ref_env,
-                "EXTERNAL_EXAMPLE_PACK_MODULE_ENABLED": "false",
-            },
-            clear=False,
+                os.environ,
+                {
+                    **config_ref_env,
+                    "EXTERNAL_EXAMPLE_PACK_MODULE_ENABLED": "false",
+                },
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -367,8 +367,8 @@ class OptionalModuleRegistryTests(unittest.TestCase):
             lambda: _fixture_attr_from("tests.fixtures.external_module_pack.manifest", "module_spec"),
         )
         with patch.dict(os.environ, {"AGENCY_OPTIONAL_MODULE_ENTRY_POINTS_ENABLED": "true"}, clear=False), patch(
-            "app.modules.registry.entry_points",
-            return_value=[entry_point],
+                "app.modules.registry.entry_points",
+                return_value=[entry_point],
         ):
             reset_settings_cache()
             specs = optional_module_specs()
@@ -383,9 +383,9 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_configured_module_persistence_plan_is_loaded(self) -> None:
         with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:example_module_spec"},
-            clear=False,
+                os.environ,
+                {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:example_module_spec"},
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -404,9 +404,9 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_configured_module_spec_ref_can_return_multiple_specs(self) -> None:
         with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:multiple_module_specs"},
-            clear=False,
+                os.environ,
+                {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:multiple_module_specs"},
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -416,12 +416,12 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_configured_module_can_be_disabled_by_conventional_env_flag(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:example_module_spec",
-                "EXAMPLE_PACK_MODULE_ENABLED": "false",
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:example_module_spec",
+                    "EXAMPLE_PACK_MODULE_ENABLED": "false",
+                },
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -433,9 +433,9 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_expected_module_validation_accepts_available_modules(self) -> None:
         with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs"},
-            clear=False,
+                os.environ,
+                {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs"},
+                clear=False,
         ):
             reset_settings_cache()
             errors = validate_expected_optional_modules(("smart_home", "physical_devices"))
@@ -454,34 +454,36 @@ class OptionalModuleRegistryTests(unittest.TestCase):
         self.assertEqual(route_factories, [])
         self.assertEqual(runtime_tool_names, set())
         self.assertTrue(any("expected optional module 'smart_home' is not registered" in error for error in errors))
-        self.assertTrue(any("expected optional module 'physical_devices' is not registered" in error for error in errors))
+        self.assertTrue(
+            any("expected optional module 'physical_devices' is not registered" in error for error in errors))
 
     def test_expected_module_validation_flags_missing_and_disabled_modules(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
-                "SMART_HOME_MODULE_ENABLED": "false",
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:external_home_pack_specs",
+                    "SMART_HOME_MODULE_ENABLED": "false",
+                },
+                clear=False,
         ):
             reset_settings_cache()
 
             errors = validate_expected_optional_modules(("smart_home", "missing_pack"))
 
-        self.assertTrue(any("expected optional module 'smart_home' is registered but unavailable" in error for error in errors))
+        self.assertTrue(
+            any("expected optional module 'smart_home' is registered but unavailable" in error for error in errors))
         self.assertTrue(any("expected optional module 'missing_pack' is not registered" in error for error in errors))
 
     def test_disabled_module_route_factories_are_not_imported(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
-                    "tests.fixtures.optional_module_pack:disabled_bad_route_module_spec"
-                ),
-                "DISABLED_BAD_ROUTE_PACK_MODULE_ENABLED": "false",
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
+                            "tests.fixtures.optional_module_pack:disabled_bad_route_module_spec"
+                    ),
+                    "DISABLED_BAD_ROUTE_PACK_MODULE_ENABLED": "false",
+                },
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -493,14 +495,14 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_disabled_module_system_tool_builders_are_not_imported(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
-                    "tests.fixtures.optional_module_pack:disabled_bad_tool_builder_module_spec"
-                ),
-                "DISABLED_BAD_TOOL_BUILDER_PACK_MODULE_ENABLED": "false",
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
+                            "tests.fixtures.optional_module_pack:disabled_bad_tool_builder_module_spec"
+                    ),
+                    "DISABLED_BAD_TOOL_BUILDER_PACK_MODULE_ENABLED": "false",
+                },
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -512,14 +514,14 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_enabled_module_system_tool_builder_import_errors_fail_fast(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
-                    "tests.fixtures.optional_module_pack:disabled_bad_tool_builder_module_spec"
-                ),
-                "DISABLED_BAD_TOOL_BUILDER_PACK_MODULE_ENABLED": "true",
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
+                            "tests.fixtures.optional_module_pack:disabled_bad_tool_builder_module_spec"
+                    ),
+                    "DISABLED_BAD_TOOL_BUILDER_PACK_MODULE_ENABLED": "true",
+                },
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -528,14 +530,14 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_disabled_module_manifests_and_handlers_are_not_imported(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
-                    "tests.fixtures.optional_module_pack:disabled_bad_manifest_module_spec"
-                ),
-                "DISABLED_BAD_MANIFEST_PACK_MODULE_ENABLED": "false",
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
+                            "tests.fixtures.optional_module_pack:disabled_bad_manifest_module_spec"
+                    ),
+                    "DISABLED_BAD_MANIFEST_PACK_MODULE_ENABLED": "false",
+                },
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -570,9 +572,9 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_configured_module_ref_must_return_specs(self) -> None:
         with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:invalid_module_spec"},
-            clear=False,
+                os.environ,
+                {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:invalid_module_spec"},
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -581,14 +583,14 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_duplicate_configured_module_key_fails_fast(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
-                    "tests.fixtures.optional_module_pack:external_home_pack_specs,"
-                    "tests.fixtures.optional_module_pack:duplicate_smart_home_spec"
-                )
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
+                            "tests.fixtures.optional_module_pack:external_home_pack_specs,"
+                            "tests.fixtures.optional_module_pack:duplicate_smart_home_spec"
+                    )
+                },
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -597,13 +599,13 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_configured_module_persistence_manifest_must_match_module_key(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
-                    "tests.fixtures.optional_module_pack:mismatched_persistence_manifest_spec"
-                )
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
+                            "tests.fixtures.optional_module_pack:mismatched_persistence_manifest_spec"
+                    )
+                },
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -612,13 +614,13 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_configured_module_persistence_manifest_must_pair_revisions_and_paths(self) -> None:
         with patch.dict(
-            os.environ,
-            {
-                "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
-                    "tests.fixtures.optional_module_pack:unpaired_migration_manifest_spec"
-                )
-            },
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
+                            "tests.fixtures.optional_module_pack:unpaired_migration_manifest_spec"
+                    )
+                },
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -627,9 +629,10 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_configured_module_persistence_manifest_must_use_known_migration_source(self) -> None:
         with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:invalid_migration_source_spec"},
-            clear=False,
+                os.environ,
+                {
+                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:invalid_migration_source_spec"},
+                clear=False,
         ):
             reset_settings_cache()
 
@@ -638,9 +641,9 @@ class OptionalModuleRegistryTests(unittest.TestCase):
 
     def test_configured_module_persistence_manifest_must_use_known_removal_policy(self) -> None:
         with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:invalid_removal_policy_spec"},
-            clear=False,
+                os.environ,
+                {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:invalid_removal_policy_spec"},
+                clear=False,
         ):
             reset_settings_cache()
 

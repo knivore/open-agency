@@ -40,7 +40,8 @@ Use the following sequence when adding a provider:
 
 ## Microsoft Teams Example
 
-Teams is the current example channel for this contract. The implementation is intentionally small so future channels can copy the same pattern.
+Teams is the current example channel for this contract. The implementation is intentionally small so future channels can
+copy the same pattern.
 
 Relevant code paths:
 
@@ -84,7 +85,8 @@ Add a new adapter when the channel has any of these differences:
 - a different outbound message API
 - a different threading model
 
-If the provider already fits one of the existing adapter shapes, prefer extending the registry and formatter instead of introducing a new branch in the conversation engine.
+If the provider already fits one of the existing adapter shapes, prefer extending the registry and formatter instead of
+introducing a new branch in the conversation engine.
 
 ## Discord Limitation
 

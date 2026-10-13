@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 from .runtime_event_models import AGENCY_RUNTIME_EVENT_SCHEMA_VERSION, RuntimeStreamEvent
-from .stream_safety import safe_runtime_event_payload, safe_runtime_events_payload
+from .stream_safety import safe_runtime_events_payload
 
 RUNTIME_STREAM_AUTH_ENV = "AGENCY_RUNTIME_STREAM_API_KEY"
 RUNTIME_STREAM_EVENT_NAME = "runtime_event"
@@ -52,14 +52,6 @@ def format_sse_message(
     for line in serialized.splitlines() or [""]:
         lines.append(f"data: {line}")
     return "\n".join(lines) + "\n\n"
-
-
-def format_runtime_event_sse(event: RuntimeStreamEvent) -> str:
-    return format_sse_message(
-        event_id=event.id,
-        event_name=RUNTIME_STREAM_EVENT_NAME,
-        data=safe_runtime_event_payload(event),
-    )
 
 
 def format_runtime_events_sse(events: list[RuntimeStreamEvent]) -> str:

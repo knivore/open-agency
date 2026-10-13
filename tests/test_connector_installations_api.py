@@ -4,10 +4,10 @@ import asyncio
 import hashlib
 import unittest
 from datetime import datetime, timedelta, timezone
+from fastapi.testclient import TestClient
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlparse
-from fastapi.testclient import TestClient
 
 from app.api.context import create_test_api_context
 from app.api.main import create_app
@@ -54,9 +54,17 @@ class ConnectorInstallationsApiTests(unittest.TestCase):
             new=verified_ref,
         )
         self.verify_patcher.start()
+        self.discover_patcher = patch("app.services.whatsapp_business.WhatsAppBusinessService.discover",
+                                      new=AsyncMock(side_effect=lambda owner, metadata: metadata))
+        self.discover_patcher.start()
+        self.telegram_api_patcher = patch.object(ConnectorInstallationService, "telegram_api", new=AsyncMock(
+            return_value={"id": "telegram-bot", "username": "agency_bot"}))
+        self.telegram_api_patcher.start()
 
     def tearDown(self) -> None:
         self.verify_patcher.stop()
+        self.discover_patcher.stop()
+        self.telegram_api_patcher.stop()
 
     def _create_setup_session(self, provider: str = "telegram", headers: dict[str, str] | None = None) -> dict:
         response = self.client.post(
@@ -66,6 +74,25 @@ class ConnectorInstallationsApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    def test_telegram_completion_discovers_identity_without_browser_fields(self):
+        body = self._create_setup_session("telegram")
+        with patch.object(ConnectorInstallationService, "telegram_api",
+                          new=AsyncMock(return_value={"id": 12345, "username": "discovered_bot"})):
+            result = self.client.post(f"/integrations/connectors/installations/{body['installation']['id']}/complete",
+                                      headers=self.owner_headers, json={})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["metadata"]["bot_user_id"], "12345")
+        self.assertEqual(result.json()["metadata"]["bot_username"], "discovered_bot")
+        self.assertNotIn("webhook_secret_token", result.json()["metadata"])
+
+    def test_personal_google_setup_uses_dedicated_provider(self) -> None:
+        for provider in ("google-calendar", "google-tasks"):
+            with self.subTest(provider=provider):
+                body = self._create_setup_session(provider)
+                self.assertEqual(body["installation"]["provider"], provider)
+                self.assertEqual(body["installation"]["status"], "setup_pending")
+                self.assertEqual(body["installation"]["owner_user_id"], "user-installations")
 
     def test_create_setup_session_returns_backend_owned_onecli_contract(self) -> None:
         body = self._create_setup_session()
@@ -371,8 +398,9 @@ class ConnectorInstallationsApiTests(unittest.TestCase):
 
         fake_client = FakeTelegramClient()
         with patch(
-            "app.services.connector_installations.get_settings",
-            return_value=SimpleNamespace(agency_public_webhook_base_url="https://decline-busboy-flogging.ngrok-free.dev"),
+                "app.services.connector_installations.get_settings",
+                return_value=SimpleNamespace(
+                    agency_public_webhook_base_url="https://decline-busboy-flogging.ngrok-free.dev"),
         ), patch(
             "app.services.connector_installations.ConnectorService.onecli_proxy_kwargs_for_owner",
             new=AsyncMock(return_value={"proxy": "http://onecli-gateway:8612"}),
@@ -425,8 +453,8 @@ class ConnectorInstallationsApiTests(unittest.TestCase):
                 return FailedTelegramResponse()
 
         with patch(
-            "app.services.connector_installations.get_settings",
-            return_value=SimpleNamespace(agency_public_webhook_base_url="https://agency.example"),
+                "app.services.connector_installations.get_settings",
+                return_value=SimpleNamespace(agency_public_webhook_base_url="https://agency.example"),
         ), patch(
             "app.services.connector_installations.ConnectorService.onecli_proxy_kwargs_for_owner",
             new=AsyncMock(return_value={"proxy": "http://onecli-gateway:8612"}),
@@ -503,8 +531,8 @@ class ConnectorInstallationsApiTests(unittest.TestCase):
 
         fake_client = FakeTelegramClient()
         with patch(
-            "app.services.connector_installations.get_settings",
-            return_value=SimpleNamespace(agency_public_webhook_base_url=""),
+                "app.services.connector_installations.get_settings",
+                return_value=SimpleNamespace(agency_public_webhook_base_url=""),
         ), patch(
             "app.services.connector_installations.ConnectorService.onecli_proxy_kwargs_for_owner",
             new=AsyncMock(return_value={"proxy": "http://onecli-gateway:8612"}),
@@ -570,8 +598,8 @@ class ConnectorInstallationsApiTests(unittest.TestCase):
 
         fake_client = FakeTelegramClient()
         with patch(
-            "app.services.connector_installations.get_settings",
-            return_value=SimpleNamespace(agency_public_webhook_base_url=""),
+                "app.services.connector_installations.get_settings",
+                return_value=SimpleNamespace(agency_public_webhook_base_url=""),
         ), patch(
             "app.services.connector_installations.ConnectorService.onecli_proxy_kwargs_for_owner",
             new=AsyncMock(return_value={"proxy": "http://onecli-gateway:8612"}),
@@ -658,6 +686,22 @@ class ConnectorInstallationsApiTests(unittest.TestCase):
             json={},
         )
         self.assertEqual(rotate_response.status_code, 400)
+
+    def test_personal_qr_status_is_private_and_not_cached(self):
+        from app.services.whatsapp_bridge import WhatsAppBridgeClient
+        body = self._create_setup_session("whatsapp-personal")
+        identifier = body["installation"]["id"]
+        with patch.object(WhatsAppBridgeClient, "request", AsyncMock(
+                return_value={"status": "qr", "qr_data_url": "data:image/png;base64,private"})) as bridge:
+            other = self.client.get(f"/integrations/connectors/installations/{identifier}/whatsapp-setup",
+                                    headers=self.other_owner_headers)
+            self.assertEqual(other.status_code, 400)
+            bridge.assert_not_awaited()
+            own = self.client.get(f"/integrations/connectors/installations/{identifier}/whatsapp-setup",
+                                  headers=self.owner_headers)
+            self.assertEqual(own.status_code, 200, own.text)
+            self.assertEqual(own.headers["cache-control"], "no-store")
+            self.assertIn("qr_data_url", own.json())
 
 
 if __name__ == "__main__":

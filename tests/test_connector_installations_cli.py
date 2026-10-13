@@ -4,7 +4,7 @@ import io
 import json
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from app.api.context import create_test_api_context
 from app.cli import main
@@ -25,6 +25,12 @@ class ConnectorInstallationsCliTests(unittest.TestCase):
             new=verified_ref,
         )
         self.verify_patcher.start()
+        # Lifecycle tests isolate provider discovery; dedicated API tests cover it.
+        self.telegram_patcher = patch.object(ConnectorInstallationService, "telegram_api",
+                                             new=AsyncMock(
+                                                 return_value={"id": "telegram-bot", "username": "agency_bot"}))
+        self.telegram_patcher.start()
+        self.addCleanup(self.telegram_patcher.stop)
 
     def tearDown(self) -> None:
         self.verify_patcher.stop()

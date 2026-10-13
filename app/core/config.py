@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     app_env: Literal["development", "test", "production"] = Field(default="development", alias="APP_ENV")
     agency_backend_run_mode: str = Field(default="docker", alias="AGENCY_BACKEND_RUN_MODE")
     agency_allowed_origins: str = Field(default="", alias="AGENCY_ALLOWED_ORIGINS")
+    agency_allowed_hosts: str = Field(default="localhost,127.0.0.1", alias="AGENCY_ALLOWED_HOSTS")
     agency_cors_allow_credentials: bool = Field(default=True, alias="AGENCY_CORS_ALLOW_CREDENTIALS")
     database_url: str | None = Field(default=None, alias="DATABASE_URL")
     execution_runtime_database_url: str | None = Field(default=None, alias="EXECUTION_RUNTIME_DATABASE_URL")
@@ -313,6 +314,10 @@ class Settings(BaseSettings):
         default=5.0,
         alias="DISCORD_GATEWAY_RECONNECT_DELAY_SECONDS",
     )
+    approval_continuation_recovery_enabled: bool = Field(default=True, alias="APPROVAL_CONTINUATION_RECOVERY_ENABLED")
+    approval_continuation_recovery_interval_seconds: int = Field(default=10, ge=1, le=300,
+                                                                 alias="APPROVAL_CONTINUATION_RECOVERY_INTERVAL_SECONDS")
+    main_agent_workflow_review_enabled: bool = Field(default=True, alias="MAIN_AGENT_WORKFLOW_REVIEW_ENABLED")
     main_agent_workflow_monitor_enabled: bool = Field(
         default=True,
         alias="MAIN_AGENT_WORKFLOW_MONITOR_ENABLED",
@@ -476,17 +481,21 @@ class Settings(BaseSettings):
     )
     tool_http_allowed_hosts: str = Field(default="*", alias="TOOL_HTTP_ALLOWED_HOSTS")
     tool_run_store_path: str = Field(default=".data/executions/tool_runs.jsonl", alias="TOOL_RUN_STORE_PATH")
+    mcp_server_allowed_commands: str = Field(default="", alias="MCP_SERVER_ALLOWED_COMMANDS")
+    mcp_server_allowed_env_vars: str = Field(default="", alias="MCP_SERVER_ALLOWED_ENV_VARS")
     mcp_server_extra_paths: str = Field(default="", alias="MCP_SERVER_EXTRA_PATHS")
     firecrawl_api_key: str | None = Field(default=None, alias="FIRECRAWL_API_KEY")
     firecrawl_mcp_enabled: str | None = Field(default=None, alias="FIRECRAWL_MCP_ENABLED")
     firecrawl_mcp_command: str = Field(default="npx", alias="FIRECRAWL_MCP_COMMAND")
-    firecrawl_mcp_args: str = Field(default="-y firecrawl-mcp", alias="FIRECRAWL_MCP_ARGS")
+    firecrawl_mcp_args: str = Field(default="-y firecrawl-mcp@3.22.3", alias="FIRECRAWL_MCP_ARGS")
     firecrawl_mcp_api_key_ref: str = Field(default="env://FIRECRAWL_API_KEY", alias="FIRECRAWL_MCP_API_KEY_REF")
     context7_api_key: str | None = Field(default=None, alias="CONTEXT7_API_KEY")
     context7_mcp_enabled: str | None = Field(default=None, alias="CONTEXT7_MCP_ENABLED")
     context7_mcp_command: str = Field(default="npx", alias="CONTEXT7_MCP_COMMAND")
-    context7_mcp_args: str = Field(default="-y @upstash/context7-mcp", alias="CONTEXT7_MCP_ARGS")
+    context7_mcp_args: str = Field(default="-y @upstash/context7-mcp@3.2.3", alias="CONTEXT7_MCP_ARGS")
     context7_mcp_api_key_ref: str = Field(default="env://CONTEXT7_API_KEY", alias="CONTEXT7_MCP_API_KEY_REF")
+    whatsapp_bridge_url: str = Field(default="http://whatsapp-bridge:8020", alias="WHATSAPP_BRIDGE_URL")
+
     onecli_enabled: bool = Field(default=False, alias="ONECLI_ENABLED")
     onecli_api_url: str = Field(default="http://localhost:10254", alias="ONECLI_API_URL")
     onecli_gateway_url: str = Field(default="http://localhost:10255", alias="ONECLI_GATEWAY_URL")
@@ -589,6 +598,14 @@ class Settings(BaseSettings):
         return mounts
 
     @property
+    def parsed_mcp_server_allowed_commands(self) -> list[str]:
+        return [item.strip() for item in self.mcp_server_allowed_commands.split(",") if item.strip()]
+
+    @property
+    def parsed_mcp_server_allowed_env_vars(self) -> list[str]:
+        return [item.strip() for item in self.mcp_server_allowed_env_vars.split(",") if item.strip()]
+
+    @property
     def parsed_sandbox_edit_allowed_repos(self) -> list[str]:
         return [item.strip() for item in self.sandbox_edit_allowed_repos.split(",") if item.strip()]
 
@@ -603,6 +620,12 @@ class Settings(BaseSettings):
     @property
     def parsed_model_provider_allowed_hosts(self) -> list[str]:
         return [item.strip().lower() for item in self.model_provider_allowed_hosts.split(",") if item.strip()]
+
+    @property
+    def parsed_agency_allowed_hosts(self) -> list[str]:
+        # TrustedHostMiddleware consumes hostnames, independently of CORS origins.
+        # An empty configured list denies all hosts; never substitute a wildcard.
+        return [item.strip().lower() for item in self.agency_allowed_hosts.split(",") if item.strip()]
 
     @property
     def parsed_agency_allowed_origins(self) -> list[str]:

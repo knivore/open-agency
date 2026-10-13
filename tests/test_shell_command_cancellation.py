@@ -1,0 +1,221 @@
+import asyncio
+import json
+import os
+import shlex
+import signal
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app.api.context import create_test_api_context
+from app.domain import Execution, ExecutionStatus, GoalDefinition, GoalStatus
+from app.runtime.native.errors import ToolExecutionError
+from app.tools.cli_discovery import list_builtin_tool_definitions
+from app.tools.executors.base import ToolExecutionContext
+from app.tools.executors.shell_command import ShellCommandToolExecutor
+from app.tools.registry import ToolRegistry
+from app.tools.runtime.executor import ToolRuntimeExecutor
+
+
+@unittest.skipIf(os.name == "nt", "Real process-tree integration uses the Linux backend runtime")
+class ShellCommandCancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        tool = next(t for t in list_builtin_tool_definitions() if t.id == "agency.command.run")
+        self.tool = tool.model_copy(
+            update={"security": tool.security.model_copy(update={"allowed_paths": [str(self.root)]})})
+        self.context = ToolExecutionContext(execution_id="shell-trial")
+        self.executor = ShellCommandToolExecutor()
+        self.processes = []
+        self.real_spawn = asyncio.create_subprocess_exec
+
+    async def asyncTearDown(self):
+        # Only owned new-session processes started by these fixtures are killed.
+        for process in self.processes:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await asyncio.wait_for(process.wait(), timeout=3)
+        self.temp.cleanup()
+
+    async def spawn(self, *args, **kwargs):
+        process = await self.real_spawn(*args, **kwargs)
+        self.processes.append(process)
+        return process
+
+    def command(self):
+        late = str(self.root / "late.txt")
+        ready = str(self.root / "ready.json")
+        script = self.root / "owned_trial.py"
+        child = "import time; from pathlib import Path; time.sleep(3); Path(" + repr(
+            late) + ").write_text('late'); time.sleep(30)"
+        script.write_text("import subprocess, sys, os, json, time\nfrom pathlib import Path\n"
+                          + "child=subprocess.Popen([sys.executable, '-c', " + repr(child) + "])\n"
+                          + "Path(" + repr(ready) + ").write_text(json.dumps([os.getpid(), child.pid]))\n"
+                          + "print('ready-output', flush=True)\ntime.sleep(30)\n")
+        return {"command": shlex.quote(sys.executable) + " " + shlex.quote(str(script)), "mode": "sh",
+                "cwd": str(self.root)}
+
+    async def ready(self, task):
+        path = self.root / "ready.json"
+        async with asyncio.timeout(4):
+            while not path.exists():
+                if task.done():
+                    await task
+                    self.fail("Command exited before readiness")
+                await asyncio.sleep(0.02)
+        return json.loads(path.read_text())
+
+    def assert_not_running(self, pid):
+        stat = Path(f"/proc/{pid}/stat")
+        if stat.exists():
+            # Container PID 1 may not promptly reap an orphan; a zombie cannot
+            # execute the delayed write and is distinct from a live process.
+            self.assertEqual(stat.read_text().split(') ', 1)[1].split()[0], "Z")
+
+    async def test_registry_cancellation_keeps_loop_responsive_and_kills_descendants(self):
+        registry = ToolRegistry()
+        with patch("app.tools.executors.shell_command.asyncio.create_subprocess_exec", new=self.spawn):
+            task = asyncio.create_task(registry.execute(self.tool, self.command(), execution_id="shell-trial"))
+            pids = await self.ready(task)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=3)
+        for pid in pids:
+            self.assert_not_running(pid)
+        await asyncio.sleep(3.1)
+        self.assertFalse((self.root / "late.txt").exists())
+
+    async def test_timeout_kills_descendants_and_preserves_partial_output(self):
+        with patch("app.tools.executors.shell_command.asyncio.create_subprocess_exec", new=self.spawn):
+            task = asyncio.create_task(
+                self.executor.aexecute(self.tool, {**self.command(), "timeout_seconds": 1}, self.context))
+            pids = await self.ready(task)
+            result = await asyncio.wait_for(task, timeout=4)
+        self.assertEqual(result["exit_code"], 124)
+        self.assertIn("ready-output", result["stdout"])
+        for pid in pids:
+            self.assert_not_running(pid)
+        await asyncio.sleep(3.1)
+        self.assertFalse((self.root / "late.txt").exists())
+
+    async def test_persisted_stop_terminates_command_without_task_cancellation(self):
+        api = create_test_api_context()
+        execution = Execution(id="run", workflow_id="workflow", runtime_adapter_id="native", created_by="owner",
+                              status=ExecutionStatus.RUNNING)
+        await api.execution_store.save_execution(execution)
+        self.context = ToolExecutionContext(execution_id="run", workflow_id="workflow",
+                                            execution_store=api.execution_store)
+        with patch("app.tools.executors.shell_command.asyncio.create_subprocess_exec", new=self.spawn):
+            task = asyncio.create_task(self.executor.aexecute(self.tool, self.command(), self.context))
+            pids = await self.ready(task)
+            await api.execution_store.save_execution(
+                execution.model_copy(update={"status": ExecutionStatus.CANCELLING}))
+            with self.assertRaisesRegex(ToolExecutionError, "stopped"):
+                await asyncio.wait_for(task, timeout=3)
+        for pid in pids:
+            self.assert_not_running(pid)
+
+    async def test_goal_pause_terminates_running_command(self):
+        api = create_test_api_context()
+        goal = await api.goal_repo.create(
+            GoalDefinition(objective="Fixture", owner_actor="owner", status=GoalStatus.ACTIVE))
+        execution = Execution(id="run", workflow_id="workflow", runtime_adapter_id="native", created_by="owner",
+                              goal_id=goal.id, status=ExecutionStatus.RUNNING)
+        await api.execution_store.save_execution(execution)
+        self.context = ToolExecutionContext(execution_id="run", workflow_id="workflow",
+                                            execution_store=api.execution_store,
+                                            api_tool_runtime_executor=ToolRuntimeExecutor(context=api))
+        with patch("app.tools.executors.shell_command.asyncio.create_subprocess_exec", new=self.spawn):
+            task = asyncio.create_task(self.executor.aexecute(self.tool, self.command(), self.context))
+            pids = await self.ready(task)
+            await api.goal_repo.update(goal.id, {"status": GoalStatus.PAUSED.value})
+            with self.assertRaisesRegex(ToolExecutionError, "goal was stopped"):
+                await asyncio.wait_for(task, timeout=3)
+        for pid in pids:
+            self.assert_not_running(pid)
+
+    async def test_stopped_source_and_policy_denial_never_spawn(self):
+        api = create_test_api_context()
+        await api.execution_store.save_execution(
+            Execution(id="run", workflow_id="workflow", runtime_adapter_id="native", status=ExecutionStatus.CANCELLED))
+        context = ToolExecutionContext(execution_id="run", workflow_id="workflow", execution_store=api.execution_store)
+        with patch("app.tools.executors.shell_command.asyncio.create_subprocess_exec") as spawn:
+            with self.assertRaisesRegex(ToolExecutionError, "stopped"):
+                await self.executor.aexecute(self.tool, self.command(), context)
+            with self.assertRaisesRegex(ToolExecutionError, "requires requires_approval"):
+                await self.executor.aexecute(self.tool.model_copy(
+                    update={"security": self.tool.security.model_copy(update={"requires_approval": False})}),
+                                             self.command(), self.context)
+            spawn.assert_not_called()
+
+    async def test_cancellation_during_spawn_recovers_and_kills_owned_process(self):
+        spawned, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_spawn(*args, **kwargs):
+            process = await self.spawn(*args, **kwargs)
+            spawned.set()
+            await release.wait()
+            return process
+
+        with patch("app.tools.executors.shell_command.asyncio.create_subprocess_exec", new=slow_spawn):
+            task = asyncio.create_task(self.executor.aexecute(self.tool, self.command(), self.context))
+            await asyncio.wait_for(spawned.wait(), timeout=3)
+            task.cancel()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=3)
+        self.assertIsNotNone(self.processes[0].returncode)
+
+    async def test_repeated_cancellation_waits_for_owned_cleanup(self):
+        started, release = asyncio.Event(), asyncio.Event()
+        terminate = self.executor._terminate_process_tree
+
+        async def delayed_cleanup(process):
+            started.set()
+            await release.wait()
+            await terminate(process)
+
+        with patch("app.tools.executors.shell_command.asyncio.create_subprocess_exec", new=self.spawn), patch.object(
+                ShellCommandToolExecutor, "_terminate_process_tree", new=staticmethod(delayed_cleanup)):
+            task = asyncio.create_task(self.executor.aexecute(self.tool, self.command(), self.context))
+            pids = await self.ready(task)
+            task.cancel()
+            await asyncio.wait_for(started.wait(), timeout=3)
+            task.cancel()
+            await asyncio.sleep(0)
+            self.assertFalse(task.done())
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=3)
+        for pid in pids:
+            self.assert_not_running(pid)
+
+    async def test_conversation_stop_service_terminates_real_shell_work(self):
+        from app.domain import Conversation, ConversationMessage, ConversationMessageType, ConversationRole
+        from app.services.conversation_turn_control import ConversationTurnStopped, run_stoppable, stop_turn
+        api = create_test_api_context()
+        await api.conversation_repo.create(Conversation(id="chat", created_by_user_id="owner"))
+        origin = await api.conversation_message_repo.create(ConversationMessage(conversation_id="chat",
+                                                                                role=ConversationRole.USER,
+                                                                                message_type=ConversationMessageType.USER_TEXT,
+                                                                                plain_text="Fixture command"))
+        registry = ToolRegistry()
+        args = self.command()
+
+        async def command_operation():
+            return await registry.execute(self.tool, args, execution_id="conversation-command")
+
+        with patch("app.tools.executors.shell_command.asyncio.create_subprocess_exec", new=self.spawn):
+            task = asyncio.create_task(run_stoppable(api, "chat", "turn:" + origin.id, command_operation))
+            pids = await self.ready(task)
+            stopped = await stop_turn(api, conversation_id="chat", origin_message_id=origin.id)
+            self.assertEqual(stopped["status"], "stop_requested")
+            with self.assertRaises(ConversationTurnStopped):
+                await asyncio.wait_for(task, timeout=3)
+        for pid in pids:
+            self.assert_not_running(pid)

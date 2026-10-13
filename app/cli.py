@@ -389,7 +389,7 @@ async def _smoke_test_discord(
         print(f"  credential_id: {credential.id}")
         print(f"  provider: {credential.provider}")
         print(f"  status: {credential.status}")
-        print(f"  webhook_url: /integrations/conversations/adapters/discord/webhook")
+        print("  webhook_url: /integrations/conversations/adapters/discord/webhook")
         print(f"  webhook_public_key_present: {'yes' if webhook_public_key else 'no'}")
         print(f"  webhook_public_key_valid: {'yes' if webhook_public_key_valid else 'no'}")
         print(f"  connector_health_ok: {'yes' if health_ok else 'no'}")

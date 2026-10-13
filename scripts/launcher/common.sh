@@ -8,6 +8,33 @@ command_exists() {
   command -v "$1" >/dev/null 2>&1
 }
 
+# Call after loading .env so configured/quoted values keep shell semantics.
+# A generated delegation key must be persisted before any public tunnel starts;
+# an in-memory fallback could leave frontend and backend with different identities.
+ensure_internal_api_key() {
+  local internal_key="${AGENCY_INTERNAL_API_KEY:-}"
+  local python_bin=""
+  local env_file="${ROOT_DIR}/.env"
+
+  if [ -n "${internal_key}" ]; then
+    export AGENCY_INTERNAL_API_KEY="${internal_key}"
+    return 0
+  fi
+  python_bin="$(host_python || true)"
+  if [ -z "${python_bin}" ]; then
+    echo "Python is required to generate AGENCY_INTERNAL_API_KEY." >&2
+    return 1
+  fi
+  internal_key="$("${python_bin}" -c 'import secrets; print(secrets.token_urlsafe(48))')" || return 1
+  if ! upsert_env_value "${env_file}" "AGENCY_INTERNAL_API_KEY" "${internal_key}"; then
+    echo "Cannot persist AGENCY_INTERNAL_API_KEY; startup stopped before opening a public tunnel." >&2
+    return 1
+  fi
+  rm -f "${env_file}.bak"
+  export AGENCY_INTERNAL_API_KEY="${internal_key}"
+  echo "Generated the frontend/backend identity key in .env."
+}
+
 saved_tunnel_preference_path() {
   local configured="${AGENCY_TUNNEL_PREFERENCE_PATH:-}"
 

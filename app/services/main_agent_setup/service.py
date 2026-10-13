@@ -71,6 +71,8 @@ class MainAgentSetupConfig:
             "can_update_workflows": False,
             "can_manage_tools": True,
             "can_manage_agents": True,
+            "can_manage_personas": True,
+            "can_manage_operators": True,
             "can_manage_integrations": True,
             "can_inspect_executions": True,
             "can_run_commands": True,
@@ -139,12 +141,30 @@ class MainAgentSetupService:
     context: ApiContext
 
     async def list_visible_computer_use_tools(self) -> list[Any]:
+        from app.tools.cli_discovery import list_builtin_tool_definitions
+
+        # Managed browser tools are built-ins, not computer-use MCP tools.
+        # Register the canonical definitions so a fresh installation can expose
+        # them under the same explicit computer-use policy.
+        managed = [tool for tool in list_builtin_tool_definitions() if tool.id.startswith("agency.browser.")]
+        for tool in managed:
+            existing = await self.context.tool_repo.get(tool.id)
+            if existing is None:
+                await self.context.tool_repo.save(tool)
+            elif existing.input_schema != tool.input_schema or existing.output_schema != tool.output_schema:
+                # Reconcile versioned built-in contracts without relaxing saved
+                # security/approval policy or replacing installation metadata.
+                await self.context.tool_repo.save(existing.model_copy(update={
+                    "input_schema": tool.input_schema,
+                    "output_schema": tool.output_schema,
+                    "description": tool.description,
+                }))
         tools = await self.context.tool_repo.list()
+        managed_ids = {tool.id for tool in managed}
         return [
-            tool
-            for tool in tools
-            if "computer_use" in getattr(tool, "tags", [])
-               and tool.tool_type.value == "mcp_tool"
+            tool for tool in tools
+            if tool.id in managed_ids
+               or ("computer_use" in getattr(tool, "tags", []) and tool.tool_type.value == "mcp_tool")
         ]
 
     async def list_usable_model_profiles(self) -> list[ModelProfileDefinition]:
@@ -186,10 +206,6 @@ class MainAgentSetupService:
                 "Main-agent setup has not been completed. Configure the first main agent before using conversations."
             )
         return profile
-
-    async def assert_startup_ready(self) -> None:
-        await self.require_usable_model_profiles()
-        await self.require_active_main_agent_profile()
 
     async def ensure_startup_ready(
             self,
@@ -403,6 +419,10 @@ class MainAgentSetupService:
                 can_manage_goals=config.policy.get("can_manage_goals", True)
             )
         )
+        system_tools.extend(
+            await tool_resolver.ensure_persona_system_tools(enabled=config.policy.get("can_manage_personas", True)))
+        system_tools.extend(
+            await tool_resolver.ensure_operator_system_tools(enabled=config.policy.get("can_manage_operators", True)))
         system_tools.extend(await tool_resolver.ensure_default_main_agent_speech_tools())
         system_tools.extend(
             await tool_resolver.ensure_tool_management_system_tools(
@@ -441,13 +461,16 @@ class MainAgentSetupService:
         )
         computer_use_tools = await self.list_visible_computer_use_tools() if config.policy.get("enable_computer_use",
                                                                                                True) else []
+        additional_tools = await tool_resolver.main_agent_additional_tools(config.policy)
+        for tool in additional_tools:
+            await self.context.tool_repo.save(tool)
         agent = AgentDefinition(
             id=config.agent_id or str(uuid4()),
             name=config.agent_name.strip(),
             description=config.agent_description,
             instructions=config.agent_instructions.strip(),
             model_profile_id=model_profile.id,
-            tool_ids=[*[tool.id for tool in system_tools], *[tool.id for tool in computer_use_tools]],
+            tool_ids=list(dict.fromkeys(tool.id for tool in [*system_tools, *computer_use_tools, *additional_tools])),
             graph_context=_agent_graph_context_settings(config.policy),
             metadata=dict(config.agent_metadata),
         )
@@ -627,6 +650,10 @@ class MainAgentSetupService:
                 can_manage_goals=profile.policy.get("can_manage_goals", True)
             )
         )
+        system_tools.extend(
+            await tool_resolver.ensure_persona_system_tools(enabled=profile.policy.get("can_manage_personas", True)))
+        system_tools.extend(
+            await tool_resolver.ensure_operator_system_tools(enabled=profile.policy.get("can_manage_operators", True)))
         system_tools.extend(await tool_resolver.ensure_default_main_agent_speech_tools())
         system_tools.extend(
             await tool_resolver.ensure_tool_management_system_tools(
@@ -665,18 +692,23 @@ class MainAgentSetupService:
         )
         visible_computer_use_tools = await self.list_visible_computer_use_tools() if profile.policy.get(
             "enable_computer_use", True) else []
+        additional_tools = await tool_resolver.main_agent_additional_tools(profile.policy)
+        for tool in additional_tools:
+            await self.context.tool_repo.save(tool)
+        system_tools.extend(additional_tools)
         system_ids = {tool.id for tool in system_tools}
         visible_ids = {tool.id for tool in visible_computer_use_tools}
         preserved_ids = [
             tool_id
             for tool_id in agent.tool_ids
             if not tool_id.startswith("mcp:computer-use-")
+               and not tool_id.startswith("agency.browser.")
                and not tool_id.startswith(LEGACY_MAIN_AGENT_INTERNAL_TOOL_PREFIX)
                and tool_id not in system_ids
         ]
         updated_agent = agent.model_copy(
             update={
-                "tool_ids": [*preserved_ids, *sorted(system_ids), *sorted(visible_ids)],
+                "tool_ids": list(dict.fromkeys([*preserved_ids, *sorted(system_ids), *sorted(visible_ids)])),
                 "graph_context": _agent_graph_context_settings(profile.policy),
             }
         )
@@ -688,8 +720,17 @@ class MainAgentSetupService:
         if agent is None:
             return profile
 
-        expected_ids = set(AgentToolResolver(self.context).main_agent_default_tool_ids(profile.policy))
-        if expected_ids.issubset(set(agent.tool_ids)):
+        resolver = AgentToolResolver(self.context)
+        expected_ids = set(resolver.main_agent_default_tool_ids(profile.policy))
+        # Persisted integration visibility can narrow the app catalog defaults.
+        expected_ids.difference_update(tool.id for tool in resolver.main_agent_catalog_tools(profile.policy))
+        expected_ids.update(tool.id for tool in await resolver.main_agent_additional_tools(profile.policy))
+        if profile.policy.get("enable_computer_use", True):
+            expected_ids.update(tool.id for tool in await self.list_visible_computer_use_tools())
+        browser_access_disabled = not profile.policy.get("enable_computer_use", True) and any(
+            tool_id.startswith("agency.browser.") for tool_id in agent.tool_ids
+        )
+        if expected_ids.issubset(set(agent.tool_ids)) and not browser_access_disabled:
             return profile
 
         # Persisted profiles can outlive newly added system tools, and startup reconciliation may

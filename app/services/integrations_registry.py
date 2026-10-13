@@ -12,7 +12,6 @@ from app.domain import (
     ConnectorOneCLISecretProfileDefinition,
     ConnectorSetupGuideDefinition,
     ConnectorSetupGuideFieldDefinition,
-    ConnectorSetupGuideOptionDefinition,
     IntegrationRegistryCategoryDefinition,
     IntegrationRegistryPayload,
     PlannedIntegrationDefinition,
@@ -35,6 +34,14 @@ def _setup_guide(
         auth_model: str,
         identity_metadata: tuple[ConnectorRequirement, ...] = (),
 ) -> ConnectorSetupGuideDefinition:
+    if provider == "whatsapp-personal":
+        return ConnectorSetupGuideDefinition(storagePath="Managed WhatsApp bridge session volume",
+                                             completionSignal="Scan QR, verify the linked account, confirm a self-message test, then enable notifications.",
+                                             agencyStores=["Installation id", "Discovered account identity",
+                                                           "Pairing proof"],
+                                             notes=[
+                                                 "Unofficial linked-device connection. No OneCLI token or password is needed.",
+                                                 "Session keys stay in the private bridge volume. Notifications are sent to yourself; other chats are not imported."])
     fields_by_provider: dict[str, list[ConnectorSetupGuideFieldDefinition]] = {
         "telegram-bot": [
             ConnectorSetupGuideFieldDefinition(
@@ -42,15 +49,6 @@ def _setup_guide(
                 label="Bot token",
                 secret=True,
                 description="Paste the Telegram Bot API token from BotFather into OneCLI.",
-            ),
-            ConnectorSetupGuideFieldDefinition(
-                key="webhook_secret_ref",
-                label="Webhook secret ref",
-                secret=False,
-                description=(
-                    "Store the secret reference used to verify Telegram production webhooks "
-                    "as Agency metadata."
-                ),
             ),
         ],
         "discord-bot": [
@@ -68,6 +66,12 @@ def _setup_guide(
             ),
         ],
         "whatsapp-cloud-api": [
+            ConnectorSetupGuideFieldDefinition(key="notification_template_name", label="Approved alert template",
+                                               secret=False,
+                                               description="Meta-approved template with one body variable {{1}}, no dynamic header and no buttons. Required for persistent alerts."),
+            ConnectorSetupGuideFieldDefinition(key="notification_template_language", label="Template language",
+                                               secret=False,
+                                               description="Language code of that approved template, for example en_US."),
             ConnectorSetupGuideFieldDefinition(
                 key="access_token",
                 label="Access token",
@@ -156,7 +160,7 @@ def _setup_guide(
     return ConnectorSetupGuideDefinition(
         storagePath=f"onecli://users/{{agency_user_id}}/{provider}/{{agency_installation_id}}",
         fields=fields,
-        options=_setup_guide_options(provider),
+        options=[],
         agencyStores=[
             "installation id",
             "provider key",
@@ -172,26 +176,6 @@ def _setup_guide(
         ),
         notes=notes,
     )
-
-
-def _setup_guide_options(provider: str) -> list[ConnectorSetupGuideOptionDefinition]:
-    return []
-
-
-def _capability_surface(backend_key: str) -> str:
-    return "connector"
-
-
-def _module_capabilities(backend_key: str) -> list[str]:
-    return []
-
-
-def _agency_capability_dependencies(backend_key: str) -> list[str]:
-    return []
-
-
-def _ownership_notes(backend_key: str) -> list[str]:
-    return []
 
 
 @dataclass(slots=True)
@@ -215,6 +199,11 @@ class IntegrationsRegistryService:
                             summary="Bot API connector for notifications, inbound command handling, and chat delivery workflows.",
                             launchPriority="now",
                             providerAliases=["telegram"],
+                        ),
+                        "WhatsApp Personal": PlannedIntegrationDefinition(
+                            backendKey="whatsapp-personal", authModel="linked device QR",
+                            summary="Unofficial personal-account bridge with QR linking and private notifications to yourself.",
+                            launchPriority="now", providerAliases=["whatsapp-personal-mcp"],
                         ),
                         "WhatsApp Cloud API": PlannedIntegrationDefinition(
                             backendKey="whatsapp-cloud-api",
@@ -312,7 +301,21 @@ class IntegrationsRegistryService:
                             authModel="oauth",
                             summary="Docs, Sheets, Drive, and Calendar family for office productivity flows.",
                             launchPriority="next",
-                            providerAliases=["google-drive", "google-calendar", "google-docs", "google-sheets"],
+                            providerAliases=["google-docs", "google-sheets"],
+                        ),
+                        "Google Calendar": PlannedIntegrationDefinition(
+                            backendKey="google-calendar",
+                            authModel="oauth",
+                            summary="Selected personal calendars for meeting context and scheduling.",
+                            launchPriority="next",
+                            providerAliases=[],
+                        ),
+                        "Google Tasks": PlannedIntegrationDefinition(
+                            backendKey="google-tasks",
+                            authModel="oauth",
+                            summary="Selected personal task lists for commitments and completion tracking.",
+                            launchPriority="next",
+                            providerAliases=[],
                         ),
                         "Microsoft 365": PlannedIntegrationDefinition(
                             backendKey="microsoft-365",
@@ -477,20 +480,22 @@ class IntegrationsRegistryService:
                     displayName=display_name,
                     authModel=planned.authModel,
                     providerAliases=list(planned.providerAliases),
-                    capabilitySurface=_capability_surface(planned.backendKey),
-                    moduleCapabilities=_module_capabilities(planned.backendKey),
-                    dependsOnAgencyCapabilities=_agency_capability_dependencies(planned.backendKey),
-                    ownershipNotes=_ownership_notes(planned.backendKey),
+                    capabilitySurface="connector",
+                    moduleCapabilities=[],
+                    dependsOnAgencyCapabilities=[],
+                    ownershipNotes=[],
                     onecliTransportMode="proxy",
                     runtimeSecretRequired=False,
                     setupSupported=(
-                        planned.backendKey in ONECLI_NATIVE_APP_BY_CONNECTOR
-                        or planned.backendKey in ONECLI_SECRET_PROFILE_BY_CONNECTOR
+                            planned.backendKey == "whatsapp-personal"
+                            or planned.backendKey in ONECLI_NATIVE_APP_BY_CONNECTOR
+                            or planned.backendKey in ONECLI_SECRET_PROFILE_BY_CONNECTOR
                     ),
                     setupBlockReason=(
                         None
-                        if planned.backendKey in ONECLI_NATIVE_APP_BY_CONNECTOR
-                        or planned.backendKey in ONECLI_SECRET_PROFILE_BY_CONNECTOR
+                        if planned.backendKey == "whatsapp-personal"
+                           or planned.backendKey in ONECLI_NATIVE_APP_BY_CONNECTOR
+                           or planned.backendKey in ONECLI_SECRET_PROFILE_BY_CONNECTOR
                         else (
                             "This guide requires a multi-secret or OAuth-refresh flow that self-hosted "
                             "OneCLI v1.41 cannot yet complete as a verified Agency connection."

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 from typing import Any, Dict, List, Optional, Protocol
@@ -34,6 +34,7 @@ from app.domain import (
     ExecutionArtifact,
     ExecutionEvent,
     ExecutionEventType,
+    ExecutionStatus,
     ExecutionWait,
     ExecutionWaitStatus,
     GraphProjectionEvent,
@@ -136,7 +137,7 @@ class GraphWorkingSet:
 @dataclass
 class NativeExecutionState:
     execution_id: str
-    workflow_id: str
+    workflow_id: str | None
     trace_id: str = field(default_factory=lambda: str(uuid4()))
     paused: bool = False
     cancelled: bool = False
@@ -153,6 +154,8 @@ class NativeExecutionState:
     current_node_id: Optional[str] = None
     current_agent_id: Optional[str] = None
     current_task_id: Optional[str] = None
+    current_deadline_at: datetime | None = None
+    current_task_attempt: int = 1
     planned_node_ids: List[str] = field(default_factory=list)
     terminal_node_ids: List[str] = field(default_factory=list)
     last_event_id: Optional[str] = None
@@ -489,7 +492,20 @@ class ModelProfileRepository(Protocol):
 class ExecutionStore(Protocol):
     async def save_execution(self, execution: Execution) -> Execution: ...
 
+    async def create_execution_once(self, execution: Execution) -> tuple[Execution, bool]: ...
+
     async def update_execution(self, execution: Execution) -> Execution: ...
+
+    async def complete_execution_if_running(
+            self, execution_id: str, *, worker_id: str | None,
+            output_payload: dict[str, Any] | None, completed_at: datetime,
+    ) -> Execution | None:
+        """Commit normal completion only while the same worker still owns a running run."""
+        ...
+
+    async def transition_wait_execution(self, expected: Execution, updated: Execution) -> bool:
+        """Conditionally change only wait lifecycle fields; preserve worker leases."""
+        ...
 
     async def get_execution(self, execution_id: str) -> Optional[Execution]: ...
 
@@ -892,6 +908,13 @@ class InMemoryExecutionStore:
         self._approval_requests: Dict[str, dict[str, Any]] = {}
         self._waits: Dict[str, ExecutionWait] = {}
 
+    async def create_execution_once(self, execution: Execution) -> tuple[Execution, bool]:
+        # No await between lookup and insertion: one event-loop atomic claim.
+        if execution.id in self._executions:
+            return self._executions[execution.id], False
+        self._executions[execution.id] = execution
+        return execution, True
+
     async def save_execution(self, execution: Execution) -> Execution:
         existing = await self.execution_repository.get_execution(execution.id)
         if existing is None:
@@ -900,6 +923,36 @@ class InMemoryExecutionStore:
 
     async def update_execution(self, execution: Execution) -> Execution:
         return await self.execution_repository.save_execution(execution)
+
+    async def complete_execution_if_running(
+            self, execution_id: str, *, worker_id: str | None,
+            output_payload: dict[str, Any] | None, completed_at: datetime,
+    ) -> Execution | None:
+        # Do not mutate the caller's execution before checking stored control state.
+        # In-memory callers may hold a reference to the same domain object.
+        from copy import deepcopy
+        current = self._executions.get(execution_id)
+        if current is None or current.status != ExecutionStatus.RUNNING or current.worker_id != worker_id:
+            return None
+        saved = current.model_copy(deep=True, update={
+            "status": ExecutionStatus.COMPLETED, "output_payload": deepcopy(output_payload),
+            "completed_at": completed_at, "updated_at": utc_now(),
+        })
+        self._executions[execution_id] = saved
+        return saved
+
+    async def transition_wait_execution(self, expected: Execution, updated: Execution) -> bool:
+        # No await between comparison and mutation: one event-loop claim.
+        current = self._executions.get(expected.id)
+        fields = ("status", "created_by", "goal_id", "workflow_id", "runtime_adapter_id", "metadata", "input_payload")
+        if current is None or any(getattr(current, name) != getattr(expected, name) for name in fields):
+            return False
+        from copy import deepcopy
+        current.status = updated.status
+        current.metadata = deepcopy(updated.metadata)
+        current.input_payload = deepcopy(updated.input_payload)
+        current.updated_at = utc_now()
+        return True
 
     async def get_execution(self, execution_id: str) -> Optional[Execution]:
         return await self.execution_repository.get_execution(execution_id)
@@ -1110,8 +1163,8 @@ class InMemoryExecutionStore:
         expired = [
             wait for wait in self._waits.values()
             if wait.status == ExecutionWaitStatus.PENDING
-            and wait.deadline_at is not None
-            and wait.deadline_at <= before
+               and wait.deadline_at is not None
+               and wait.deadline_at <= before
         ]
         return sorted(expired, key=lambda wait: (wait.deadline_at, wait.created_at, wait.id))[:limit]
 
@@ -1153,7 +1206,7 @@ class InMemoryExecutionStore:
         execution = self._executions.get(execution_id)
         if execution is None:
             return None
-        if execution.worker_id not in {None, worker_id}:
+        if execution.worker_id != worker_id:
             return execution
         execution.worker_id = worker_id
         execution.last_heartbeat_at = utc_now()
@@ -1172,6 +1225,25 @@ class MongoExecutionStore:
         self._artifacts = self.artifact_repository.collection
         self._waits = self._db["execution_waits"]
 
+    async def create_execution_once(self, execution: Execution) -> tuple[Execution, bool]:
+        from pymongo.errors import DuplicateKeyError
+        from app.db.repositories.executions import _serialize_execution
+        existing = await self.get_execution(execution.id)
+        if existing is not None:
+            return existing, False
+        payload = _serialize_execution(execution)
+        # Mongo's built-in _id uniqueness is mandatory even on deployments that
+        # have not installed a separate unique index for the domain id field.
+        payload.update({"_id": execution.id, "_next_event_sequence": 0})
+        try:
+            await self._executions.insert_one(payload)
+            return execution, True
+        except DuplicateKeyError:
+            existing = await self.get_execution(execution.id)
+            if existing is None:
+                raise
+            return existing, False
+
     async def save_execution(self, execution: Execution) -> Execution:
         existing = await self.execution_repository.get_execution(execution.id)
         if existing is None:
@@ -1180,6 +1252,30 @@ class MongoExecutionStore:
 
     async def update_execution(self, execution: Execution) -> Execution:
         return await self.execution_repository.save_execution(execution)
+
+    async def complete_execution_if_running(
+            self, execution_id: str, *, worker_id: str | None,
+            output_payload: dict[str, Any] | None, completed_at: datetime,
+    ) -> Execution | None:
+        from pymongo import ReturnDocument
+        record = await self._executions.find_one_and_update(
+            {"id": execution_id, "status": ExecutionStatus.RUNNING.value, "worker_id": worker_id},
+            {"$set": {"status": ExecutionStatus.COMPLETED.value, "output_json": output_payload,
+                      "ended_at": completed_at.isoformat(), "updated_at": utc_now().isoformat()}},
+            return_document=ReturnDocument.AFTER,
+        )
+        return Execution.model_validate(record) if record is not None else None
+
+    async def transition_wait_execution(self, expected: Execution, updated: Execution) -> bool:
+        from app.db.repositories.executions import _serialize_execution
+        old, new = _serialize_execution(expected), _serialize_execution(updated)
+        keys = ("status", "created_by", "goal_id", "workflow_id", "runtime_adapter", "metadata", "input_json")
+        result = await self._executions.update_one(
+            {"id": expected.id, **{key: old.get(key) for key in keys}},
+            {"$set": {key: new.get(key) for key in ("status", "metadata", "input_json")}
+                     | {"updated_at": utc_now().isoformat()}},
+        )
+        return bool(result.matched_count)
 
     async def get_execution(self, execution_id: str) -> Optional[Execution]:
         return await self.execution_repository.get_execution(execution_id)
@@ -1342,36 +1438,33 @@ class MongoExecutionStore:
 
     async def acquire_lock(self, execution_id: str, worker_id: str, stale_after_seconds: int = 30) -> bool:
         now = utc_now()
-        current = await self.get_execution(execution_id)
-        if current is None:
-            return False
-        is_stale = current.last_heartbeat_at is None or (
-                now - current.last_heartbeat_at).total_seconds() > stale_after_seconds
-        if current.worker_id not in {None, worker_id} and not is_stale:
-            return False
-        current.worker_id = worker_id
-        current.last_heartbeat_at = now
-        await self.update_execution(current)
-        return True
+        cutoff = now - timedelta(seconds=stale_after_seconds)
+        # Current serialization stores UTC ISO strings; retain compatibility
+        # with legacy BSON datetime values through Mongo's type-bracketed query.
+        result = await self._executions.update_one(
+            {"id": execution_id, "$or": [
+                {"worker_id": None}, {"worker_id": worker_id}, {"last_heartbeat_at": None},
+                {"last_heartbeat_at": {"$lt": cutoff.isoformat()}},
+                {"last_heartbeat_at": {"$lt": cutoff}},
+            ]},
+            {"$set": {"worker_id": worker_id, "last_heartbeat_at": now.isoformat(), "updated_at": now.isoformat()}},
+        )
+        return bool(result.matched_count)
 
     async def release_lock(self, execution_id: str, worker_id: str) -> bool:
-        current = await self.get_execution(execution_id)
-        if current is None or current.worker_id != worker_id:
-            return False
-        current.worker_id = None
-        await self.update_execution(current)
-        return True
+        result = await self._executions.update_one(
+            {"id": execution_id, "worker_id": worker_id},
+            {"$set": {"worker_id": None, "updated_at": utc_now().isoformat()}},
+        )
+        return bool(result.matched_count)
 
     async def heartbeat(self, execution_id: str, worker_id: str) -> Optional[Execution]:
-        current = await self.get_execution(execution_id)
-        if current is None:
-            return None
-        if current.worker_id not in {None, worker_id}:
-            return current
-        current.worker_id = worker_id
-        current.last_heartbeat_at = utc_now()
-        await self.update_execution(current)
-        return current
+        now = utc_now().isoformat()
+        await self._executions.update_one(
+            {"id": execution_id, "worker_id": worker_id},
+            {"$set": {"last_heartbeat_at": now, "updated_at": now}},
+        )
+        return await self.get_execution(execution_id)
 
 
 class SQLExecutionStore:
@@ -1422,6 +1515,22 @@ class SQLExecutionStore:
         except Exception:
             logger.exception("Failed to append execution graph projection event")
 
+    async def create_execution_once(self, execution: Execution) -> tuple[Execution, bool]:
+        # The primary key is the cross-process claim. A retry must never merge
+        # a fresh CREATED record over a running/completed child execution.
+        async with self.session_factory() as session:
+            entity = _execution_to_orm(execution)
+            session.add(entity)
+            try:
+                await session.commit()
+                return _execution_from_orm(entity), True
+            except IntegrityError:
+                await session.rollback()
+                existing = await session.get(ExecutionORM, execution.id)
+                if existing is None:
+                    raise
+                return _execution_from_orm(existing), False
+
     async def save_execution(self, execution: Execution) -> Execution:
         async with self.session_factory() as session:
             existing = await session.get(ExecutionORM, execution.id)
@@ -1468,6 +1577,44 @@ class SQLExecutionStore:
 
     async def update_execution(self, execution: Execution) -> Execution:
         return await self.save_execution(execution)
+
+    async def complete_execution_if_running(
+            self, execution_id: str, *, worker_id: str | None,
+            output_payload: dict[str, Any] | None, completed_at: datetime,
+    ) -> Execution | None:
+        # One conditional write arbitrates completion against Stop and takeover.
+        # RETURNING captures the winning row in this transaction, without a later
+        # read accidentally reporting a different control transition as our commit.
+        async with self.session_factory() as session:
+            result = await session.execute(update(ExecutionORM).where(
+                ExecutionORM.id == execution_id,
+                ExecutionORM.status == ExecutionStatus.RUNNING.value,
+                ExecutionORM.worker_id == worker_id,
+            ).values(status=ExecutionStatus.COMPLETED.value, output_json=output_payload,
+                     ended_at=completed_at, updated_at=utc_now()).returning(ExecutionORM))
+            entity = result.scalar_one_or_none()
+            saved = _execution_from_orm(entity) if entity is not None else None
+            await session.commit()
+            return saved
+
+    async def transition_wait_execution(self, expected: Execution, updated: Execution) -> bool:
+        # A single conditional UPDATE wins against another continuation or a
+        # saved Stop/pause. Never merge a stale full execution over its lease.
+        async with self.session_factory() as session:
+            result = await session.execute(update(ExecutionORM).where(
+                ExecutionORM.id == expected.id,
+                ExecutionORM.status == expected.status.value,
+                ExecutionORM.created_by == expected.created_by,
+                ExecutionORM.goal_id == expected.goal_id,
+                ExecutionORM.workflow_id == expected.workflow_id,
+                ExecutionORM.runtime_adapter == expected.runtime_adapter_id,
+                ExecutionORM.metadata_json == expected.metadata,
+                ExecutionORM.input_json == expected.input_payload,
+            ).values(status=updated.status.value, metadata_json=updated.metadata,
+                     trigger_payload_json=_serialize_execution_trigger(updated.trigger_payload, updated.metadata),
+                     input_json=updated.input_payload, updated_at=utc_now()))
+            await session.commit()
+            return bool(result.rowcount)
 
     async def get_execution(self, execution_id: str) -> Optional[Execution]:
         async with self.session_factory() as session:
@@ -1753,37 +1900,37 @@ class SQLExecutionStore:
             logger.exception("Failed to append execution deletion graph projection event")
 
     async def acquire_lock(self, execution_id: str, worker_id: str, stale_after_seconds: int = 30) -> bool:
-        current = await self.get_execution(execution_id)
-        if current is None:
-            return False
+        # Ownership and expiry are one conditional write across API/worker
+        # processes. A read followed by save lets two contenders both succeed.
         now = utc_now()
-        is_stale = current.last_heartbeat_at is None or (
-                now - current.last_heartbeat_at).total_seconds() > stale_after_seconds
-        if current.worker_id not in {None, worker_id} and not is_stale:
-            return False
-        current.worker_id = worker_id
-        current.last_heartbeat_at = now
-        await self.update_execution(current)
-        return True
+        cutoff = now - timedelta(seconds=stale_after_seconds)
+        async with self.session_factory() as session:
+            result = await session.execute(update(ExecutionORM).where(
+                ExecutionORM.id == execution_id,
+                or_(ExecutionORM.worker_id.is_(None), ExecutionORM.worker_id == worker_id,
+                    ExecutionORM.last_heartbeat_at.is_(None), ExecutionORM.last_heartbeat_at < cutoff),
+            ).values(worker_id=worker_id, last_heartbeat_at=now, updated_at=now))
+            await session.commit()
+            return bool(result.rowcount)
 
     async def release_lock(self, execution_id: str, worker_id: str) -> bool:
-        current = await self.get_execution(execution_id)
-        if current is None or current.worker_id != worker_id:
-            return False
-        current.worker_id = None
-        await self.update_execution(current)
-        return True
+        async with self.session_factory() as session:
+            result = await session.execute(update(ExecutionORM).where(
+                ExecutionORM.id == execution_id, ExecutionORM.worker_id == worker_id,
+            ).values(worker_id=None, updated_at=utc_now()))
+            await session.commit()
+            return bool(result.rowcount)
 
     async def heartbeat(self, execution_id: str, worker_id: str) -> Optional[Execution]:
-        current = await self.get_execution(execution_id)
-        if current is None:
-            return None
-        if current.worker_id not in {None, worker_id}:
-            return current
-        current.worker_id = worker_id
-        current.last_heartbeat_at = utc_now()
-        await self.update_execution(current)
-        return current
+        # Renewal is not acquisition. A late heartbeat after release must not
+        # reclaim a lease, and must never merge stale status/output/metadata.
+        now = utc_now()
+        async with self.session_factory() as session:
+            await session.execute(update(ExecutionORM).where(
+                ExecutionORM.id == execution_id, ExecutionORM.worker_id == worker_id,
+            ).values(last_heartbeat_at=now, updated_at=now))
+            await session.commit()
+        return await self.get_execution(execution_id)
 
     async def create_approval_request(self, *, execution_id: str, event_id: str | None, tool_id: str, status: str,
                                       payload: dict[str, Any]) -> str:

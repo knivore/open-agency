@@ -20,9 +20,10 @@ Current documentation boundary:
 - migration trackers, TODO playbooks, and archive snapshots are intentionally excluded from the maintained documentation
   set
 
-Optional module loading is explicit. Core deployments start without add-on packs unless `AGENCY_BUILTIN_OPTIONAL_MODULES`
-or `AGENCY_OPTIONAL_MODULE_SPEC_REFS` names module specs to load; module-specific migrations should stay with their
-own packs instead of being chained into the core Alembic history.
+Optional module loading is explicit. Core deployments start without add-on packs unless
+`AGENCY_BUILTIN_OPTIONAL_MODULES`
+or `AGENCY_OPTIONAL_MODULE_SPEC_REFS` names module specs to load; module-specific migrations should stay with their own
+packs instead of being chained into the core Alembic history.
 
 ## app/domain
 
@@ -192,16 +193,16 @@ Current projection support lives under `app/graph/`. Existing Neo4j labels such 
 `Document`, and `Entity` remain compatibility labels during the Agency Graph migration. User-facing docs, UI, and future
 agent tools should use the canonical model in [docs/agency-graph-model.md](./agency-graph-model.md).
 
-Graph projection is read-only with respect to source-of-truth runtime, workflow, conversation, and memory records.
-Graph reads must stay bounded, redacted, and normalized so they can safely serve UI, observability, and future
-agent-context tools.
+Graph projection is read-only with respect to source-of-truth runtime, workflow, conversation, and memory records. Graph
+reads must stay bounded, redacted, and normalized so they can safely serve UI, observability, and future agent-context
+tools.
 
 `agency.graph.context` is the first agent-facing Agency Graph tool. It is enabled for discovery and seed data through
 `AGENCY_GRAPH_CONTEXT_TOOLS_ENABLED` and remains read-only. Agents can call it with a known graph anchor or a bounded
-query to retrieve facts, related memories, execution context, failures, decisions, constraints, next actions, provenance,
-and optional raw graph DTOs. This complements durable/vector memory: durable memory recalls stored semantic facts, while
-Agency Graph context explains relationships, lineage, operational history, and why a run or workflow is connected to
-other records.
+query to retrieve facts, related memories, execution context, failures, decisions, constraints, next actions,
+provenance, and optional raw graph DTOs. This complements durable/vector memory: durable memory recalls stored semantic
+facts, while Agency Graph context explains relationships, lineage, operational history, and why a run or workflow is
+connected to other records.
 
 ## Memory Architecture
 
@@ -232,9 +233,9 @@ composes existing primitives rather than replacing them:
 - future graph projection can add `Persona`, `PersonaVersion`, and source-lineage nodes without changing runtime records
 
 Initial product APIs live under `/persona` and `/persona-factory`. `/skills`, `/skill-factory`, and `/personas`
-compatibility endpoints are intentionally not exposed. The first distillation strategy is deterministic and review-first;
-LLM extraction can be added behind the same package schema after structured-output validation and approval controls are
-in place.
+compatibility endpoints are intentionally not exposed. The first distillation strategy is deterministic and
+review-first; LLM extraction can be added behind the same package schema after structured-output validation and approval
+controls are in place.
 
 Persona Factory is separate from tool management. A tool is an executable capability with a schema, permission model,
 and executor. A persona is reusable simulated identity and operating style: voice, knowledge, judgement, workflow
@@ -242,8 +243,8 @@ patterns, guardrails, and source-backed memory. Professional expertise is a subt
 Published personas can materialize an `AgentDefinition` and bind to tools, but Persona Factory owns the governed package
 lifecycle while tool management owns callable side effects.
 
-For backend developer guidance, see `docs/persona-factory.md`. For backend-only creation, review, approval, publish,
-and runtime invocation examples, see `docs/persona-factory-cli.md`. Recurring operator commands belong in
+For backend developer guidance, see `docs/persona-factory.md`. For backend-only creation, review, approval, publish, and
+runtime invocation examples, see `docs/persona-factory-cli.md`. Recurring operator commands belong in
 `docs/runbook.md`.
 
 ## app/security

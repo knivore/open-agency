@@ -7,6 +7,7 @@ that eventually become that persona/skill-equivalent package.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -171,7 +172,37 @@ class PersonaDistillationPipeline:
                 candidate.structured_payload["distiller"] = distiller_name
                 candidate.metadata["distiller"] = distiller_name
                 candidates.append(candidate)
-        return self.normalize(candidates)
+        candidates = self.normalize(candidates)
+        for candidate in candidates:
+            self._attach_source_evidence(candidate, memory)
+        return candidates
+
+    @staticmethod
+    def _attach_source_evidence(candidate, memory):
+        """Retain a literal Memory excerpt; matching text is not factual verification."""
+        source_text = memory.content or ""
+        memory_hash = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
+        pattern = r"\s+".join(re.escape(part) for part in candidate.content.split())
+        match = re.search(pattern, source_text) if pattern else None
+        quote = match.group(0) if match else None
+        payload = candidate.structured_payload
+        ref = dict(payload.get("source_ref") or {})
+        ref["memory_content_sha256"] = memory_hash
+        payload["source_ref"] = ref
+        payload["source_evidence"] = quote
+        payload["source_span"] = {"start": match.start(), "end": match.end()} if match else None
+        payload["evidence"] = {
+            "verified": bool(match), "match_method": "exact_memory_text" if match else None,
+            "span_space": "memory_content",
+            "match_score": 1.0 if match else 0.0,
+            "hash": hashlib.sha256(quote.encode("utf-8")).hexdigest() if quote else None,
+            "verification_reason": None if match else "candidate_not_exact_memory_text",
+            "verification_scope": "Text match in selected Memory; not factual or external-source verification",
+        }
+        if not match:
+            candidate.needs_review = True
+            candidate.metadata["review_reasons"] = list(dict.fromkeys([
+                *candidate.metadata.get("review_reasons", []), "evidence_not_verified"]))
 
     def normalize(self, candidates: Iterable[PersonaDistillationCandidate]) -> list[PersonaDistillationCandidate]:
         merged: dict[tuple[str, str, str], PersonaDistillationCandidate] = {}

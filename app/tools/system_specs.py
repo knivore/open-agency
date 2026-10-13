@@ -25,3 +25,7 @@ TOOL_MANAGEMENT_SYSTEM_TOOL_SPECS: list[dict[str, Any]] = _system_tool_specs_for
 AGENT_MANAGEMENT_SYSTEM_TOOL_SPECS: list[dict[str, Any]] = _system_tool_specs_for("agent_management")
 COMMAND_SYSTEM_TOOL_SPECS: list[dict[str, Any]] = _system_tool_specs_for("command")
 EXECUTION_SYSTEM_TOOL_SPECS: list[dict[str, Any]] = _system_tool_specs_for("execution")
+
+PERSONA_SYSTEM_TOOL_SPECS: list[dict[str, Any]] = _system_tool_specs_for("persona")
+
+OPERATOR_SYSTEM_TOOL_SPECS: list[dict[str, Any]] = _system_tool_specs_for("operator")

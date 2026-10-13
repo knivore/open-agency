@@ -5,8 +5,7 @@
 Runtime adapters isolate framework-specific execution engines from the canonical app model.
 
 This document focuses on adapter contracts and adapter inventory. For the current isolated execution operating model,
-worker lifecycle, reconciler behavior, metrics, and operator runtime surface,
-see [runtime.md](./runtime.md).
+worker lifecycle, reconciler behavior, metrics, and operator runtime surface, see [runtime.md](./runtime.md).
 
 The active adapter surface is:
 
@@ -95,7 +94,7 @@ Unsupported operations raise clear adapter errors rather than pretending the fra
 
 ## Agency Graph Context Boundary
 
-Agency Graph context is a native-runtime capability. The graph context tools are app-owned tool contracts, so any adapter
-can expose them as ordinary read-only tools when the tool is assigned to an agent. Automatic runtime retrieval, loop
-guards, graph working sets, and graph-context prompt injection live in `app/runtime/native/` and are not implemented by
-the CrewAI compatibility adapter.
+Agency Graph context is a native-runtime capability. The graph context tools are app-owned tool contracts, so any
+adapter can expose them as ordinary read-only tools when the tool is assigned to an agent. Automatic runtime retrieval,
+loop guards, graph working sets, and graph-context prompt injection live in `app/runtime/native/` and are not
+implemented by the CrewAI compatibility adapter.

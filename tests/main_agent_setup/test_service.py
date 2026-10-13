@@ -74,6 +74,27 @@ class MainAgentSetupServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("agency.speech.listen", agent.tool_ids)
         self.assertIn("agency.speech.speak", agent.tool_ids)
         self.assertIn("agency.speech.continue", agent.tool_ids)
+        self.assertIn("agency.browser.open", agent.tool_ids)
+        self.assertIsNotNone(await self.context.tool_repo.get("agency.browser.open"))
+        # Existing installations must gain missing browser tools on reconciliation.
+        await self.context.agent_repo.save(agent.model_copy(update={"tool_ids": [
+            tool_id for tool_id in agent.tool_ids if not tool_id.startswith("agency.browser.")
+        ]}))
+        browser_tool = await self.context.tool_repo.get("agency.browser.open")
+        await self.context.tool_repo.save(
+            browser_tool.model_copy(update={"input_schema": {"type": "object", "properties": {}}}))
+        await self.service.ensure_main_agent_tool_access_current(resolved)
+        refreshed_browser = await self.context.tool_repo.get("agency.browser.open")
+        self.assertIn("keep_open", refreshed_browser.input_schema["properties"])
+        self.assertEqual(refreshed_browser.security, browser_tool.security)
+        repaired = await self.context.agent_repo.get(agent.id)
+        self.assertIn("agency.browser.open", repaired.tool_ids)
+        # Turning computer use off must also remove prior built-in grants.
+        disabled = resolved.model_copy(update={"policy": {**resolved.policy, "enable_computer_use": False}})
+        await self.context.main_agent_profile_repo.save(disabled)
+        await self.service.ensure_main_agent_tool_access_current(disabled)
+        restricted = await self.context.agent_repo.get(agent.id)
+        self.assertFalse(any(tool_id.startswith("agency.browser.") for tool_id in restricted.tool_ids))
 
     async def test_ensure_startup_ready_non_interactive_requires_main_agent(self) -> None:
         await self.context.model_profile_repo.save(

@@ -8,7 +8,6 @@ from pathlib import Path
 from app.api.context import create_test_api_context
 from app.api.routes import create_api_router
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_ROOT = REPO_ROOT.parent / "open-agency-fe"
 EXCLUDED_DOC_PARTS = {
@@ -128,11 +127,16 @@ class DocumentationConsistencyTests(unittest.TestCase):
         self.assertEqual(missing, [])
 
     def test_reviewed_docs_do_not_contain_local_absolute_paths(self) -> None:
-        local_root_pattern = re.escape(str(REPO_ROOT.parent))
+        # Match actual descendants of this checkout, not prose such as
+        # "owner/workspace-scoped" when the Docker parent happens to be /workspace.
+        local_root_pattern = r"(?<![\w/\\])" + re.escape(str(REPO_ROOT.parent)) + r"(?:[/\\]|$)"
         leaks: list[tuple[str, int, str]] = []
         for doc in [*REVIEWED_DOCS, *REVIEWED_VISUALS]:
             for line_number, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), start=1):
-                if re.search(local_root_pattern, line):
+                # Compose workspace paths are portable documented interfaces,
+                # not a developer's private checkout location.
+                checked_line = re.sub(r"/workspace/open-agency(?:-fe)?(?=[/\s`]|$)", "<container-workspace>", line)
+                if re.search(local_root_pattern, checked_line):
                     leaks.append((str(doc.relative_to(REPO_ROOT)), line_number, line.strip()))
 
         self.assertEqual(leaks, [])
@@ -154,11 +158,11 @@ class DocumentationConsistencyTests(unittest.TestCase):
             for raw_source_ref in _documented_source_candidates(doc):
                 source_ref = self._normalize_source_ref(raw_source_ref)
                 if (
-                    not source_ref
-                    or source_ref in INTENTIONAL_NON_SOURCE_REFS
-                    or "<" in source_ref
-                    or "(" in source_ref
-                    or not source_ref.startswith(SOURCE_REF_PREFIXES)
+                        not source_ref
+                        or source_ref in INTENTIONAL_NON_SOURCE_REFS
+                        or "<" in source_ref
+                        or "(" in source_ref
+                        or not source_ref.startswith(SOURCE_REF_PREFIXES)
                 ):
                     continue
                 roots = self._source_ref_roots(raw_source_ref, source_ref)
@@ -180,11 +184,11 @@ class DocumentationConsistencyTests(unittest.TestCase):
             for raw_source_ref in _documented_source_candidates(doc):
                 source_ref = self._normalize_source_ref(raw_source_ref)
                 if (
-                    source_ref in inspected
-                    or not source_ref.endswith(".py")
-                    or not source_ref.startswith(PYTHON_SOURCE_REF_PREFIXES)
-                    or "<" in source_ref
-                    or "(" in source_ref
+                        source_ref in inspected
+                        or not source_ref.endswith(".py")
+                        or not source_ref.startswith(PYTHON_SOURCE_REF_PREFIXES)
+                        or "<" in source_ref
+                        or "(" in source_ref
                 ):
                     continue
                 inspected.add(source_ref)
@@ -205,9 +209,9 @@ class DocumentationConsistencyTests(unittest.TestCase):
                 continue
             for keyword in node.keywords:
                 if (
-                    keyword.arg == "alias"
-                    and isinstance(keyword.value, ast.Constant)
-                    and isinstance(keyword.value.value, str)
+                        keyword.arg == "alias"
+                        and isinstance(keyword.value, ast.Constant)
+                        and isinstance(keyword.value.value, str)
                 ):
                     aliases.add(keyword.value.value)
 
@@ -273,10 +277,10 @@ class DocumentationConsistencyTests(unittest.TestCase):
     @staticmethod
     def _is_external_or_frontend_endpoint(path: str) -> bool:
         return (
-            path.startswith(FRONTEND_OR_EXTERNAL_ENDPOINT_PREFIXES)
-            or path.startswith("/Users/")
-            or path.startswith("/app/")
-            or path in {"/memory", "/integrations", "/assistant", "/marketplace", "/profile"}
+                path.startswith(FRONTEND_OR_EXTERNAL_ENDPOINT_PREFIXES)
+                or path.startswith("/Users/")
+                or path.startswith("/app/")
+                or path in {"/memory", "/integrations", "/assistant", "/marketplace", "/profile"}
         )
 
 

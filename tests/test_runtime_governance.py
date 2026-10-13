@@ -322,6 +322,76 @@ class RuntimeGovernanceContextHealthTests(unittest.TestCase):
         self.assertEqual(overflow.status, "overflow")
 
 
+class ModelInputBudgetTests(unittest.TestCase):
+    @staticmethod
+    def measure(messages):
+        import json
+        from dataclasses import asdict
+        return len(json.dumps([asdict(m) for m in messages], ensure_ascii=True).encode("utf-8"))
+
+    def test_small_request_is_returned_without_changes(self):
+        from app.runtime.governance.compaction import fit_model_input
+        messages = [ModelMessage(role="system", content="Require review."), ModelMessage(role="user", content="Read only.")]
+        prepared, metadata = fit_model_input(messages, max_bytes=5000, measure_bytes=self.measure)
+        self.assertIs(prepared, messages)
+        self.assertFalse(metadata["compacted"])
+
+    def test_completed_pairs_are_excerpted_without_mutating_or_losing_user_instructions(self):
+        import json
+        from app.llm.base import ModelToolCall
+        from app.runtime.governance.compaction import fit_model_input
+        arguments = {"query": "漢😀" * 10000}
+        messages = [ModelMessage(role="system", content="Human approval is required."),
+                    ModelMessage(role="user", content="Earlier constraint: synthetic sources only."),
+                    ModelMessage(role="user", content="Latest request: inspect and prepare a review."),
+                    ModelMessage(role="assistant", content=None, tool_calls=[
+                        ModelToolCall(id="a", name="read_a", arguments=arguments),
+                        ModelToolCall(id="b", name="read_b", arguments=arguments)]),
+                    ModelMessage(role="tool", name="read_a", tool_call_id="a",
+                                 content=json.dumps({"status": "ok", "data": "x" * 50000})),
+                    ModelMessage(role="tool", name="read_b", tool_call_id="b",
+                                 content=json.dumps({"status": "ok", "data": "y" * 50000}))]
+        before = self.measure(messages)
+        prepared, metadata = fit_model_input(messages, max_bytes=12000, measure_bytes=self.measure)
+        self.assertLessEqual(self.measure(prepared), 12000)
+        self.assertEqual(self.measure(messages), before)
+        self.assertTrue(metadata["compacted"])
+        self.assertEqual([m.content for m in prepared if m.role == "user"], [m.content for m in messages if m.role == "user"])
+        calls = [c.id for m in prepared for c in m.tool_calls]
+        self.assertEqual(calls, ["a", "b"])
+        self.assertEqual([m.tool_call_id for m in prepared if m.role == "tool"], calls)
+        for message in prepared:
+            if message.role == "tool":
+                result = json.loads(message.content)
+                self.assertTrue(result["context_excerpt"])
+                self.assertFalse(result["complete"])
+                self.assertEqual(result["status"], "ok")
+
+    def test_protected_input_and_decisions_are_never_silently_dropped(self):
+        import json
+        from app.llm.base import ModelToolCall
+        from app.runtime.governance.compaction import ModelInputBudgetExceeded, fit_model_input
+        cases = [ModelMessage(role="user", content="x" * 20000),
+                 ModelMessage(role="system", content="x" * 20000),
+                 ModelMessage(role="tool", content=json.dumps({"status": "waiting_for_approval", "data": "x" * 20000})),
+                 ModelMessage(role="tool", content=json.dumps({"status": "failed", "error": "x" * 20000})),
+                 ModelMessage(role="assistant", content=None, tool_calls=[ModelToolCall(
+                     id="pending", name="write", arguments={"draft": "x" * 20000})])]
+        for message in cases:
+            with self.subTest(role=message.role):
+                with self.assertRaises(ModelInputBudgetExceeded):
+                    fit_model_input([message], max_bytes=2000, measure_bytes=self.measure)
+
+    def test_successful_result_quoting_old_error_prose_remains_compactable(self):
+        import json
+        from app.runtime.governance.compaction import fit_model_input
+        message = ModelMessage(role="tool", name="get_goal", tool_call_id="read",
+                               content=json.dumps({"status": "ok", "evidence": "old tool error exception " * 5000}))
+        prepared, metadata = fit_model_input([message], max_bytes=6000, measure_bytes=self.measure)
+        self.assertTrue(metadata["compacted"])
+        self.assertLessEqual(self.measure(prepared), 6000)
+
+
 class RuntimeGovernanceCompactionSafeguardTests(unittest.TestCase):
     def test_compaction_retains_protected_messages_and_latest_user_input(self) -> None:
         agent = AgentDefinition(

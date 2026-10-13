@@ -36,6 +36,7 @@ class BrowserOpenToolTests(unittest.TestCase):
         mock_get_client.return_value = mock_client
 
         result = open_browser(
+            headless_mode=False,
             url="https://example.com/path",
             keep_open=True,
             trace_mode="on",
@@ -51,6 +52,7 @@ class BrowserOpenToolTests(unittest.TestCase):
             _allowed_hosts=["example.com"],
         )
 
+        self.assertFalse(mock_client.open.call_args.kwargs["options"].headless)
         self.assertEqual(result["session_id"], "brs_test")
         self.assertTrue(result["interactive"])
         self.assertEqual(result["engine"], "patchright")

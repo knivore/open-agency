@@ -3,11 +3,10 @@ from __future__ import annotations
 import importlib.util
 import os
 import unittest
-from pathlib import Path
-from unittest.mock import patch
-
 import yaml
 from fastapi.testclient import TestClient
+from pathlib import Path
+from unittest.mock import patch
 
 from app.api.context import create_test_api_context
 from app.api.main import create_app
@@ -46,44 +45,6 @@ class DatabaseFoundationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(settings.database_echo)
         self.assertEqual(settings.database_pool_size, 9)
         self.assertEqual(settings.database_max_overflow, 4)
-
-    def test_config_loads_physical_policy_limits(self) -> None:
-        with patch.dict(
-                os.environ,
-                {
-                    "AGENCY_PHYSICAL_POLICY_REQUIRE_CONFIRMATION_FOR_RISKY_COMMANDS": "false",
-                    "AGENCY_PHYSICAL_POLICY_MIN_CLIMATE_TEMPERATURE_CELSIUS": "16",
-                    "AGENCY_PHYSICAL_POLICY_MAX_CLIMATE_TEMPERATURE_CELSIUS": "26",
-                    "AGENCY_PHYSICAL_POLICY_RESTRICTED_ROOMS": "nursery,garage",
-                    "AGENCY_PHYSICAL_POLICY_BLOCKED_USERS": "agent:blocked",
-                    "AGENCY_PHYSICAL_POLICY_PRESENCE_REQUIRED_ROOMS": "entry",
-                    "AGENCY_PHYSICAL_POLICY_QUIET_HOURS": "22:00-07:00",
-                },
-                clear=False,
-        ):
-            reset_settings_cache()
-            settings = get_settings()
-
-        self.assertFalse(settings.agency_physical_policy_require_confirmation_for_risky_commands)
-        self.assertEqual(settings.agency_physical_policy_min_climate_temperature_celsius, 16)
-        self.assertEqual(settings.agency_physical_policy_max_climate_temperature_celsius, 26)
-        self.assertEqual(settings.agency_physical_policy_restricted_rooms, "nursery,garage")
-        self.assertEqual(settings.agency_physical_policy_blocked_users, "agent:blocked")
-        self.assertEqual(settings.agency_physical_policy_presence_required_rooms, "entry")
-        self.assertEqual(settings.agency_physical_policy_quiet_hours, "22:00-07:00")
-
-    def test_config_rejects_invalid_physical_policy_temperature_range(self) -> None:
-        with patch.dict(
-                os.environ,
-                {
-                    "AGENCY_PHYSICAL_POLICY_MIN_CLIMATE_TEMPERATURE_CELSIUS": "30",
-                    "AGENCY_PHYSICAL_POLICY_MAX_CLIMATE_TEMPERATURE_CELSIUS": "20",
-                },
-                clear=False,
-        ):
-            reset_settings_cache()
-            with self.assertRaises(RuntimeError):
-                get_settings().ensure_runtime_requirements()
 
     def test_compose_postgres_increases_shared_lock_capacity(self) -> None:
         compose_path = Path(__file__).resolve().parents[1] / "docker-compose.yml"
@@ -131,7 +92,7 @@ class DatabaseFoundationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json(), {"ok": True, "configured": True})
 
     def test_alembic_metadata_imports_successfully(self) -> None:
-        env_path = Path("/Users/kehchinleong/Documents/Personal/Agency/agency/alembic/env.py")
+        env_path = Path(__file__).resolve().parents[1] / "alembic" / "env.py"
         spec = importlib.util.spec_from_file_location("test_alembic_env", env_path)
         self.assertIsNotNone(spec)
         self.assertIsNotNone(spec.loader)

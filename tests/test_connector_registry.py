@@ -12,6 +12,13 @@ from app.integrations.connectors import (
 
 
 class ConnectorRegistryTests(unittest.TestCase):
+    def test_personal_google_services_do_not_resolve_to_admin_connector(self) -> None:
+        for provider in ("google-drive", "google-calendar", "google-tasks"):
+            self.assertEqual(normalize_connector_provider_key(provider), provider)
+            self.assertIsNotNone(get_connector_definition(provider))
+        self.assertIn("calendar_id", [item.metadata_key for item in connector_target_scope_metadata("google-calendar")])
+        self.assertIn("task_list_id", [item.metadata_key for item in connector_target_scope_metadata("google-tasks")])
+
     def test_aliases_normalize_to_canonical_connector_key(self) -> None:
         self.assertEqual(normalize_connector_provider_key("Telegram"), "telegram-bot")
         self.assertEqual(normalize_connector_provider_key("meta-whatsapp"), "whatsapp-cloud-api")
@@ -27,10 +34,9 @@ class ConnectorRegistryTests(unittest.TestCase):
 
     def test_connector_metadata_validation_is_registry_driven(self) -> None:
         self.assertEqual(validate_connector_metadata("telegram-bot", {}), [])
-        self.assertEqual(
-            validate_connector_metadata("whatsapp-cloud-api", {}),
-            ["WhatsApp Cloud API credentials require metadata.phone_number_id."],
-        )
+        errors = validate_connector_metadata("whatsapp-cloud-api", {})
+        self.assertEqual(len(errors), 1)
+        self.assertIn("metadata.phone_number_id", errors[0])
         self.assertEqual(validate_connector_metadata("discord-bot", {}), [])
         self.assertEqual(
             validate_connector_metadata("whatsapp-cloud-api", {"phone_number_id": "phone-1"}),

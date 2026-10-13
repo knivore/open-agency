@@ -93,6 +93,29 @@ class WorkflowValidationService:
                     )
 
         for node in workflow.nodes:
+            if node.node_type == "subworkflow":
+                # Validate the persisted configuration that native dispatch uses.
+                # Target access is checked again with the execution owner at run
+                # time; this actorless validator must not expose target contents.
+                child_id = node.config.get("workflow_id")
+                if not isinstance(child_id, str) or not child_id.strip():
+                    errors.append(ValidationIssue(code="node.subworkflow.target.invalid",
+                        message="Subworkflow config.workflow_id must name a saved workflow",
+                        node_id=node.id, field="config.workflow_id"))
+                elif child_id == workflow.id:
+                    errors.append(ValidationIssue(code="node.subworkflow.recursive",
+                        message="A subworkflow node cannot invoke its own workflow",
+                        node_id=node.id, field="config.workflow_id"))
+                if not isinstance(node.config.get("input_payload", {}), dict):
+                    errors.append(ValidationIssue(code="node.subworkflow.input.invalid",
+                        message="Subworkflow config.input_payload must be an object",
+                        node_id=node.id, field="config.input_payload"))
+                if "runtime_adapter_id" in node.config:
+                    adapter_id = node.config["runtime_adapter_id"]
+                    if not isinstance(adapter_id, str) or not adapter_id.strip():
+                        errors.append(ValidationIssue(code="node.subworkflow.adapter.invalid",
+                            message="Subworkflow config.runtime_adapter_id must be a nonempty string",
+                            node_id=node.id, field="config.runtime_adapter_id"))
             if node.node_type in {"task", "approval"} and node.task_id not in task_ids:
                 errors.append(
                     ValidationIssue(
@@ -153,7 +176,9 @@ class WorkflowValidationService:
 
         referenced_tool_ids: Set[str] = set()
         for node in workflow.nodes:
-            if node.tool_id:
+            if node.node_type == "subworkflow":
+                referenced_tool_ids.add("agency.workflow.run")
+            elif node.tool_id:
                 referenced_tool_ids.add(node.tool_id)
         for agent in workflow.agent_definitions:
             referenced_tool_ids.update(agent.tool_ids)

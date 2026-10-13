@@ -48,19 +48,6 @@ def _normalized_tool_description(server: MCPServerDefinition, tool: MCPToolDescr
     return base
 
 
-def _is_high_risk(tool: MCPToolDescriptor) -> bool:
-    annotations = tool.annotations or {}
-    metadata = tool.metadata or {}
-    name = tool.name.lower()
-    description = tool.description.lower()
-    risky_words = ("shell", "browser", "filesystem", "network", "write", "delete", "modify")
-    if metadata.get("risk_level") == "high":
-        return True
-    if annotations.get("destructiveHint") is True or annotations.get("readOnlyHint") is False:
-        return True
-    return any(word in name or word in description for word in risky_words)
-
-
 def mcp_tool_to_definition(server: MCPServerDefinition, tool: MCPToolDescriptor) -> ToolDefinition:
     from app.tools.names import make_tool_display_name
 

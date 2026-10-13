@@ -7,11 +7,13 @@ keeping adapter lookup, host metadata, and lifecycle dispatch in one place.
 
 from __future__ import annotations
 
+import hashlib
+import json
+from uuid import NAMESPACE_URL, uuid5
 from dataclasses import dataclass
 from typing import Optional
 
 from app.core.config import get_settings
-from app.core.time import utc_now
 from app.domain import Execution, ExecutionStatus, RuntimeAdapterType, WorkflowDefinition
 from app.runtime.adapters.base import BaseRuntimeAdapter
 from app.runtime.execution_lifecycle import build_execution_lifecycle_metadata, resolve_execution_runtime_policy
@@ -21,6 +23,33 @@ from app.runtime.native.state import ExecutionStore, ModelProfileRepository, Wor
 EXECUTION_HOST_DOCKER = "docker"
 EXECUTION_HOST_LOCAL = "local"
 EXECUTION_HOSTS = {EXECUTION_HOST_DOCKER, EXECUTION_HOST_LOCAL}
+
+
+def child_launch_execution_id(parent_id: str, invocation_key: str) -> str:
+    """Deterministic internal ID, anchored to one persisted parent call."""
+    return str(uuid5(NAMESPACE_URL, f"agency-child:{parent_id}:{invocation_key}"))
+
+
+def child_launch_identity(workflow_id, input_payload, trigger, goal_id, adapter_id, invocation_key):
+    return {
+        "parent_execution_id": trigger.get("parent_execution_id"),
+        "owner": trigger.get("created_by"), "goal_id": goal_id,
+        "workflow_id": workflow_id, "runtime_adapter_id": adapter_id,
+        "invocation_key": invocation_key,
+        "input_digest": hashlib.sha256(json.dumps(input_payload, sort_keys=True,
+            separators=(",", ":"), default=str).encode()).hexdigest(),
+    }
+
+
+def require_child_launch_identity(execution: Execution, expected: dict) -> None:
+    actual = child_launch_identity(execution.workflow_id, execution.input_payload, execution.trigger_payload,
+        execution.goal_id, execution.runtime_adapter_id, expected["invocation_key"])
+    # Execution inputs may acquire runtime-owned wait_resolutions later. Bind
+    # original user input through the server-written receipt as well as identity;
+    # input_digest is verified at creation, before execution can mutate it.
+    actual["input_digest"] = (execution.metadata.get("child_launch") or {}).get("input_digest")
+    if execution.metadata.get("child_launch") != expected or actual != expected or execution.created_by != expected["owner"]:
+        raise ValueError("Saved child launch does not match this invocation; no replacement was created")
 
 
 def _normalized_execution_host(value: object) -> str | None:
@@ -116,7 +145,25 @@ class RuntimeAdapterRegistry:
             trigger: dict,
             runtime_adapter_id: Optional[str] = None,
             goal_id: str | None = None,
+            child_invocation_key: str | None = None,
     ) -> Execution:
+        launch_identity = None
+        child_id = None
+        requested_adapter_id = _normalized_runtime_adapter_id(runtime_adapter_id)
+        if child_invocation_key is not None:
+            parent_id = trigger.get("parent_execution_id")
+            parent = await self.execution_store.get_execution(parent_id) if parent_id else None
+            if (not child_invocation_key or parent is None or not parent.created_by
+                    or parent.created_by != trigger.get("created_by") or parent.goal_id != goal_id
+                    or parent.status not in {ExecutionStatus.CREATED, ExecutionStatus.QUEUED, ExecutionStatus.RUNNING}):
+                raise ValueError("Idempotent child launch requires its active persisted parent owner and goal")
+            launch_identity = child_launch_identity(workflow_id, input_payload, trigger, goal_id,
+                requested_adapter_id or RuntimeAdapterType.NATIVE.value, child_invocation_key)
+            child_id = child_launch_execution_id(parent_id, child_invocation_key)
+            existing = await self.execution_store.get_execution(child_id)
+            if existing is not None:
+                require_child_launch_identity(existing, launch_identity)
+                return existing
         workflow = await self.workflow_repository.get_workflow(workflow_id)
         if workflow is None:
             raise WorkflowNotFoundError(f"Workflow '{workflow_id}' was not found")
@@ -128,6 +175,7 @@ class RuntimeAdapterRegistry:
             workflow_metadata=workflow.metadata,
         )
         execution = Execution(
+            **({"id": child_id} if child_id is not None else {}),
             workflow_id=workflow_id,
             goal_id=goal_id,
             # Every launch resolves one persisted workflow snapshot.  This keeps
@@ -141,6 +189,8 @@ class RuntimeAdapterRegistry:
             input_payload=input_payload,
             created_by=trigger.get("created_by") or trigger.get("run_by"),
             metadata={
+                "workflow_snapshot": workflow.model_dump(mode="json"),
+                "workflow_revision": workflow.versioning.revision,
                 "trigger": trigger,
                 "goal_id": goal_id,
                 "requested_adapter": requested_adapter_id,
@@ -156,6 +206,14 @@ class RuntimeAdapterRegistry:
             include_workflow_member_maxima=True,
         )
         execution.metadata["runtime_policy"] = runtime_policy.model_dump()
+        if launch_identity is not None:
+            prepare_once = getattr(adapter, "prepare_execution_once", None)
+            if not callable(prepare_once):
+                raise ValueError("Selected runtime does not support idempotent child preparation")
+            execution.metadata["child_launch"] = launch_identity
+            execution = await prepare_once(execution)
+            require_child_launch_identity(execution, launch_identity)
+            return execution
         await adapter.prepare_execution(execution)
         return execution
 
@@ -178,12 +236,3 @@ class RuntimeAdapterRegistry:
     async def get_execution_state(self, execution_id: str):
         _execution, adapter = await self._resolve_adapter_for_execution(execution_id)
         return await adapter.get_execution_state(execution_id)
-
-    async def mark_execution_completed(self, execution: Execution, *, output_payload=None,
-                                       error: Optional[str] = None) -> Execution:
-        execution.completed_at = utc_now()
-        execution.output_payload = output_payload
-        execution.error = error
-        execution.status = ExecutionStatus.COMPLETED if error is None else ExecutionStatus.FAILED
-        await self.execution_store.update_execution(execution)
-        return execution

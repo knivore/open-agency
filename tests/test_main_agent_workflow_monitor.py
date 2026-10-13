@@ -4,6 +4,7 @@ import os
 import time
 import unittest
 from datetime import timedelta
+from fastapi.testclient import TestClient
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -49,7 +50,6 @@ from app.services.main_agent_workflow_monitor import (
     MainAgentWorkflowMonitorService,
 )
 from app.services.workflows import WorkflowService
-from fastapi.testclient import TestClient
 
 
 class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
@@ -1506,8 +1506,8 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         audit_events = [
             event for event in await self.context.graph_projection_event_repo.list_events(limit=100)
             if event.aggregate_type == "goal"
-            and event.aggregate_id == goal.id
-            and event.event_type == "goal.supervisor_decision.audit_recorded"
+               and event.aggregate_id == goal.id
+               and event.event_type == "goal.supervisor_decision.audit_recorded"
         ]
         self.assertEqual(len(audit_events), 1)
         audit_payload = audit_events[0].payload
@@ -2376,8 +2376,10 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
                 metadata={
                     "main_agent_monitoring": {
                         "findings": [
-                            {"dedupe_key": "old-finding", "recorded_at": old_recorded_at, "finding": {"category": "stalled_goal"}},
-                            {"dedupe_key": "recent-finding", "recorded_at": recent_recorded_at, "finding": {"category": "stalled_goal"}},
+                            {"dedupe_key": "old-finding", "recorded_at": old_recorded_at,
+                             "finding": {"category": "stalled_goal"}},
+                            {"dedupe_key": "recent-finding", "recorded_at": recent_recorded_at,
+                             "finding": {"category": "stalled_goal"}},
                         ],
                         "supervisor_actions": [
                             {"id": "old-action", "recorded_at": old_recorded_at, "action": "record_supervisor_finding"},
@@ -2438,7 +2440,9 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
             status=ExecutionStatus.RUNNING,
         )
 
-        with TestClient(create_app(self.context)) as client:
+        # Exercise endpoint behavior before startup recovery automatically repairs the fixture.
+        with patch("app.api.main._recover_stale_local_executions", new=AsyncMock()), TestClient(
+                create_app(self.context)) as client:
             detail = client.get("/executions/execution-api-stale")
             active = client.get("/executions/active")
 
@@ -2514,7 +2518,8 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(proposal["finding"]["category"], "tool_failure")
         self.assertEqual(proposal["finding"]["evidence"][0]["execution_id"], "execution-proposal-failed")
         self.assertEqual(proposal["diagnosis"]["finding_category"], "tool_failure")
-        self.assertEqual(proposal["diagnosis"]["affected_workflow_fields"], proposal["proposed_change"]["affected_fields"])
+        self.assertEqual(proposal["diagnosis"]["affected_workflow_fields"],
+                         proposal["proposed_change"]["affected_fields"])
         self.assertEqual(proposal["diagnosis"]["evidence_ids"][0]["execution_id"], "execution-proposal-failed")
         self.assertEqual(proposal["quality_signals"]["execution_count"], 1)
         self.assertEqual(proposal["quality_signals"]["failure_count"], 1)
@@ -2666,7 +2671,8 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(approval.proposed_payload["risk"], approval.metadata["risk"])
         self.assertEqual(approval.proposed_payload["validation_plan"], approval.metadata["validation_plan"])
         self.assertEqual(approval.proposed_payload["rollback_plan"], approval.metadata["rollback_plan"])
-        self.assertEqual(approval.proposed_payload["evidence"][0]["event_id"], approval.metadata["finding"]["evidence"][0]["event_id"])
+        self.assertEqual(approval.proposed_payload["evidence"][0]["event_id"],
+                         approval.metadata["finding"]["evidence"][0]["event_id"])
         self.assertEqual(approval.proposed_payload["diagnosis"], approval.metadata["diagnosis"])
         self.assertEqual(approval.proposed_payload["quality_signals"], approval.metadata["quality_signals"])
         self.assertEqual(approval.metadata["strong_review_required"], False)
@@ -2744,13 +2750,15 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("success criteria", proposed_task["instructions"])
         self.assertIn("allowed tool actions", proposed_task["instructions"])
         self.assertIn("escalation", proposed_task["expected_output"])
-        self.assertIn("validation evidence", approval.proposed_payload["workflow"]["task_definitions"][0]["expected_output"])
+        self.assertIn("validation evidence",
+                      approval.proposed_payload["workflow"]["task_definitions"][0]["expected_output"])
         persisted = await self.context.workflow_repo.get(workflow.id)
         assert persisted is not None
         self.assertEqual(persisted.task_definitions[0].expected_output, "A result.")
 
         messages = await self.context.conversation_message_repo.list_by_conversation("conversation-monitor-approval")
-        self.assertEqual([message.message_type.value for message in messages], ["system_note", "workflow_update_proposal"])
+        self.assertEqual([message.message_type.value for message in messages],
+                         ["system_note", "workflow_update_proposal"])
 
     async def test_dispatch_monitor_proposal_to_main_agent_uses_profile_monitor_conversation(self) -> None:
         await self.context.conversation_repo.create(
@@ -2814,7 +2822,8 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-        with patch("app.services.conversations.core.ConversationService.post_message", new_callable=AsyncMock) as post_message:
+        with patch("app.services.conversations.core.ConversationService.post_message",
+                   new_callable=AsyncMock) as post_message:
             post_message.return_value = {
                 "message": {
                     "id": "message-monitor-dispatch",
@@ -2887,7 +2896,8 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-        with patch("app.services.conversations.core.ConversationService.post_message", new_callable=AsyncMock) as post_message:
+        with patch("app.services.conversations.core.ConversationService.post_message",
+                   new_callable=AsyncMock) as post_message:
             post_message.return_value = {
                 "message": {
                     "id": "message-monitor-dispatch-created",
@@ -2944,7 +2954,8 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
 
         result = await MainAgentWorkflowMonitorService(self.context, settings=self.settings).run_once()
 
-        approval = (await self.context.conversation_approval_repo.list_by_conversation("conversation-sensitive-review"))[0]
+        approval = \
+        (await self.context.conversation_approval_repo.list_by_conversation("conversation-sensitive-review"))[0]
         review = approval.metadata["review_requirements"]
         self.assertEqual(result["approval_request_count"], 1)
         self.assertEqual(approval.metadata["strong_review_required"], True)
@@ -3252,8 +3263,15 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         messages = await self.context.conversation_message_repo.list_by_conversation("conversation-monitor-approve")
         self.assertEqual(
             [message.message_type.value for message in messages],
-            ["system_note", "workflow_update_proposal", "approval_result"],
+            ["system_note", "workflow_update_proposal", "approval_result", "system_note"],
         )
+
+        # The backend records successful persistence separately from approval.
+        receipt = messages[-1]
+        self.assertEqual(receipt.metadata["source"], "setup_mutation_receipt")
+        self.assertEqual(receipt.content["status"], "persisted")
+        self.assertEqual(receipt.content["resource_id"], workflow.id)
+        self.assertEqual(receipt.content["revision"], 2)
 
     async def test_monitor_records_post_change_comparison_after_approved_improvement(self) -> None:
         await self._save_monitor_approval_context("conversation-post-change")
@@ -3307,6 +3325,11 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+        # Attribute the completion to the actual changed revision; unknown revisions cannot validate a change.
+        success = await self.context.execution_store.get_execution("execution-post-change-success")
+        versions = await self.context.workflow_repo.list_versions(workflow.id)
+        success.workflow_version_id = next(version["id"] for version in versions if version["revision"] == 2)
+        await self.context.execution_store.save_execution(success)
         second_result = await service.run_once()
 
         self.assertEqual(second_result["post_change_comparison_count"], 1)
@@ -3418,7 +3441,8 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         result = await MainAgentWorkflowMonitorService(self.context, settings=self.settings).run_once()
 
         self.assertEqual(result["approval_request_count"], 1)
-        approval = (await self.context.conversation_approval_repo.list_by_conversation("conversation-schedule-approval"))[0]
+        approval = \
+        (await self.context.conversation_approval_repo.list_by_conversation("conversation-schedule-approval"))[0]
         schedule_approval = approval.proposed_payload["schedule_change_approval"]
         self.assertEqual(schedule_approval, approval.metadata["schedule_change_approval"])
         self.assertEqual(schedule_approval["approval_required"], True)
@@ -3821,7 +3845,8 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
             event for event in events if event.event_type == ExecutionEventType.MONITOR_FINDING_CREATED
         ]
         self.assertEqual(len(monitor_events), 1)
-        self.assertEqual(monitor_events[0].metadata["dedupe_key"], f"failed_execution:{workflow.id}:execution-persisted-dedupe:failed:")
+        self.assertEqual(monitor_events[0].metadata["dedupe_key"],
+                         f"failed_execution:{workflow.id}:execution-persisted-dedupe:failed:")
 
     async def test_monitor_dedupes_completed_execution_findings_in_persisted_history(self) -> None:
         workflow = self._workflow("workflow-completed-dedupe", {"visible_to_main_agent": True})
@@ -3871,7 +3896,8 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(payload["monitoring"]["explicit_controls"]["allow_evaluation_agent_review"])
         self.assertEqual(payload["monitoring"]["control_sources"]["allow_evaluation_agent_review"], "policy_default")
         self.assertEqual(payload["monitoring"]["is_main_agent_default_workflow"], False)
-        self.assertEqual(payload["monitoring"]["operator_actions"]["update_controls"], f"/workflows/{workflow.id}/monitoring")
+        self.assertEqual(payload["monitoring"]["operator_actions"]["update_controls"],
+                         f"/workflows/{workflow.id}/monitoring")
 
     async def test_workflow_api_distinguishes_explicit_monitoring_controls_from_policy_defaults(self) -> None:
         workflow = self._workflow(
@@ -4143,7 +4169,8 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(body["findings"]), 1)
         self.assertEqual(body["findings"][0]["payload"]["category"], "failed_execution")
         self.assertEqual(len(body["proposals"]), 1)
-        self.assertEqual(body["proposals"][0]["payload"]["finding"]["evidence"][0]["execution_id"], "execution-monitoring-events")
+        self.assertEqual(body["proposals"][0]["payload"]["finding"]["evidence"][0]["execution_id"],
+                         "execution-monitoring-events")
         self.assertEqual(len(body["proposals"][0]["dispatches"]), 1)
         self.assertEqual(body["proposals"][0]["dispatches"][0]["conversation_id"], "conversation-monitoring-events")
         self.assertEqual(body["proposals"][0]["dispatches"][0]["operator_note"], "Keep approval gates in place.")
@@ -4170,7 +4197,9 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
             status=ExecutionStatus.RUNNING,
         )
 
-        with TestClient(create_app(self.context)) as client:
+        # Exercise endpoint behavior before startup recovery automatically repairs the fixture.
+        with patch("app.api.main._recover_stale_local_executions", new=AsyncMock()), TestClient(
+                create_app(self.context)) as client:
             history = client.get(f"/workflows/{target.id}/executions")
             repaired = client.post(f"/workflows/{target.id}/stale-executions/repair")
 

@@ -2,8 +2,8 @@
   "@context": "https://agency.local/tool-contracts/v1",
   "@type": "ToolContract",
   "name": "agency.workflow.get",
-  "version": "1.0",
-  "description": "Get one workflow definition by workflow_id through the contract layer.",
+  "version": "1.1",
+  "description": "Inspect the current workflow or an exact saved revision; both current and historical visibility apply and missing history never falls back to current.",
   "inputs": {
     "type": "object",
     "properties": {
@@ -11,6 +11,11 @@
         "type": "string",
         "minLength": 1,
         "description": "Workflow id to inspect."
+      },
+      "revision": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Optional exact saved revision; omit to inspect current state."
       }
     },
     "required": [

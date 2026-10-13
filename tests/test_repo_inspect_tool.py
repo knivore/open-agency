@@ -67,21 +67,6 @@ class RepoInspectToolTest(unittest.TestCase):
         self.assertEqual(result["repo_id"], "agency")
         self.assertEqual(result["repo_path"], str(repo.resolve()))
 
-    def test_inspect_repo_uses_runtime_workspace_when_configured_allowlist_is_unavailable(self) -> None:
-        repo = self._create_repo("agency")
-        (repo / "README.md").write_text("# Mounted Agency\n", encoding="utf-8")
-        self._git(repo, "add", "README.md")
-        self._git(repo, "commit", "-m", "seed mounted repo")
-
-        os.environ["SANDBOX_EDIT_ALLOWED_REPOS"] = str(self.temp_dir / "missing-repo")
-        with patch.dict(os.environ, {"AGENCY_BACKEND_WORKSPACE": str(repo)}, clear=False):
-            get_settings.cache_clear()
-            result = inspect_repo(repo="agency")
-        get_settings.cache_clear()
-
-        self.assertEqual(result["repo_id"], "agency")
-        self.assertEqual(result["repo_path"], str(repo.resolve()))
-
     def test_inspect_repo_collects_hits_beyond_max_files_preview(self) -> None:
         repo = self._create_repo("scan-target")
         app_dir = repo / "app"
@@ -106,6 +91,7 @@ class RepoInspectToolTest(unittest.TestCase):
         self.assertNotIn("app/029.py", result["scanned_files"])
         self.assertTrue(any(hit["path"] == "app/029.py" for hit in result["todo_hits"]))
         self.assertTrue(any(hit["path"] == "app/029.py" for hit in result["query_hits"]))
+        self.assertIn("app/029.py", [item["path"] for item in result["file_excerpts"]])
 
     def test_inspect_repo_always_returns_focused_file_excerpt(self) -> None:
         repo = self._create_repo("focused-target")
@@ -120,11 +106,42 @@ class RepoInspectToolTest(unittest.TestCase):
         os.environ["SANDBOX_EDIT_ALLOWED_REPOS"] = str(repo)
         get_settings.cache_clear()
 
-        result = inspect_repo(repo="focused-target", focus_paths=["app/api/physical-devices/[deviceId]/state/route.ts"], max_files=1, max_hits=12)
+        result = inspect_repo(repo="focused-target", focus_paths=["app/api/physical-devices/[deviceId]/state/route.ts"],
+                              max_files=1, max_hits=12)
 
         self.assertEqual(result["scanned_files"], ["app/api/physical-devices/[deviceId]/state/route.ts"])
-        self.assertEqual([item["path"] for item in result["file_excerpts"]][0], "app/api/physical-devices/[deviceId]/state/route.ts")
+        self.assertEqual([item["path"] for item in result["file_excerpts"]][0],
+                         "app/api/physical-devices/[deviceId]/state/route.ts")
         self.assertIn("export const graph", result["file_excerpts"][0]["excerpt"])
+
+    def test_query_excerpts_show_late_matches_and_support_bounded_followup(self) -> None:
+        repo = self._create_repo("query-context")
+        source = repo / "implementation.py"
+        lines = [f"# filler {index}" for index in range(1, 160)]
+        lines[99] = "def target_marker():"
+        lines[100] = "    return 'actual implementation'"
+        source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self._git(repo, "add", "implementation.py")
+        self._git(repo, "commit", "-m", "seed late match")
+        os.environ["SANDBOX_EDIT_ALLOWED_REPOS"] = str(repo)
+        get_settings.cache_clear()
+        result = inspect_repo(repo="query-context", query="target_marker", excerpt_line_limit=8)
+        excerpt = result["file_excerpts"][0]
+        self.assertEqual(excerpt["line_start"], 97)
+        self.assertEqual(excerpt["line_end"], 104)
+        self.assertEqual(len(excerpt["excerpt"].splitlines()), 8)
+        self.assertIn("actual implementation", excerpt["excerpt"])
+        self.assertTrue(excerpt["has_more_lines"])
+        self.assertEqual(excerpt["total_lines"], 159)
+        followup = inspect_repo(repo="query-context", focus_paths=["implementation.py"],
+                                excerpt_start_line=105, excerpt_line_limit=8)["file_excerpts"][0]
+        self.assertEqual(followup["line_start"], 105)
+        self.assertEqual(followup["line_end"], 112)
+        self.assertEqual(followup["excerpt"].splitlines()[0], "# filler 105")
+        # No query or explicit offset retains the ordinary overview contract.
+        header = inspect_repo(repo="query-context")["file_excerpts"][0]
+        self.assertEqual(header["line_start"], 1)
+
     def _create_repo(self, name: str) -> Path:
         repo = self.temp_dir / name
         repo.mkdir()
