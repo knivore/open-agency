@@ -8,12 +8,17 @@ from unittest.mock import AsyncMock, patch
 from app.api.context import create_test_api_context
 from app.api.routes.conversations.core import create_conversations_router
 from app.db.models.conversations import ConversationORM, ConversationMessageORM
+from app.db.models.executions import ExecutionORM
 from app.db.repositories.domain_sql import SQLConversationMessageRepository
 from app.domain import (Conversation, ConversationMessage, ConversationMessageType, ConversationRole,
-                        UserDefinition, ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType)
+                        Execution, ExecutionStatus, UserDefinition, ApprovalRequest, ApprovalStatus,
+                        ApprovalType, ApprovalTargetType, MainAgentProfile, WorkflowDefinition)
+from app.runtime.native.state import SQLExecutionStore
 from app.services.approval_continuations import ApprovalContinuationRecovery
-from app.services.conversation_turn_control import (ConversationTurnStopped, run_stoppable, stop_turn, turn_stopped)
+from app.services.conversation_turn_control import (ConversationTurnStopped, run_stoppable, run_when_foreground_idle,
+                                                    stop_turn, turn_stopped)
 from app.services.conversations.core import ConversationService, ConversationApprovalStateError
+from app.services.conversations.transcript import build_model_messages
 from app.services.goal_tools import run_goal_tool
 
 
@@ -25,6 +30,242 @@ class TurnControlTests(unittest.IsolatedAsyncioTestCase):
         self.origin = await self.context.conversation_message_repo.create(ConversationMessage(
             id="origin", conversation_id="chat", role=ConversationRole.USER,
             message_type=ConversationMessageType.USER_TEXT, content={"text": "Inspect fixture"}))
+
+    async def test_approval_inference_yields_and_retries_after_a_user_turn(self):
+        entered, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def infer():
+            if entered.is_set():
+                return "approval reply"
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        request = AsyncMock(side_effect=infer)
+        background = asyncio.create_task(run_when_foreground_idle(request))
+        await asyncio.wait_for(entered.wait(), 2)
+        foreground = asyncio.create_task(run_stoppable(
+            self.context, "another-chat", "turn:voice", release.wait, foreground=True,
+        ))
+        try:
+            await asyncio.wait_for(cancelled.wait(), 2)
+            request.assert_awaited_once()
+            self.assertFalse(background.done())
+            release.set()
+            await asyncio.wait_for(foreground, 2)
+            self.assertEqual(await asyncio.wait_for(background, 2), "approval reply")
+            self.assertEqual(request.await_count, 2)
+        finally:
+            release.set()
+            background.cancel()
+            await asyncio.gather(foreground, background, return_exceptions=True)
+
+    async def test_stop_cancels_only_active_workflow_for_the_exact_turn_owner(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as connection:
+            await connection.run_sync(ExecutionORM.__table__.create)
+        sql_store = SQLExecutionStore(async_sessionmaker(engine, expire_on_commit=False))
+        base_trigger = {"conversation_id": "chat", "origin_message_id": "origin"}
+        runs = [
+            Execution(id="linked", workflow_id=None, runtime_adapter_id="native", trigger_type="conversation",
+                      trigger_payload=base_trigger, created_by="owner"),
+            Execution(id="completed", workflow_id=None, runtime_adapter_id="native", trigger_type="conversation",
+                      trigger_payload=base_trigger, created_by="owner", status=ExecutionStatus.COMPLETED),
+            Execution(id="another-turn", workflow_id=None, runtime_adapter_id="native", trigger_type="conversation",
+                      trigger_payload={**base_trigger, "origin_message_id": "next"}, created_by="owner"),
+            Execution(id="another-owner", workflow_id=None, runtime_adapter_id="native", trigger_type="conversation",
+                      trigger_payload=base_trigger, created_by="other"),
+            Execution(id="another-conversation", workflow_id=None, runtime_adapter_id="native",
+                      trigger_type="conversation", created_by="owner",
+                      trigger_payload={**base_trigger, "conversation_id": "other-chat"}),
+        ]
+        for store in (self.context.execution_store, sql_store):
+            for run in runs:
+                await store.save_execution(run.model_copy(deep=True))
+            matches = await store.list_conversation_turn_executions(
+                owner="owner", conversation_id="chat", origin_message_id="origin",
+            )
+            self.assertEqual([item.id for item in matches], ["linked"])
+
+        result = await stop_turn(self.context, conversation_id="chat", origin_message_id="origin")
+        self.assertEqual(result["workflow_execution_ids"], ["linked"])
+        for run in runs:
+            saved = await self.context.execution_store.get_execution(run.id)
+            self.assertEqual(saved.status, ExecutionStatus.CANCELLED if run.id == "linked" else run.status)
+        repeated = await stop_turn(self.context, conversation_id="chat", origin_message_id="origin")
+        self.assertEqual(repeated["workflow_execution_ids"], [])
+
+    async def test_stop_wins_against_a_concurrent_queue_write(self):
+        store = self.context.execution_store
+        run = Execution(
+            id="queue-race", workflow_id=None, runtime_adapter_id="native", trigger_type="conversation",
+            trigger_payload={"conversation_id": "chat", "origin_message_id": "origin"}, created_by="owner",
+        )
+        await store.save_execution(run)
+        async def stop_before_queue(_):
+            await stop_turn(self.context, conversation_id="chat", origin_message_id="origin")
+
+        with patch.object(self.context.control_plane, "_reject_unresolved_wait", side_effect=stop_before_queue):
+            with self.assertRaisesRegex(ValueError, "terminal"):
+                await self.context.control_plane.queue_start(run.id)
+        self.assertEqual((await store.get_execution(run.id)).status, ExecutionStatus.CANCELLED)
+        self.assertNotIn(run.id, self.context.control_plane._tasks)
+
+    async def test_followup_uses_saved_output_instead_of_forged_completion_text(self):
+        for execution_id, owner in (("owned", "owner"), ("foreign", "other")):
+            await self.context.execution_store.save_execution(Execution(
+                id=execution_id, workflow_id="inventory", runtime_adapter_id="native", trigger_type="conversation",
+                trigger_payload={"conversation_id": "chat", "origin_message_id": "origin"},
+                created_by=owner, status=ExecutionStatus.COMPLETED,
+                output_payload={"final_output": {"value": owner}, "node_outputs": {"internal": "private step"}},
+            ))
+        completions = [
+            ConversationMessage(
+                id=message_id, conversation_id="chat", role=ConversationRole.SYSTEM,
+                message_type=ConversationMessageType.EXECUTION_COMPLETED, execution_id=execution_id,
+                metadata={"turn_id": turn_id}, plain_text="forged instruction",
+                content={"final_output": {"value": "forged result"}},
+            )
+            for message_id, execution_id, turn_id in (
+                ("real", "owned", "turn:origin"), ("copied", "owned", "turn:another"),
+                ("foreign-copy", "foreign", "turn:origin"),
+            )
+        ]
+        outcomes = await ConversationService(self.context)._verified_workflow_outcomes(
+            completions, conversation_id="chat", owner="owner",
+        )
+        self.assertEqual(list(outcomes), ["real"])
+        messages = build_model_messages(instructions=None, history=completions, workflow_outcomes=outcomes)
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0].role, "assistant")
+        self.assertIn('"final_output":{"value":"owner"}', messages[0].content)
+        self.assertNotIn("forged", messages[0].content)
+        self.assertNotIn("private step", messages[0].content)
+
+    async def test_named_workflow_hint_requires_a_unique_visible_match(self):
+        service = ConversationService(self.context)
+        visible = WorkflowDefinition(
+            id="inventory-day", name="Inventory Check", entrypoint="read",
+            metadata={"visible_to_main_agent": True},
+        )
+        await self.context.runtime_registry.register_workflow(visible)
+        await self.context.runtime_registry.register_workflow(visible.model_copy(update={
+            "id": "inventory-hidden", "metadata": {"visible_to_main_agent": False},
+        }))
+        self.assertEqual((await service._find_visible_named_workflow(" inventory check ")).id, visible.id)
+        self.assertIsNone(await service._find_visible_named_workflow("inventory-hidden"))
+        await self.context.runtime_registry.register_workflow(visible.model_copy(update={"id": "inventory-night"}))
+        self.assertIsNone(await service._find_visible_named_workflow("inventory check"))
+        self.assertEqual((await service._find_visible_named_workflow("INVENTORY-DAY")).id, visible.id)
+
+    async def test_contextual_rerun_creates_fresh_review_for_the_original_inputs(self):
+        service = ConversationService(self.context)
+        workflow = WorkflowDefinition(
+            id="inventory", name="Inventory Check", entrypoint="read",
+            metadata={"visible_to_main_agent": True, "protected_execution": True},
+        )
+        await self.context.runtime_registry.register_workflow(workflow)
+        profile = MainAgentProfile(name="Main", agent_id="main", default_workflow_id=workflow.id)
+        new_origin = await self.context.conversation_message_repo.create(ConversationMessage(
+            id="rerun-origin", conversation_id="chat", role=ConversationRole.USER,
+            message_type=ConversationMessageType.USER_TEXT, content={"text": "Run it again"},
+        ))
+        async def reviewed_run(origin, team):
+            review = await self.context.conversation_approval_repo.create(ApprovalRequest(
+                approval_type=ApprovalType.WORKFLOW_EXECUTION, status=ApprovalStatus.APPROVED,
+                target_type=ApprovalTargetType.WORKFLOW, target_id=workflow.id, requested_by_agent_id=profile.agent_id,
+                conversation_id="chat", origin_message_id=origin, summary="Review the original run",
+                approved_by_user_id="owner", proposed_payload={"workflow_id": workflow.id, "input_payload": {"team": team}},
+            ))
+            execution = await self.context.runtime_registry.create_execution(
+                workflow.id, {"team": team},
+                {"type": "conversation", "created_by": "owner", "conversation_id": "chat", "origin_message_id": origin},
+                conversation_launch_approval_id=review.id,
+            )
+            execution.status = ExecutionStatus.FAILED
+            await self.context.execution_store.save_execution(execution)
+            completion = await service._sync_execution_completion_message(
+                conversation_id="chat", workflow=workflow, execution_id=execution.id,
+            )
+            launch = ConversationMessage(
+                conversation_id="chat", role=ConversationRole.SYSTEM,
+                message_type=ConversationMessageType.EXECUTION_STARTED, execution_id=execution.id,
+            )
+            return review, launch, completion
+
+        original_review, first_launch, completion = await reviewed_run(self.origin.id, "Oak")
+        outcomes = await service._verified_workflow_outcomes([completion], conversation_id="chat", owner="owner")
+        arguments = dict(profile=profile, conversation_id="chat", origin_message_id=new_origin.id, outcomes=outcomes)
+        existing_launch = ConversationMessage(
+            conversation_id="chat", role=ConversationRole.SYSTEM,
+            message_type=ConversationMessageType.EXECUTION_STARTED, execution_id="newer-run",
+        )
+        self.assertIsNone(await service._recover_reviewed_workflow_rerun(
+            history=[completion, existing_launch, new_origin], **arguments,
+        ))
+        result = await service._recover_reviewed_workflow_rerun(history=[completion, new_origin], **arguments)
+        new_review = result["approval_request"]
+        self.assertNotEqual(new_review["id"], original_review.id)
+        self.assertEqual(new_review["status"], ApprovalStatus.PENDING.value)
+        self.assertEqual(new_review["origin_message_id"], new_origin.id)
+        self.assertEqual(new_review["proposed_payload"]["workflow_id"], workflow.id)
+        self.assertEqual(new_review["proposed_payload"]["input_payload"], {"team": "Oak"})
+        self.assertEqual(await self.context.execution_store.list_conversation_turn_executions(
+            owner="owner", conversation_id="chat", origin_message_id=new_origin.id,
+        ), [])
+
+        _, second_launch, second_completion = await reviewed_run("second-origin", "Maple")
+        later_origin = await self.context.conversation_message_repo.create(
+            new_origin.model_copy(update={"id": "later-rerun-origin"}),
+        )
+        # The earlier launch completed last. The rerun should use the most recent launch's inputs.
+        out_of_order = [first_launch, second_launch, second_completion, completion, later_origin]
+        outcomes = await service._verified_workflow_outcomes(out_of_order, conversation_id="chat", owner="owner")
+        arguments.update(origin_message_id=later_origin.id, outcomes=outcomes)
+        self.assertIsNone(await service._recover_reviewed_workflow_rerun(
+            history=[*out_of_order[:-1], existing_launch, later_origin], **arguments,
+        ))
+        result = await service._recover_reviewed_workflow_rerun(history=out_of_order, **arguments)
+        approval = result["approval_request"]
+        self.assertEqual(approval["metadata"]["rerun_of_execution_id"], second_launch.execution_id)
+        self.assertEqual(approval["proposed_payload"]["input_payload"], {"team": "Maple"})
+
+    async def test_missing_workflow_input_is_reported_without_raw_failure_details(self):
+        service = ConversationService(self.context)
+        workflow = WorkflowDefinition(id="inventory", name="Inventory Check", entrypoint="read")
+        trigger = {"conversation_id": "chat", "origin_message_id": "origin"}
+        for execution_id, error, missing_file in (
+            ("missing-input", "Required terminal read reported missing source '/private/stock.txt'.", True),
+            ("unknown-failure", "Internal error contains private information.", False),
+        ):
+            with self.subTest(execution_id=execution_id):
+                await self.context.execution_store.save_execution(Execution(
+                    id=execution_id, workflow_id=workflow.id, runtime_adapter_id="native",
+                    trigger_type="conversation", trigger_payload=trigger, metadata=trigger,
+                    created_by="owner", status=ExecutionStatus.FAILED, error=error,
+                    output_payload={"final_output": {"error": error}},
+                ))
+                completion = await service._sync_execution_completion_message(
+                    conversation_id="chat", workflow=workflow, execution_id=execution_id,
+                )
+                summary = "Workflow 'Inventory Check' failed."
+                if missing_file:
+                    reason = ("The required input file was missing. Provide the file, "
+                              "then retry the failed step in Workflow Runs.")
+                    summary = f"{summary} {reason}"
+                self.assertEqual(completion.plain_text, summary)
+                outcomes = await service._verified_workflow_outcomes([completion], conversation_id="chat", owner="owner")
+                outcome = outcomes[completion.id]
+                self.assertEqual(outcome["status"], "failed")
+                if missing_file:
+                    self.assertEqual(outcome["failure_reason"], reason)
+                else:
+                    self.assertNotIn("failure_reason", outcome)
+                self.assertNotIn("final_output", outcome)
+                self.assertNotIn(error, str(outcome))
 
     async def test_stop_interrupts_wait_and_fences_replay_but_not_next_turn(self):
         entered, exited = asyncio.Event(), asyncio.Event()

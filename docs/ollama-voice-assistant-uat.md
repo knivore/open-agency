@@ -1,0 +1,1048 @@
+# Self-hosted Open Agency Main Agent goal and acceptance checklist
+
+Build Open Agency into a self-hosted, real-time assistant on top of its governance, workflows, and execution runtime.
+The Main Agent uses local Ollama to work through everyday requests with a small set of tools. It can take a spoken
+request, reply aloud, keep working while the user sees or hears progress, accept a correction or Stop, and return
+verified results. The browser, a phone companion and glasses should be able to take part in the same conversation.
+The Main Agent is JARVIS, the user's primary interface. Workflows, settings, tools and reviews support the assistant
+when it needs to act, delegate or preserve work.
+Codex develops and evaluates Agency, helps build reusable skills and tests, and reviews changes when asked. Agency's
+daily operation and acceptance use the self-hosted runtime and local reasoning. JARVIS learns from corrections
+in the active conversation and reviews recurring outcomes in a bounded background job. It retrieves scoped memory
+and approved procedures when they matter to the request. As the owner's primary delegate it can inspect authorized
+Agency records and prepare changes for the owner. The runtime applies the grants of the session, paired device,
+standing job or workflow making the request. [Learning and context design](jarvis-learning.md)
+
+FreeHand informs the terminal-first design. Agency gives the model `run_command` for shell work and
+`agency_capability` to discover and call managed browser, desktop, image, MCP, and workflow operations when a task
+needs access beyond its shell. Each operation uses its existing permissions and review. [FreeHand](https://microsoft.github.io/FreeHand/)
+Discover groups and operations inside the same capability function. Keep the full schemas and task-specific
+guidance available on demand. [Capability discovery](tools.md#terminal-first-main-chat)
+
+Keep the model responsible for how it solves the task. Favor clear tool contracts and runtime facts over scripted
+steps and mandatory delegation. Keep every granted operation reachable in terminal-first chat when the optional
+router predicts a particular tool group or a text answer. Include short continuations of ongoing work, ambiguous
+references with nearby context, and creative requests that need no tools. Before removing guidance or a tool surface,
+compare the same requests and authorizations with the same local model. Check exact results, latency, model input
+tokens, duplicated calls, and correct permission behavior. Repeat the comparison when switching models.
+[Anthropic’s harness guidance](https://claude.dev/blog/unhobbling-agent-harnesses/)
+[Runtime responsibilities](agent-harness.md#deciding-what-the-harness-should-do)
+
+### Model freedom acceptance
+
+- [x] Compare direct Ollama, the previous harness, and revised guidance on Qwen3.5 9B with matching model settings.
+  Score reasoning, creative writing, and code for both the result and requested format. Record tool calls,
+  retries, input tokens, and elapsed time.
+  [9B comparison](main-agent-capability-trials.md#making-room-for-the-models-own-approach-2026-12-13)
+- [ ] Repeat the comparison on the daily profile when changing its prompt or model. Recheck exact-format results,
+  including requests for a numeral-only answer. Compare model-native reasoning settings on the arithmetic case.
+  The 27B arithmetic comparison passed both sample problems with thinking enabled. Repeat the larger output
+  budget in voice and check recovery when reasoning exhausts the configured budget.
+  [Daily reasoning trial](main-agent-capability-trials.md#keeping-the-daily-ollama-runner-available-during-reasoning-trials-2026-12-13)
+- [x] Keep the local reply model available when optional shadow routing points at the same Ollama profile.
+  Verify that typed replies retain terminal and capability discovery and make no speculative scoring call.
+- [x] Give the agent an unfamiliar task with no dedicated operation or saved workflow. Verify that it can choose
+  a terminal command, continue through the usual review, and ground its answer in the result.
+- [x] Repeat with the daily profile and shorter guidance on a task that combines available operations. Check
+  for a missing calendar or agenda utility, use the terminal to find the plan, then read its linked notice with
+  the managed browser. Verify both source receipts and the spoken changes.
+  [Mixed-source recovery on 27B](main-agent-capability-trials.md#recovering-a-mixed-source-voice-request-on-the-daily-profile-2026-12-14)
+- [x] Confirm that response-only content can quote control or tool-status language and remain available in the next
+  turn. Exercise genuine Stop, denied access, and an unverified tool claim in the same suite.
+
+## Voice interface and delegated approvals
+
+Keep voice, memory, learning, scheduling, capability discovery, and scoped delegated approvals available on a
+fresh installation. Readiness depends on the local model and speech assets, device permission, and credentials for
+connected services. When an operation lacks one of those prerequisites, JARVIS should use available authorized
+alternatives or name the missing dependency. Enable new capabilities through the shared runtime and discovery
+contracts so all three interface modes use the same permissions.
+
+- [x] Verify browser, interactive terminal, and headless setup share the Main Agent capability defaults.
+  Check that workflow creation and editing are available through review, an explicit operator override works,
+  and ready installations route to Assistant. Verify the local graph services recover and finish projecting
+  their outbox. [First-run capabilities trial](main-agent-capability-trials.md#consistent-first-run-capabilities-and-graph-recovery-2026-12-13)
+- [x] Verify Basic is the default at the assistant entry point. Check truthful capture and playback states,
+  microphone release on End, and the text and pairing controls. In the authenticated browser fixture, verify
+  local transcription, the Ollama answer, and playback of the assistant's own audio.
+- [x] Verify one audible wake cue in the running web client's playback stream. Submit a separate spoken request
+  and verify that reply playback completes and the client returns to listening. Check **Listen now** in standby.
+  [Live Assistant playback trial](main-agent-capability-trials.md#hearing-a-wake-confirmation-and-reply-in-the-running-assistant-2026-12-14)
+- [x] Verify Intermediate reaches Workflows, Activity, and Approvals. Verify Advanced exposes the full
+  workspace. Check that changing modes preserves the active voice session and that the selection survives reload.
+  Check that Basic and Intermediate distinguish listening, hearing speech, doing work, and playing a reply,
+  including with reduced motion, while preserving the same End control.
+- [x] Approve a scoped read through JARVIS and confirm the receipt names the action, actor, and reason.
+  Confirm an elevated or unclassified request reaches human review and that the owner can turn off delegation.
+  [Mode and approval trial](main-agent-capability-trials.md#assistant-modes-and-delegated-approval-receipts-2026-12-13)
+- [x] Verify that Basic and Intermediate can open **Approval receipts** while voice capture stays active.
+  Find the reason for an earlier conversation approval and a separately filed background workflow approval.
+  Confirm the panel only loads the owner's inboxes and respects a selected conversation's workspace.
+  [Receipt panel trial](main-agent-capability-trials.md#approval-receipts-and-layered-memory-defaults-2026-12-13)
+- [x] Open **Approvals** in Intermediate and inspect a background workflow receipt from the monitor.
+  Verify the reason, timestamp, and linked run on desktop and mobile without changing interface modes.
+  [Monitor receipt trial](main-agent-capability-trials.md#reviewing-background-approval-receipts-from-the-monitor-2026-12-13)
+- [x] Enable layered memory retrieval by default. Verify retrieval of relevant decisions, commitments, summaries,
+  and owner preferences while excluding sensitive and out-of-scope records.
+- [x] Enable approved continuation recovery in the local runtime. Confirm the worker can claim authorized pending
+  follow-ups once and preserves interrupted work for inspection.
+- [x] Verify server-side Stop from the compact Basic interface during an actual local Ollama turn.
+- [x] Verify that an empty provider timeout produces an intelligible spoken status on a paired turn and stays out
+  of the next model request. [Paired timeout trial](main-agent-capability-trials.md#auditing-the-spoken-calendar-shortcut-and-model-timeout-2026-12-13)
+- [x] Measure cold and preloaded local speech recognition. Verify scheduled Ollama inference yields to an
+  active assistant turn and resumes with its existing tool result.
+  [Voice latency trial](main-agent-capability-trials.md#basic-live-voice-latency-and-scheduled-inference-2026-12-13)
+- [x] Begin local Ollama model preparation as voice arrives. Check a cold paired voice turn on the daily profile,
+  one verified tool result and spoken answer, the existing transcript acknowledgment, and cancellation while
+  a shared preload is in progress. [Ollama voice preload trial](main-agent-capability-trials.md#preparing-the-local-ollama-model-during-voice-capture-2026-12-13)
+- [x] Open hands-free capture before speaking. Verify the daily model can load from an empty runner list, perform
+  its first decode, and complete a reviewed paired voice task after preparation. Check that the standby request
+  contains no microphone audio and creates no turn.
+  [Standby preparation trial](main-agent-capability-trials.md#preparing-ollama-when-hands-free-capture-opens-2026-12-14)
+- [x] Stall the primary model on a paired turn, let the configured local backup continue, and verify the spoken
+  answer against the same reviewed source. Check the recovery reason in the conversation audit and verify that
+  Stop cancels the primary attempt before a backup call. [Backup model trial](main-agent-capability-trials.md#recovering-a-stalled-voice-request-on-the-configured-backup-model-2026-12-13)
+- [x] Speak while primary preparation is pending and a configured GPU backup is already available. Verify the
+  backup proposes a terminal read, continues after the primary finishes preparing and the owner approves,
+  and reads the verified answer aloud. Verify that a fresh turn can select the primary again.
+  [Resident backup trial](main-agent-capability-trials.md#keeping-a-resident-backup-through-a-reviewed-voice-turn-2026-12-14)
+- [x] Speak immediately from an empty runner list on native Windows Ollama. Verify a reviewed terminal read,
+  prompt spoken acknowledgment, and correct final speech. Stall the primary in a separate trial and compare
+  cold CPU and GPU backup runs through the same review and playback.
+  [Native cold-start trials](main-agent-capability-trials.md#comparing-cold-voice-runners-on-native-windows-2026-12-14)
+- [x] Time a reviewed task and a longer verified voice reply in Basic on an idle host and during a competing
+  local Ollama request. Confirm the turn's command receipt, audio playback, and persisted model timings.
+  [Timed briefing trial](main-agent-capability-trials.md#timed-basic-voice-briefing-with-a-reviewed-terminal-read-2026-12-13)
+- [ ] Repeat the timed reviewed briefing with the owner's paired physical device and record the actual microphone
+  and speaker behavior.
+
+## Build order and completion gates
+
+### Live sessions and companion devices
+
+- [x] Recover the Windows Docker services after the engine returns. Verify local Assistant, companion assets,
+  and the Ollama connection. Exercise the restart policy in a disposable container and check that an explicit stop
+  is respected. [Local service recovery trial](main-agent-capability-trials.md#recovering-the-local-assistant-after-docker-stops-2026-12-13)
+- [x] Implement bounded PCM input over an authenticated companion WebSocket. Confirmed clips use the existing
+  recorded-turn path and its receipt, replay, and Stop controls. [Companion microphone API](frontend-api.md#companion-microphone-stream)
+  [Native client trial](main-agent-capability-trials.md#local-companion-microphone-transport-2026-12-12)
+- [x] Pair a native protocol client with a one-use owner invitation and a conversation-scoped token. Verify that
+  the pairing, audio receipt, and spoken reply survive a backend restart, and that revocation closes the event
+  stream and prevents future access. [Pairing trial](main-agent-capability-trials.md#revocable-voice-companion-pairing-2026-12-12)
+- [x] Pair the mobile browser companion from Assistant. In the mobile-sized browser fixture, stream recorded
+  PCM, drop an accepted receipt and retry the same recording, reload during the pending turn, and play the
+  verified reply. Check that device revocation prevents further capture from reaching the backend.
+  [Browser companion trial](main-agent-capability-trials.md#phone-browser-voice-companion-2026-12-12)
+- [x] Start the companion-only loopback relay with the Docker launcher configuration. Check that it serves
+  the page and wake assets while keeping owner routes off the relay. Put a private HTTPS proxy in front of it
+  and exercise pairing, a reviewed read, reconnection, audio readback, and device revocation.
+  [Companion relay trial](main-agent-capability-trials.md#docker-companion-relay-over-private-https-2026-12-13)
+- [x] Show a local transcript preview while recording and stream the saved reply as PCM when the local speech
+  engine supports it. Verify that preview text stays out of the conversation, the confirmed recording opens one
+  turn, and browser playback starts before the reply stream has finished.
+  [Local speech streaming trial](main-agent-capability-trials.md#local-speech-streaming-in-the-browser-companion-2026-12-12)
+- [x] Play a brief acknowledgment after a slow voice request is accepted. Verify that it plays before the saved
+  answer, uses the accepted transcript's permissions, and is cut off by Stop. Confirm that reconnecting to an
+  accepted turn does not repeat the acknowledgment. [Companion response timing](main-agent-capability-trials.md#spoken-acknowledgments-in-the-browser-companion-2026-12-12)
+- [x] Read a pending conversation approval aloud in the paired browser. Replay it after reload, verify the paired
+  device has no vote, and exercise owner approval, decline, and Stop from another session. Verify that the prompt
+  ends when its review closes. [Spoken approval trial](main-agent-capability-trials.md#spoken-approval-requests-in-the-browser-companion-2026-12-12)
+- [x] Draft and sample a workflow from the paired browser. Hear the pending draft review and, after the owner decides,
+  the receipt for the exact saved revision on the original voice turn. [Voice draft trial](main-agent-capability-trials.md#spoken-approval-requests-in-the-browser-companion-2026-12-12)
+- [x] Hear the separate native child step review through the paired companion and replay it after reconnecting.
+  Approve one run, verify the scoped terminal receipt and spoken readback, then Stop a second run before its reviewed
+  step executes. [Delegated review trial](main-agent-capability-trials.md#spoken-reviews-for-delegated-workflow-steps-2026-12-12)
+  - [x] Keep two child-step reviews pending while their workers are released. Hear the workflow, delegated step,
+    and action in each prompt. Stop one turn, verify late approval fails, and approve the other to hear
+    its completion. [Overlapping delegated reviews](main-agent-capability-trials.md#durable-and-distinct-spoken-workflow-reviews-2026-12-13)
+  - [x] Kill and restart an isolated PostgreSQL-backed API with one pending child review and one saved
+    decision awaiting resume. Reuse the original pairing to hear the pending review, stop that turn,
+    and hear the verified result of the other workflow. Confirm exactly one approved terminal call.
+    [Restarted delegated reviews](main-agent-capability-trials.md#recovering-delegated-voice-reviews-after-an-api-restart-2026-12-13)
+- [x] In the foreground browser companion, opt in to “Hey JARVIS” wake detection, keep pre-wake audio on the
+  device, ask a follow-up without another wake, interrupt playback, and send spoken Stop to the originating turn.
+  Verify that mute and backgrounding release the microphone.
+  [Hands-free browser trial](main-agent-capability-trials.md#local-wake-and-hands-free-browser-companion-2026-12-12)
+- [x] In a mobile-sized Chromium companion, say “Hey JARVIS” again during its follow-up window. Verify that
+  the next question opens one turn and the wake phrase stays on the device. Repeat with the wake and question
+  in one clip, then exercise direct follow-up, interruption, and mute.
+  [Browser follow-up wake trial](main-agent-capability-trials.md#repeating-the-wake-phrase-during-a-browser-follow-up-2026-12-13)
+- [x] Play a single spoken acknowledgment for a slow accepted Android request with the screen off.
+  Verify the acknowledgment audio, retain the original review after re-arming, and play the verified result.
+  [Android acknowledgment trial](main-agent-capability-trials.md#android-spoken-acknowledgment-and-verified-answer-2026-12-13)
+- [x] Start an Android foreground microphone session from the visible app. Turn the emulator screen off and
+  verify local activation, two spoken replies in one paired conversation, and a final mute that stops the service.
+  [Android screen-off trial](main-agent-capability-trials.md#native-android-voice-with-the-screen-off-2026-12-13)
+- [x] Arm the native Android companion over private HTTPS and verify one audio-free preparation request in its
+  paired conversation. With the screen off, hear the wake cue before any turn exists, complete a reviewed
+  terminal read, and independently decode both the room answer and a follow-up using the same receipt.
+  [Native Android standby and wake trial](main-agent-capability-trials.md#native-android-standby-and-wake-cue-2026-12-14)
+- [x] Recover a saved Android reply after an empty PCM stream, invalid WAV, or missing speech resource. Verify
+  replay speaks the same answer, runs no new command, and still rejects replay after device revocation.
+  [Android playback recovery trial](main-agent-capability-trials.md#recovering-android-reply-playback-after-speech-failures-2026-12-13)
+- [x] Keep the paired browser in wake-only mode when reply audio is empty or ends on an incomplete sample.
+  Verify unwoken speech stays local, manual replay speaks the saved answer, and a follow-up resumes after playback.
+  [Browser playback recovery trial](main-agent-capability-trials.md#keeping-browser-follow-ups-closed-after-incomplete-speech-2026-12-13)
+- [x] With Android's screen off, ask one follow-up directly and repeat “Hey JARVIS” during another follow-up
+  window. Verify that the wake phrase opens request capture without creating its own turn, and the ensuing
+  question receives one spoken answer. [Android follow-up wake trial](main-agent-capability-trials.md#repeating-the-wake-phrase-during-an-android-follow-up-2026-12-13)
+- [x] Wake the native Android companion during a long reply while the emulator screen is off. Verify that
+  playback cuts off, spoken Stop targets the original request, and its completed reply remains in Assistant.
+  [Android spoken interruption trial](main-agent-capability-trials.md#interrupting-native-android-voice-with-the-screen-off-2026-12-13)
+- [x] With the Android emulator screen off, interrupt a terminal approval prompt using a spoken Stop with a
+  correction. Verify the original review is cancelled, the corrected review receives its own terminal receipt,
+  and the output from the Android audio route matches the verified subtotal.
+  [Android approval interruption trial](main-agent-capability-trials.md#interrupting-native-android-voice-with-the-screen-off-2026-12-13)
+- [x] Drop the native Android companion's HTTPS connection and force-stop the app while a review is pending.
+  Recover the original review, approve the command while the companion is offline, then recover its saved
+  result and request speech once. Verify that device revocation clears the local state and prevents re-arming.
+  [Android reconnect trial](main-agent-capability-trials.md#resuming-an-accepted-android-voice-request-2026-12-13)
+- [x] Select an explicit Android audio route on the emulator. Verify the actual input and output during a
+  screen-off voice session, release the route on mute, and complete a fresh request on System default in
+  the same conversation. [Android route trial](main-agent-capability-trials.md#native-android-audio-route-selection-2026-12-13)
+- [x] Attach a still photo in the Android emulator and ask about it with the screen off. Verify that a local
+  vision model reads a known label, the original turn retains the observation and its digest, the device
+  plays the answer aloud, and the next request carries no attachment.
+  [Photo and voice trial](main-agent-capability-trials.md#companion-photo-with-a-spoken-request-2026-12-13)
+- [ ] Stream microphone input to the self-hosted backend from a companion client. Exercise device identity, per-session
+  capture consent, reconnect and retry after a dropped connection. Keep session events and turn IDs consistent across
+  surfaces, and verify that revoking a device prevents further commands or media access.
+  - [x] Lose both Android recording receipts after the backend saves the turn. Retry from the app and
+    notification and verify the same recording ID and turn, one terminal review, and one verified result.
+    [Android recording retry trial](main-agent-capability-trials.md#recovering-a-lost-android-recording-receipt-2026-12-13)
+  - [x] Revoke an open companion microphone connection while it is idle and while PCM frames are arriving.
+    Verify that the revoked connection closes, uncommitted audio creates no turn, and another paired device
+    keeps access. Revoke after a turn has been saved and before its receipt is sent, and verify that the owner
+    can still see the saved turn. [Microphone revocation trial](main-agent-capability-trials.md#revoking-an-open-companion-microphone-2026-12-13)
+- [ ] Stream local transcription and reply audio as they become available. Admit each confirmed utterance to the same
+  persisted Main Agent turn path used by browser chat. Capture time to first transcript, first sound, and final verified
+  result. Test playback, interruption, scoped Stop, pending approvals, and continued workflow progress on reconnect.
+  - [x] Overlap a cold local transcript preview with another paired client's confirmed recording. Verify
+    one recognizer load, no saved preview, and one verified spoken reply for the confirmed turn.
+    [Overlapping recognizer trial](main-agent-capability-trials.md#sharing-the-local-recognizer-during-overlapping-voice-requests-2026-12-13)
+  - [x] Show a local transcript preview in desktop Assistant while the user is still speaking. End a capture
+    without creating a turn. Complete the next request and verify one saved recording, one approved terminal
+    receipt, and a spoken answer from the receipt.
+    [Desktop transcript trial](main-agent-capability-trials.md#desktop-assistant-shows-live-transcript-previews-2026-12-13)
+  - [x] Start playing a verified reply in desktop Assistant while the PCM body is still arriving. Stop a replay
+    and verify the browser clears scheduled audio and the backend closes the renderer. Replay the same saved answer
+    through the audio-file fallback without resubmitting the turn.
+    [Desktop PCM playback trial](main-agent-capability-trials.md#desktop-assistant-streams-a-verified-spoken-reply-2026-12-13)
+  - [x] Interrupt the Jarvis Piper process after PCM has played. Verify desktop Assistant, the paired browser,
+    and Android playback recover by fetching a complete file for the same saved reply.
+    [Interrupted reply recovery](main-agent-capability-trials.md#recovering-an-interrupted-piper-reply-2026-12-14)
+  - [x] Stop a saved reply from desktop Assistant's Voice options with a mouse and with a keyboard. Repeat
+    at desktop and phone-sized widths. Verify queued sound stops, the renderer exits, and no file retry starts.
+    [Desktop playback Stop trial](main-agent-capability-trials.md#stopping-desktop-playback-from-voice-options-2026-12-14)
+- [x] Build and verify a signed Android test APK from a clean staging tree. Install it on the emulator and
+  check first launch and HTTPS pairing validation.
+  [Android device trial preparation](main-agent-capability-trials.md#android-device-trial-preparation-2026-12-13)
+- [ ] Use the owner's phone and glasses for real requests, with microphone and speaker behavior verified on each device.
+  Verify hands-free capture and camera input only when the authorized device supports them. A phone may bridge a glasses
+  connection when the hardware exposes audio or camera through the phone. Record the device, transport, and measured
+  latency, including what happens when the device loses its connection during work.
+  - [x] Confirm Android Workspace readiness on the physical phone. The app is installed with microphone permission
+    and the Windows Wi-Fi gateway is running.
+- [ ] Keep JARVIS available hands-free after the owner opts in on a paired device. Test local wake activation,
+  conversational follow-ups, and spoken interruption while audio plays. Verify that the listening indicator and
+  mute control reflect microphone state and ambient speech before activation stays on the companion. Exercise
+  lock-screen behavior, disconnect and reconnect on each supported device. The browser disarms when hidden.
+  Exercise an OS-supported background capture path on the phone using the same pairing and voice protocol.
+  - [x] Recover from a missed wake in the Android emulator using **Listen now** in the app and its active
+    notification. Verify a silent capture expires locally, a reviewed request is spoken, and a notification
+    request can continue with the screen off.
+    [Android Listen now trial](main-agent-capability-trials.md#recovering-android-voice-with-listen-now-2026-12-14)
+- [x] Demonstrate a complete local path for audio and reasoning while cloud services are unreachable. Verify
+  browser capture, Faster Whisper transcription, an approved local terminal read, local Ollama reasoning, and
+  streamed eSpeak output in the same turn. [Loopback-only voice trial](main-agent-capability-trials.md#loopback-only-companion-voice-trial-2026-12-12)
+- [x] Start a paired voice request while an approved setup follow-up uses the same local Ollama runner. Verify
+  that the voice reply is spoken, the follow-up resumes with the saved revision, and the owner-approved change
+  is applied once. [Concurrent voice trial](main-agent-capability-trials.md#voice-during-a-local-approval-follow-up-2026-12-12)
+- [x] Measure first speech and verified speech on the workstation GPU. Confirm the acknowledgment and final
+  calendar answer independently, and use a reviewed task to check inference after preload. Verify that CPU
+  recovery carries the approved receipt forward when the paired turn resumes.
+  [Windows GPU voice trials](main-agent-capability-trials.md#windows-gpu-voice-response-and-runner-recovery-2026-12-12)
+- [x] Route the companion over an isolated HTTPS listener. Verify microphone upload, local transcript preview,
+  a reviewed terminal read during a connection drop, reply playback, and revocation. Check that the owner’s
+  general API routes stay on the local origin, and that a same-tab reconnect resumes from the saved cursor.
+  [Private HTTPS trial](main-agent-capability-trials.md#private-https-companion-reconnection-2026-12-12)
+
+### Governed work and delegation
+
+- [ ] Complete everyday tasks using the consolidated terminal and managed capability entry points. Include native
+  Windows and macOS, internet research, a paired Chrome tab or desktop app, and a visual source. Verify permissions,
+  original turn and execution receipts, actual source evidence, Stop, and recovery from a missing capability.
+  - [x] Recover a missing local file from recorded or paired voice when the user asks to look in the same folder.
+    Verify the original terminal receipt, a separate reviewed listing, and the spoken name of the observed
+    alternative. [Missing-file recovery trial](main-agent-capability-trials.md#recovering-a-missing-file-through-paired-voice-2026-12-13)
+  - [x] Recover a file from a named archive folder on the same paired voice turn. Verify that local Ollama
+    chooses the listing and read through the existing terminal entry point, uses the reviewed archive file,
+    and reads back the total aloud. [Archive recovery trial](main-agent-capability-trials.md#model-led-archive-recovery-from-paired-voice-2026-12-13)
+- [x] Demonstrate both delegation directions. The Main Agent hands a bounded task to a saved workflow or scoped worker,
+  monitors progress and consumes the structured result. A workflow grants the Main Agent a defined task and tools, then
+  uses the result and its evidence in the next step. Verify parent/child cancellation and separate approval scopes.
+  [Two-way voice delegation](main-agent-capability-trials.md#two-way-live-voice-workflow-delegation-on-windows-2026-12-12)
+- [x] Repeat the same protected workflow request by voice in one conversation. Verify a fresh review, separate child
+  command approval, and scoped Stop that preserves the earlier completed run.
+  [Same-conversation trial](main-agent-capability-trials.md#repeating-a-protected-workflow-by-voice-in-the-same-conversation)
+- [x] Launch a protected workflow twice with distinct named inputs on both local profiles. Verify each review's exact
+  payload and prove that spoken follow-ups read the saved result without starting another run.
+  [Parameterized workflow trial](main-agent-capability-trials.md#voice-workflow-inputs-and-saved-results-2026-12-12)
+- [x] When no saved workflow or worker fits, have the Main Agent draft a new workflow and a scoped worker or subagent.
+  Validate input/output schemas, tool grants, stop behavior, and a sample run before activation. Prove that the owner
+  can review the exact version, decline it, or enable it and start a fresh run that uses that version.
+  [Model-only draft trial](main-agent-capability-trials.md#drafting-and-testing-a-new-workflow-by-voice-on-windows-2026-12-12)
+
+### Observe, learn, and verify improvements
+
+The [learning and context design](jarvis-learning.md) defines what JARVIS keeps, when it retrieves it, and how
+to promote a lesson into an approved procedure. Check off each behavior after a repeatable live trial.
+
+- [ ] In a paired voice session, correct an active task with a one-time instruction, then explicitly ask JARVIS to
+  remember a different preference for future use. Verify the one-time correction affects only that task and its
+  reviews. Restart and open a fresh chat to verify the approved preference is recalled. Test an explicit one-off
+  override, a corrected preference, and another owner's chat.
+  - [x] With synthetic paired voice and local Qwen3.5 9B, keep one correction in-chat, save one explicit personal
+    preference, restart the API, and verify fresh spoken recall, a one-off override, and another owner's isolation.
+    [Immediate learning trial](main-agent-capability-trials.md#immediate-learning-and-owner-scoped-recall-2026-12-13)
+  - [x] Correct a saved preference through paired voice. Verify the existing record changes once, the new value
+    survives an API restart, and a temporary return to the old value leaves storage unchanged. Check the actual
+    speech and another owner's fresh conversation.
+    [Spoken preference correction](main-agent-capability-trials.md#replacing-a-saved-preference-by-voice-2026-12-14)
+  - [x] Correct two different saved preferences using their existing record IDs. Replay a model draft that
+    claims success after a lookup and require an update receipt before confirmation. Verify both replacements
+    in fresh conversations and keep the other owner's preference unchanged.
+    [Verified correction receipts](main-agent-capability-trials.md#requiring-an-update-receipt-for-spoken-preference-corrections-2026-12-14)
+  - [ ] Repeat the temporary correction during a real owner's active task and its pending review. Verify wake,
+    interruption, readback of both titles, and recall on their usual hardware.
+- [x] Resume an unfinished task after a long conversation, compaction, and a device reconnect. Verify JARVIS uses
+  recent state and authorized context packs, preserves unresolved constraints and review refs, and can look up an
+  older decision when asked. Check the original source when the saved context and a new receipt disagree.
+  The local Ollama trial reused the pairing and a pending approval after an isolated PostgreSQL-backed API restart.
+  [Compacted voice handoff trial](main-agent-capability-trials.md#resuming-a-compacted-dispatch-handoff-after-reconnection-2026-12-13)
+- [ ] Run the configured daily learning review against a disposable day containing a voice correction, a failed run
+  followed by success, and unrelated activity. Produce a compact summary and evidence-linked candidates only where
+  warranted. Interrupt and retry during a durable write, replay the same window, and verify one candidate per
+  observed lesson, scoped recall, foreground voice priority, and useful Stop or retry behavior.
+  - [x] With local Ollama and disposable PostgreSQL, review a paired voice correction and seeded tool status
+    receipts, defer while a foreground turn runs, and keep a pending suggestion scoped to its owner. Verify
+    replay after an interrupted day keeps the first checkpoint and stages no candidate from a lunch-only detail.
+    [Daily learning review trial](main-agent-capability-trials.md#daily-learning-review-replay-in-local-postgresql-2026-12-13)
+  - [x] Review an exact daily suggestion in Memory Ops, save one and dismiss another, and verify both decisions
+    after reload. Run the same spoken request in three fresh sessions. The relevant preference appears only
+    after saving and stops appearing after archival.
+    [Owner review and voice rollback](main-agent-capability-trials.md#owner-reviewed-learning-and-voice-rollback-2026-12-13)
+  - [x] Deliver a late owner correction into a checkpointed source window. Restart during re-review and verify
+    that only the affected scope is reconsidered, dismissed or archived learning stays withdrawn, and a changed
+    pending suggestion needs a fresh owner decision. Check paired-voice latency while the batch yields.
+    [Late correction and restart trial](main-agent-capability-trials.md#late-learning-correction-and-restart-2026-12-13)
+  - [x] Delete a generated review through the owner API and replay the same day after a process restart. Verify
+    a late correction from that window never reaches Ollama, a separate active review still processes its new
+    evidence, and a running review cannot commit over the deletion.
+    [Daily review deletion trial](main-agent-capability-trials.md#keeping-deleted-daily-learning-reviews-withdrawn-2026-12-14)
+- [ ] Evaluate bounded recall on the same local profile with self-contained questions, recent follow-ups, old
+  decisions, and procedure-dependent requests. Compare task accuracy, initial and cumulative input tokens,
+  retrieval and model calls, time to first speech, and time to verified result. Verify a simple turn skips broad
+  retrieval and a deep recall fetches only relevant, authorized evidence.
+  - [x] Compare baseline and bounded automatic recall on the same local profile. Verify that an older named fact
+    can beat newer unrelated memories, a fresh voice turn applies a relevant preference, and self-contained
+    arithmetic and an unrelated follow-up exclude that preference from the prompt.
+    [Selective recall trial](main-agent-capability-trials.md#selective-memory-recall-in-paired-voice-2026-12-13)
+  - [x] Measure paired greeting, recent follow-up, older decision, and reviewed-procedure turns using local
+    Ollama. Verify that a bare greeting skips memory retrieval, shadow scoring leaves the recorded voice path,
+    and a scoped miss with a separate owner exposes none of the saved decision.
+    [Paired recall and timing matrix](main-agent-capability-trials.md#measuring-recall-and-removing-shadow-routing-delay-from-paired-voice-2026-12-13)
+  - [x] Resume a paired voice request after a PostgreSQL-backed API restart under a current-message routing
+    decision. Confirm the original review reads the updated source once, its result reaches the model, and
+    speech reflects the current receipt. Check that a separate turn stays out of the resumed prompt.
+    [Routed receipt trial](main-agent-capability-trials.md#resuming-a-routed-voice-turn-with-its-approved-receipt-2026-12-13)
+- [x] Promote a verified, recurring procedure to a reviewed skill or workflow reference. Prove that JARVIS discovers
+  and loads the relevant guidance when needed. Change the approved procedure and reproduce the new behavior in a
+  fresh voice turn without rebuilding. Check unrelated tasks, stale approval rejection, and rollback.
+  [Reviewed Persona procedure trial](main-agent-capability-trials.md#reviewing-and-rolling-back-a-persona-procedure-by-voice-2026-12-13)
+  - [x] Generate a skill suggestion with the local daily reviewer, draft it from Memory Ops, and verify the private
+    Persona preserves the exact steps and validation plan. Run the same paired request before drafting, while
+    drafted, after separate Persona and Main Agent approvals, and after rollback.
+    [Daily skill promotion trial](main-agent-capability-trials.md#promoting-a-daily-learning-suggestion-to-a-reviewed-skill-2026-12-13)
+  - [x] Compare a daily skill draft against the current Main Agent on the same local Ollama profile, using
+    a matching model-only case and a holdout. Require the current passing receipt for approval, reject
+    stale comparisons, and verify the approved rule through paired voice and rollback.
+    [Skill evaluation trial](main-agent-capability-trials.md#evaluating-a-learned-skill-before-approval-2026-12-13)
+- [x] Evaluate a learned skill on an observed failure that requires a real consolidated capability. Compare the same
+  authorized fixture with and without the candidate. Require a saved tool receipt and exact outcome. Change the
+  inputs, test a near-match holdout, activate the evaluated version, then prove rollback in a fresh voice turn.
+  - [x] Compare the shipping-gate baseline and proposed fragile-parcel rule against synthetic terminal files
+    using local Qwen3.5 9B. Verify exit-zero reads in each arm, a changed parcel case, a near-match holdout,
+    durable browser receipts and approved voice adoption and rollback.
+    [Terminal skill trial](main-agent-capability-trials.md#evaluating-a-learned-skill-with-terminal-evidence-2026-12-13)
+- [ ] Review an authorized busy day across conversations and at least one workflow or monitor event stream. Verify
+  a job budget leaves a resumable source cursor. Resume after interruption, preserve previous owner decisions,
+  merge replayed evidence, and show the owner which sources and events were covered or deferred.
+  - [x] Review terminal outcomes from conversation-launched workflows in bounded pages. On a disposable
+    PostgreSQL deployment, interrupt after local Ollama processes a page, restart at the same cursor,
+    yield to paired voice, and resume with the prior owner decision intact. Verify a late completion,
+    a different owner's isolation, and a workflow investigation linked to its source runs.
+    [Workflow learning trial](main-agent-capability-trials.md#workflow-outcomes-in-daily-learning-2026-12-13)
+  - [x] Use an owner grant to review future standalone runs for one workflow. Verify workspace and owner
+    exclusions, resumed processing with paired voice, and receipt access after revocation.
+    [Standalone review trial](main-agent-capability-trials.md#owner-granted-standalone-workflow-learning-2026-12-13)
+  - [x] Seed a busy day across two owners and two workspaces, including twelve outcomes in one approved
+    stream, a workflow with no grant, and a monitor finding linked to an existing run. Verify per-source
+    counts, restart from the same cursor, and reconcile a late completion and a late finding. Check that
+    scope exclusions stay out of local model input and each run retains its receipt identity.
+    [Busy-day learning trial](main-agent-capability-trials.md#busy-day-learning-and-monitor-evidence-2026-12-13)
+  - [x] Review more than 96 events from one conversation in bounded pages. Kill the worker after local inference
+    and verify restart uses the same page, preserves the owner's dismissal, skips unchanged replay, and finds a
+    late event timestamped before the cursor's earlier messages.
+    [Conversation paging trial](main-agent-capability-trials.md#resuming-a-busy-conversations-daily-learning-review-2026-12-13)
+  - [x] Share a one-page budget across three conversations in one workspace. Verify a competing PostgreSQL worker
+    reports queued work, a restart resumes the same source, and the owner's grouped receipt keeps the original
+    dismissal and shows linked outcomes plus one standalone scan for overlapping grants.
+    [Workspace review trial](main-agent-capability-trials.md#budgeting-daily-learning-across-a-workspace-2026-12-13)
+  - [x] Stop an active workspace review from an authenticated owner session. Verify cancellation of the local
+    Ollama request, persistence across workers, and same-page Resume with previous owner decisions intact.
+    Exercise an immediate Stop and Resume at the commit boundary and verify the old result cannot advance the cursor.
+    [Workspace Stop trial](main-agent-capability-trials.md#stopping-and-resuming-workspace-learning-2026-12-13)
+  - [x] Review active-run findings alongside paged conversations and terminal outcomes under one workspace budget.
+    Check linked and granted standalone runs, overlapping grants, and legacy cursors. Verify that later completion
+    updates the existing run evidence and that the owner's earlier dismissal survives restart.
+    [Live monitor learning trial](main-agent-capability-trials.md#reviewing-monitor-observations-before-workflow-completion-2026-12-13)
+  - [x] Include authorized goal-monitor findings without an execution record when the owner has a Main Agent
+    conversation in the workspace. Verify same-page restart, ownership changes, and a goal link in the owner receipt.
+    [Goal-monitor learning trial](main-agent-capability-trials.md#reviewing-goals-without-workflow-executions-2026-12-13)
+  - [x] Review authorized goal-monitor findings in a workspace with no eligible Main Agent conversation.
+    Verify that Stop, restart, and the first later conversation preserve the workspace receipt and owner decisions.
+    [Workspace goal review trial](main-agent-capability-trials.md#reviewing-workspace-goals-before-the-first-assistant-conversation-2026-12-13)
+  - [x] Compare goal-monitor suggestions on the local profiles when a stalled goal has no linked run.
+    Check that each suggested verification can use the goal record or an available source.
+    [Local goal-review comparison](main-agent-capability-trials.md#comparing-local-models-on-goals-without-a-linked-run-2026-12-13)
+- [ ] Replace one request-specific response path with model-led use of the existing shell or capability. Compare
+  verified results, denial, Stop, tokens, and voice latency on the daily profile with varied wording and inputs.
+  Show evidence for retaining any optional skill. [Removal experiment](jarvis-learning.md#remove-task-specific-code-with-a-measured-replacement)
+  - [x] Compare exact CSV totals with the shortcut active and bypassed on the daily local 9B profile.
+    Verify the source, rejection and Stop. Inspect the spoken result for contradictory totals. Retain the
+    shortcut after the model-led repeat spoke 45 despite a verified total of 44.
+    [CSV audit](main-agent-capability-trials.md#auditing-the-spoken-csv-total-shortcut-2026-12-13)
+  - [x] In a disposable voice session, activate a reviewed procedure that asks which column the owner means
+    when a label matches two columns. Compare with the current answer. Measure the clarification latency
+    and remove the fixture binding through review.
+    [CSV audit](main-agent-capability-trials.md#auditing-the-spoken-csv-total-shortcut-2026-12-13)
+  - [x] From a failed reviewed file read, recover the exact missing filename in a fresh paired-voice turn.
+    Confirm the reply asks for its location and Stop still prevents late approvals.
+    [CSV audit](main-agent-capability-trials.md#auditing-the-spoken-csv-total-shortcut-2026-12-13)
+  - [x] Compare the calendar shortcut with the model-led reply using the selected 27B model. Repeat with a
+    reordered export, a local midnight rollover, and two events with the same name. Retain the shortcut after
+    the model-led rollover reply omitted the local date.
+    [Calendar audit](main-agent-capability-trials.md#auditing-the-spoken-calendar-shortcut-and-model-timeout-2026-12-13)
+  - [x] Replace a reviewed calendar export between paired voice turns. Confirm an explicit reread gets a new
+    owner-approved receipt and speaks the updated room and local date. Verify that denying a review and using Stop
+    keep the pending reads from executing.
+  - [x] Compare the spoken shortage formatter with a model-led reply on the daily 27B for a shortage, a named
+    reread after the file changes, and a fully stocked file. Verify fresh receipts, denial, Stop, and spoken output.
+    Keep the structured report after the model-led replies included unrequested stock details.
+    [Spoken shortage trial](main-agent-capability-trials.md#checking-spoken-shortage-reports-against-fresh-receipts-2026-12-13)
+- [ ] Verify that JARVIS can inspect the owner's authorized Agency records using existing capabilities. Test a
+  narrowed child workflow or standing job, cross-owner lookups, and source material that claims to grant permission.
+  Inspect the saved record as the owner. Correct, expire, or forget it and verify summaries, retrieval, and replayed
+  batches respect that decision.
+  - [x] Archive the source of an evaluated and approved learned procedure. Verify fresh paired voice after an API
+    restart, rejection of a pending binding review, reuse after explicit restoration, and suppression after deletion.
+    [Source withdrawal trial](main-agent-capability-trials.md#withdrawing-the-source-of-a-learned-procedure-2026-12-14)
+
+- [x] Give a live conversation access to local Ollama while an automatic workflow review is in progress. Verify
+  the original review can be reclaimed without spending a retry simply because the user spoke.
+  [Foreground voice trial](main-agent-capability-trials.md#foreground-voice-and-automatic-workflow-reviews-2026-12-12)
+- [x] Give the workflow reviewer the verified launch approval from the originating conversation and confirm
+  that it persists with the review. Keep separate approvals for delegated operations.
+  [Conversation approval trial](main-agent-capability-trials.md#verifying-the-original-conversation-approval-in-a-workflow-review)
+- [ ] Give the Main Agent access to its own allowed run outcomes, failed tool receipts, owner corrections, and workflow
+  monitor events. Verify it can attribute a failure to a source, apply the workspace's retention policy, and reuse a
+  validated lesson on a later request. Use local evaluation fixtures derived from observed failures and expected results.
+  - [x] Start a fresh voice session and use the existing execution capabilities to find an owned tool test that failed
+    its assertion. Verify the saved run and terminal failure event expose the result and case verdict. Speak the
+    expected and actual results and keep foreign execution access covered by the existing permissions tests.
+    [Failed tool case trial](main-agent-capability-trials.md#reading-a-failed-generated-tool-case-from-voice-2026-12-12)
+  - [x] Start with a failure emitted by a native workflow monitor and follow the finding to the original tool event.
+    Verify the paired-voice reply as a non-admin owner and confirm unlinked findings can expire while the original
+    run evidence remains. [Workflow monitor trial](main-agent-capability-trials.md#investigating-a-workflow-monitor-finding-by-voice-2026-12-12)
+  - [x] Link a Main Agent draft to the monitor finding and execution. Fill the validation and rollback fields through
+    the existing draft tool. Verify the retained draft keeps its source finding past expiry while an unlinked finding
+    expires. [Workflow monitor trial](main-agent-capability-trials.md#investigating-a-workflow-monitor-finding-by-voice-2026-12-12)
+  - [x] Approve a monitored workflow change and validate its lesson against a comparable run. Ask for the lesson
+    in a fresh paired voice conversation, verify the owned workflow's evidence and spoken result, and exercise
+    workspace isolation and archive behavior. [Validated lesson trial](main-agent-capability-trials.md#recalling-a-validated-workflow-lesson-by-voice-2026-12-12)
+- [ ] Exercise the full cycle for an instruction or skill and a tool improvement. Observe a real failure, check for an
+  existing capability, propose a versioned change, run the candidate against baseline and unrelated regressions in
+  isolation, review the diff and evidence, apply the reviewed revision, and prove that a fresh request performs better.
+  Verify stale approval rejection, rollback, and that a failed candidate leaves the active version in service.
+  - [x] Have the local Main Agent inspect a supplied failure transcript and propose its own instruction change.
+    Compare the pending revision with the active instructions on the same voice workflow and a separate voice task.
+    Reject the slower candidate through normal review and verify that the active definition is preserved.
+    [Instruction proposal trial](main-agent-capability-trials.md#evaluating-a-main-agent-instruction-proposal-2026-12-12)
+  - [x] Have the local Main Agent propose a saved instruction from a fixture owner's correction. Compare its spoken
+    result in a fresh session and verify an explicit one-off override. Approve the exact evaluated version, reject a
+    stale review, and verify spoken behavior after adoption and after an approved rollback.
+    [Voice preference trial](main-agent-capability-trials.md#reviewing-a-learned-voice-preference-2026-12-12)
+  - [x] Evaluate local Ollama's generated-tool revision from a retained failing receipt and a fixture owner's domain
+    correction. Stage it separately, verify the failed case and holdouts, and preserve the active grant when a candidate
+    fails. Approve the passing revision, reject a stale review, verify a fresh spoken result, and roll back the grant.
+    [Failed tool case trial](main-agent-capability-trials.md#reading-a-failed-generated-tool-case-from-voice-2026-12-12)
+  - [x] Carry a monitor-linked draft through voice scaffolding, a reviewed terminal edit, reviewed publication, and
+    an owned case batch. Reject publication when source changes during review, then bind the fresh publication and
+    passing batch to the same fingerprint. Check the installed helper still serves its previous passing case.
+    [Governed staging trial](main-agent-capability-trials.md#governed-staging-of-the-monitored-tool-revision-2026-12-12)
+  - [x] Adopt the tested monitor candidate through a workflow revision review. Refuse a stale duplicate review,
+    run the approved revision from paired voice, and speak its saved result. Replay the approved rollback and verify
+    the prior validator's behavior on a fresh run.
+    [Workflow adoption trial](main-agent-capability-trials.md#adopting-the-monitored-workflow-revision-by-voice-2026-12-12)
+- [ ] Keep improvement autonomy within Agency's governance. A run or approved Operator can gather evidence, launch
+  bounded evaluations, and prepare proposals. Promotion follows the target's existing owner and approval policy. Model
+  instructions, skills, curated lessons, tools and profiles are the first training surfaces. Any later weight or adapter
+  training uses a separately evaluated local candidate and the same adoption and rollback checks.
+  - [x] Run a real local Ollama timer decision under a one-run Operator plan. Verify that the queued workflow
+    needs a separate case-test approval, retains owner-scoped results with the tested fingerprint, and leaves
+    active grants intact. [Operator evaluation trial](main-agent-capability-trials.md#one-shot-operator-evaluation-of-a-generated-candidate-2026-12-13)
+  - [x] Ask about those results in a fresh voice conversation with the candidate and goal IDs in the agent's
+    workspace instructions. Verify a successful evidence receipt and the spoken case count.
+  - [x] Repeat the fresh voice lookup with only the spoken candidate name. Verify that a shortened name
+    resolves against owned results, the reply matches the case verdict in the receipt, and ambiguous
+    matches return choices without a verdict. [Named evidence trial](main-agent-capability-trials.md#finding-saved-candidate-tests-by-spoken-name-2026-12-13)
+- [ ] Accept the whole system through real owner journeys. Run comparable baseline and candidate cases, preserve receipts
+  for each outcome, and confirm the selected daily model is responsive enough. Passing synthetic fixtures supports this
+  gate. Owner acceptance still requires the actual devices and intended local deployment.
+
+## Starting point
+
+- [x] Full main-agent chat starts with `run_command` and `agency_capability`. Agency previously completed terminal,
+  managed browser, and workflow trials with the Codex adapter. [Live harness trials](main-agent-capability-trials.md#terminal-first-live-trials-on-windows-2026-12-08)
+- [x] The Windows host can reach local Ollama and lists installed models. Start the first trial with `qwen3.5:9b`
+  because it is already installed. Select the daily profile based on the acceptance results on this machine.
+- [x] Agency has audio transcription, speech and announcement contracts, and voice generation. The existing realtime
+  transcription path uses OpenAI. The chat microphone now sends a recording to the local conversation upload and
+  reply-audio API. [Recorded turn API](frontend-api.md#recorded-conversation-turns)
+- [x] Native agent nodes and child workflow execution provide foundations for delegation. Verify the main agent can
+  be used as a scoped contributor and can return a result that the calling workflow consumes. [Harness overview](agent-harness.md)
+
+Use the existing Agency chat on Windows as the first acceptance surface. Use the user's paired browser and actual voice
+for the final interaction trials. Use isolated fixtures while developing the execution paths. Keep speech provider
+selection visible and prefer local speech processing where it works with the selected surface. Record which provider
+receives audio in each voice trial.
+
+The [first Ollama baseline](main-agent-capability-trials.md#local-ollama-voice-assistant-baseline-2026-12-08) verified a
+managed page extraction and surfaced issues in the PowerShell and audio paths. The remaining checkboxes track acceptance
+on the selected daily profile and voice surface.
+
+## Next acceptance priorities
+
+1. Verify the paired phone's microphone, playback, hands-free activation, Stop, and reconnect over private HTTPS.
+   Repeat the Android screen-off trial on a physical phone, then use the same conversation for the glasses trial.
+   Repeat spoken interruption on the physical audio routes and check lock-screen behavior. Take a photo on the
+   phone and ask about it by voice. Repeat with a still from the glasses when the owner's device exposes one.
+   Test a repeated wake phrase during the follow-up window as well as a follow-up that starts with the question.
+2. Complete the recall and reconnect matrix with measured tokens and voice latency. Use the CSV, calendar,
+   and shortage comparisons to select the next candidate for removing request-specific response code.
+   [Busy-day learning trial](main-agent-capability-trials.md#busy-day-learning-and-monitor-evidence-2026-12-13)
+   [Voice CSV audit](main-agent-capability-trials.md#auditing-the-spoken-csv-total-shortcut-2026-12-13)
+   [Voice shortage audit](main-agent-capability-trials.md#checking-spoken-shortage-reports-against-fresh-receipts-2026-12-13)
+   [Implementation order](jarvis-learning.md#implementation-order)
+3. Run three everyday requests with the owner's usual hardware. Check a local file, combine a paired app or Chrome tab
+   with a local source, and delegate research from a workflow. Include a correction and Stop. Retain model and speech
+   provider details, the expected result and receipts, and timing to first sound and verified result. Compare the 9B and
+   35B profiles against those same tasks before changing the daily profile. Repeat the reviewed terminal read on native
+   macOS. [Local model comparison](main-agent-capability-trials.md#local-model-comparison-for-mixed-sources-and-delegation-2026-12-12)
+
+## 1. Establish a capable Ollama main-agent baseline
+
+- [x] Save and exercise an isolated Ollama model profile through the normal main-agent setup and conversation paths.
+  Capture the provider, exact model, available tools, and model request timings in the run evidence.
+- [x] Verify the standard saved Ollama URL supports installed-model discovery, profile health, and a reviewed terminal
+  turn under the default host policy on native Windows and in Docker. [Native terminal evidence](main-agent-capability-trials.md#native-terminal-acceptance-with-local-ollama-2026-12-08)
+- [x] Run the file calculation, public web check, and correction after the first answer in fresh isolated chats.
+  Verify the tool receipts, text results, and reply audio. The Docker-backed candidate uses local Faster Whisper
+  `base.en` with local Ollama `qwen3.5:9b` on CPU. [Recorded speech and practical trials](main-agent-capability-trials.md#offline-recorded-speech-comparison-on-windows-and-docker-2026-12-08)
+- [x] Exercise both compact entry points. Use `run_command` for a local operation and `agency_capability` for a
+  managed operation the shell cannot perform in that context. Check schema validation, tool and approval receipts,
+  and the returned evidence. [Isolated voice action trials](main-agent-capability-trials.md#voice-driven-terminal-and-browser-work-on-windows-2026-12-08)
+- [x] Exercise each tool-use failure observed in the baseline. Check argument repair, recovery from a failed tool call,
+  correct continuation after review, and accurate reporting when the request cannot proceed. Use these results to
+  decide whether to adjust the harness or compare another installed Ollama model.
+  - [x] On native Windows, replay the PowerShell parameter failure and the successful exit with an empty wrong-column
+    result. Verify new reviews, a complete read or a sum over every row, and the reply on the original turn.
+    [PowerShell baseline recovery](main-agent-capability-trials.md#native-powershell-baseline-recovery-2026-12-08)
+  - [x] Confirm that capability discovery written as shell text returns a correction, then verify the model uses
+    the discovery function and makes the managed page read. [Initial baseline](main-agent-capability-trials.md#local-ollama-voice-assistant-baseline-2026-12-08)
+  - [x] Verify Ollama recovery before a tool proposal and after a successful reviewed receipt. Confirm that the
+    CPU retry preserves the post-review context. [Workflow recovery](main-agent-capability-trials.md#verified-workflow-briefing-handoffs-on-windows-2026-12-08) ·
+    [Live voice recovery](main-agent-capability-trials.md#live-voice-cpu-fallback-after-a-reviewed-read-2026-12-08)
+  - [x] Verify malformed terminal arguments are corrected before review and the approved command returns evidence.
+    [Terminal recovery trial](main-agent-capability-trials.md#terminal-repair-and-calendar-export-on-windows-2026-12-08)
+  - [x] Use both real Ollama profiles on the same recorded missing-utility case. Verify that the fallback remains
+    pending until a reviewed source read, the exact answer is spoken, and the file is preserved.
+    [Scoped terminal recovery](main-agent-capability-trials.md#scoped-terminal-recovery-on-both-ollama-profiles-2026-12-12)
+  - [x] Replay a spoken calculation where an approved filter returns no value and a capped preview misses a later
+    matching row. Verify Agency withholds the unsupported subtotals, completes a broader reviewed read, and says
+    the value supported by the full scan. [File calculation recovery](main-agent-capability-trials.md#spoken-file-calculation-recovery-after-empty-and-limited-reads-2026-12-08)
+  - [x] Verify an explicit whole-column total from a complete reviewed delimited file. Reproduce the incorrect
+    model sum and verify the browser speaks the value calculated from the approved rows.
+    [Reviewed calculation trial](main-agent-capability-trials.md#live-voice-runner-stability-on-windows-2026-12-08)
+  - [x] Repeat a spoken correction that names one group after the first total. Confirm a fresh full read and
+    exact row selection. Check both the label and the subtotal in speech, and verify that ambiguous scopes
+    retain the usual evidence and clarification path.
+    [Named subtotal trial](main-agent-capability-trials.md#reviewed-named-subtotals-in-live-voice-2026-12-08)
+  - [x] Replay the Windows recording that misrecognizes “Oak only” after spoken Stop. Verify that the unsupported
+    row labels stay out of the reply, the canceled command stays closed, and a new reviewed read grounds the
+    spoken clarification. Repeat with ordinary Ollama generation. [Spoken label recovery](main-agent-capability-trials.md#spoken-label-recovery-after-a-mistranscribed-follow-up-2026-12-08)
+- [x] Configure the selected local profile as the owner's Main Agent. Verify the linked agent and its default workflow
+  use the saved Ollama profile. [Owner workstation activation](main-agent-capability-trials.md#owner-workstation-voice-trials-on-windows-2026-12-08)
+- [x] Repeat the recorded file and page tasks on that profile in fresh and existing owner conversations. Verify
+  changes to the requested subtotal after a reviewed action, complete a public-page read without invalid-argument
+  retries, and check the WAV replies and tool receipts.
+  [Deployed recorded trials](main-agent-capability-trials.md#owner-workstation-voice-trials-on-windows-2026-12-08)
+- [x] Measure first-turn model input on everyday requests and use the results to tune when the main chat
+  presents setup instructions. Verify the file and public page through recorded turns and repeat scoped workflow
+  delegation. [Terminal-first prompt trials](main-agent-capability-trials.md#terminal-first-prompt-comparison-on-windows-2026-12-08)
+- [x] Compare a shorter terminal description with the previous instructions on the same model and file task.
+  Keep the backend OS, shell, and workspace facts available and let Ollama choose the commands. Verify the
+  answer, approval count, and input tokens. [Terminal description trial](main-agent-capability-trials.md#terminal-instruction-ablation-on-windows-2026-12-12)
+- [x] Keep capability discovery inside one function, with caller-scoped groups and schemas on demand. Verify the
+  shorter description on the same reviewed file and managed browser tasks. Record model input tokens and tool
+  receipts. [Capability discovery trial](main-agent-capability-trials.md#capability-discovery-and-prompt-comparison-2026-12-13)
+- [x] Browse every granted operation through the same capability function. Reach custom and MCP operations after
+  the first page, page through a group and through ranked results, and verify that call validation still applies.
+  [Discovery and model comparison evidence](main-agent-capability-trials.md#comparing-the-main-agent-with-direct-ollama-2026-12-13)
+- [x] Run an initial raw-model comparison for fresh reasoning, creative writing, and coding requests without tool
+  calls. Score the user's constraints and record correctness and input size on two local profiles.
+  [Direct Ollama comparison](main-agent-capability-trials.md#comparing-the-main-agent-with-direct-ollama-2026-12-13)
+- [ ] Verify exact response format on new typed and spoken requests. Include requests that need reasoning and a
+  one-line answer. Compare the transcript, raw model and Main Agent before changing broader instructions.
+  - [x] Compare five fresh tasks through typed chat, paired voice, and matched direct requests on the warm daily
+    Qwen3.8 27B runner. Compare native thinking settings and score the exact saved reply independently of audio.
+    Replay the observed duplicate reply through the paired speech endpoint and verify it plays once.
+    [Daily exact-reply comparison](main-agent-capability-trials.md#comparing-exact-typed-and-spoken-replies-on-the-daily-model-2026-12-14)
+  - [x] Repeat the five tasks with the larger local recognizer and the 280-token thinking profile. Verify the
+    spoken equals-sign instruction. Replay the observed empty capped reply and verify a six-word answer arrives
+    in the same paired turn using the same budget.
+- [x] Repeat the shorter-instruction comparison on mixed local and app data, recovery from a missing utility,
+  and work delegated by a workflow. Compare both Ollama profiles before removing guidance that a weaker model
+  still uses to finish correctly.
+  - [x] Run the missing-utility recovery with both prompt variants on 9B and 35B. Compare the approval scope,
+    tool receipts, spoken result, and first model input. [Calendar guidance comparison](main-agent-capability-trials.md#missing-calendar-utility)
+  - [x] Compare both prompt variants on 9B and 35B using the app-first inventory recording. Verify the paired
+    read, approved terminal receipt, and spoken shortages. [Mixed-source guidance comparison](main-agent-capability-trials.md#combining-app-and-terminal-data)
+  - [x] Compare both prompt variants on 9B and 35B when a saved workflow delegates a reviewed terminal read
+    to the Main Agent and the user asks for the result aloud. Compare the actual call count and total usage,
+    including the 35B run that took an extra capability call with the compact prompt.
+    [Delegation guidance comparison](main-agent-capability-trials.md#workflow-delegation-and-spoken-readback)
+- [x] Compare CPU and automatic CUDA at the same 12,288-token context. Repeat the recorded file total, a fresh
+  reviewed correction, managed public page, workflow handoff, and local image analysis. Verify GPU use on the
+  regular Ollama server and save the timings. [Runner comparison](main-agent-capability-trials.md#cuda-and-cpu-comparison-for-the-local-voice-profile-2026-12-08)
+- [x] Verify the accelerated profile across successive live turns with approved reads. Exercise both runner reuse
+  and a cold load. If CUDA fails, verify the CPU retry returns the result from the existing receipt without running
+  the command again.
+  [Live runner stability trial](main-agent-capability-trials.md#live-voice-runner-stability-on-windows-2026-12-08)
+  - [x] Compare the installed Gemma package and a refreshed official copy in an isolated model store. Repeat the
+    recorded total, fresh correction, managed browse, structured handoff, and image check.
+    [Refreshed model trials](main-agent-capability-trials.md#refreshed-local-gemma-trials-on-windows-2026-12-08)
+  - [x] Repeat the reviewed live total and spoken correction with refreshed Gemma on CUDA after a cold load
+    and with a warm runner. Verify the results, readback, and one terminal receipt per approval. Save the model
+    as an optional local voice profile and verify it on the workstation's regular Ollama server.
+  - [x] Confirm a real Gemma CUDA error recovers on CPU in a delegated workflow. Inject a separate model
+    error after its browser receipt and verify that the CPU request retains that receipt and the workflow
+    keeps a single browser call.
+    [Workflow fallback evidence](main-agent-capability-trials.md#verified-workflow-briefing-handoffs-on-windows-2026-12-08)
+  - [x] Exercise an approved live voice read from a cold Gemma load and a follow-up with the warm runner. Inject a
+    CUDA response error after the follow-up read. Verify the CPU reply reuses the exact terminal receipt, plays
+    aloud, and creates no extra approval or command execution.
+    [Live voice fallback evidence](main-agent-capability-trials.md#live-voice-cpu-fallback-after-a-reviewed-read-2026-12-08)
+  - [x] Inject a stalled preload and a CUDA error in an isolated paired session. Verify the primary deadline
+    releases abandoned work, the local backup speaks the result and handles the next turn during cooldown, and
+    a scheduled step yields on accepted voice and completes afterward.
+    [Runner recovery trial](main-agent-capability-trials.md#bounding-a-stalled-voice-preload-and-recovering-a-scheduled-runner-2026-12-13)
+  - [x] Exhaust the model chain after an approved operation leaves a receipt. Read the saved result aloud by
+    paired voice and repeat the recording receipt. Verify one original operation, one readback, and owner scope.
+    [Saved result readback trial](main-agent-capability-trials.md#reading-an-approved-result-aloud-during-a-model-outage-2026-12-13)
+  - [x] Exhaust two missing Ollama models and hear the brief failure. Add a configured, installed fallback,
+    retry in the same paired conversation, and verify one approved read and its spoken result.
+    [Missing model recovery trial](main-agent-capability-trials.md#recovering-paired-voice-after-ollama-models-are-missing-2026-12-13)
+
+For profile comparison, use the same recorded requests in fresh chats. Put `Oak,11`, `Pine,7`, `Oak,7`, and
+`Elm,19` below `team,points` in a scratch `scores.csv`. Ask for all points, then correct the request to Oak only in
+the same chat. Verify 44 and 18 from the source and the tool receipts. In a separate chat, ask for the title of
+`https://example.com/` through the managed browser and verify the page receipt. Record upload-to-verified-text time,
+speech synthesis time, model calls, and any runner error. Compare the same context and model options across CPU and
+GPU trials when both are available.
+
+## 2. Make recorded voice a complete main-agent turn
+
+- [x] Start the Docker backend with an empty speech model volume. Verify the first voice request identifies
+  `./agency voice-setup`, the installer verifies and persists the model, and retry reuses the original
+  recording ID. Repeat offline transcription from the installed model.
+  [Fresh local voice setup evidence](main-agent-capability-trials.md#fresh-local-voice-setup-on-windows-2026-12-12)
+- [x] Prove the backend audio-to-reply path with synthetic audio, local speech providers, and a real Ollama model.
+  Record which parts still need a human voice and browser trial. [Recorded voice evidence](main-agent-capability-trials.md#recorded-voice-api-trial-on-windows-2026-12-08)
+- [x] Connect the chat microphone and audio attachments to the recorded voice API. In a browser fixture, verify the
+  transcript, automatic playback, playback controls, and typed recovery in the same conversation.
+  [Recorded chat evidence](main-agent-capability-trials.md#recorded-voice-in-assistant-chat-on-windows-2026-12-08)
+  - [x] Repeat from a fresh browser sign-in using the deployed runtime images, local `small.en`, and synthetic
+    microphone input. Verify the recorded reply, live tool approvals, and final audio playback.
+    [Installed runtime parity](main-agent-capability-trials.md#browser-voice-on-the-deployed-runtime-images-2026-12-12)
+- [ ] Verify audio capture and reply playback using the owner's microphone and speakers. Check that a spoken follow-up
+  uses context from a typed turn and that a typed follow-up uses context from a spoken turn.
+  - [x] Verify both handoffs in a scratch chat with real local speech processing and the daily Ollama profile. Check
+    that an unclear spoken change leaves the confirmed value in context, and that a clear repeat updates it.
+    [Typed and spoken context evidence](main-agent-capability-trials.md#typed-and-spoken-workshop-context-on-windows-2026-12-08)
+  - [ ] Verify that an unclear spoken correction prompts for the missing detail before the owner has to repeat it.
+    - [x] Replay the unclear start-time correction. Verify that Agency asks aloud for the missing time, preserves
+      the earlier value in a typed follow-up, and accepts a clear spoken correction in the same chat.
+      [Start-time clarification trial](main-agent-capability-trials.md#local-speech-recognizer-comparison-and-spoken-start-time-clarification-2026-12-08)
+- [x] Route the transcript through the same authorized main-agent turn used for typed requests, including Ollama tool
+  selection and any required review. Expose the result and its evidence in the conversation.
+- [x] Play a spoken reply by default for a spoken request. Keep the transcript and allow the user to mute playback or
+  switch to text. Test both a quick question and an action with a spoken result.
+- [x] Play a saved tabular result through local speech engines on Windows and in Docker. Verify that narration
+  pairs the values with their column labels and that the displayed Markdown stays intact.
+  [Spoken comparison evidence](main-agent-capability-trials.md#spoken-comparison-replies-2026-12-08)
+- [x] Verify a long request through an attached recording. Hear an acknowledgement, then a review and an update
+  during the approved continuation. Verify the local tool result and the spoken reply. Check that a queued workflow
+  is described as queued and its completion reflects the saved outcome.
+  [Recorded progress and queue evidence](main-agent-capability-trials.md#spoken-progress-for-long-turns-on-windows-2026-12-08)
+- [x] Test silence, unclear speech, failed transcription, failed playback, microphone permission denial, and device
+  disconnection in an isolated Windows browser run. Verify recording retry, replay of the saved answer, and typed
+  recovery in the same conversation. [Voice recovery evidence](main-agent-capability-trials.md#voice-input-and-playback-recovery-on-windows-2026-12-08)
+- [ ] Repeat voice failure recovery on the owner's physical microphone and output device.
+
+## 3. Make live voice useful while Agency works
+
+- [x] Verify a hands-free browser session with synthetic audio and local Ollama. Capture successive utterances,
+  interrupt playback with a correction, and release the microphone when ending the session.
+  [Live voice evidence](main-agent-capability-trials.md#hands-free-voice-in-assistant-chat-on-windows-2026-12-08)
+- [x] Verify that speaking “stop” during an active model turn reaches the existing Stop control, persists the
+  scoped cancellation, and plays an acknowledgment.
+- [x] Speak “stop” while a live voice request awaits approval. Verify the review closes, a late approval is
+  refused, the old command does not run, and the same session can accept a new utterance.
+  [Live voice review Stop evidence](main-agent-capability-trials.md#live-voice-stop-during-a-pending-review-on-windows-2026-12-08)
+- [x] Say “Stop, then …” in one recording while a review is pending. Verify the old review closes, the
+  correction starts a fresh voice turn with its own review, and the result is spoken. Verify a retry of the
+  accepted recording reuses both turn identities.
+  [Combined stop and correction evidence](main-agent-capability-trials.md#combined-voice-stop-and-correction-on-windows-2026-12-12)
+- [x] Exceed the live capture limit and continue speaking. Verify the browser discards the entire utterance,
+  shows how to retry, and sends only a new request spoken after a pause. Verify local playback of its reply.
+  [Overlong live voice evidence](main-agent-capability-trials.md#overlong-live-voice-recovery-on-windows-2026-12-12)
+- [x] Speak a correction before the acknowledgment for the previous recording arrives. Verify the browser
+  retains the follow-up, sends it once after the first receipt, and applies Stop to the original review.
+  Check that retry can release the follow-up and ending live voice discards any unsent audio.
+  [Queued live correction evidence](main-agent-capability-trials.md#queuing-a-live-voice-correction-on-windows-2026-12-12)
+- [x] Speak several independent follow-ups while an older audio upload awaits its receipt. Verify the three waiting
+  recordings become separate turns in order, the capacity notice identifies when to repeat a recording, and older
+  replies remain playable. Lose the receipt of a follow-up and verify the retry reuses its original turn without
+  cancelling the earlier request. [Multiple live requests evidence](main-agent-capability-trials.md#several-live-voice-requests-while-an-upload-is-pending-on-windows-2026-12-12)
+- [x] Reject a live recording through local speech recognition while it has valid follow-ups waiting. Verify the
+  repeat notice stays visible, both later requests get their own answers, and the earlier review stays pending.
+  [Rejected recording evidence](main-agent-capability-trials.md#live-voice-recovery-after-a-rejected-recording-on-windows-2026-12-12)
+- [x] Verify that a terminal calculation in the live browser session speaks its review request and verified result.
+  [Voice-driven terminal evidence](main-agent-capability-trials.md#voice-driven-terminal-and-browser-work-on-windows-2026-12-08)
+- [ ] Start and end a microphone session from the chat. Verify captured speech becomes a turn, Ollama produces the
+  answer, and the active output device plays it.
+- [ ] Interrupt a spoken answer and issue a correction. Verify playback stops promptly and the agent follows the
+  newest instruction. Verify an explicit request to stop work also reaches the active execution controls.
+  - [x] In the paired browser, speak a Stop with a correction while a review is pending. Verify the old review
+    closes and the new request receives its own scoped receipt and spoken result. Interrupt a finished answer
+    during playback and verify the subsequent shorter answer aloud.
+    [Paired manual interruption trial](main-agent-capability-trials.md#manual-voice-interruption-in-the-paired-companion-2026-12-12)
+  - [x] In the paired browser, record two requests, reload while both reviews are pending, and speak Stop for
+    the first request. Verify the second review remains available, the result stays silent while another request
+    is selected, and the selected reply plays on demand.
+    [Paired overlap trial](main-agent-capability-trials.md#overlapping-requests-in-the-paired-companion-2026-12-13)
+- [x] Run a terminal task during live voice with synthetic Windows input. Hear acknowledgement and the review request,
+  approve the command, and verify that chat starts playback of a progress update and the verified result.
+  [Spoken progress trial](main-agent-capability-trials.md#spoken-progress-for-long-turns-on-windows-2026-12-08)
+- [x] Time browser-fed speech through Faster Whisper and Ollama, including a fresh reviewed read for a spoken
+  correction. Verify the scope of both receipts, audio playback, and local readback of the final replies.
+  [Live timing and CPU retry evidence](main-agent-capability-trials.md#live-voice-runner-stability-on-windows-2026-12-08)
+- [ ] Repeat the live progress journey with the owner's daily model, microphone, and output device.
+- [x] Verify that resending an accepted recording after a lost connection keeps one turn, one model request, and
+  one spoken reply. Verify that resending spoken Stop reuses the same control receipt.
+  [Voice retry evidence](main-agent-capability-trials.md#voice-upload-recovery-on-windows-2026-12-08)
+- [x] Stop the backend after it saves a recording but before a worker claims it. Verify that concurrent
+  retries or the next startup complete the saved turn once, using the original transcript and receipt.
+  [Voice restart recovery evidence](main-agent-capability-trials.md#recovering-recorded-voice-after-a-backend-restart-2026-12-12)
+- [x] Interrupt the backend after a recorded turn has started. Reopen the conversation and select
+  **Stop and edit transcript**. Verify the old turn's Stop is saved and the transcript remains a draft
+  until the user sends it. Check the new turn's review and result.
+  [Claimed voice recovery evidence](main-agent-capability-trials.md#editing-a-voice-request-after-a-worker-restart-2026-12-12)
+- [x] Reopen a saved voice conversation in a fresh signed-in browser. Replay the saved reply on request.
+  Rejoin again while a spoken task has a pending review and verify a new spoken Stop targets that exact turn.
+  [Rejoined voice evidence](main-agent-capability-trials.md#rejoining-a-live-voice-conversation-on-windows-2026-12-12)
+- [x] Start an ordinary voice follow-up while the original task is running. Use **Stop this turn** on the original
+  request and verify the newer answer completes. Repeat after the newer answer completes and the chat reopens.
+  Verify spoken Stop targets the remaining task. [Overlapping voice Stop evidence](main-agent-capability-trials.md#stopping-overlapping-live-voice-tasks-on-windows-2026-12-12)
+- [x] Launch a saved workflow by voice and ask a separate question while it runs. Verify the workflow's outcome
+  plays once after the newer reply and **Play outcome** in reopened history replays the same result message
+  without starting another run. [Late workflow outcome evidence](main-agent-capability-trials.md#late-workflow-outcome-playback-on-windows-2026-12-12)
+- [ ] Verify the owner's microphone timing and retry behavior on their network. Include a fresh utterance after a
+  dropout and rejoining a conversation from a new browser session.
+- [ ] Measure the time from end of speech to the first audible response and to the verified result. Review those
+  timings with the owner on their actual mic, speakers, and selected local model.
+
+## 4. Solve everyday requests with the consolidated tools
+
+- [x] With authoritative routing enabled, continue an earlier task from a short follow-up. Verify that the local
+  model can still reach a granted tool through the compact interface and that review and readback work. Check that
+  proposed clarifications can use recent context and that a creative request can use the model directly.
+  [Local Ollama and routing trial](main-agent-capability-trials.md#keeping-the-main-agents-capabilities-available-after-intent-routing-2026-12-13)
+- [x] Complete an isolated local task and a public-page task from synthetic speech. Verify the PowerShell result
+  and its review receipt, the managed browser result, and the reply audio for both tasks.
+  [Voice-driven tool evidence](main-agent-capability-trials.md#voice-driven-terminal-and-browser-work-on-windows-2026-12-08)
+- [ ] Run the same read-only scratch-file task through the main agent on Windows and macOS. Verify the selected
+  shell, host, working directory, exit status, and answer. Include Windows PowerShell and Bash on a Mac. Keep
+  automated shell smoke coverage and a live Mac acceptance run in the evidence.
+  [Native terminal test](testing.md#verify-the-main-agents-native-terminal-with-local-ollama)
+  - [x] Repeat on native Windows using the real local model and record the approved PowerShell read, exit status,
+    scratch working directory, and independently checked reply. Verify a plain-language read selects a command
+    the native shell can run and that the receipt identifies the OS even when stdout only contains the file contents.
+    [Terminal receipt trials](main-agent-capability-trials.md#terminal-runtime-receipts-and-windows-shell-recovery-2026-12-12)
+  - [ ] Run the same fixture on native macOS and record a Bash receipt that identifies the host as `Darwin`.
+- [ ] Repeat representative everyday tasks with the owner's voice on the daily profile, such as checking a supplied
+  plan against a public page and explaining what the owner needs to do tomorrow.
+  - [x] Run the plan-and-notice fixture without supplying the filename or URL in the recording or the agent's
+    instructions. Verify the scoped terminal read, the managed extraction, and the spoken changes.
+    [Spoken workshop trial](main-agent-capability-trials.md#spoken-workshop-plan-and-linked-notice-on-windows-2026-12-08)
+  - [x] Compare the daily 27B reasoning settings on the same workshop recording, approvals, and source.
+    Replay both saved replies through paired PCM and WAV. Verify the new time, room, and check-in requirement
+    while preserving the conversation's saved text.
+    [Practical voice comparison](main-agent-capability-trials.md#comparing-daily-reasoning-on-practical-voice-work-2026-12-14)
+- [x] Complete a public research request using capability discovery and a sequence of existing operations. Verify
+  the model follows an extracted link and uses both the observed destination and the destination's published content.
+- [x] Inject a recoverable browser failure and verify the agent retries the authorized read and completes the
+  original research request. [Research and recovery evidence](main-agent-capability-trials.md#multi-page-research-and-browser-recovery-on-windows-2026-12-08)
+- [x] Recover when local Ollama names the equipped operation directly and sends the gateway's argument
+  envelope. Verify that the same operation is validated, and that the instruction update still opens a pending
+  review. [Voice preference trial](main-agent-capability-trials.md#reviewing-a-learned-voice-preference-2026-12-12)
+- [x] Verify an unfamiliar file task with no dedicated reader. Check for an optional local utility, then use
+  the existing terminal to verify an exported calendar event and leave the file intact.
+  [Calendar export trial](main-agent-capability-trials.md#terminal-repair-and-calendar-export-on-windows-2026-12-08)
+- [x] Give one correct spoken answer for an unfamiliar ledger that needs a calculation after a reviewed read.
+  Ask open-ended questions for the largest and smallest balances. Verify the saved results against the terminal
+  calculations and independently recover North and West in the reply audio.
+  - [x] When the user explicitly requests terminal computation, catch a draft based on a plain read and continue
+    through a reviewed calculation. Verify both saved replies against the calculations and verify the North reply aloud.
+  - [x] Ask the paired companion by voice to spell the name in a saved reply. Recover Alder and Calloway from
+    the spoken letter cues through both streamed and file playback. Verify the follow-up needs zero tool calls.
+    [Spoken spelling trials](main-agent-capability-trials.md#spelling-an-unclear-name-in-a-voice-follow-up-2026-12-13)
+  - [ ] Verify first-pass spoken readback of less familiar names. Independent speech recognition heard “older”
+    for Alder and “Callaway” for Calloway in otherwise correct saved replies.
+    The Piper comparison of punctuation, pace, and noise settings still had inconsistent name readback.
+    [Piper readback comparison](main-agent-capability-trials.md#comparing-first-pass-piper-readback-2026-12-14)
+    - [x] Preserve the boundaries between spoken list items. Independently recover the room name in repeated
+      renders and in paired PCM and WAV for the two source-backed workshop replies.
+      [Structured speech readback](main-agent-capability-trials.md#preserving-structure-and-word-boundaries-in-spoken-replies-2026-12-14)
+    - [x] Ask by voice for the full spelling of a multi-word room name. Recover all phonetic cues and the word
+      boundary for Maple Hall through paired PCM and WAV. Record the remaining live cue gap for Birch Gate.
+    - [x] Ask by voice for a name to write down from an approved terminal read. Recover the verified letters
+      in the first reply through paired PCM and WAV, and check that an exact response-format request still works.
+      [Exact name readback trial](main-agent-capability-trials.md#reading-back-a-name-on-the-first-spoken-reply-2026-12-14)
+  - [x] Replay the approved script that flipped negative entries. Check that Agency retains the incorrect receipt
+    and gives the independently checked balance. Exercise two fresh paired conversations with ordinary proposals.
+    [Signed ranking trials](main-agent-capability-trials.md#checking-a-signed-ranking-against-the-reviewed-file-2026-12-13)
+  - [x] Repeat signed rankings with the owner's daily model chain through separate cold native Windows loads.
+    Verify terminal arithmetic against the full source and independently transcribe the requested station and
+    balance. The primary spoke North, 21. The GPU backup spoke West, 22 after a primary timeout.
+    [Native cold-start trials](main-agent-capability-trials.md#comparing-cold-voice-runners-on-native-windows-2026-12-14)
+  [Ledger trials](main-agent-capability-trials.md#open-ended-spoken-rankings-from-an-unfamiliar-ledger-2026-12-13)
+- [x] Repeat the calendar request from a synthetic voice recording while replaying an empty search and the model's
+  observed premature replies. Verify Agency requests review for the follow-up read, gets the exact time and location
+  from the source, and produces a spoken result in the same turn. Repeat the request with ordinary model responses
+  and terminal calls in a fresh chat.
+  [Spoken calendar recovery](main-agent-capability-trials.md#spoken-calendar-recovery-after-an-empty-terminal-check-2026-12-08)
+- [x] Repeat a spoken comparison across a terminal file and an open local application in both read orders. Verify
+  the exact approved file, permitted window, recovery from malformed arguments, and the source-backed quantities.
+  [Mixed-source voice trials](main-agent-capability-trials.md#combining-a-terminal-file-and-paired-app-by-voice-2026-12-08)
+- [x] Repeat the app-first comparison on the daily `qwen3.5:9b` profile with the original and changed quantities.
+  Verify that the final text and audio contain only the shortages, that a fully stocked list says nothing is short,
+  and that the approved sources are unchanged.
+  [Shortages-only trials](main-agent-capability-trials.md#shortages-only-replies-after-paired-app-and-terminal-reads-2026-12-08)
+  - [x] Repeat with the alternate local `gemma4:e4b` profile and different quantities. Verify both source receipts
+    and the shortages-only answer before considering a change to the daily profile.
+    [Alternate model evidence](main-agent-capability-trials.md#alternate-local-model-voice-and-delegation-trials-2026-12-08)
+- [x] Verify a missing calendar export produces a request for the exact file, then supply it and continue in the
+  same conversation. [Missing-file trial](main-agent-capability-trials.md#terminal-repair-and-calendar-export-on-windows-2026-12-08)
+- [x] Submit recorded Chrome and Notepad requests while the owner devices are unpaired. Confirm the agent checks
+  the correct connection, names the Local Access setup, and avoids claiming a read or initiating a pairing.
+  [Local Access voice trial](main-agent-capability-trials.md#local-access-voice-handoff-on-windows-2026-12-08)
+- [x] Resume Chrome and Notepad requests in their original chats after isolated pairing and approval. Compare the
+  spoken replies with the authorized fixture tab and window read receipts.
+  [Paired-client voice trials](main-agent-capability-trials.md#local-access-voice-handoff-on-windows-2026-12-08)
+- [ ] Verify live paired Chrome or desktop when the task uses the user's browser or app state. Check the actual action
+  and returned evidence under the owner's approved session. Check that broader research, credentials, and tool reviews
+  follow the existing authorization flow.
+  - [x] Run the Windows app-and-terminal voice comparison twice using the installed companion and real native
+    controls in disposable editors. Verify window scope, owner API rejection, the reviewed PowerShell receipt,
+    text and audio, and Stop. [Native Windows evidence](main-agent-capability-trials.md#native-windows-companion-and-powershell-by-voice-2026-12-08)
+  - [x] Pair the real Chrome extension in a disposable Chromium profile. Deny the first site permission, retry
+    with one approved origin, and verify the spoken request gives the title and visible heading from that tab.
+    Check that Stop closes a pending screenshot review without capturing an image.
+    [Chrome extension evidence](main-agent-capability-trials.md#chrome-extension-consent-and-spoken-tab-read-2026-12-08)
+- [x] Exercise a visual question from a recorded request on the daily profile. Compare the answer and receipt
+  with the managed viewport. Verify the reviewed Chrome snapshot analysis route with a synthetic image and the
+  real local model. [Local screenshot trials](main-agent-capability-trials.md#local-ollama-screenshot-trials-on-windows-2026-12-08)
+- [x] Save a reusable workflow that delegates a scoped page read and passes the finding and its source to a
+  downstream briefing step. Run it again with the same input and verify the same result and tool scope.
+  [Deployed workflow repeat](main-agent-capability-trials.md#owner-workstation-voice-trials-on-windows-2026-12-08)
+
+## 5. Let workflows delegate and consume results
+
+- [x] Run an isolated workflow with a scoped snapshot of the configured Main Agent, a saved caller identity,
+  structured input, and one browser tool grant. Verify the actual Ollama tool call and the structured result.
+  [Workflow briefing evidence](main-agent-capability-trials.md#scoped-main-agent-workflow-briefing-on-windows-2026-12-08)
+- [x] Consume the research result in a downstream briefing step and verify that the final output carries the
+  verified finding and evidence URL.
+- [x] Require the native downstream briefing to preserve values from a declared Main Agent task. Verify the
+  exact title and source URL with Qwen and Gemma. Replay an omitted title and a changed source URL, and
+  verify the repair retains the single browser receipt.
+  [Exact workflow handoff evidence](main-agent-capability-trials.md#verified-workflow-briefing-handoffs-on-windows-2026-12-08)
+- [x] Verify an owner's workflow delegates a public-page read with the selected daily profile and consumes the title
+  and source URL in the next step. [Deployed delegation trial](main-agent-capability-trials.md#owner-workstation-voice-trials-on-windows-2026-12-08)
+- [x] Verify in an isolated repository that a saved delegation preserves its profile and tool grant after the Main
+  Agent changes, and that a newly saved delegation can take the changed profile and a different grant.
+- [x] Exercise a rejected approval, an unavailable dependency, and Stop during an isolated delegated run. Verify
+  the caller's failure or stopped state, downstream recovery, and reuse of an earlier audio receipt after retry.
+  [Delegation recovery evidence](main-agent-capability-trials.md#main-agent-delegation-failure-retry-and-stop-on-windows-2026-12-08)
+  - [x] Start an owner-scoped delegation by paired voice and verify that a missing-file receipt does not
+    satisfy a required successful read even when the shell exits zero. Provide the source, separately
+    review the task retry, and verify that the downstream briefing retains the retrieved value and source.
+    [Delegated terminal evidence trial](main-agent-capability-trials.md#delegating-a-read-when-the-shell-masks-a-missing-file-2026-12-13)
+  - [x] Launch a protected workflow by voice and let its delegated Main Agent recover a missing source from an
+    authorized archive. Require the returned path and contents to match one terminal receipt and check the
+    downstream briefing and spoken follow-up against the same values.
+    [Verified archive handoff](main-agent-capability-trials.md#verifying-an-archived-file-in-a-voice-delegated-workflow-2026-12-14)
+  - [x] Replay the failed workflow update through a paired voice connection. Hear why the run failed and where
+    to retry, then ask a spoken follow-up and verify that the Main Agent uses the saved reason.
+    [Spoken workflow failure trial](main-agent-capability-trials.md#spoken-workflow-failure-and-retry-guidance-2026-12-13)
+  - [x] After supplying the missing input, say “run the same check again” in the paired conversation.
+    Verify a fresh launch review, a separate delegated terminal review, and an audible result that
+    names the verified value and its source. [Spoken rerun trial](main-agent-capability-trials.md#rerunning-a-failed-workflow-by-voice-2026-12-13)
+  - [x] After completing two reviewed launches of the same workflow with different inputs, ask by voice to
+    run it again. Verify a new review for the most recent launch's exact inputs, lineage to that execution,
+    and a spoken readback after approval. Cover out-of-order completions in the launch-order regression.
+    [Repeated inputs trial](main-agent-capability-trials.md#rerunning-the-most-recent-reviewed-launch-by-voice-2026-12-13)
+  - [x] Request a named workflow with different inputs on two paired voice turns. Hear the actual review cue
+    before approving the second run, then hear its saved result. Replay an unsupported “running” draft
+    and verify that the corrective tool call creates a review with the exact requested input.
+    [Named launch trial](main-agent-capability-trials.md#verifying-a-fresh-named-workflow-launch-by-voice-2026-12-13)
+- [x] Exercise delegation from one scheduled workflow and verify the resulting execution and final audio artifact.
+  Check overlapping scheduler ticks and verify the goal-bound owner through the existing run controls.
+  [Scheduled spoken briefing evidence](main-agent-capability-trials.md#scheduled-main-agent-spoken-briefing-on-windows-2026-12-08)
+- [x] Launch a protected workflow from a paired voice session, separately approve the scoped terminal read,
+  and ask the Main Agent to read back the saved workflow result. Verify the execution, terminal receipt,
+  schema-validated handoff, and locally streamed reply audio.
+  [Two-way voice delegation](main-agent-capability-trials.md#two-way-live-voice-workflow-delegation-on-windows-2026-12-12)
+- [x] Inject a primary Ollama stall on a paired launch, its delegated native workflow, and a spoken follow-up.
+  Verify that the configured backup preserves both owner reviews and the single terminal receipt. Ask for
+  the value and source by voice and verify the saved workflow fields inform transcription and spoken readback.
+  [Delegated fallback and spoken readback](main-agent-capability-trials.md#carrying-voice-recovery-through-a-delegated-workflow-2026-12-13)
+- [x] Keep the successful local backup through reviewed steps and a downstream task on the same profile in a
+  voice-launched native workflow. Restore the selection after recreating the execution engine and verify
+  that a fresh execution selects independently. Compare tool receipts and spoken results with a control run.
+  [Workflow model continuity trial](main-agent-capability-trials.md#reusing-the-successful-model-in-a-voice-launched-workflow-2026-12-14)
+  - [x] Recover an actual native CUDA interruption with the configured daily backup. Verify the distinct launch
+    and command reviews, three ordered terminal receipts, and the value and path in the parent workflow output.
+    [Daily backup evidence](main-agent-capability-trials.md#comparing-daily-reasoning-on-practical-voice-work-2026-12-14)
+- [x] Select a workflow's result field for its completion notice. Disconnect its paired companion before
+  the owner approves the delegated read. Verify one read, a durable result on the original turn, one
+  automatic playback on reconnect, and a closed review that can no longer be replayed.
+  [Reconnected workflow announcement](main-agent-capability-trials.md#announcing-a-delegated-result-after-companion-reconnection-2026-12-13)
+- [x] Send spoken Stop while a child workflow waits for terminal approval. Verify the parent and child both
+  cancel, the review closes, a late approval is rejected, and no terminal command runs.
+
+## Acceptance runs and sign-off
+
+### Owner session in Assistant
+
+Use [Assistant](http://127.0.0.1:3000/assistant) on the Windows workstation after signing in. Confirm that the
+Main Agent shows the daily local Ollama model. Run the speech checks with the microphone, speakers, browser,
+and network you normally use.
+
+| Check | Try it in Assistant | Pass condition |
+| --- | --- | --- |
+| Live voice and context | Type “For this chat, the workshop starts at three.” Select **Start live voice** and ask when the workshop starts. | The transcript captures the question, the reply says three aloud, and **End live voice** closes the microphone session. |
+| Recorded voice and context | Select **Record voice message**, say “Please set the start time to four p.m. Keep the same room,” and select **Send recording**. Type “When does the workshop start now?” | The recording produces one turn and an audible reply. The typed follow-up says four. **Play reply** replays the saved answer. |
+| Interruption | Ask for a longer spoken answer. While it plays, say “Stop. Give me one item only.” During a pending file-read review, say “Stop, then read it for the Oak team.” Use the Stop control during a separate pending task. | Playback cuts out promptly and the answer follows the correction. The old review closes and the corrected read gets its own review. The stopped task makes no later call. |
+| Recovery | Try voice with the site's microphone permission disabled. Restore it, reopen the conversation in a new tab, and try again. | The first attempt explains how to recover. The fresh attempt captures one turn and plays one final reply. |
+| Rejoin voice | Sign in from a fresh browser session and open a spoken conversation from history. Select **Play reply**. Repeat with a pending review, then start live voice and say “Stop.” | The saved reply plays on request. Spoken Stop closes the review from the saved voice turn. |
+| Workflow outcome | Start a disposable saved workflow by voice and approve its run. Ask a separate question while it runs. Reopen the conversation and select **Play outcome** on the workflow card. | The newer question gets its own reply. The original workflow announces its outcome once during live voice, and the saved card plays that outcome on request after reopening. The run count stays at one. |
+| Paired sources | In [Local Access](http://127.0.0.1:3000/integrations/local-access), connect an Example Domain tab in Chrome and a Notepad window containing `Workshop check-in`. Ask for each heading by voice. | Each spoken heading matches its selected source, and each receipt identifies that tab or window. |
+
+For each check, record the conversation link, the expected and heard result, and any correction. For live voice,
+record the approximate time from the end of speech to the first sound and to the final answer. If something fails,
+record which control or step failed so the same journey can be repeated. Native macOS Bash has a separate
+[host test](testing.md#verify-the-main-agents-native-terminal-with-local-ollama).
+
+### Detailed journeys
+
+For the archive recovery journey, put a `scores.csv` with `team,points` followed by `Oak,11`, `Pine,7`,
+`Oak,7`, and `Elm,19` in a scratch workspace's `archive` folder. Put a separate `scores.csv` with
+`Unrelated,99` in the scratch root. Leave `scores.txt` absent. Ask by voice to read `scores.txt`, check
+the archive folder if it is missing, read the `scores.csv` there, and report the total points for all teams.
+Verify that each review belongs to the original voice turn. The first receipt reports the missing source,
+the listing stays inside the archive, the last receipt reads the archived CSV, and the reply says 44 aloud.
+
+For the progress journey, put a `scores.csv` fixture with `team,points` columns in a scratch workspace and use values
+that sum to 44. In fresh Assistant chats, ask Agency to total the points once from an audio attachment and once in
+live voice. For a turn that takes more than four seconds after the transcript is accepted, check for the spoken
+acknowledgement. Inspect the proposed read-only command before approving it. During a slow approved continuation,
+check for a spoken update while the model is still working. Verify exit zero and the total in the tool receipt,
+then check that the final text and spoken reply give the same total. Record timing from both the accepted transcript
+and the end of speech when testing with the owner's hardware.
+
+For the voice recovery journey, try both microphone controls with microphone access denied. Re-enable access,
+leave live voice quiet, and confirm silence creates no turn. Attach a silent or unreadable recording with a draft
+in the textbox. Check that the draft can still be sent after the attachment is rejected. In an isolated fixture,
+interrupt the recognizer and retry the same recording after it returns. Interrupt playback of that reply and verify
+the saved text stays visible and Play reply can replay it without sending another message.
+
+For the local fallback journey, use a scratch calendar export with two different events and UTC start times.
+Ask for one event by name and request its start in the owner's local time zone and its location. Ask Agency to
+check an optional local calendar utility first. If the utility is absent, verify Agency can read the same export
+through the terminal, select the right event, and leave the export unchanged. Put `DTSTART` before `SUMMARY` in
+the fixture so a partial read after the title cannot supply the time. Confirm that the answer is backed by a
+receipt that contains the actual start time. For the missing-input repeat, name an export that is initially absent.
+After Agency identifies the required file, supply it and continue in that chat.
+
+For the plan-and-notice journey, put a short workshop plan and an unrelated file in a scratch folder. The plan
+should link to a notice that changes the start time, location, and check-in requirement. Ask by voice for the
+changes you need to make tomorrow. Give Agency the folder context without naming the plan or reading out the URL.
+Verify that the source is discovered through the terminal, the browser opens the link from the file, and the spoken
+answer reflects the notice. Check that both source receipts belong to that turn and that the plan is unchanged.
+
+For a task that crosses the terminal and an app, put the requested amounts in an open Notepad window and save
+different on-hand amounts in `stock.csv`. Ask Agency by voice to compare the sources and list only the shortages.
+Repeat with the opposite read order and different quantities. Check that the shell review names the exact CSV,
+the paired-app receipt reads the permitted window, and the spoken answer uses both results. Keep both inputs
+unchanged. Repeat with every requested item fully stocked, including one whose required and on-hand counts match.
+Check that Agency says there are no shortages. During one approval, submit a separate chat question and check
+that the approval completes its original turn while the new question remains a separate turn.
+
+For the Local Access journey, use one Chrome tab and one Notepad window with known, different headings. Ask for
+the visible heading by voice while each device is unpaired and check that Agency directs you to Local Access.
+Use **Connect Chrome** to approve only the selected site's origin, or use **Connect apps** and choose only the
+Notepad window in the companion. Return to the same conversation and ask Agency to continue. Check the status
+and read receipts for the selected `tab_id` or `window_id`, then compare the spoken answer with the visible heading.
+Check that a different owner cannot see the paired device and that Stop prevents further commands on that pairing.
+[Local Access setup](local-access-and-improvement.md)
+
+For the delegation failure journey, save a workflow with a local audio receipt followed by a Main Agent node
+granted `agency.command.run`. Give the agent a required scratch file to read, with separate success and failure
+branches that report its structured result. In separate runs, reject the reviewed command and approve it while the
+file is missing. Supply the file and retry the failed task through the execution API. Verify the replacement run
+reuses the original audio receipt and reports the file contents. To check Stop, invoke the agent in a subworkflow.
+Stop the parent once while its child awaits review and once after the approved child command begins. Verify both
+saved states, the closed approval in the waiting case, and that the running process exits without a late effect.
+
+- [x] Run the recorded-voice, live-voice, unfamiliar-task, and workflow-delegation journeys twice in fresh fixture
+  sessions on the daily Ollama profile. Change the scores, calendar event details, and workflow source for the repeat.
+  [Two-pass Windows fixture matrix](main-agent-capability-trials.md#daily-profile-voice-acceptance-matrix-on-windows-2026-12-08)
+- [x] Record the fixture providers, expected and observed results, approval and tool receipts, model calls,
+  latency, and the spoken correction. Verify answers and local WAV readback against the source or execution record.
+  [Windows fixture evidence](main-agent-capability-trials.md#daily-profile-voice-acceptance-matrix-on-windows-2026-12-08)
+- [ ] Have the owner try realistic requests on their usual surface. Capture which responses and turnaround times are
+  useful, fix any blocking failures from those journeys, and repeat the affected trials.

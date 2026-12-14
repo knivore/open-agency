@@ -14,6 +14,7 @@ from app.domain import (AgentDefinition, Conversation, ConversationMessage, Conv
                         ConversationRole, GoalDefinition, ModelProfileDefinition, TaskDefinition, ToolDefinition,
                         UserDefinition, WorkflowDefinition, WorkflowNodeDefinition)
 from app.domain.models import MemorySettings, SecuritySettings, ToolImplementationReference
+from app.domain.operators import OperatorEvaluation
 from app.llm.base import ModelResponse, ModelToolCall
 from app.scheduler.operators import OperatorScheduler
 from app.services.conversations.core import ConversationService
@@ -147,6 +148,17 @@ class OperatorRuntimeJourneyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(runs), 1)
         run = runs[0]
         self.assertEqual(run.id, evaluation.execution_id)
+        self.assertFalse(evaluation.result["shadow_mode"])
+        self.assertTrue(evaluation.result["comparison"]["action_performed"])
+        self.assertEqual(evaluation.result["authoritative_result"], {
+            "action": "run_workflow", "status": "queued", "workflow_id": "workflow",
+            "goal_id": "goal", "execution_id": run.id,
+        })
+        legacy = evaluation.model_dump(mode="json")
+        legacy["result"].update(shadow_mode=True, authoritative_result={"action": "none"})
+        legacy["result"]["comparison"].update(action_performed=False, matches_authoritative_result=False)
+        legacy["result"]["placement"]["execution"] = "none"
+        self.assertEqual(OperatorEvaluation.model_validate(legacy).result, evaluation.result)
         self.assertEqual(run.goal_id, "goal")
         self.assertEqual(run.created_by, "owner")
         self.assertEqual(run.input_payload["notes"], "fictional note")

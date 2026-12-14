@@ -50,7 +50,37 @@ class ActionBinding:
     schema: dict[str, Any]
 
 
-def _model_schema(value: Any) -> Any:
+def normalize_browser_arguments(tool_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    if tool_id == "agency.browser.open":
+        keep_open = arguments.get("keep_open")
+        if isinstance(keep_open, str) and keep_open.casefold() in {"true", "false"}:
+            return {**arguments, "keep_open": keep_open.casefold() == "true"}
+    if tool_id == "agency.browser.analyze-screenshot" and "text" not in arguments and "question" in arguments:
+        normalized = dict(arguments)
+        normalized["text"] = normalized.pop("question")
+        return normalized
+    return arguments
+
+
+def normalize_desktop_arguments(tool_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    if tool_id == "agency.connector.desktop_browser":
+        identity_field, list_action, read_alias = "tab_id", "tabs", "read_tab"
+    elif tool_id == "agency.connector.desktop_apps":
+        identity_field, list_action, read_alias = "window_id", "windows", "read_window"
+    else:
+        return arguments
+    if arguments.get("action") in (f"list-{list_action}", f"list_{list_action}"):
+        arguments = {**arguments, "action": list_action}
+    elif arguments.get("action") == read_alias:
+        arguments = {**arguments, "action": "read"}
+    value = arguments.get(identity_field)
+    if (isinstance(value, str) and 1 <= len(value) <= 16 and value.isascii() and value.isdecimal()
+            and 0 < int(value) <= 2**53 - 1):
+        return {**arguments, identity_field: int(value)}
+    return arguments
+
+
+def model_tool_schema(value: Any) -> Any:
     # Form ownership/visibility hints have no JSON Schema validation semantics
     # and belong to the management UI, not every provider request.
     if not isinstance(value, dict):
@@ -61,11 +91,11 @@ def _model_schema(value: Any) -> Any:
             continue
         if key in {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"} and isinstance(item,
                                                                                                                  dict):
-            result[key] = {name: _model_schema(schema) for name, schema in item.items()}
+            result[key] = {name: model_tool_schema(schema) for name, schema in item.items()}
         elif key in {"anyOf", "allOf", "oneOf", "prefixItems"} and isinstance(item, list):
-            result[key] = [_model_schema(schema) for schema in item]
+            result[key] = [model_tool_schema(schema) for schema in item]
         elif key in {"items", "not", "if", "then", "else", "additionalProperties", "propertyNames", "contains"}:
-            result[key] = _model_schema(item)
+            result[key] = model_tool_schema(item)
         else:
             result[key] = deepcopy(item)
     return result
@@ -106,7 +136,7 @@ def _action_schema(actions: dict[str, ToolDefinition]) -> dict[str, Any]:
     variants: dict[str, list[dict[str, Any]]] = {}
     for tool in actions.values():
         for key, value in tool.input_schema.get("properties", {}).items():
-            variants.setdefault(key, []).append(_model_schema(value))
+            variants.setdefault(key, []).append(model_tool_schema(value))
 
     # Property prose can differ by operation while the constraint is identical.
     # Keep one description and preserve each operation's full usage instructions.
@@ -129,7 +159,7 @@ def _action_schema(actions: dict[str, ToolDefinition]) -> dict[str, Any]:
         branches.append({
             "properties": {
                 "action": {"enum": [action]},
-                **{key: {} if key in shared else _model_schema(value) for key, value in
+                **{key: {} if key in shared else model_tool_schema(value) for key, value in
                    schema.get("properties", {}).items()},
             },
             "required": ["action", *schema.get("required", [])],
@@ -181,7 +211,7 @@ def build_tool_payload(tools: Iterable[ToolDefinition], *, approval_hint: bool =
                 "It is not executed until approved; authorization and policy checks still apply.")
         payload.append({"type": "function", "function": {
             "name": tool_call_name(tool), "description": description,
-            "parameters": _model_schema(tool.input_schema) or {"type": "object"},
+            "parameters": model_tool_schema(tool.input_schema) or {"type": "object"},
         }})
     return payload
 

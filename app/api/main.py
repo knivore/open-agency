@@ -12,6 +12,7 @@ import httpx
 import logging
 import sys
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -20,6 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import resolve_current_user
 from app.api.routes import create_api_router
+from app.api.routes.voice_companion import VOICE_COMPANION_PATHS, create_voice_companion_router
 from app.core.config import get_settings
 from app.core.time import utc_now
 from app.modules.registry import validate_expected_optional_modules
@@ -29,6 +31,7 @@ from app.services.conversation_daily_summary import (
     ConversationDailySummaryService,
     DailySummaryScheduleCoordinator,
 )
+from app.services.conversations.core import ConversationService
 from app.services.conversations.discord_gateway import DiscordGatewayListenerService
 from app.services.execution_waits import ExecutionWaitService
 from app.services.goals import GoalStartupReconciler
@@ -40,6 +43,11 @@ from app.services.main_agent_setup.service import (
     MainAgentSetupService,
 )
 from app.services.main_agent_workflow_monitor import MainAgentWorkflowMonitorService
+from app.services.recorded_speech import (
+    TranscriptionUnavailable,
+    local_transcript_preview_available,
+    warm_local_transcription_model,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +92,8 @@ def _is_public_http_request(request: Request) -> bool:
     path = request.url.path.rstrip("/") or "/"
     if request.method.upper() == "OPTIONS" or path in PUBLIC_API_PATHS:
         return True
+    if request.method.upper() == "GET" and path in VOICE_COMPANION_PATHS:
+        return True
     # Webhook trigger tokens and optional signatures authenticate these exact ingress routes.
     if request.method.upper() == "POST" and path.startswith("/triggers/webhooks/"):
         parts = path.removeprefix("/triggers/webhooks/").split("/")
@@ -91,6 +101,7 @@ def _is_public_http_request(request: Request) -> bool:
             return True
     # These routes authenticate a narrowly scoped extension pairing token themselves.
     if request.method.upper() == "POST" and path in {
+        "/conversations/voice/pair",
         "/desktop-browser/extension/pair", "/desktop-browser/extension/poll",
         "/desktop-browser/extension/authorize", "/desktop-browser/extension/result", "/desktop-browser/extension/stop",
         "/desktop-apps/companion/pair", "/desktop-apps/companion/poll",
@@ -192,6 +203,11 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
             )
         except Exception:
             logger.exception("Startup stale local execution recovery failed")
+
+        try:
+            await ConversationService(runtime_context).recover_queued_voice_responses()
+        except Exception:
+            logger.exception("Startup queued voice response recovery failed")
 
         async def stale_execution_recovery_loop() -> None:
             while True:
@@ -353,22 +369,34 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
             )
 
             async def daily_summary_loop() -> None:
-                last_completed_target_date = None
+                completed = set()
+                lookback = settings.memory_daily_learning_lookback_days if settings.memory_daily_learning_enabled else 1
                 while True:
+                    interval = settings.memory_daily_summary_interval_seconds
                     try:
-                        target_date = coordinator.due_target_date(
-                            last_completed_target_date=last_completed_target_date,
-                        )
+                        target_date = coordinator.due_target_date()
                         if target_date is not None:
-                            result = await summary_service.summarize_day(
-                                target_date=target_date,
-                                timezone_name=settings.memory_daily_summary_timezone,
-                            )
-                            if result.get("status") in {"ok", "partial"}:
-                                last_completed_target_date = target_date
+                            dates = [target_date - timedelta(days=offset) for offset in range(lookback)]
+                            completed.intersection_update(dates)
+                            for day in dates:
+                                if day in completed:
+                                    continue
+                                result = await summary_service.summarize_day(
+                                    target_date=day, timezone_name=settings.memory_daily_summary_timezone,
+                                )
+                                if result.get("status") == "ok" and not settings.memory_daily_learning_enabled:
+                                    completed.add(day)
+                                elif result.get("status") == "deferred":
+                                    interval = min(interval, 30)
+                                    break
+                                elif any(result.get(key) for key in (
+                                        "workflow_pages_pending", "message_pages_pending", "goal_pages_pending",
+                                        "workspace_pages_queued",
+                                )):
+                                    interval = min(interval, 30)
                     except Exception:
-                        pass
-                    await asyncio.sleep(settings.memory_daily_summary_interval_seconds)
+                        logger.exception("Daily summary scheduling failed")
+                    await asyncio.sleep(interval)
 
             daily_summary_task = asyncio.create_task(daily_summary_loop())
         runtime_context = runtime_context or getattr(app.state, "api_context", None) or get_default_api_context()
@@ -380,9 +408,23 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
         if settings.discord_gateway_listener_enabled:
             discord_gateway_listener = DiscordGatewayListenerService(runtime_context, settings=settings)
             discord_gateway_listener_task = asyncio.create_task(discord_gateway_listener.run_forever())
+        speech_model_task = None
+        if local_transcript_preview_available():
+            async def load_local_speech_model() -> None:
+                try:
+                    await asyncio.to_thread(warm_local_transcription_model)
+                    logger.info("Local speech model ready.")
+                except TranscriptionUnavailable:
+                    # Voice requests retain their normal retry and error handling.
+                    logger.warning("Could not warm the configured local speech model.", exc_info=True)
+
+            speech_model_task = asyncio.create_task(load_local_speech_model())
         try:
             yield
         finally:
+            if speech_model_task is not None:
+                speech_model_task.cancel()
+                await asyncio.gather(speech_model_task, return_exceptions=True)
             if approval_continuation_task is not None:
                 approval_continuation_task.cancel()
                 try:
@@ -511,6 +553,7 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
         logger.exception("Unhandled API exception", exc_info=exc)
         return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
+    app.include_router(create_voice_companion_router())
     app.include_router(create_api_router(context))
     return app
 

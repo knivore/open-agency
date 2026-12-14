@@ -5,14 +5,14 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 from typing import Any, Dict, List, Optional, Protocol
 from uuid import uuid4
 
 from app.core.config import get_settings
-from app.core.time import utc_now
+from app.core.time import ensure_utc, utc_now
 from app.db.models import (
     ApprovalRequestORM,
     ExecutionArtifactORM,
@@ -42,6 +42,14 @@ from app.domain import (
     WorkflowDefinition,
 )
 from app.services.execution_activity import apply_activity_to_execution
+
+STOPPABLE_EXECUTION_STATUSES = {
+    status.value for status in ExecutionStatus
+    if status not in {ExecutionStatus.COMPLETED, ExecutionStatus.FAILED, ExecutionStatus.CANCELLED}
+}
+
+TERMINAL_EXECUTION_STATUSES = {status.value for status in ExecutionStatus} - STOPPABLE_EXECUTION_STATUSES
+
 
 GRAPH_PROJECTED_EXECUTION_EVENT_TYPES = {
     ExecutionEventType.APPROVAL_GRANTED,
@@ -146,6 +154,7 @@ class NativeExecutionState:
     node_outcomes: Dict[str, str] = field(default_factory=dict)
     node_errors: Dict[str, str] = field(default_factory=dict)
     task_tool_results: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
+    voice_model_fallbacks: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     memory_entries: List[Dict[str, Any]] = field(default_factory=list)
     graph_context_entries: List[Dict[str, Any]] = field(default_factory=list)
     graph_working_sets: Dict[str, GraphWorkingSet] = field(default_factory=dict)
@@ -489,6 +498,33 @@ class ModelProfileRepository(Protocol):
     async def save_profile(self, profile: ModelProfileDefinition) -> ModelProfileDefinition: ...
 
 
+@dataclass(frozen=True, slots=True)
+class DailyWorkflowOutcome:
+    execution: Execution
+    finding: ExecutionEvent | None
+    terminal_outcome: bool = True
+
+    @property
+    def observed_at(self) -> datetime:
+        if not self.terminal_outcome and self.finding:
+            return ensure_utc(self.finding.timestamp)
+        updated = ensure_utc(self.execution.updated_at)
+        return max(updated, ensure_utc(self.finding.timestamp)) if self.finding else updated
+
+    def matches_reviewed_evidence(self, current: DailyWorkflowOutcome | None) -> bool:
+        if current is None or self.terminal_outcome != current.terminal_outcome or self.finding != current.finding:
+            return False
+        if self.terminal_outcome:
+            return self.execution == current.execution
+        original, latest = self.execution, current.execution
+        # A live run's heartbeat and intermediate outputs do not change the finding's scope or content.
+        return all(getattr(original, field) == getattr(latest, field) for field in (
+            "id", "workflow_id", "workflow_version_id", "created_by", "created_at", "trigger_type", "trigger_payload",
+        )) and all(original.metadata.get(key) == latest.metadata.get(key) for key in (
+            "workflow_snapshot", "parent_execution_id",
+        ))
+
+
 class ExecutionStore(Protocol):
     async def save_execution(self, execution: Execution) -> Execution: ...
 
@@ -504,7 +540,7 @@ class ExecutionStore(Protocol):
         ...
 
     async def transition_wait_execution(self, expected: Execution, updated: Execution) -> bool:
-        """Conditionally change only wait lifecycle fields; preserve worker leases."""
+        """Conditionally change control fields while preserving worker leases."""
         ...
 
     async def get_execution(self, execution_id: str) -> Optional[Execution]: ...
@@ -524,6 +560,19 @@ class ExecutionStore(Protocol):
     async def list_artifacts(self, execution_id: str) -> List[ExecutionArtifact]: ...
 
     async def list_active_executions(self) -> List[Execution]: ...
+
+    async def list_conversation_turn_executions(
+            self, *, owner: str, conversation_id: str, origin_message_id: str,
+    ) -> List[Execution]: ...
+
+    async def get_daily_workflow_outcome(
+            self, execution_id: str, *, start: datetime | None = None, end: datetime | None = None,
+    ) -> DailyWorkflowOutcome | None: ...
+
+    async def page_daily_workflow_outcomes(
+            self, *, owner: str, start: datetime, end: datetime, after: tuple[datetime, str] | None, limit: int,
+            conversation_id: str | None = None, workflow_id: str | None = None, launched_after: datetime | None = None,
+    ) -> list[DailyWorkflowOutcome]: ...
 
     async def list_executions_by_workflow(self, workflow_id: str) -> List[Execution]: ...
 
@@ -588,6 +637,87 @@ class ExecutionStore(Protocol):
     async def release_lock(self, execution_id: str, worker_id: str) -> bool: ...
 
     async def heartbeat(self, execution_id: str, worker_id: str) -> Optional[Execution]: ...
+
+
+def _terminal_workflow_outcome(run: Execution, start: datetime | None, end: datetime | None) -> bool:
+    if run.completed_at is None or run.status.value not in TERMINAL_EXECUTION_STATUSES:
+        return False
+    completed = ensure_utc(run.completed_at)
+    return (start is None or completed >= start) and (end is None or completed <= end)
+
+
+def _daily_workflow_outcome(
+        run: Execution, events: list[ExecutionEvent], start: datetime | None = None, end: datetime | None = None,
+) -> DailyWorkflowOutcome:
+    terminal = _terminal_workflow_outcome(run, start, end)
+    findings = (
+        event for event in events if event.event_type == ExecutionEventType.MONITOR_FINDING_CREATED
+        and event.actor_type == "system" and event.actor == "main_agent_monitor" and event.workflow_id == run.workflow_id
+    )
+    if not terminal:
+        findings = (event for event in findings if (start is None or ensure_utc(event.timestamp) >= start)
+                    and (end is None or ensure_utc(event.timestamp) <= end))
+    finding = max(findings, key=lambda event: (ensure_utc(event.timestamp), event.id), default=None)
+    return DailyWorkflowOutcome(run, finding, terminal)
+
+
+async def _page_daily_workflow_outcomes(
+        events: InMemoryExecutionEventRepository | MongoExecutionEventRepository,
+        runs: list[Execution], conversation_id: str | None, start: datetime, end: datetime,
+        after: tuple[datetime, str] | None, limit: int, launched_after: datetime | None,
+) -> list[DailyWorkflowOutcome]:
+    eligible = []
+    for run in runs:
+        if not run.workflow_id or (launched_after is not None and ensure_utc(run.created_at) < launched_after):
+            continue
+        if conversation_id is not None and run.trigger_payload.get("conversation_id") != conversation_id:
+            continue
+        if conversation_id is None and run.trigger_type == "conversation":
+            continue
+        outcome = _daily_workflow_outcome(run, await events.list_events(run.id), start, end)
+        if (outcome.terminal_outcome or outcome.finding) and (after is None or (outcome.observed_at, run.id) > after):
+            eligible.append(outcome)
+    return sorted(eligible, key=lambda outcome: (outcome.observed_at, outcome.execution.id))[:limit]
+
+
+def _terminal_workflow_row(start: datetime | None, end: datetime | None):
+    terminal = [ExecutionORM.status.in_(TERMINAL_EXECUTION_STATUSES), ExecutionORM.ended_at.is_not(None)]
+    if start is not None:
+        terminal.append(ExecutionORM.ended_at >= start)
+    if end is not None:
+        terminal.append(ExecutionORM.ended_at <= end)
+    return and_(*terminal)
+
+
+def daily_workflow_outcome_rows(start: datetime | None = None, end: datetime | None = None):
+    # The run stays the evidence identity. A later monitor event can reopen its receipt.
+    latest_finding = (
+        select(ExecutionEventORM.id).where(
+            ExecutionEventORM.execution_id == ExecutionORM.id,
+            ExecutionEventORM.event_type == ExecutionEventType.MONITOR_FINDING_CREATED.value,
+            ExecutionEventORM.actor_type == "system",
+            ExecutionEventORM.actor_id == "main_agent_monitor",
+            ExecutionEventORM.payload_json["workflow_id"].as_string() == ExecutionORM.workflow_id,
+        )
+    )
+    window = []
+    if start is not None:
+        window.append(ExecutionEventORM.timestamp >= start)
+    if end is not None:
+        window.append(ExecutionEventORM.timestamp <= end)
+    if window:
+        latest_finding = latest_finding.where(or_(_terminal_workflow_row(start, end), and_(*window)))
+    latest_finding = (latest_finding.order_by(ExecutionEventORM.timestamp.desc(), ExecutionEventORM.id.desc())
+                      .limit(1).correlate(ExecutionORM).scalar_subquery())
+    return select(ExecutionORM, ExecutionEventORM).outerjoin(ExecutionEventORM, ExecutionEventORM.id == latest_finding)
+
+
+def daily_workflow_outcome_from_rows(
+        run: ExecutionORM, finding: ExecutionEventORM | None, start: datetime | None = None, end: datetime | None = None,
+) -> DailyWorkflowOutcome:
+    execution = _execution_from_orm(run)
+    return DailyWorkflowOutcome(execution, _event_from_orm(finding) if finding else None,
+                                _terminal_workflow_outcome(execution, start, end))
 
 
 def _serialize_execution_trigger(trigger_payload: Dict[str, Any], metadata: Dict[str, Any]) -> Dict[str, Any]:
@@ -951,6 +1081,8 @@ class InMemoryExecutionStore:
         current.status = updated.status
         current.metadata = deepcopy(updated.metadata)
         current.input_payload = deepcopy(updated.input_payload)
+        if updated.started_at != expected.started_at:
+            current.started_at = updated.started_at
         current.updated_at = utc_now()
         return True
 
@@ -994,6 +1126,38 @@ class InMemoryExecutionStore:
             "cancelling",
         }
         return await self.execution_repository.list_executions(filters={"status_in": active})
+
+    async def list_conversation_turn_executions(
+            self, *, owner: str, conversation_id: str, origin_message_id: str,
+    ) -> List[Execution]:
+        executions = await self.execution_repository.list_executions(filters={
+            "created_by": owner, "trigger_type": "conversation", "status_in": STOPPABLE_EXECUTION_STATUSES,
+        })
+        return [execution for execution in executions
+                if execution.trigger_payload.get("conversation_id") == conversation_id
+                and execution.trigger_payload.get("origin_message_id") == origin_message_id]
+
+    async def get_daily_workflow_outcome(
+            self, execution_id: str, *, start: datetime | None = None, end: datetime | None = None,
+    ) -> DailyWorkflowOutcome | None:
+        run = await self.get_execution(execution_id)
+        return _daily_workflow_outcome(run, await self.list_events(execution_id), start, end) if run else None
+
+    async def page_daily_workflow_outcomes(
+            self, *, owner: str, start: datetime, end: datetime, after: tuple[datetime, str] | None, limit: int,
+            conversation_id: str | None = None, workflow_id: str | None = None, launched_after: datetime | None = None,
+    ) -> list[DailyWorkflowOutcome]:
+        filters = {"created_by": owner}
+        if conversation_id is not None:
+            filters["trigger_type"] = "conversation"
+        elif workflow_id is not None and launched_after is not None:
+            filters["workflow_id"] = workflow_id
+        else:
+            raise ValueError("A conversation or a workflow grant is required")
+        runs = await self.execution_repository.list_executions(filters=filters)
+        return await _page_daily_workflow_outcomes(
+            self.event_repository, runs, conversation_id, start, end, after, limit, launched_after,
+        )
 
     async def list_executions_by_workflow(self, workflow_id: str) -> List[Execution]:
         return await self.execution_repository.list_executions(filters={"workflow_id": workflow_id})
@@ -1270,10 +1434,12 @@ class MongoExecutionStore:
         from app.db.repositories.executions import _serialize_execution
         old, new = _serialize_execution(expected), _serialize_execution(updated)
         keys = ("status", "created_by", "goal_id", "workflow_id", "runtime_adapter", "metadata", "input_json")
+        changes = {key: new.get(key) for key in ("status", "metadata", "input_json")}
+        if updated.started_at != expected.started_at:
+            changes["started_at"] = new["started_at"]
         result = await self._executions.update_one(
             {"id": expected.id, **{key: old.get(key) for key in keys}},
-            {"$set": {key: new.get(key) for key in ("status", "metadata", "input_json")}
-                     | {"updated_at": utc_now().isoformat()}},
+            {"$set": {**changes, "updated_at": utc_now().isoformat()}},
         )
         return bool(result.matched_count)
 
@@ -1313,6 +1479,37 @@ class MongoExecutionStore:
             "cancelling",
         ]
         return await self.execution_repository.list_executions(filters={"status_in": active})
+
+    async def list_conversation_turn_executions(
+            self, *, owner: str, conversation_id: str, origin_message_id: str,
+    ) -> List[Execution]:
+        return await self.execution_repository.list_executions(filters={
+            "created_by": owner, "trigger_type": "conversation", "status_in": STOPPABLE_EXECUTION_STATUSES,
+            "trigger_payload.conversation_id": conversation_id,
+            "trigger_payload.origin_message_id": origin_message_id,
+        })
+
+    async def get_daily_workflow_outcome(
+            self, execution_id: str, *, start: datetime | None = None, end: datetime | None = None,
+    ) -> DailyWorkflowOutcome | None:
+        run = await self.get_execution(execution_id)
+        return _daily_workflow_outcome(run, await self.list_events(execution_id), start, end) if run else None
+
+    async def page_daily_workflow_outcomes(
+            self, *, owner: str, start: datetime, end: datetime, after: tuple[datetime, str] | None, limit: int,
+            conversation_id: str | None = None, workflow_id: str | None = None, launched_after: datetime | None = None,
+    ) -> list[DailyWorkflowOutcome]:
+        filters = {"created_by": owner}
+        if conversation_id is not None:
+            filters["trigger_type"] = "conversation"
+        elif workflow_id is not None and launched_after is not None:
+            filters["workflow_id"] = workflow_id
+        else:
+            raise ValueError("A conversation or a workflow grant is required")
+        runs = await self.execution_repository.list_executions(filters=filters)
+        return await _page_daily_workflow_outcomes(
+            self.event_repository, runs, conversation_id, start, end, after, limit, launched_after,
+        )
 
     async def list_executions_by_workflow(self, workflow_id: str) -> List[Execution]:
         return await self.execution_repository.list_executions(filters={"workflow_id": workflow_id})
@@ -1600,6 +1797,15 @@ class SQLExecutionStore:
     async def transition_wait_execution(self, expected: Execution, updated: Execution) -> bool:
         # A single conditional UPDATE wins against another continuation or a
         # saved Stop/pause. Never merge a stale full execution over its lease.
+        changes = {
+            "status": updated.status.value,
+            "metadata_json": updated.metadata,
+            "trigger_payload_json": _serialize_execution_trigger(updated.trigger_payload, updated.metadata),
+            "input_json": updated.input_payload,
+            "updated_at": utc_now(),
+        }
+        if updated.started_at != expected.started_at:
+            changes["started_at"] = updated.started_at
         async with self.session_factory() as session:
             result = await session.execute(update(ExecutionORM).where(
                 ExecutionORM.id == expected.id,
@@ -1610,9 +1816,7 @@ class SQLExecutionStore:
                 ExecutionORM.runtime_adapter == expected.runtime_adapter_id,
                 ExecutionORM.metadata_json == expected.metadata,
                 ExecutionORM.input_json == expected.input_payload,
-            ).values(status=updated.status.value, metadata_json=updated.metadata,
-                     trigger_payload_json=_serialize_execution_trigger(updated.trigger_payload, updated.metadata),
-                     input_json=updated.input_payload, updated_at=utc_now()))
+            ).values(**changes))
             await session.commit()
             return bool(result.rowcount)
 
@@ -1850,6 +2054,70 @@ class SQLExecutionStore:
                 select(ExecutionORM).where(ExecutionORM.status.in_(active)).order_by(ExecutionORM.created_at.desc())
             )
             return [_execution_from_orm(item) for item in result.scalars().all()]
+
+    async def list_conversation_turn_executions(
+            self, *, owner: str, conversation_id: str, origin_message_id: str,
+    ) -> List[Execution]:
+        trigger = ExecutionORM.trigger_payload_json
+        async with self.session_factory() as session:
+            result = await session.execute(select(ExecutionORM).where(
+                ExecutionORM.created_by == owner,
+                ExecutionORM.trigger_type == "conversation",
+                ExecutionORM.status.in_(STOPPABLE_EXECUTION_STATUSES),
+                or_(
+                    (trigger["payload"]["conversation_id"].as_string() == conversation_id)
+                    & (trigger["payload"]["origin_message_id"].as_string() == origin_message_id),
+                    (trigger["conversation_id"].as_string() == conversation_id)
+                    & (trigger["origin_message_id"].as_string() == origin_message_id),
+                ),
+            ).order_by(ExecutionORM.created_at.desc()))
+            return [_execution_from_orm(item) for item in result.scalars().all()]
+
+    async def get_daily_workflow_outcome(
+            self, execution_id: str, *, start: datetime | None = None, end: datetime | None = None,
+    ) -> DailyWorkflowOutcome | None:
+        async with self.session_factory() as session:
+            result = await session.execute(daily_workflow_outcome_rows(start, end).where(ExecutionORM.id == execution_id))
+            row = result.one_or_none()
+            return daily_workflow_outcome_from_rows(*row, start, end) if row else None
+
+    async def page_daily_workflow_outcomes(
+            self, *, owner: str, start: datetime, end: datetime, after: tuple[datetime, str] | None, limit: int,
+            conversation_id: str | None = None, workflow_id: str | None = None, launched_after: datetime | None = None,
+    ) -> list[DailyWorkflowOutcome]:
+        trigger = ExecutionORM.trigger_payload_json
+        terminal = _terminal_workflow_row(start, end)
+        query = daily_workflow_outcome_rows(start, end).where(
+            ExecutionORM.created_by == owner,
+            ExecutionORM.workflow_id.is_not(None),
+            or_(terminal, ExecutionEventORM.id.is_not(None)),
+        )
+        if conversation_id is not None:
+            query = query.where(
+                ExecutionORM.trigger_type == "conversation",
+                or_(trigger["payload"]["conversation_id"].as_string() == conversation_id,
+                    trigger["conversation_id"].as_string() == conversation_id),
+            )
+        elif workflow_id is not None and launched_after is not None:
+            query = query.where(
+                ExecutionORM.workflow_id == workflow_id, ExecutionORM.created_at >= launched_after,
+                ExecutionORM.trigger_type != "conversation",
+            )
+        else:
+            raise ValueError("A conversation or a workflow grant is required")
+        observed_at = case(
+            (~terminal, ExecutionEventORM.timestamp),
+            (ExecutionEventORM.timestamp > ExecutionORM.updated_at, ExecutionEventORM.timestamp),
+            else_=ExecutionORM.updated_at,
+        )
+        if after is not None:
+            timestamp, row_id = after
+            query = query.where(or_(
+                observed_at > timestamp, (observed_at == timestamp) & (ExecutionORM.id > row_id),
+            ))
+        async with self.session_factory() as session:
+            rows = await session.execute(query.order_by(observed_at, ExecutionORM.id).limit(limit))
+            return [daily_workflow_outcome_from_rows(*row, start, end) for row in rows]
 
     async def list_executions_by_workflow(self, workflow_id: str) -> List[Execution]:
         async with self.session_factory() as session:

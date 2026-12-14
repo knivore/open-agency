@@ -45,6 +45,11 @@ class WorkflowBuilderWorkflowDraft(BaseModel):
     description: str
 
 
+class WorkflowBuilderSampleDraft(WorkflowBuilderWorkflowDraft):
+    worker_name: str
+    instructions: str
+
+
 class WorkflowBuilderTasksResponse(BaseModel):
     assistant_message: str
     tasks: list[WorkflowBuilderTaskDraft]
@@ -140,6 +145,50 @@ class WorkflowBuilderService:
         return self._ensure_recommendation_to_code_pipeline(
             workflow=workflow_definition,
             goal=goal,
+        )
+
+    async def build_model_only_workflow(
+            self, *, goal: str, sample_input: dict[str, Any], expected_output: dict[str, Any], model_profile_id: str,
+    ) -> WorkflowDefinition:
+        def object_schema(values: dict[str, Any]) -> dict[str, Any]:
+            types = {str: "string", int: "integer", float: "number", bool: "boolean",
+                     dict: "object", list: "array", type(None): "null"}
+            return {
+                "type": "object", "required": list(values), "additionalProperties": False,
+                "properties": {key: {"type": types[type(value)]} for key, value in values.items()},
+            }
+
+        input_schema = object_schema(sample_input)
+        output_schema = object_schema(expected_output)
+        response = await self._generate_structured(
+            schema_name="workflow_builder_sample",
+            schema=WorkflowBuilderSampleDraft.model_json_schema(),
+            system=(
+                "Draft one tool-free workflow worker. Describe how it should transform each run's input into "
+                "the required JSON fields. Write reusable instructions and use the supplied field names exactly. "
+                "The worker receives workflow inputs on each run and can only reason over them."
+            ),
+            prompt=(f"Requested workflow:\n{goal}\n"
+                    f"Input schema:\n{json.dumps(input_schema)}\nOutput schema:\n{json.dumps(output_schema)}"),
+            model_profile_id=model_profile_id,
+            local_ollama_only=True,
+        )
+        draft = WorkflowBuilderSampleDraft.model_validate(response)
+        workflow_id = f"workflow-{uuid4()}"
+        agent = AgentDefinition(
+            id=f"{workflow_id}-agent", name=draft.worker_name, instructions=draft.instructions,
+            model_profile_id=model_profile_id,
+        )
+        task = TaskDefinition(
+            id=f"{workflow_id}-task", name=draft.name, description=draft.description, agent_id=agent.id,
+            input_schema=input_schema, output_schema=output_schema,
+        )
+        node = WorkflowNodeDefinition(
+            id=f"{workflow_id}-node", name=task.name, node_type=NodeType.TASK, task_id=task.id, agent_id=agent.id,
+        )
+        return WorkflowDefinition(
+            id=workflow_id, name=draft.name, description=draft.description, entrypoint=node.id, nodes=[node],
+            agent_definitions=[agent], task_definitions=[task], default_runtime_adapter_id="native",
         )
 
     async def enrich_with_existing_tools(
@@ -491,8 +540,13 @@ class WorkflowBuilderService:
             system: str,
             prompt: str,
             model_profile_id: str | None,
+            local_ollama_only: bool = False,
     ) -> dict[str, Any]:
         profile = await self._resolve_model_profile(model_profile_id=model_profile_id)
+        if local_ollama_only:
+            if self.context.llm_provider_registry.resolve_provider_key(profile) != "ollama":
+                raise ValueError("A model-only draft with a sample requires an Ollama profile")
+            profile = profile.model_copy(update={"fallback_strategy": "disabled"})
         client = self.context.llm_provider_registry.resolve(profile)
         messages = [
             ModelMessage(role="system", content=system),

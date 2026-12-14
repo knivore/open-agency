@@ -13,6 +13,7 @@ from app.core.config import reset_settings_cache
 from app.domain import ChannelIdentityMapping, CredentialDefinition, ConversationChannelType, ModelProfileDefinition, UserDefinition
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 from app.services.main_agent_setup.prompt_doc import extract_prompt_from_doc
+from app.tools.capability_guidance import guidance_for_operation
 
 
 class MainAgentCliTests(unittest.TestCase):
@@ -191,7 +192,7 @@ class MainAgentCliTests(unittest.TestCase):
         agent = self._run(self.context.agent_repo.get("main-agent"))
         self.assertIsNotNone(agent)
         assert agent is not None
-        self.assertIn("## Evaluation And Improvement", agent.instructions)
+        self.assertEqual(agent.instructions, extract_prompt_from_doc())
 
     def test_setup_chat_channel_command_prints_discord_guidance(self) -> None:
         buffer = io.StringIO()
@@ -302,21 +303,20 @@ class MainAgentCliTests(unittest.TestCase):
         self.assertIn("webhook_public_key_present: no", buffer.getvalue())
         self.assertIn("add metadata.webhook_public_key", buffer.getvalue())
 
-    def test_default_prompt_mentions_evaluation_agent_validation_loop(self) -> None:
+    def test_default_prompt_leaves_the_approach_to_the_main_agent(self) -> None:
         prompt = extract_prompt_from_doc()
 
-        self.assertIn("## Evaluation And Improvement", prompt)
-        self.assertIn("Evaluation agent", prompt)
-        self.assertIn("read-only judge", prompt)
-        self.assertIn("deterministic assertions", prompt)
+        self.assertIn("general-purpose assistant", prompt)
+        self.assertIn("choose an approach suited to the request", prompt)
+        self.assertIn("Follow tool review requirements", prompt)
 
-    def test_default_prompt_requires_execution_evidence_for_run_failures(self) -> None:
-        prompt = extract_prompt_from_doc()
+    def test_execution_capability_supplies_failure_evidence_guidance_on_demand(self) -> None:
+        guidance = guidance_for_operation("agency.execution.list")
 
-        self.assertIn("agency.execution.get", prompt)
-        self.assertIn("agency.execution.events", prompt)
-        self.assertIn("earliest supporting failure event", prompt)
-        self.assertIn("Do not substitute workflow or agent definitions", prompt)
+        self.assertIn("agency.execution.get", guidance)
+        self.assertIn("agency.execution.events", guidance)
+        self.assertIn("earliest supporting failure event", guidance)
+        self.assertNotIn("agency.execution.events", extract_prompt_from_doc())
 
 
 if __name__ == "__main__":

@@ -183,6 +183,37 @@ class OperatorEvaluation(DomainModel):
     result: dict[str, Any] | None = None
     error: str | None = None
 
+    @model_validator(mode="after")
+    def reconcile_dispatch_result(self):
+        """Use the saved queue receipt for new and previously recorded evaluations."""
+        if self.dispatch_status != "queued" or not self.execution_id or not self.dispatch_goal_id:
+            return self
+        result = self.result or {}
+        decision = result.get("candidate_decision")
+        workflow_id = decision.get("selected_workflow_id") if isinstance(decision, dict) else None
+        if not isinstance(workflow_id, str) or not workflow_id:
+            return self
+        comparison = result.get("comparison")
+        placement = result.get("placement")
+        self.result = {
+            **result,
+            "shadow_mode": False,
+            "authoritative_result": {
+                "action": "run_workflow",
+                "status": "queued",
+                "workflow_id": workflow_id,
+                "goal_id": self.dispatch_goal_id,
+                "execution_id": self.execution_id,
+            },
+            "comparison": {
+                **(comparison if isinstance(comparison, dict) else {}),
+                "action_performed": True,
+                "matches_authoritative_result": True,
+            },
+            "placement": {**(placement if isinstance(placement, dict) else {}), "execution": "queued"},
+        }
+        return self
+
 
 class OperatorWorkflowDispatchPlan(DomainModel):
     """A fixed setup-approved plan; model output cannot supply execution input."""

@@ -271,6 +271,28 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         repeated = await MainAgentWorkflowMonitorService(self.context, settings=self.settings).run_once()
         self.assertEqual(repeated["goal_finding_count"], 0)
 
+    async def test_monitor_reobserves_a_legacy_goal_without_trusting_its_metadata(self) -> None:
+        goal = await self.context.goal_repo.create(GoalDefinition(
+            id="legacy-goal-observation", objective="Recheck the dispatch goal", owner_actor="owner",
+            status=GoalStatus.ACTIVE, metadata={"workspace_id": "shipping"},
+        ))
+        monitor = MainAgentWorkflowMonitorService(self.context, settings=self.settings)
+        finding = monitor._stalled_goal_finding(goal, [], policy={})
+        key = monitor._goal_finding_record_key(finding, {})
+        start = utc_now() - timedelta(minutes=1)
+        await self.context.goal_repo.save(goal.model_copy(update={"metadata": {**goal.metadata, "main_agent_monitoring": {
+            "findings": [{"dedupe_key": key, "recorded_at": start.isoformat(),
+                          "finding": {"category": "forged_category", "severity": "critical"}}],
+        }}}))
+        result = await monitor.run_for_goal(goal.id)
+        self.assertEqual(result["goal_finding_count"], 0)
+        [evidence] = await self.context.goal_repo.page_monitor_observations(
+            owner_id="owner", workspace_id="shipping", start=start, end=utc_now(), after=None, limit=4,
+        )
+        self.assertEqual((evidence.goal_id, evidence.category, evidence.severity), (goal.id, "stalled_goal", "medium"))
+        [legacy] = (await self.context.goal_repo.get(goal.id)).metadata["main_agent_monitoring"]["findings"]
+        self.assertEqual(legacy["finding"]["category"], "forged_category")
+
     async def test_run_for_goal_scopes_goal_supervision(self) -> None:
         await self.context.goal_repo.create(
             GoalDefinition(
@@ -2319,6 +2341,21 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
                 metadata={"source": "main_agent_monitor"},
             )
         )
+        draft_linked = await self.context.execution_store.save_event(ExecutionEvent(
+            id="finding-draft-linked", execution_id=execution.id, workflow_id=workflow.id,
+            event_type=ExecutionEventType.MONITOR_FINDING_CREATED, timestamp=old_timestamp,
+        ))
+        service = WorkflowService(self.context)
+        await service.create_workflow_improvement_proposal(workflow.id, {
+            "title": "Review monitored result", "summary": "Retain the source for review.",
+            "finding_event_id": draft_linked.id, "execution_id": execution.id,
+        })
+        other_workflow = self._workflow("workflow-other-retention")
+        await self.context.workflow_repo.create(other_workflow)
+        await service.create_workflow_improvement_proposal(other_workflow.id, {
+            "title": "Unrelated proposal", "summary": "An event outside this workflow is not retained by it.",
+            "finding_event_id": unlinked.id,
+        })
         await self.context.execution_store.save_event(
             ExecutionEvent(
                 id="proposal-protects-finding",
@@ -2349,6 +2386,7 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(unlinked.id, remaining_ids)
         self.assertIn(proposal_linked.id, remaining_ids)
         self.assertIn(approval_linked.id, remaining_ids)
+        self.assertIn(draft_linked.id, remaining_ids)
         self.assertIn(recent.id, remaining_ids)
         self.assertEqual(result["retention"]["retention_days"], 60)
         self.assertEqual(result["retention"]["purged_finding_count"], 1)
@@ -3726,7 +3764,9 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
             output_payload={"final_output": "Flag disabled"},
         )
 
-        result = await MainAgentWorkflowMonitorService(self.context, settings=self.settings).run_once()
+        with patch.dict(os.environ, {"AGENT_PERSISTENT_RUN_SUMMARY_ENABLED": "false"}, clear=False):
+            reset_settings_cache()
+            result = await MainAgentWorkflowMonitorService(self.context, settings=self.settings).run_once()
 
         self.assertEqual(result["run_summary_count"], 1)
         self.assertEqual(result["run_summaries"][0]["status"], "disabled")

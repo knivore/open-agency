@@ -199,6 +199,8 @@ class WorkflowToolExecutor:
 
         trigger = {"created_by": parent.created_by, "parent_execution_id": parent.id, "goal_id": parent.goal_id}
         launch_options = {"goal_id": parent.goal_id}
+        if parent.metadata.get("conversation_voice_origin") is True:
+            launch_options["conversation_voice_origin"] = True
         if runtime_adapter_id is not None:
             launch_options["runtime_adapter_id"] = runtime_adapter_id
         if invocation_key is not None:
@@ -338,7 +340,8 @@ class WorkflowToolExecutor:
                 return {"status": "blocked", "error": "Execution does not belong to this workflow"}
             return await run_generated_workspace_tool(api_context, tool=tool, arguments=payload,
                                                       owner_user_id=execution.created_by,
-                                                      parent_execution_id=execution.id)
+                                                      parent_execution_id=execution.id,
+                                                      expected_fingerprint=context.workspace_fingerprint)
         if tool.implementation.target in {"agency.system.persona", "agency.system.operator", "agency.system.goal"}:
             # Resolve identity from the persisted execution, never model arguments
             # or a task's arbitrary metadata. This adapter does not replace the

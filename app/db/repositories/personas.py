@@ -70,8 +70,27 @@ class InMemoryPersonaSourceRepository(InMemoryCatalogRepository[PersonaSource]):
 
 
 class InMemoryPersonaDistillationRunRepository(InMemoryCatalogRepository[PersonaDistillationRun]):
-    def __init__(self):
+    def __init__(self, persona_repo=None, version_repo=None):
         super().__init__(PersonaDistillationRun)
+        self.persona_repo = persona_repo
+        self.version_repo = version_repo
+
+    async def record_skill_evaluation(self, expected: PersonaDistillationRun, receipt: dict) -> bool:
+        updated = expected.model_copy(update={"distillation_metrics": {
+            **expected.distillation_metrics, "skill_evaluation": receipt,
+        }})
+        return await self.save_if_definition(updated, expected.model_dump(mode="json"))
+
+    async def approve_evaluated_skill(self, expected, completed, persona, version) -> bool:
+        saved_persona = await self.persona_repo.get(persona.id, include_deleted=True)
+        if saved_persona != persona or await self.version_repo.get(version.id) is not None:
+            return False
+        # These catalog operations have no suspension point between the comparison and writes.
+        if not await self.save_if_definition(completed, expected.model_dump(mode="json")):
+            return False
+        await self.version_repo.create(version)
+        await self.persona_repo.update(persona.id, {"status": "approved", "current_version_id": version.id})
+        return True
 
     async def list_by_persona(self, persona_id: str) -> list[PersonaDistillationRun]:
         items = [item for item in await self.list(include_deleted=True) if item.persona_id == persona_id]
@@ -328,6 +347,38 @@ class SQLPersonaSourceRepository(_SQLPersonaRepositoryBase[PersonaSource]):
 class SQLPersonaDistillationRunRepository(_SQLPersonaRepositoryBase[PersonaDistillationRun]):
     orm_cls = PersonaDistillationRunORM
     domain_cls = PersonaDistillationRun
+
+    async def _lock_current_run(self, session, expected: PersonaDistillationRun):
+        entity = await session.scalar(select(PersonaDistillationRunORM).where(
+            PersonaDistillationRunORM.id == expected.id,
+        ).with_for_update())
+        return entity if entity is not None and self._to_domain(entity) == expected else None
+
+    async def record_skill_evaluation(self, expected: PersonaDistillationRun, receipt: dict) -> bool:
+        async with self.session_factory() as session:
+            entity = await self._lock_current_run(session, expected)
+            if entity is None:
+                return False
+            entity.distillation_metrics_json = {**expected.distillation_metrics, "skill_evaluation": receipt}
+            await session.commit()
+            return True
+
+    async def approve_evaluated_skill(self, expected, completed, persona, version) -> bool:
+        async with self.session_factory() as session:
+            entity = await self._lock_current_run(session, expected)
+            if entity is None:
+                return False
+            persona_row = await session.scalar(select(PersonaORM).where(PersonaORM.id == persona.id).with_for_update())
+            if persona_row is None or SQLPersonaRepository(self.session_factory)._to_domain(persona_row) != persona:
+                return False
+            session.add(SQLPersonaVersionRepository(self.session_factory)._to_orm(version))
+            await session.flush()
+            entity.status = completed.status.value
+            entity.completed_at = completed.completed_at
+            persona_row.status = "approved"
+            persona_row.current_version_id = version.id
+            await session.commit()
+            return True
 
     def _fields(self) -> tuple[str, ...]:
         return (

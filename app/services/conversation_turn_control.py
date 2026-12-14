@@ -8,15 +8,71 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from contextvars import ContextVar
 
 from app.domain import ConversationMessage, ConversationMessageType, ConversationRole
 
 STOP_PREFIX = "turn-stop:"
 _ACTIVE: dict[tuple[str, str], set[asyncio.Task]] = {}
+_FOREGROUND: set[asyncio.Task] = set()
+_BACKGROUND_INFERENCE: set[asyncio.Task] = set()
+APPROVAL_FOLLOWUP: ContextVar[str | None] = ContextVar("approval_followup", default=None)
+SCHEDULED_INFERENCE: ContextVar[bool] = ContextVar("scheduled_inference", default=False)
 
 
 class ConversationTurnStopped(Exception):
     pass
+
+
+class BackgroundInferenceDeferred(Exception):
+    """An interactive turn needs the local model."""
+
+
+def conversation_turn_active() -> bool:
+    loop = asyncio.get_running_loop()
+    return any(task.get_loop() is loop and not task.done() for tasks in _ACTIVE.values() for task in tasks)
+
+
+def _foreground_turn_active() -> bool:
+    loop = asyncio.get_running_loop()
+    return any(task.get_loop() is loop and not task.done() for task in _FOREGROUND)
+
+
+def background_inference_active() -> bool:
+    loop = asyncio.get_running_loop()
+    return any(task.get_loop() is loop and not task.done() for task in _BACKGROUND_INFERENCE)
+
+
+async def run_background_inference(operation, *, interactive_active=conversation_turn_active):
+    """Cancel only the model request when an interactive turn needs the runner."""
+    if interactive_active():
+        raise BackgroundInferenceDeferred
+    request = asyncio.create_task(operation())
+    _BACKGROUND_INFERENCE.add(request)
+    try:
+        while not request.done() and not interactive_active():
+            await asyncio.wait({request}, timeout=0.1)
+        if not request.done():
+            raise BackgroundInferenceDeferred
+        return await request
+    finally:
+        if not request.done():
+            request.cancel()
+        try:
+            await asyncio.gather(request, return_exceptions=True)
+        finally:
+            _BACKGROUND_INFERENCE.discard(request)
+
+
+async def run_when_foreground_idle(operation):
+    """Resume an approval's inference without replaying its tool calls."""
+    while True:
+        while _foreground_turn_active():
+            await asyncio.sleep(0.1)
+        try:
+            return await run_background_inference(operation, interactive_active=_foreground_turn_active)
+        except BackgroundInferenceDeferred:
+            continue
 
 
 def marker_id(conversation_id: str, turn_id: str) -> str:
@@ -44,11 +100,16 @@ async def approval_turn_id(context, approval) -> str | None:
     return origin.metadata.get("turn_id")
 
 
-async def stop_turn(context, *, conversation_id: str, origin_message_id: str) -> dict:
+async def require_stop_origin(context, conversation_id: str, origin_message_id: str) -> ConversationMessage:
     origin = await context.conversation_message_repo.get(origin_message_id)
     if (origin is None or origin.conversation_id != conversation_id
             or origin.role != ConversationRole.USER or origin.message_type != ConversationMessageType.USER_TEXT):
         raise ValueError("User message for this conversation was not found")
+    return origin
+
+
+async def stop_turn(context, *, conversation_id: str, origin_message_id: str) -> dict:
+    origin = await require_stop_origin(context, conversation_id, origin_message_id)
     turn_id = f"turn:{origin.id}"
     key = marker_id(conversation_id, turn_id)
     if await context.conversation_message_repo.get(key) is None:
@@ -59,26 +120,33 @@ async def stop_turn(context, *, conversation_id: str, origin_message_id: str) ->
                                          "text": "Stop requested for this assistant turn. Completed actions are retained."},
                                      metadata={"turn_id": turn_id, "assistant_turn_control": "stop_requested",
                                                "origin_message_id": origin.id})
-        try:
-            await context.conversation_message_repo.create(marker)
-        except Exception:
-            # Concurrent requests may insert the same immutable marker. Do not
-            # hide a persistence failure unless the marker is actually saved.
-            if await context.conversation_message_repo.get(key) is None:
-                raise
-        await context.conversation_event_broker.publish(conversation_id,
-                                                        {"id": marker.id, "conversation_id": conversation_id,
-                                                         "event_type": "message.created",
-                                                         "occurred_at": marker.created_at.isoformat(),
-                                                         "message": marker.model_dump(mode="json")})
+        marker, inserted = await context.conversation_message_repo.create_once(marker)
+        if inserted:
+            await context.conversation_event_broker.publish(conversation_id,
+                                                            {"id": marker.id, "conversation_id": conversation_id,
+                                                             "event_type": "message.created",
+                                                             "occurred_at": marker.created_at.isoformat(),
+                                                             "message": marker.model_dump(mode="json")})
     tasks = list(_ACTIVE.get((conversation_id, turn_id), ()))
-    for task in tasks:
-        task.cancel()
+    signalled = sum(task.cancel() for task in tasks if not task.cancelling())
+    from app.services.conversations.core import ConversationService
+
+    await ConversationService(context).cancel_pending_approvals_for_turn(conversation_id, turn_id)
+    stopped_executions = []
+    conversation = await context.conversation_repo.get(conversation_id)
+    if conversation and conversation.created_by_user_id:
+        executions = await context.execution_store.list_conversation_turn_executions(
+            owner=conversation.created_by_user_id, conversation_id=conversation_id, origin_message_id=origin.id,
+        )
+        for execution in executions:
+            await context.control_plane.cancel(execution.id)
+            stopped_executions.append(execution.id)
     return {"status": "stop_requested", "turn_id": turn_id,
-            "local_tasks_signalled": len(tasks), "completed_actions_retained": True}
+            "local_tasks_signalled": signalled, "workflow_execution_ids": stopped_executions,
+            "completed_actions_retained": True}
 
 
-async def run_stoppable(context, conversation_id: str, turn_id: str, operation):
+async def run_stoppable(context, conversation_id: str, turn_id: str, operation, *, foreground: bool = False):
     async def run():
         await require_turn_running(context, conversation_id, turn_id)
         return await operation()
@@ -92,6 +160,8 @@ async def run_stoppable(context, conversation_id: str, turn_id: str, operation):
     watcher = asyncio.create_task(watch())
     key = (conversation_id, turn_id)
     _ACTIVE.setdefault(key, set()).add(task)
+    if foreground:
+        _FOREGROUND.add(task)
     try:
         done, _ = await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
         if watcher in done:
@@ -104,6 +174,7 @@ async def run_stoppable(context, conversation_id: str, turn_id: str, operation):
             raise ConversationTurnStopped("Assistant turn was stopped by the user") from None
         raise  # Shutdown/interruption must not be misreported as user Stop.
     finally:
+        _FOREGROUND.discard(task)
         _ACTIVE[key].discard(task)
         if not _ACTIVE[key]:
             _ACTIVE.pop(key, None)

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import platform
 import shlex
 import signal
 import sys
@@ -11,12 +12,54 @@ from unittest.mock import patch
 
 from app.api.context import create_test_api_context
 from app.domain import Execution, ExecutionStatus, GoalDefinition, GoalStatus
-from app.runtime.native.errors import ToolExecutionError
+from app.runtime.native.errors import ExecutionCancelledError, ToolExecutionError
 from app.tools.cli_discovery import list_builtin_tool_definitions
 from app.tools.executors.base import ToolExecutionContext
 from app.tools.executors.shell_command import ShellCommandToolExecutor
 from app.tools.registry import ToolRegistry
 from app.tools.runtime.executor import ToolRuntimeExecutor
+
+
+class ShellModeTests(unittest.TestCase):
+    def test_powershell_executable_suffix_is_not_part_of_the_shell_mode(self):
+        executor = ShellCommandToolExecutor()
+        with patch("app.tools.executors.shell_command.shutil.which", return_value="/shells/pwsh.exe"):
+            executable, shell = executor._resolve_shell("powershell")
+        self.assertEqual(executor._build_shell_invocation(executable, shell, "Write-Output 'ready'"),
+                         ["/shells/pwsh.exe", "-NoLogo", "-NonInteractive", "-Command", "Write-Output 'ready'"])
+
+    def test_missing_shell_returns_a_mode_error_before_launch(self):
+        tool = next(tool for tool in list_builtin_tool_definitions() if tool.id == "agency.command.run")
+        with patch("app.tools.executors.shell_command.shutil.which", return_value=None), \
+             patch("app.tools.executors.shell_command.subprocess.run") as spawn:
+            with self.assertRaisesRegex(ToolExecutionError, "Shell mode 'zsh' is unavailable.*mode='auto'"):
+                ShellCommandToolExecutor().execute(tool, {"mode": "zsh", "command": "pwd"},
+                                                  ToolExecutionContext(execution_id="missing-shell"))
+            spawn.assert_not_called()
+
+
+class TerminalHostTests(unittest.IsolatedAsyncioTestCase):
+    async def test_host_shell_composes_file_operations_and_pipeline(self):
+        with tempfile.TemporaryDirectory(prefix="agency-terminal-") as directory:
+            root = Path(directory)
+            tool = next(t for t in list_builtin_tool_definitions() if t.id == "agency.command.run")
+            tool = tool.model_copy(update={"security": tool.security.model_copy(update={"allowed_paths": [directory]})})
+            if os.name == "nt":
+                mode = "powershell"
+                command = "Set-Content -LiteralPath result.txt -Value alpha,beta; Get-Content result.txt | Select-String beta"
+            else:
+                mode = "bash"
+                command = "printf '%s\\n' alpha beta > result.txt && cat result.txt | grep beta"
+            result = await ShellCommandToolExecutor().aexecute(
+                tool, {"mode": mode, "command": command, "cwd": directory, "timeout_seconds": 20},
+                ToolExecutionContext(execution_id="terminal-host-smoke"),
+            )
+            self.assertEqual(result["exit_code"], 0, result["stderr"])
+            self.assertEqual(result["host_os"], platform.system())
+            self.assertEqual(Path(result["cwd"]), root.resolve())
+            self.assertIn(result["shell"], {"powershell", "pwsh"} if os.name == "nt" else {"bash"})
+            self.assertIn("beta", result["stdout"])
+            self.assertEqual((root / "result.txt").read_text().splitlines(), ["alpha", "beta"])
 
 
 @unittest.skipIf(os.name == "nt", "Real process-tree integration uses the Linux backend runtime")
@@ -97,6 +140,9 @@ class ShellCommandCancellationTests(unittest.IsolatedAsyncioTestCase):
             pids = await self.ready(task)
             result = await asyncio.wait_for(task, timeout=4)
         self.assertEqual(result["exit_code"], 124)
+        self.assertEqual(result["host_os"], platform.system())
+        self.assertEqual(Path(result["cwd"]), self.root.resolve())
+        self.assertEqual(result["shell"], "sh")
         self.assertIn("ready-output", result["stdout"])
         for pid in pids:
             self.assert_not_running(pid)
@@ -115,7 +161,7 @@ class ShellCommandCancellationTests(unittest.IsolatedAsyncioTestCase):
             pids = await self.ready(task)
             await api.execution_store.save_execution(
                 execution.model_copy(update={"status": ExecutionStatus.CANCELLING}))
-            with self.assertRaisesRegex(ToolExecutionError, "stopped"):
+            with self.assertRaisesRegex(ExecutionCancelledError, "stopped"):
                 await asyncio.wait_for(task, timeout=3)
         for pid in pids:
             self.assert_not_running(pid)
@@ -145,7 +191,7 @@ class ShellCommandCancellationTests(unittest.IsolatedAsyncioTestCase):
             Execution(id="run", workflow_id="workflow", runtime_adapter_id="native", status=ExecutionStatus.CANCELLED))
         context = ToolExecutionContext(execution_id="run", workflow_id="workflow", execution_store=api.execution_store)
         with patch("app.tools.executors.shell_command.asyncio.create_subprocess_exec") as spawn:
-            with self.assertRaisesRegex(ToolExecutionError, "stopped"):
+            with self.assertRaisesRegex(ExecutionCancelledError, "stopped"):
                 await self.executor.aexecute(self.tool, self.command(), context)
             with self.assertRaisesRegex(ToolExecutionError, "requires requires_approval"):
                 await self.executor.aexecute(self.tool.model_copy(

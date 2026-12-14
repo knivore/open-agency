@@ -75,7 +75,8 @@ host_python() {{ printf '%s\\n' "$TEST_PYTHON"; }}
 unset AGENCY_INTERNAL_API_KEY
 {script}
 """
-        return subprocess.run([bash, "-c", command], capture_output=True, text=True,
+        # Preserve literal quotes and backslashes through Git Bash on Windows.
+        return subprocess.run([bash, "-s"], input=command, capture_output=True, text=True,
                               env={**os.environ, "TEST_PYTHON": sys.executable})
 
     def test_generated_identity_is_persisted_and_reused(self) -> None:

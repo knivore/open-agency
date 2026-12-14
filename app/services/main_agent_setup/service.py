@@ -50,6 +50,33 @@ def _agent_graph_context_settings(policy: dict[str, Any]) -> GraphContextSetting
     )
 
 
+def _default_main_agent_policy() -> dict[str, Any]:
+    """Share capability defaults across browser, terminal, and headless setup."""
+    return {
+        "can_answer_directly": True,
+        "can_trigger_workflows": True,
+        "can_manage_goals": True,
+        "can_create_workflows": True,
+        "can_update_workflows": True,
+        "can_manage_tools": True,
+        "can_manage_agents": True,
+        "can_manage_personas": True,
+        "can_manage_operators": True,
+        "can_manage_integrations": True,
+        "can_manage_memory": True,
+        "can_inspect_executions": True,
+        "can_run_commands": True,
+        "can_read_graph_context": True,
+        "graph_context_auto_retrieval_enabled": True,
+        "graph_context_subagent_steering_enabled": True,
+        "graph_context_coding_agent_resume_enabled": False,
+        "graph_context_default_intent": "handoff",
+        "graph_context_default_budget": "balanced",
+        "require_approval_for_mutations": True,
+        "enable_computer_use": True,
+    }
+
+
 @dataclass(slots=True)
 class MainAgentSetupConfig:
     """Fully resolved settings for creating the persisted main-agent bundle."""
@@ -62,30 +89,7 @@ class MainAgentSetupConfig:
     workflow_description: str | None = "Default workflow for main-agent orchestration."
     profile_name: str = "Main"
     profile_description: str | None = "Default main agent profile."
-    policy: dict[str, Any] = field(
-        default_factory=lambda: {
-            "can_answer_directly": True,
-            "can_trigger_workflows": True,
-            "can_manage_goals": True,
-            "can_create_workflows": False,
-            "can_update_workflows": False,
-            "can_manage_tools": True,
-            "can_manage_agents": True,
-            "can_manage_personas": True,
-            "can_manage_operators": True,
-            "can_manage_integrations": True,
-            "can_inspect_executions": True,
-            "can_run_commands": True,
-            "can_read_graph_context": True,
-            "graph_context_auto_retrieval_enabled": True,
-            "graph_context_subagent_steering_enabled": True,
-            "graph_context_coding_agent_resume_enabled": False,
-            "graph_context_default_intent": "handoff",
-            "graph_context_default_budget": "balanced",
-            "require_approval_for_mutations": True,
-            "enable_computer_use": True,
-        }
-    )
+    policy: dict[str, Any] = field(default_factory=_default_main_agent_policy)
     agent_id: str | None = None
     workflow_id: str | None = None
     profile_id: str | None = None
@@ -857,13 +861,10 @@ class MainAgentSetupService:
             profile_name=bootstrap.agent_name,
             profile_description=bootstrap.agent_description,
             policy={
-                "can_answer_directly": True,
+                **_default_main_agent_policy(),
                 "can_trigger_workflows": bootstrap.can_trigger_workflows,
                 "can_create_workflows": bootstrap.can_create_workflows,
                 "can_update_workflows": bootstrap.can_update_workflows,
-                "can_manage_integrations": True,
-                "can_inspect_executions": True,
-                "can_run_commands": True,
                 "require_approval_for_mutations": bootstrap.require_approval_for_mutations,
             },
             profile_metadata={
@@ -977,12 +978,10 @@ class MainAgentSetupService:
             profile_name=agent_name,
             profile_description=agent_description,
             policy={
-                "can_answer_directly": True,
+                **_default_main_agent_policy(),
                 "can_trigger_workflows": can_trigger,
                 "can_create_workflows": can_create,
                 "can_update_workflows": can_update,
-                "can_manage_integrations": True,
-                "can_inspect_executions": True,
                 "require_approval_for_mutations": require_approval,
             },
             profile_metadata={

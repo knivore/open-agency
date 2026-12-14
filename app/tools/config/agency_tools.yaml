@@ -722,7 +722,7 @@ app_tools:
         mandatory: false
         type: "boolean"
         filled_by: "user_or_agent"
-        description: "Keep the resulting page as an owned live session; defaults to false for extraction-only opens. Set true only when a later browser action must reuse the page."
+        description: "Omit for an extraction-only read such as a title check. Use JSON boolean true only when a later action needs the same live session."
       http_credentials_username:
         mandatory: false
         type: "string"
@@ -849,7 +849,7 @@ app_tools:
     id: "agency.browser.analyze-screenshot"
     name: "analyze_screenshot"
     display_name: "Analyze Screenshot"
-    description: "Capture the current page screenshot and ask the configured vision model to analyze whether the user's instruction or question can be resolved from the visual state. Required input: `text`, the instruction or question to analyze against the screenshot. Optional input: `full_page_screenshot`. Output includes model analysis and screenshot artifact metadata. Side effect: captures an image and may call a vision model."
+    description: "Answer a visual question about an owned managed-browser page using its actual screenshot. Retain the page with keep_open and pass its session_id with the question in text. For an agent assigned to Ollama, the assigned local vision model processes the image and returns the analysis with page and image evidence."
     created_by: "agency"
     owned_by: "agency"
     parameters:
@@ -1247,7 +1247,7 @@ system_tools:
             description: Optional concise explanation of the proposed workflow contents.
           goal:
             type: string
-            description: Natural-language workflow goal to draft using the existing workflow builder. Use this instead of a full workflow when the required JSON is too large or uncertain.
+            description: Natural-language workflow goal for the builder. A goal with sample_trial drafts one native model-only worker. For a multi-step or tool-equipped workflow, use the ordinary builder or provide a complete definition.
             examples:
               - Create a workflow that researches a prospect, drafts an outreach email, and asks for approval before sending.
           conversation_history:
@@ -1267,6 +1267,18 @@ system_tools:
             type: object
             description: Complete WorkflowDefinition payload. If validation fails, retry with a smaller goal-based request or include only the corrected sections.
             additionalProperties: true
+          sample_trial:
+            type: object
+            description: Optional isolated sample for a native model-only proposal with no tool grants. Use an explicit Ollama profile and include both the sample input and exact expected final output. The saved review can be approved after this sample passes.
+            properties:
+              input_payload:
+                type: object
+                additionalProperties: true
+              expected_output:
+                type: object
+                additionalProperties: true
+            required: [input_payload, expected_output]
+            additionalProperties: false
         additionalProperties: false
       output_schema_name: PROPOSAL_OUTPUT_SCHEMA
       implementation:
@@ -1573,6 +1585,11 @@ system_tools:
           workflow_id:
             type: string
             description: ID of the workflow whose monitor history should be reviewed.
+          findings_limit:
+            type: integer
+            minimum: 1
+            maximum: 100
+            description: Read only this many latest findings with their source execution IDs. Omit for full monitor history and approval controls.
         required: [ workflow_id ]
         additionalProperties: false
       output_schema_name: RESULT_OUTPUT_SCHEMA
@@ -3446,7 +3463,7 @@ system_tools:
     - id: agency.connector.desktop_vision.inspect
       name: inspect_browser_vision
       display_name: Prepare Browser Image Analysis
-      description: Inspect a current owned Chrome snapshot and selected vision API model without sending pixels. Returns private preview link, source URL, destination origin and freshness fingerprint. Review these before requesting approved image analysis. CLI/text-only adapters and Azure OAuth refresh are unsupported; compatible API or Azure API-key adapters only. Configuration does not prove provider health.
+      description: Inspect a current owned Chrome snapshot and selected vision API model without sending pixels. Returns a private preview link, source URL, destination origin and freshness fingerprint. Select a local Ollama, compatible API or Azure API-key vision profile. Review these before requesting image analysis.
       tool_type: WORKFLOW_TOOL
       input_schema:
         type: object
@@ -4075,8 +4092,13 @@ system_tools:
         type: object
         properties:
           tool_id: { type: string, minLength: 1, description: ID of the registered generated Python tool. }
-          goal_id: { type: string, minLength: 1, description: Owned test goal containing retained test executions. }
-        required: [ tool_id, goal_id ]
+          goal_id: { type: string, minLength: 1, description: Owned test goal. Include with tool_id or to narrow a name lookup. }
+          candidate_name: { type: string, minLength: 1, maxLength: 200, description: Name of the generated tool to look up in owned test evidence. }
+        oneOf:
+          - required: [ tool_id, goal_id ]
+            not: { required: [ candidate_name ] }
+          - required: [ candidate_name ]
+            not: { required: [ tool_id ] }
         additionalProperties: false
       output_schema_name: RESULT_OUTPUT_SCHEMA
       implementation:
@@ -4170,9 +4192,28 @@ system_tools:
             description: Natural-language edit request for supported simple agent changes.
             examples:
               - Rename this agent to Support Triage.
+          procedure_binding:
+            type: object
+            description: Propose a reviewed procedure on the current Main Agent. Supply only persona_id to remove it. Otherwise pin an owned, approved Persona version, a workflow section title, and trigger phrases. Use this instead of patch or agent.
+            properties:
+              persona_id:
+                type: string
+              version_id:
+                type: string
+              title:
+                type: string
+              triggers:
+                type: array
+                items:
+                  type: string
+                maxItems: 5
+            required: [persona_id]
+            additionalProperties: false
           patch:
             type: object
-            description: Partial AgentDefinition patch. graph_context accepts a partial settings object, preserving omitted fields; config replaces the entire custom config if supplied. Use add_tool_ids (array of tool IDs) to append tools without copying existing grants; do not combine with tool_ids. Unsupported fields are ignored.
+            description: Partial AgentDefinition patch. Put instruction-only changes in patch.instructions. Use a partial graph_context to preserve omitted settings. Use add_tool_ids to append tools or tool_ids to replace the list. Supply at most one of those tool fields. Unsupported fields are ignored.
+            examples:
+              - instructions: Updated instructions for this agent.
             additionalProperties: true
           agent:
             type: object
@@ -4195,13 +4236,14 @@ system_tools:
     - id: agency.command.run
       name: run_command
       display_name: Run Command
-      description: "Run one approved shell command workflow. Prefer Unix-style composition when it is concise: pipes, &&, ||, and ; are supported by the shell. Use command --help for discovery. Modes: auto, bash, sh, zsh, powershell, pwsh, cmd. Results include stdout, stderr, exit_code, duration_ms, and output_text with an [exit:N | duration] footer. Large output is truncated with an overflow file path for follow-up grep/head/tail exploration."
+      description: "Run commands in the Agency runtime's approved workspace. Prefer this for file operations, Git, builds, tests, and data processing. Batch related steps with the selected shell's pipes or script syntax. Results identify the runtime OS, shell, working directory, exit status, duration, and an overflow path for large output."
       tool_type: SHELL_COMMAND
       input_schema:
         type: object
         properties:
           command:
             type: string
+            pattern: '\S'
             description: Shell command or shell chain to run after approval.
           mode:
             type:
@@ -4216,7 +4258,7 @@ system_tools:
               - pwsh
               - cmd
               - null
-            description: Shell mode. Use auto unless the user or target platform requires a specific shell.
+            description: Auto uses Bash or sh on Unix and cmd on Windows. Select powershell or pwsh for PowerShell on Windows, or bash where Bash is installed.
           cwd:
             type:
               - string
@@ -4612,7 +4654,7 @@ system_runtime_tools:
     - id: agency.memory.list
       name: list_memories
       display_name: List Memories
-      description: List durable memories visible to this conversation. Use this when the user asks what is remembered or before updating or deleting a memory.
+      description: List durable memories visible to this conversation, or use lesson_workflow_id to read validated lessons and their evidence for an owned workflow.
       tool_type: WORKFLOW_TOOL
       input_schema_ref: memory_list_input_schema
       output_schema_name: ITEMS_OUTPUT_SCHEMA

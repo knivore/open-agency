@@ -245,16 +245,21 @@ class ExecutionControlPlane:
         self.lifecycle_emitter = RuntimeLifecycleEventEmitter(self.emitter)
 
     async def queue_start(self, execution_id: str):
-        execution = await self.execution_store.get_execution(execution_id)
-        if execution is None:
-            raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
-        _reject_terminal_execution_replay(execution)
-        await self._reject_unresolved_wait(execution_id)
-        execution.status = execution.status.__class__.QUEUED
-        await self.execution_store.update_execution(execution)
-        if execution_id not in self._tasks or self._tasks[execution_id].done():
-            self._tasks[execution_id] = asyncio.create_task(self._run_execution(execution_id))
-        return execution
+        for _ in range(5):
+            execution = await self.execution_store.get_execution(execution_id)
+            if execution is None:
+                raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
+            _reject_terminal_execution_replay(execution)
+            if execution.status == ExecutionStatus.CANCELLING:
+                raise ValueError(f"Execution '{execution_id}' is being cancelled")
+            expected = execution.model_copy(deep=True)
+            await self._reject_unresolved_wait(execution_id)
+            queued = expected.model_copy(update={"status": ExecutionStatus.QUEUED})
+            if await self.execution_store.transition_wait_execution(expected, queued):
+                if execution_id not in self._tasks or self._tasks[execution_id].done():
+                    self._tasks[execution_id] = asyncio.create_task(self._run_execution(execution_id))
+                return queued
+        raise ValueError(f"Execution '{execution_id}' changed while being queued. Retry the start action.")
 
     async def dispatch_queued_continuation(self, execution_id: str):
         """Dispatch a saved wait continuation without rewriting lifecycle state.
@@ -270,18 +275,20 @@ class ExecutionControlPlane:
             self._tasks[execution_id] = asyncio.create_task(self._run_execution(execution_id))
         return execution
 
-    async def _invalidate_child_continuation(self, execution, *, status):
+    async def _claim_control_transition(self, execution, *, status):
         # Control actions and wait dispatch compete through the same conditional
         # persistence boundary, including when resolution has not claimed yet.
         for _ in range(5):
             active = (execution.metadata or {}).get("active_wait") or {}
-            if active.get("source") != "child_workflow" and "child_wait_continuation" not in execution.metadata:
+            child_wait = active.get("source") == "child_workflow"
+            if (status != ExecutionStatus.CANCELLING and not child_wait
+                    and "child_wait_continuation" not in execution.metadata):
                 return execution
-            if execution.status.value in TERMINAL_EXECUTION_STATUSES:
+            if execution.status.value in TERMINAL_EXECUTION_STATUSES or execution.status == ExecutionStatus.CANCELLING:
                 return execution
             updated = execution.model_copy(deep=True)
             updated.metadata.pop("child_wait_continuation", None)
-            if active.get("source") == "child_workflow":
+            if child_wait:
                 updated.metadata.pop("active_wait", None)
             updated.status = status
             if await self.execution_store.transition_wait_execution(execution, updated):
@@ -313,10 +320,11 @@ class ExecutionControlPlane:
                 return
             elif self.runtime_revision_shadow_mode:
                 execution = await self._prepare_shadow_runtime(execution)
-            execution.status = execution.status.__class__.RUNNING
-            execution.worker_id = self.worker_id
-            execution.last_heartbeat_at = utc_now()
-            await self.execution_store.update_execution(execution)
+            expected = execution.model_copy(deep=True)
+            running = expected.model_copy(update={"status": ExecutionStatus.RUNNING})
+            if (expected.status != ExecutionStatus.QUEUED
+                    or not await self.execution_store.transition_wait_execution(expected, running)):
+                return
             try:
                 await run_with_execution_lease(
                     execution_store=self.execution_store, execution_id=execution_id, worker_id=self.worker_id,
@@ -354,7 +362,7 @@ class ExecutionControlPlane:
         if execution is None:
             raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
         child_wait = ((execution.metadata or {}).get("active_wait") or {}).get("source") == "child_workflow"
-        execution = await self._invalidate_child_continuation(execution, status=ExecutionStatus.PAUSED)
+        execution = await self._claim_control_transition(execution, status=ExecutionStatus.PAUSED)
         if child_wait:
             # Pausing an in-flight child call previously requested its cleanup.
             # Preserve that rule after the parent worker has durably suspended.
@@ -453,16 +461,23 @@ class ExecutionControlPlane:
             raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
         if execution.status.value in TERMINAL_EXECUTION_STATUSES or execution.status.value == "cancelling":
             return execution
-        execution = await self._invalidate_child_continuation(execution, status=ExecutionStatus.CANCELLING)
+        execution = await self._claim_control_transition(execution, status=ExecutionStatus.CANCELLING)
+        if execution.status.value in TERMINAL_EXECUTION_STATUSES:
+            return execution
         await self._close_pending_waits(execution, reason="operator_cancel")
+        await self._close_pending_execution_approvals(
+            execution, reason="Execution was stopped.", status="cancelled", actor="execution_control_plane",
+            cause="operator_cancel",
+        )
         execution = await self.execution_store.get_execution(execution_id) or execution
         preservation = await self._partial_result_preservation_snapshot(execution, reason="cancel_requested")
+        metadata = dict(execution.metadata or {})
+        metadata.pop("pending_approval", None)
         if preservation:
-            metadata = dict(execution.metadata or {})
             metadata["partial_result_preservation"] = preservation
+        if metadata != execution.metadata:
             execution.metadata = metadata
-        execution.status = execution.status.__class__.CANCELLING
-        await self.execution_store.update_execution(execution)
+            await self.execution_store.update_execution(execution)
         cancelled = await self.runtime_registry.cancel_execution(execution_id)
         await self._close_browser_sessions(execution_id)
         if preservation:
@@ -563,7 +578,7 @@ class ExecutionControlPlane:
     async def _wake_after_approval_decision(self, execution_id: str) -> None:
         """Claim the durable continuation after the approval row is resolved."""
         execution = await self.execution_store.get_execution(execution_id)
-        if execution is None:
+        if execution is None or execution.status != ExecutionStatus.WAITING_FOR_APPROVAL:
             return
         active_wait = (execution.metadata or {}).get("active_wait")
         wait_id = active_wait.get("wait_id") if isinstance(active_wait, dict) else None
@@ -572,7 +587,7 @@ class ExecutionControlPlane:
         wait = await self.execution_store.get_execution_wait(wait_id)
         if wait is None or wait.kind != ExecutionWaitKind.APPROVAL:
             return
-        if wait.status == ExecutionWaitStatus.PENDING:
+        if wait.status != ExecutionWaitStatus.RESOLVED:
             return
 
         # A very fast approval can arrive before the suspending coroutine has
@@ -581,8 +596,9 @@ class ExecutionControlPlane:
         if owner_task is not None and owner_task is not asyncio.current_task() and not owner_task.done():
             await owner_task
 
+        await self._wait_for_approval_worker_release(execution_id)
         execution = await self.execution_store.get_execution(execution_id)
-        if execution is None:
+        if execution is None or execution.status != ExecutionStatus.WAITING_FOR_APPROVAL:
             return
         metadata = dict(execution.metadata or {})
         active_wait = metadata.get("active_wait")
@@ -596,7 +612,6 @@ class ExecutionControlPlane:
             "resolution_key": wait.resolution_key,
             "resolved_at": wait.resolved_at.isoformat() if wait.resolved_at else None,
         }
-        execution.metadata = metadata
         wait_resolutions = dict((execution.input_payload or {}).get("wait_resolutions") or {})
         wait_resolutions[wait.id] = {
             "kind": wait.kind.value,
@@ -604,9 +619,11 @@ class ExecutionControlPlane:
             "payload": dict(wait.resolution_payload or {}),
             "resolved_at": wait.resolved_at.isoformat() if wait.resolved_at else None,
         }
-        execution.input_payload = {**(execution.input_payload or {}), "wait_resolutions": wait_resolutions}
-        execution.status = ExecutionStatus.PAUSED
-        await self.execution_store.update_execution(execution)
+        queued = execution.model_copy(update={"metadata": metadata,
+            "input_payload": {**(execution.input_payload or {}), "wait_resolutions": wait_resolutions},
+            "status": ExecutionStatus.QUEUED})
+        if not await self.execution_store.transition_wait_execution(execution, queued):
+            return
 
         state = NativeExecutionState(execution_id=execution.id, workflow_id=execution.workflow_id)
         events = await self.execution_store.list_events(execution.id)
@@ -625,8 +642,9 @@ class ExecutionControlPlane:
                 "resume_requested": True,
             },
         )
-        await self._wait_for_approval_worker_release(execution.id)
-        await self.resume(execution.id)
+        await self.emitter.emit(state, ExecutionEventType.EXECUTION_RESUMED,
+                                payload={"execution_id": execution.id, "wait_id": wait.id})
+        await self.dispatch_queued_continuation(execution.id)
 
     async def _wait_for_approval_worker_release(self, execution_id: str) -> None:
         """Wait until the suspending worker releases its lock or becomes stale."""
@@ -662,17 +680,30 @@ class ExecutionControlPlane:
                 continue
             if workflow_id is not None and execution.workflow_id != workflow_id:
                 continue
+            # A conversation audit record is an event stream, with no runtime
+            # adapter or recoverable workflow to dispatch.
+            if execution.runtime_adapter_id == "conversation" and (execution.metadata or {}).get("mode") == "conversation_audit":
+                continue
             if execution.status.value not in STALE_REPAIR_STATUSES:
                 continue
-            classification = self._classify_stale_execution(execution)
+            classification = classify_execution_staleness(
+                execution, stale_after_seconds=self.stale_after_seconds, verify_approval_heartbeat=True,
+            )
             if not classification["is_stale"]:
                 continue
+            if execution.status == ExecutionStatus.WAITING_FOR_APPROVAL:
+                approval_wait = await self.approval_manager.recover_durable_wait(execution)
+                if approval_wait is not None:
+                    if approval_wait == ExecutionWaitStatus.RESOLVED:
+                        owner_task = self._tasks.get(execution.id)
+                        if owner_task is None or owner_task.done():
+                            await self._wake_after_approval_decision(execution.id)
+                    continue
             previous_status = execution.status.value
             completed_checkpoint = await self._has_completed_workflow_checkpoint(execution)
             if previous_status == "waiting_for_approval":
-                # The suspended Python continuation cannot be reconstructed after
-                # its worker dies. Failing is safer than requeueing and possibly
-                # repeating side effects that occurred before the approval point.
+                # A legacy approval may depend on a live coroutine. Without a
+                # verified durable wait, repairing by replay could repeat side effects.
                 repair_action = "failed_abandoned_approval"
                 execution.status = execution.status.__class__.FAILED
                 execution.completed_at = execution.completed_at or utc_now()
@@ -713,9 +744,10 @@ class ExecutionControlPlane:
                 )
             expired_approvals = []
             if repair_action == "failed_abandoned_approval":
-                expired_approvals = await self._expire_pending_execution_approvals(
+                expired_approvals = await self._close_pending_execution_approvals(
                     execution,
                     reason=execution.error or "Approval worker stopped heartbeating.",
+                    status="expired", actor="runtime_reconciler", cause="worker_unresponsive",
                 )
             execution.worker_id = None
             execution.last_heartbeat_at = None
@@ -778,7 +810,8 @@ class ExecutionControlPlane:
             )
         return recovered
 
-    async def _expire_pending_execution_approvals(self, execution, *, reason: str) -> list[str]:
+    async def _close_pending_execution_approvals(self, execution, *, reason: str, status: str,
+                                                  actor: str, cause: str) -> list[str]:
         """Make abandoned approval rows non-actionable when their owning continuation is gone."""
         if not all(
                 hasattr(self.execution_store, method)
@@ -786,24 +819,24 @@ class ExecutionControlPlane:
         ):
             return []
         requests = await self.execution_store.list_approval_requests(execution.id)
-        expired_ids: list[str] = []
+        closed_ids: list[str] = []
         for request in requests:
             if request.get("status") != "pending" or not request.get("tool_id"):
                 continue
-            expired = await self.execution_store.resolve_pending_approval_request(
+            closed = await self.execution_store.resolve_pending_approval_request(
                 execution_id=execution.id,
                 tool_id=str(request["tool_id"]),
-                status="expired",
+                status=status,
                 response_payload={
                     "granted": False,
                     "reason": reason,
-                    "metadata": {"mode": "runtime_reconciler", "cause": "worker_unresponsive"},
+                    "metadata": {"mode": actor, "cause": cause},
                 },
-                responded_by="runtime_reconciler",
+                responded_by=actor,
             )
-            if expired is not None:
-                expired_ids.append(str(expired["id"]))
-        return expired_ids
+            if closed is not None:
+                closed_ids.append(str(closed["id"]))
+        return closed_ids
 
     async def _has_completed_workflow_checkpoint(self, execution) -> bool:
         output_payload = execution.output_payload
@@ -859,15 +892,6 @@ class ExecutionControlPlane:
         # but before the engine flips the execution row to completed. In that
         # case, requeueing would repeat external effects such as notifications.
         return terminal_node_ids.issubset(completed_node_ids)
-
-    def _classify_stale_execution(self, execution) -> dict[str, object]:
-        # Repair and supervision must agree about intentional waits. A separate
-        # timestamp-only check can otherwise restart paused work or consume a
-        # durable continuation before its wake condition is satisfied.
-        return classify_execution_staleness(
-            execution,
-            stale_after_seconds=self.stale_after_seconds,
-        )
 
     async def _cleanup_stale_execution_container(
             self,

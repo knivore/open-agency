@@ -96,6 +96,10 @@ def validate_model_provider_url(
         if host not in official_hosts:
             raise ValueError(f"Custom base_url is not allowed for provider '{normalized_provider}'.")
         return parsed
+    if normalized_provider == "ollama" and url.lower().removesuffix("/") in {
+        "http://localhost:11434", "http://127.0.0.1:11434",
+    }:
+        return parsed
     if not host_matches_allowlist(host, allowed_custom_hosts):
         raise ValueError(f"Model provider host is not allowlisted: {host}")
     return parsed

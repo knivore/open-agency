@@ -37,6 +37,7 @@ from app.domain.models import (
     ToolImplementationReference,
 )
 from app.llm.base import ModelResponse, ModelToolCall
+from app.llm.ollama import OllamaModelClient
 from app.llm.registry import ModelProviderRegistry
 from app.runtime.adapters.native_adapter import NativeRuntimeAdapter
 from app.runtime.governance.compaction import RuntimeContextCompactor
@@ -52,6 +53,7 @@ from app.runtime.native.state import (
 )
 from app.runtime.registry import RuntimeAdapterRegistry
 from app.services.agent_tools import graph_system_tool_definitions, memory_system_tool_definitions
+from app.services.conversation_turn_control import run_stoppable
 from app.tools.cli_discovery import resolve_tool
 
 
@@ -262,6 +264,8 @@ class ScriptedModelClient(FakeModelClient):
         FakeModelClient.last_tools = kwargs.get("tools")
         self.calls += 1
         content = self.responses.pop(0)
+        if isinstance(content, ModelResponse):
+            return content
         return ModelResponse(
             content=content,
             provider=self.profile.provider,
@@ -409,6 +413,74 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         await self.execution_store.update_execution(execution)
         await self.engine.resume_execution(execution_id)
 
+    async def test_scheduled_ollama_inference_yields_to_foreground_without_replaying_tool(self):
+        entered, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        continuation_messages = []
+
+        class ScheduledOllama(OllamaModelClient):
+            async def _agenerate_chat(self, messages, **kwargs):
+                if not any(message.role == "tool" for message in messages):
+                    return ModelResponse(content=None, provider="ollama", model=self.profile.model, tool_calls=[
+                        ModelToolCall(id="approved-read", name="echo_tool", arguments={"text": "saved source"}),
+                    ])
+                continuation_messages.append([(message.role, message.content) for message in messages])
+                if len(continuation_messages) == 1:
+                    entered.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        cancelled.set()
+                return self._chat_response({
+                    "message": {"content": "Final answer"}, "total_duration": 850_000_000,
+                    "load_duration": 100_000_000, "prompt_eval_duration": 350_000_000,
+                    "eval_duration": 200_000_000,
+                }, 0.0)
+
+        self.profile = self.profile.model_copy(update={
+            "provider": "ollama", "model": "qwen3.5:9b", "base_url": "http://localhost:11434",
+        })
+        self.model_registry.register("ollama", ScheduledOllama)
+        await self.runtime_registry.register_model_profile(self.profile)
+        tool = ToolDefinition(
+            id="tool-echo", name="echo_tool", description="Echo a saved synthetic source",
+            input_schema={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+            output_schema={"type": "object"},
+            implementation=ToolImplementationReference(target="tests.native_test_tools", callable_name="echo_tool"),
+            security=_native_test_python_security(),
+        )
+        workflow = self._workflow(tool=tool)
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(
+            workflow.id, {}, {"type": "schedule", "source": "scheduler", "created_by": "scheduler"},
+        )
+        background = asyncio.create_task(self.runtime_registry.start_execution(execution.id))
+        foreground = None
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=3)
+            foreground = asyncio.create_task(run_stoppable(
+                create_test_api_context(), "voice-chat", "turn:voice", release.wait, foreground=True,
+            ))
+            await asyncio.wait_for(cancelled.wait(), timeout=3)
+            self.assertFalse(background.done())
+            self.assertEqual(len(continuation_messages), 1)
+            release.set()
+            await asyncio.wait_for(foreground, timeout=3)
+            result = await asyncio.wait_for(background, timeout=3)
+            self.assertEqual(result.status, ExecutionStatus.COMPLETED)
+            self.assertEqual(len(continuation_messages), 2)
+            self.assertEqual(continuation_messages[0], continuation_messages[1])
+            events = await self.execution_store.list_events(execution.id)
+            self.assertEqual(sum(event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED for event in events), 1)
+            answers = [event for event in events if event.event_type == ExecutionEventType.LLM_RESPONSE_CREATED]
+            self.assertEqual(answers[-1].metrics["provider_total_ms"], 850.0)
+            self.assertEqual(answers[-1].metrics["provider_unattributed_ms"], 200.0)
+        finally:
+            release.set()
+            tasks = [background] if foreground is None else [background, foreground]
+            for pending in tasks:
+                pending.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def test_standalone_agent_node_executes_model_and_equipped_tool(self):
         tool = ToolDefinition(
             id="tool-echo", name="Echo", description="Echo text",
@@ -518,6 +590,71 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, ExecutionStatus.CANCELLED)
         self.assertEqual(result.output_payload["node_outputs"], {})
 
+    async def test_voice_execution_prefers_its_backup_after_approval_and_on_the_next_task(self):
+        from app.runtime.native.approvals import ApprovalManager
+
+        attempts = []
+
+        class LocalModel(OllamaModelClient):
+            async def agenerate_text(self, messages, **kwargs):
+                attempts.append(self.profile.model)
+                if len(attempts) == 1:
+                    assert kwargs["primary_voice_timeout"] == 0.2
+                    raise TimeoutError("Primary model timed out")
+                if len(attempts) == 2:
+                    return ModelResponse(content=None, provider="ollama", model=self.profile.model, tool_calls=[
+                        ModelToolCall(id="reviewed-echo", name="Echo Tool", arguments={"text": "Maple Hall"}),
+                    ])
+                return ModelResponse(content="Maple Hall", provider="ollama", model=self.profile.model)
+
+        self.model_registry.register("ollama", LocalModel)
+        self.profile = ModelProfileDefinition(
+            id=self.profile.id, name="Local backup fixture", provider="ollama", model="primary:27b",
+            base_url="http://localhost:11434", parameters={"voice_primary_timeout_seconds": 0.2},
+            fallback_strategy="manual",
+            fallback_models=[{"model": "backup:9b", "supports_tools": True, "supports_streaming": True}],
+        )
+        await self.runtime_registry.register_model_profile(self.profile)
+        self.engine.approval_manager.execution_store = self.execution_store
+        tool = ToolDefinition(
+            id="reviewed-echo", name="Echo Tool", description="Echo reviewed source",
+            input_schema={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+            output_schema={"type": "object"},
+            implementation=ToolImplementationReference(target="tests.native_test_tools", callable_name="echo_tool"),
+            security=_native_test_python_security(requires_approval=True),
+        )
+        workflow = self._workflow(tool=tool)
+        workflow.task_definitions.append(TaskDefinition(id="handoff", name="Briefing", description="Use the receipt",
+                                                         agent_id=workflow.agent_definitions[0].id,
+                                                         depends_on_task_ids=["task-1"]))
+        workflow.nodes.append(WorkflowNodeDefinition(id="briefing", name="Briefing", node_type="task", task_id="handoff"))
+        workflow.edges.append(WorkflowEdgeDefinition(source_node_id="node-1", target_node_id="briefing", edge_type="handoff"))
+        await self.runtime_registry.register_workflow(workflow)
+        trigger = {"type": "conversation", "created_by": "owner"}
+        execution = await self.runtime_registry.create_execution(workflow.id, {}, trigger, conversation_voice_origin=True)
+        waiting = await self.engine.start_execution(execution.id)
+        self.assertEqual(waiting.status, ExecutionStatus.WAITING_FOR_APPROVAL, waiting.error)
+        approval_manager = ApprovalManager(self.execution_store)
+        self.assertTrue(await approval_manager.approve(execution_id=execution.id, tool_id=tool.id))
+
+        restored = ExecutionEngine(workflow_repository=self.workflow_repository,
+                                   model_profile_repository=self.profile_repository,
+                                   execution_store=self.execution_store,
+                                   model_provider_registry=self.model_registry, approval_manager=approval_manager)
+        completed = await restored.start_execution(execution.id)
+        self.assertEqual(completed.status, ExecutionStatus.COMPLETED, completed.error)
+        self.assertEqual(completed.output_payload["final_output"], "Maple Hall")
+        self.assertEqual(attempts, ["primary:27b", "backup:9b", "backup:9b", "backup:9b"])
+        events = await self.execution_store.list_events(execution.id)
+        self.assertEqual(sum(event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED for event in events), 1)
+        selections = [event.payload.get("selection_reason") for event in events
+                      if event.event_type == ExecutionEventType.MODEL_FALLBACK_USED]
+        self.assertEqual(selections, [None, "same_voice_execution", "same_voice_execution"])
+
+        fresh = await self.runtime_registry.create_execution(workflow.id, {}, trigger, conversation_voice_origin=True)
+        self.assertEqual((await restored.start_execution(fresh.id)).status, ExecutionStatus.COMPLETED)
+        self.assertEqual(attempts[-2:], ["primary:27b", "primary:27b"])
+
     async def test_agent_node_deadline_bounds_model_call(self):
         self.model_registry.register("fake", lambda profile, env: SlowAsyncModelClient(profile, env))
         workflow = self._agent_node_workflow(timeout_seconds=1)
@@ -610,8 +747,8 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
             self.profile,
             None,
             [
-                '{"status":"sent","what_happened":"Discord notice sent.","discord_delivery":{}}',
-                '{"status":"sent","notice_text":"Discord notice sent.","discord_delivery":{}}',
+                '```json\n{"status":"sent","what_happened":"Discord notice sent.","discord_delivery":{}}\n```',
+                '```json\n{"status":"sent","notice_text":"Discord notice sent.","discord_delivery":{}}\n```',
             ],
         )
         self.model_registry.register("fake", lambda profile, env: client)
@@ -652,6 +789,66 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn('"notice_text"', system_prompt)
         self.assertIn("do not call tools again", repair_prompt)
+
+    async def test_downstream_briefing_repairs_omitted_dependency_evidence(self):
+        title = "Status (West) [Q4]"
+        url = "https://example.test/status?area=west"
+        evidence = {"title": title, "evidence_url": url}
+        final = {"briefing": f"{title} is available.", "evidence_url": url}
+        client = ScriptedModelClient(self.profile, None, [
+            json.dumps(evidence),
+            json.dumps({"briefing": "Status West Q4 is available.", "evidence_url": "https://example.test"}),
+            json.dumps(final),
+        ])
+        self.model_registry.register("fake", lambda profile, env: client)
+        agent = AgentDefinition(id="agent-evidence", name="Local assistant", model_profile_id=self.profile.id)
+        read = TaskDefinition(
+            id="read-page", name="Read", description="Verify the source.", agent_id=agent.id,
+            output_schema={"type": "object", "required": list(evidence)},
+        )
+        output_schema = {
+            "type": "object", "required": ["briefing", "evidence_url"],
+            "properties": {"briefing": {"type": "string"}, "evidence_url": {"type": "string"}},
+        }
+        report = TaskDefinition(
+            id="report-page", name="Report", description="Brief the caller.", agent_id=agent.id,
+            depends_on_task_ids=[read.id], output_schema=output_schema,
+            metadata={"required_dependency_evidence": [
+                {"field": "briefing", "dependency_task_id": read.id, "source_field": "title", "match": "contains"},
+                {"field": "evidence_url", "dependency_task_id": read.id, "source_field": "evidence_url"},
+            ]},
+        )
+        workflow = WorkflowDefinition(
+            id="workflow-copy-evidence", name="Briefing with evidence", entrypoint="read", default_runtime_adapter_id="native",
+            agent_definitions=[agent], task_definitions=[read, report],
+            nodes=[
+                WorkflowNodeDefinition(id="read", name="Read", node_type="agent", task_id=read.id, agent_id=agent.id),
+                WorkflowNodeDefinition(id="report", name="Report", node_type="task", task_id=report.id, agent_id=agent.id),
+            ],
+            edges=[WorkflowEdgeDefinition(source_node_id="read", target_node_id="report", edge_type="handoff")],
+        )
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+        completed = await self.runtime_registry.start_execution(execution.id)
+
+        self.assertEqual(completed.status, ExecutionStatus.COMPLETED)
+        self.assertEqual(completed.output_payload["final_output"], final)
+        self.assertEqual(completed.output_payload["node_outputs"]["read"], evidence)
+        self.assertEqual(report.output_schema, output_schema)
+        self.assertEqual(client.calls, 3)
+        self.assertIsNone(FakeModelClient.last_tools)
+        self.assertTrue(any("did not satisfy the task output schema" in str(message.content)
+                            for message in FakeModelClient.last_messages))
+
+        missing_value = ScriptedModelClient(self.profile, None, [
+            json.dumps({**evidence, "title": ""}),
+        ])
+        self.model_registry.register("fake", lambda profile, env: missing_value)
+        run = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+        failed = await self.runtime_registry.start_execution(run.id)
+        self.assertEqual(failed.status, ExecutionStatus.FAILED)
+        self.assertEqual(missing_value.calls, 1)
+        self.assertIn("must contain nonempty text", str(failed.error))
 
     async def test_native_runtime_skips_failure_branch_after_success(self):
         client = ScriptedModelClient(
@@ -856,6 +1053,102 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("agency.media.send", result.error)
         self.assertEqual(result.output_payload["final_output"]["notice"], "Delivery failure was routed.")
+
+    def test_required_terminal_success_rejects_a_masked_missing_file_receipt(self):
+        from app.runtime.native.tool_evidence import required_tool_result_error
+        from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID
+
+        tool_id = SYSTEM_COMMAND_RUN_TOOL_ID
+        task = TaskDefinition(
+            id="evidence-check", name="Read source", description="Read the approved source.",
+            metadata={"required_tool_ids": [tool_id], "required_tool_success_statuses": {tool_id: ["ok"]}},
+        )
+        state = NativeExecutionState(execution_id="fixture-run", workflow_id="fixture-workflow")
+        for message in ("File not found", "source.txt not found"):
+            with self.subTest(message=message):
+                masked = {
+                    "status": "ok",
+                    "exit_code": 0,
+                    "command": f'cat /uat/source.txt 2>/dev/null || echo "{message}"',
+                    "stdout": message,
+                }
+                receipts = [{"tool_id": tool_id, "result": masked}]
+                state.task_tool_results[task.id] = receipts
+                self.assertEqual(required_tool_result_error(task, state),
+                                 "Required terminal read reported missing source '/uat/source.txt'.")
+
+                receipts.append({"tool_id": tool_id, "result": {**masked, "stdout": "copper meadow seven"}})
+                self.assertIsNone(required_tool_result_error(task, state))
+
+        for command, stdout in (
+            ("cat source.txt", "File not found"),
+            ('cat source.txt 2>/dev/null || echo "notes.txt not found"', "notes.txt not found"),
+        ):
+            with self.subTest(command=command):
+                state.task_tool_results[task.id] = [{"tool_id": tool_id, "result": {
+                    "status": "ok", "exit_code": 0, "command": command, "stdout": stdout,
+                }}]
+                self.assertIsNone(required_tool_result_error(task, state))
+
+    def test_terminal_read_output_must_match_one_successful_file_receipt(self):
+        from app.runtime.native.tool_evidence import terminal_read_output_error
+        from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID
+
+        tool_id = SYSTEM_COMMAND_RUN_TOOL_ID
+        task = TaskDefinition(
+            id="read-briefing", name="Read briefing", description="Read an approved briefing file.",
+            output_schema={"type": "object", "properties": {"source": {"type": "string"}, "value": {"type": "string"}}},
+            metadata={"required_tool_ids": [tool_id],
+                      "required_terminal_read_evidence": {"path_field": "source", "content_field": "value"}},
+        )
+        state = NativeExecutionState(execution_id="fixture-run", workflow_id="fixture-workflow")
+
+        def receipt(command, stdout, *, truncated=False):
+            return {"tool_id": tool_id, "result": {"status": "ok", "exit_code": 0, "command": command,
+                                                   "cwd": "/uat", "stdout": stdout, "truncated": truncated}}
+
+        output = {"source": "/uat/briefing.txt", "value": "Maple Hall"}
+        records = [receipt('cat briefing.txt 2>/dev/null || echo "File not found"', "File not found"),
+                   receipt("ls", "briefing.txt\narchive"), receipt("cat archive/briefing.txt", "Maple Hall\n"),
+                   receipt("cat briefing.txt", "Maple Hall\n", truncated=True)]
+        state.task_tool_results[task.id] = records
+        self.assertIn("same successful terminal file read", terminal_read_output_error(task, state, output))
+        self.assertIsNone(terminal_read_output_error(task, state, {**output, "source": "/uat/archive/briefing.txt"}))
+
+        records.append(receipt("cat briefing.txt", "Maple Hall\n"))
+        self.assertIsNone(terminal_read_output_error(task, state, output))
+        self.assertIsNotNone(terminal_read_output_error(task, state, {**output, "value": "Cedar Room"}))
+
+    async def test_unattempted_required_tool_is_retried_before_accepting_task_output(self):
+        tool = ToolDefinition(
+            id="tool-echo", name="Echo Tool", description="Echo text",
+            input_schema={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+            output_schema={"type": "object"},
+            implementation=ToolImplementationReference(target="tests.native_test_tools", callable_name="echo_tool"),
+            security=_native_test_python_security(),
+        )
+        workflow = self._workflow(tool=tool)
+        workflow.task_definitions[0].metadata["required_tool_ids"] = [tool.id]
+        client = ScriptedModelClient(self.profile, None, [
+            "Finished without a receipt",
+            ModelResponse(content=None, tool_calls=[
+                ModelToolCall(id="tool-call-verified", name="echo_tool", arguments={"text": "checked"})
+            ]),
+            "Verified checked result",
+        ])
+        self.model_registry.register("fake", lambda profile, env: client)
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+
+        result = await self.runtime_registry.start_execution(execution.id)
+
+        self.assertEqual(result.status, ExecutionStatus.COMPLETED)
+        self.assertEqual(result.output_payload["final_output"], "Verified checked result")
+        self.assertEqual(client.calls, 3)
+        events = await self.execution_store.list_events(execution.id)
+        self.assertEqual(sum(event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED for event in events), 1)
+        self.assertTrue(any("lacks required tool receipts" in str(message.content)
+                            for message in FakeModelClient.last_messages))
 
     async def test_task_prompt_includes_bounded_delivery_runtime_context(self):
         self.model_registry.register("fake", lambda profile, env: FakeModelClient(profile, env, scenario="no_tool"))
@@ -1600,6 +1893,46 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event.task_id for event in task_events], ["task-2"])
         self.assertEqual(result.output_payload["node_outputs"]["node-1"], "Prior answer")
         self.assertEqual(result.output_payload["node_outputs"]["node-2"], "Final answer")
+
+    async def test_agent_retry_reuses_receipt_without_carrying_forward_the_unselected_failure_branch(self):
+        self.model_registry.register("fake", lambda profile, env: FakeModelClient(profile, env, scenario="no_tool"))
+        agent = AgentDefinition(id="agent-retry", name="Retry agent", model_profile_id=self.profile.id)
+        tasks = [
+            TaskDefinition(id=node, name=node, description=node, agent_id=agent.id)
+            for node in ("receipt", "delegate", "report-failure")
+        ]
+        workflow = WorkflowDefinition(
+            id="retry-delegation", name="Retry delegation", entrypoint="receipt", agent_definitions=[agent],
+            task_definitions=tasks,
+            nodes=[
+                WorkflowNodeDefinition(id=task.id, name=task.name, task_id=task.id, agent_id=agent.id,
+                                       node_type="agent" if task.id == "delegate" else "task")
+                for task in tasks
+            ],
+            edges=[
+                WorkflowEdgeDefinition(source_node_id="receipt", target_node_id="delegate"),
+                WorkflowEdgeDefinition(source_node_id="delegate", target_node_id="report-failure", edge_type="failure"),
+            ],
+        )
+        await self.runtime_registry.register_workflow(workflow)
+        replacement = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+        receipt = {"status": "generated", "storage_key": "voice/original.wav"}
+        replacement.metadata["task_retry"] = {
+            "task_id": "delegate", "node_id": "delegate", "prior_node_outputs": {
+                "receipt": receipt, "report-failure": {"status": "reported", "notice": "Missing dependency"},
+            },
+        }
+        await self.execution_store.update_execution(replacement)
+
+        result = await self.runtime_registry.start_execution(replacement.id)
+
+        self.assertEqual(result.status, ExecutionStatus.COMPLETED)
+        self.assertEqual(result.output_payload, {
+            "node_outputs": {"receipt": receipt, "delegate": "Final answer"}, "final_output": "Final answer",
+        })
+        task_events = [event.task_id for event in await self.execution_store.list_events(replacement.id)
+                       if event.event_type == ExecutionEventType.TASK_STARTED]
+        self.assertEqual(task_events, ["delegate"])
 
     async def test_replacement_execution_resumes_from_source_checkpoint(self):
         self.model_registry.register("fake", lambda profile, env: FakeModelClient(profile, env, scenario="no_tool"))

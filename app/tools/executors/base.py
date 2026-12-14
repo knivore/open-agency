@@ -32,6 +32,7 @@ class ToolExecutionContext:
     invocation_iteration: int | None = None
     deadline_at: datetime | None = None
     task_attempt: int = 1
+    workspace_fingerprint: str | None = None
 
     def safe_metadata(self) -> dict[str, str | None]:
         return {

@@ -550,7 +550,8 @@ class OpenAICodexModelClient:
             completed = subprocess.run(
                 command,
                 cwd=cwd,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 capture_output=True,
                 input=prompt,
                 timeout=timeout,

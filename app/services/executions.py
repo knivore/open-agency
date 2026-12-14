@@ -337,35 +337,35 @@ class ExecutionService:
         task = next((candidate for candidate in workflow.task_definitions if candidate.id == task_id), None)
         if task is None:
             raise WorkflowNotFoundError(f"Task '{task_id}' was not found in workflow '{workflow.id}'")
-        retry_node = next(
-            (
-                node
-                for node in workflow.nodes
-                if node.node_type == "task" and (node.task_id == task_id or node.id == task_id)
-            ),
-            None,
-        )
-        if retry_node is None:
+        retry_nodes = [node for node in workflow.nodes if node.node_type in {"task", "agent", "approval"}
+                       and (node.task_id == task_id or node.id == task_id)]
+        if not retry_nodes:
             raise WorkflowNotFoundError(f"Task '{task_id}' does not have a workflow graph node.")
 
         events = await self.context.execution_store.list_events(execution_id)
+        # A model can return a structured failure and reach a recovery branch
+        # without raising. The execution receipt identifies the failed node.
+        failed_node_ids = {
+            node_id for event in events if event.event_type == ExecutionEventType.EXECUTION_FAILED
+            for node_id in (event.payload.get("node_errors") or {})
+        }
+        failed_nodes = [node for node in retry_nodes if node.id in failed_node_ids]
+        candidates = failed_nodes or retry_nodes
+        if len(candidates) != 1:
+            raise ValueError(f"Task '{task_id}' does not identify a single failed graph node.")
+        retry_node = candidates[0]
         has_failed_task_event = any(
             event.task_id == task_id and event.event_type == ExecutionEventType.AGENT_STEP_FAILED
+            and event.payload.get("will_retry") is not True
             for event in events
         )
         snapshot = await self.context.runtime_registry.get_execution_state(execution_id)
         state = snapshot.state
         current_task_id = getattr(state, "current_task_id", None) if state is not None else None
-        if not has_failed_task_event and current_task_id != task_id:
+        if not failed_nodes and not has_failed_task_event and current_task_id != task_id:
             raise ValueError(f"Task '{task_id}' does not have failed runtime evidence on execution '{execution_id}'.")
 
-        source_node_outputs = {}
-        if state is not None and isinstance(getattr(state, "node_outputs", None), dict):
-            source_node_outputs = dict(state.node_outputs)
-        elif isinstance(source_execution.output_payload, dict):
-            node_outputs = source_execution.output_payload.get("node_outputs")
-            if isinstance(node_outputs, dict):
-                source_node_outputs = dict(node_outputs)
+        source_node_outputs = self._source_node_outputs(source_execution, state)
         prior_node_outputs = {
             node_id: output
             for node_id, output in source_node_outputs.items()
@@ -531,12 +531,12 @@ class ExecutionService:
 
     @staticmethod
     def _source_node_outputs(execution, state: Any | None) -> dict[str, Any]:
-        if state is not None and isinstance(getattr(state, "node_outputs", None), dict):
-            return dict(state.node_outputs)
         if isinstance(execution.output_payload, dict):
             node_outputs = execution.output_payload.get("node_outputs")
             if isinstance(node_outputs, dict):
                 return dict(node_outputs)
+        if state is not None and isinstance(getattr(state, "node_outputs", None), dict):
+            return dict(state.node_outputs)
         return {}
 
     async def cancel(self, execution_id: str) -> dict[str, Any]:

@@ -62,6 +62,20 @@ class ConversationAuditService:
     def audit_execution_id(self, conversation_id: str) -> str:
         return f"conversation-audit-{conversation_id}"
 
+    async def latest_voice_fallback(self, conversation_id: str, *, turn_id: str,
+                                    model_profile_id: str) -> dict[str, Any] | None:
+        try:
+            events = await self.context.execution_store.list_events(self.audit_execution_id(conversation_id))
+        except Exception:
+            return None
+        for event in reversed(events):
+            if (event.event_type == ExecutionEventType.LLM_RESPONSE_CREATED and event.model_request_id
+                    and event.metadata.get("turn_id") == turn_id and event.payload.get("call_kind") == "direct_reply"
+                    and event.payload.get("model_profile_id") == model_profile_id):
+                backup = event.payload.get("voice_fallback")
+                return backup if isinstance(backup, dict) else None
+        return None
+
     async def _ensure_execution(self, *, conversation_id: str, execution_id: str) -> None:
         existing = await self.context.execution_store.get_execution(execution_id)
         if existing is not None:

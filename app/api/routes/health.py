@@ -130,7 +130,7 @@ def create_health_router(context: Optional[ApiContext] = None) -> APIRouter:
             blockers.append("main_agent_not_configured")
 
         ready = not blockers
-        next_path = "/workflows" if ready else "/setup"
+        next_path = "/assistant" if ready else "/setup"
         openvoice = OpenVoiceSetupService().status()
         return {
             "ready": ready,

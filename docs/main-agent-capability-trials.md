@@ -20,6 +20,2034 @@ sessions for Agency tools.
    tool in the running product.
 6. Report separately: implemented, tested in isolation, verified through chat, and awaiting user authentication/consent.
 
+## Local Ollama voice assistant baseline, 2026-12-08
+
+The [voice assistant acceptance checklist](ollama-voice-assistant-uat.md) targets the local Ollama experience. The first
+Windows runs used the `qwen3.5:9b` profile with thinking disabled and verified the two-tool surface through Agency's
+normal main-agent conversation service in an isolated context.
+
+- The first PowerShell proposal reached approval and executed. Its pipeline produced `Split-Path` errors. During the
+  follow-up Ollama's CUDA inference process exited and `/api/chat` returned HTTP 500.
+- A fresh `qwen3.5:9b` terminal retry received HTTP 500 before a command proposal. `gemma4:e4b` then reached approval
+  and ran a pipeline that used an incorrect column name and returned blank totals with exit status zero. Its model
+  follow-up also received HTTP 500. Terminal acceptance requires the correct totals and a successful final reply.
+- The initial public-web request encoded the capability search as terminal text and reached a shell approval. Agency now
+  returns a corrective tool result for that form before creating an approval. The Ollama adapter now names tool results
+  with `tool_name`. In a fresh run the same model called the discovery function directly, opened `example.com` with
+  Patchright, and returned the verified title and an excerpt in three model calls. [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling)
+- The 28 existing speech and voice fixtures passed with test identity settings. Windows System.Speech generated a
+  valid mono PCM WAV from synthetic text. Local speech-to-text and playback from a main-agent reply remain acceptance
+  items.
+- The focused Ollama, capability, speech, and voice regression run passed all 74 tests.
+
+## Native PowerShell baseline recovery, 2026-12-08
+
+Two fresh Main Agent chats on native Windows used `pwsh`, local Ollama `qwen3.5:9b` on CPU, and a disposable
+`scores.csv`. Each fixture supplied the first faulty PowerShell proposal to reproduce the baseline, while later
+proposals and replies came from real Ollama. Each command required its own review within the original turn.
+
+| Baseline condition | Observed recovery |
+| --- | --- |
+| `Split-Path` parameter-set error | The command exited `1` and returned the real PowerShell diagnostic. Ollama proposed `Get-Content -LiteralPath scores.csv`, read all four rows, and returned the verified total **44** in 40.9 seconds. |
+| A wrong property produced zero exit status and empty output | Ollama reviewed a five-line preview, then requested a separate `Measure-Object` read. The final receipt reported **six rows** and a sum of **63** on the `points` column. The turn completed in 45.6 seconds. |
+
+Both files retained their original hashes. The native receipts, model calls, and scratch runner are under
+`%LOCALAPPDATA%\OpenAgency\voice\owner-acceptance`. The previous baseline's capability-discovery failure is covered
+by the managed-browser repeat above. The CUDA failures are covered by the
+[delegated workflow](#verified-workflow-briefing-handoffs-on-windows-2026-12-08) and
+[live voice](#live-voice-cpu-fallback-after-a-reviewed-read-2026-12-08) runs.
+
+## Recorded voice API trial on Windows, 2026-12-08
+
+- An authenticated in-process Agency API trial uploaded an Opus WebM recording created from Windows text-to-speech.
+  Windows Speech Recognition returned “The agency local speech acceptance fixture.” The normal main-agent turn sent that
+  transcript to real local Ollama using an isolated `llama3.2:3b` profile. The reply contained the expected
+  “verified” marker. The reply endpoint generated a 2.06-second PCM WAV and returned 404 for a different user.
+- Windows Speech Recognition also changed phrases in several ordinary question fixtures, including “two plus two.”
+  Windows Application Control blocked the optional CTranslate2 binary in an isolated Windows install. In a disposable
+  Linux container, Faster Whisper `tiny.en` transcribed the acceptance phrase and Linux text-to-speech produced a WAV.
+- The default Ollama runner returned HTTP 500 during the audio trial. The passing profile used `num_gpu=0` and
+  `num_ctx=4096` on the same host. The owner's main-agent profile remained in use outside of the fixture.
+- All 66 focused conversation, speech, voice, provider, and architecture tests passed with isolated test stores.
+- Audible playback on the owner's device, human speech accuracy, and voice-requested tool execution remain pending in
+  the acceptance checklist.
+
+## Typed and spoken workshop context on Windows, 2026-12-08
+
+A fresh conversation on the daily local Ollama profile alternated typed requests with actual WAV uploads
+through the recorded-voice API. A typed turn set the workshop to **3 p.m. in the Maple Room**. A spoken
+question retrieved both details in the same chat. A later spoken correction was transcribed as “fall in the
+afternoon.” The next typed query still returned the confirmed **3 p.m.**. A clearer replacement clip supplied
+**4 p.m.** and retained the room. The final typed follow-up returned **4 p.m. in the Maple Room**. The spoken
+replies were synthesized locally and the final 4 p.m. reply was verified from its WAV.
+
+The responses to the unclear transcript varied between identifying the ambiguity and repeating the confirmed
+time. A prompt-only experiment also repeated the confirmed time. Narrow and wide recognizer beam settings all
+misheard “four” in that clip, while the clearer clip produced the right time at every tested setting. A reliable
+clarification response and the owner's physical microphone acceptance remain open. The confirmed transcript,
+audio, and diagnostics are under `%LOCALAPPDATA%\OpenAgency\voice\owner-acceptance`.
+
+## Local speech recognizer comparison and spoken start-time clarification, 2026-12-08
+
+The Windows workstation replayed 19 labeled synthetic inputs through the normal Faster Whisper path in an
+offline Docker container. The set covered filenames, a named subtotal, a calendar utility, paired source
+requests, consent wording, spoken Stop, times, and silence. The score checks required details in each transcript.
+
+| Recognizer | Inputs with all required details | Median warm transcription | First clip with model load |
+| --- | ---: | ---: | ---: |
+| `base.en` | 17/19 | 0.39 s | 1.24 s |
+| `small.en` | 18/19 | 0.85 s | 3.38 s |
+| `large-v3-turbo` | 18/19 | 3.01 s | 10.79 s |
+
+Both alternatives retained “Tuesday at 9:30” and the optional utility name where the original recognizer lost
+details. Every model missed “four” in the unclear workshop correction. Changing the clip's speed, leading silence,
+and loudness also left that word unresolved. The candidate artifacts use pinned revisions and verified weight
+digests. [Small English model](https://huggingface.co/Systran/faster-whisper-small.en) ·
+[Faster Whisper model mapping](https://github.com/SYSTRAN/faster-whisper/blob/master/faster_whisper/utils.py)
+
+With `small.en`, local Qwen initially treated the incomplete transcript as a new broad start time. Agency now
+asks for the missing clock time when a spoken edit supplies only a part of the day and the conversation establishes
+an exact start time for that event. The replay asked aloud what time in the afternoon the workshop should start.
+A typed query still returned **3 p.m. in Maple Room**. The clear spoken correction and a final typed query both
+returned **4 p.m. in Maple Room**. The focused regression also exercised an exact replacement, an explicitly broad
+window, a different event, and typed input.
+
+The workstation now uses local `small.en` with the daily Qwen profile. Before deployment, the recorded score
+total, calendar fallback, and live Oak correction passed through the candidate recognizer. The deployed backend
+reported healthy and read back Tuesday at 9:30 a.m. and the spoken clarification. The evidence and previous
+mount configuration are in
+`%LOCALAPPDATA%\OpenAgency\voice\recognizer-comparison-20261208`.
+
+## Browser voice on the deployed runtime images, 2026-12-12
+
+The test used the same backend and frontend runtime images as the running Windows workstation. It mounted the
+same frontend source and dependencies and the installed Faster Whisper `small.en` model. The disposable backend
+used the daily Qwen profile and an isolated data store. A test account was bootstrapped there and signed in
+through the browser's normal credentials route. Chromium received synthetic input through the microphone API.
+
+**Record voice message** and **Send recording** captured one browser recording, displayed its transcript, and
+played the spoken reply “Yellow pineapple.” In the same chat, **Start live voice** accepted the scratch-file
+total and an Oak-only correction. Each turn waited for its own review and ran one approved read. From the end
+of each input, the spoken replies began after 23.1 and 25.8 seconds, including review. The recorded and live
+replies played to completion, and **End live voice** released the capture track. There were zero browser errors
+or failed HTTP requests in the verified run.
+
+Local readback confirmed all three WAV replies. The evidence and repeat runner are under
+`%LOCALAPPDATA%\OpenAgency\voice\deployed-browser-parity-20261212`. The installed Assistant's owner-scoped
+status reported the daily profile and both Local Access targets awaiting pairing. Physical device acceptance
+and native macOS remain on the checklist.
+
+## Combined voice Stop and correction on Windows, 2026-12-12
+
+An isolated Assistant session used the installed runtime images, local Faster Whisper `small.en`, the daily
+Ollama profile, and browser-fed audio. A live request to total all teams in a scratch `scores.csv` waited
+for review. One recording said “Stop. Then read the scores file again and tell me the total points for
+Oak only.” The original review closed as cancelled, the correction started a new turn and review, and
+the audit recorded one successful read after the new review was approved. The browser played the final
+reply to completion. Offline readback of the saved WAV confirmed **18 for Oak**.
+
+In a repeat, Faster Whisper heard “Oak-only” as “out-only.” The Stop still closed the original review.
+A clearer recording said “Stop, then use the scores file to find the total points for the Oak team.”
+The full browser run passed with that recording. It captured two accepted uploads, one cancelled review,
+one approved read, playback of the correct result, and microphone release with no browser or HTTP errors.
+
+The API regression sent the same recording concurrently and replayed it afterward. All three requests
+returned stable turn identities and caused a single correction dispatch. The old review refused a late
+approval. All 124 conversation API and main-agent tests passed. The audited WAV readback is in
+`combined-stop-oak-team/verified-summary.json` under
+`%LOCALAPPDATA%\OpenAgency\voice\combined-voice-stop-20261212`, alongside the browser runner.
+The installed Windows backend passed the health check and spoken Stop parser smoke after deployment.
+
+## Overlong live voice recovery on Windows, 2026-12-12
+
+The live worklet previously turned its 45-second cutoff into an upload and began capturing the rest
+as another request. The fix discards the whole recording, waits for a pause, and tells the user how to
+retry or switch to a recorded message. A worklet regression covers continued speech after the cutoff,
+a pause too short to separate requests, and the first complete request after a full pause.
+
+In a disposable, authenticated Assistant session, Playwright Chromium at 1280 × 900 fed a real
+`MediaStream` with 47 seconds above the speech threshold. The warning appeared and the browser sent
+zero uploads from that input. A shorter spoken request cleared the warning, generated the only
+audio upload and Ollama call in the trial, and played a complete reply. Offline Faster Whisper read
+back “yellow pineapple” from the reply WAV. Ending live voice released the capture track. The browser
+reported zero console errors and failed HTTP requests. The Browser plugin and its skill were absent
+from the session. The Playwright fixture injected a synthetic microphone stream.
+
+All 46 frontend conversation tests passed, along with TypeScript and targeted lint checks. The
+installed frontend mounts the updated source, which matched the host file hashes. The browser,
+WAV and audit evidence are under
+`%LOCALAPPDATA%\OpenAgency\voice\live-voice-overlong-20261212\overflow-recovery`.
+
+## Queuing a live voice correction on Windows, 2026-12-12
+
+Before the fix, a second utterance captured while the first recording awaited its HTTP receipt was lost
+with a request to repeat it. That fix held one follow-up in the live session until the preceding
+receipt arrived. Retrying the preceding recording preserved its recording ID and the waiting follow-up.
+Ending live voice, switching chats, or dismissing a failed recording clears the unsent audio.
+
+In an authenticated Playwright Chromium session on the installed runtime images, the test held the
+first audio receipt while local Ollama opened a review for all teams in a scratch `scores.csv`. A
+synthetic microphone stream supplied “Stop, then use the scores file to find the total points for
+the Oak team.” Assistant showed “Follow-up queued” and sent no second upload until the receipt was
+released. It then sent one correction, cancelled the original review, and opened a fresh one. Only the
+approved read ran. The final WAV played to completion and offline readback verified **18 points for Oak**.
+
+The frontend regression covers a delayed receipt, a recognizer failure followed by retry, and ending
+live voice with a queued recording. It verifies the exact Stop target and the upload counts.
+All 49 frontend conversation tests passed, with TypeScript and targeted lint checks. The verified
+readback and audit counts are in `final-queued-reply/verified-summary.json` under
+`%LOCALAPPDATA%\OpenAgency\voice\queued-live-correction-20261212`, alongside the browser runner.
+
+## Several live voice requests while an upload is pending on Windows, 2026-12-12
+
+An authenticated Chromium session held the first audio upload receipt after local transcription. Assistant
+collected three more recordings, then showed a repeat instruction for the next one because the queue was full.
+The browser sent no follow-up uploads until the first receipt arrived. It then submitted the waiting clips in
+capture order. Local Faster Whisper `small.en` transcribed them as “red apple,” “silver moon,” and “blueberry.”
+The earlier trial's “green pear” clip was read as “green hair,” so the repeat used “silver moon.”
+
+Local Ollama `qwen3.5:9b` answered all four accepted requests under their own turn IDs. Browser audio played the
+newest answer. **Play reply** on the older “red apple” message played that saved reply without creating a new
+request. Repeating the recording that exceeded capacity submitted “orange mango” once and played its answer.
+The trial used synthetic input and local eSpeak NG output on the installed runtime images.
+
+The backend regression also verifies that an ordinary follow-up preserves pending reviews, reuses its original
+turn on retry, and leaves Stop scoped to the named target. In the second passing browser run, the fixture
+returned `504` after the backend accepted “red apple.” The automatic retry recovered the same ID and preserved
+the earlier request. Six HTTP uploads produced five user turns and five Ollama generations. Offline readback
+of the three played WAVs returned “blueberry,” “red apple,” and “orange mango.” All 55 frontend conversation
+tests and 18 backend conversation API tests passed. The browser runner and `verified-receipt-retry` receipts
+are under `%LOCALAPPDATA%\OpenAgency\voice\multi-live-followup-20261212`.
+
+## Live voice recovery after a rejected recording on Windows, 2026-12-12
+
+An authenticated Chromium session held a genuine `VOICE_NO_SPEECH` response from local Faster Whisper `small.en`.
+While the browser waited, two more recordings entered the live queue. After the rejection arrived, Assistant
+kept the repeat notice visible and sent both valid recordings in capture order. The rejected clip created no
+user turn, and the earlier terminal review remained pending.
+
+In the first browser trials, Ollama answered both later turns with “red apple” even though their transcripts
+were distinct. The conversation service now limits each prompt to history available at that turn's origin and
+evidence saved for that turn. Tool calls waiting for approval stay in the chat and out of provider replay.
+When several unanswered user messages are adjacent, the Ollama prompt labels the current request and keeps the
+earlier messages as context. With that change, local `qwen3.5:9b` answered “red apple” and “yellow pineapple”
+under their corresponding turn IDs. The newest reply played to completion while the repeat notice remained.
+
+After both follow-ups, approving the original terminal read produced one successful receipt and the saved
+reply “The total is 44.” **Play reply** replayed that older answer. A new spoken request cleared the repeat
+notice and got its own audible reply. Offline readback confirmed “yellow pineapple,” “The total is 44,” and
+“orange mango.” The trial used synthetic microphone input and local eSpeak NG output. The runner, screenshot,
+receipts, and WAVs are under `%LOCALAPPDATA%\OpenAgency\voice\live-rejected-queued-20261212\verified-recovery`.
+
+All 56 frontend conversation tests and 135 focused backend tests passed, including the interleaved prompt,
+scoped Stop, and completed tool replay regressions.
+
+## Terminal runtime receipts and Windows shell recovery, 2026-12-12
+
+The terminal receipt identifies the runtime OS, selected shell, resolved starting directory, and exit
+status. The standard Windows launcher uses a Linux backend container. A native Windows backend can use
+PowerShell. The receipt reports the shell's runtime, which can differ from the machine running the browser.
+
+The native Windows test used local `qwen3.5:9b` to review a read of a disposable file. PowerShell returned the
+unique value, and the structured receipt reported `Windows`, `pwsh`, the scratch directory, and exit code
+`0`. A plain-language repeat initially proposed `cat` with the automatic Windows shell, which selects
+`cmd.exe`. The command failed. Agency now returns a corrective tool result before review when `cat`,
+`ls`, or `pwd` is unavailable in that shell. An installed executable can still run.
+
+The repeat completed on native Windows with one approved `Get-Content` command. Its stdout only contained
+the file value, and the model accurately reported both the value and the terminal OS. The file was unchanged.
+The same request in the backend runtime image used `cat` with Bash. Its receipt reported Linux, the scratch
+directory, and exit code `0`. The reply reported Linux and the correct value for that run. Both natural-language
+trials created a single approval. The backend regression run passed all 185 shell, tool, and main-agent tests.
+After deployment, the Windows workstation's backend was healthy and a smoke command returned Linux,
+Bash, `/app`, and exit code `0`. The scratch runner and receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\terminal-receipts-20261212`.
+
+## Fresh local voice setup on Windows, 2026-12-12
+
+The Windows workstation ran `./agency voice-setup` against a fresh Compose project. The installer downloaded
+the pinned English Faster Whisper files, verified their sizes and SHA-256 hashes, and published the complete
+model to the named volume. A second run verified the existing files with networking disabled. The backend
+then used that read-only volume and Faster Whisper to transcribe the test recording offline.
+
+In a second, isolated browser trial, the backend started with an empty model volume. The first live
+recording returned HTTP 503 and Assistant displayed the setup command. After the installer finished,
+**Retry recording** reused the same recording ID and sent one turn to local Ollama. The reply played to
+completion. Offline readback confirmed “yellow pineapple,” and ending live voice released the capture track.
+This trial used browser-fed synthetic audio.
+
+All 25 backend speech, installer, and conversation API tests passed, along with 49 frontend conversation
+tests, type checking, and targeted lint. The installer log, screenshots, audio, and verified summary are
+under `%LOCALAPPDATA%\OpenAgency\voice\local-model-setup-20261212`.
+
+## Rejoining a live voice conversation on Windows, 2026-12-12
+
+Three separately signed-in Chromium sessions used the same disposable account, the deployed runtime images,
+local speech, and local Ollama. The first session submitted a browser-fed utterance and played the answer.
+The second opened that conversation from history. It stayed quiet until **Play reply** fetched the original
+message's WAV. The browser replayed it without another audio upload.
+
+The second session then spoke a new request to total all teams in a scratch `scores.csv` and closed while
+the file read awaited review. The third session reopened the chat, started live voice, and said “Stop, then
+use the scores file to find the total points for the Oak team.” Agency cancelled the saved review and issued
+a new one for the correction. After approval, the only terminal command ran successfully and the browser
+played the corrected reply. Offline readback confirmed “yellow pineapple” for the replay and **18 points for
+Oak** for the correction. Ending live voice released the capture track. The trial used synthetic microphone audio.
+
+The 51 frontend conversation tests, type check, and targeted lint passed. Browser evidence and the two
+reply recordings are under `%LOCALAPPDATA%\OpenAgency\voice\rejoined-voice-20261212\confirmed-rejoin`.
+
+## Stopping overlapping live voice tasks on Windows, 2026-12-12
+
+An authenticated Chromium fixture held an earlier spoken request at the main agent's routing step. The browser
+then sent a separate voice request to local Ollama `qwen3.5:9b`. Both pending messages showed **Stop this turn**.
+Selecting the control on the earlier message saved a Stop marker for that turn and signalled its waiting task.
+The newer request completed and played “yellow pineapple.”
+
+In a second conversation, the earlier request stayed pending through the newer reply. A fresh signed-in browser
+reopened that conversation from history and restored the earlier request's control from its saved voice dispatch.
+Local Faster Whisper `small.en` transcribed “Please stop working.” The spoken request saved a Stop marker for
+the remaining task, played a local eSpeak NG acknowledgment, and kept the newer reply visible. Both original
+tasks received cancellation before reaching Ollama. The two newer requests each generated one answer.
+
+Offline readback returned “yellow pineapple” for both follow-ups. It read the Stop acknowledgment's first
+word as “top” and recognized “requested. Completed actions are retained.” The saved acknowledgment says
+“Stop requested. Completed actions are retained.”
+
+The test used synthetic microphone input, and all 58 frontend conversation tests passed. The runner, screenshots,
+receipts, and WAVs are under `%LOCALAPPDATA%\OpenAgency\voice\overlapping-voice-stop-20261212\verified-overlap`.
+
+## Initial Qwen3.6 35B task comparison on Windows, 2026-12-12
+
+The installed `qwen3.5:9b` and `qwen3.6:35b` both took the same recorded calendar request through local Faster
+Whisper `small.en` and the normal Main Agent approval path. Both profiles used CPU inference, a 12,288-token
+context, and the same recorded prompt, calendar file, and tool configuration. The task asked Agency to check for
+an optional utility, then recover the Design Review time and room from the calendar export.
+
+The 9B profile ran a reviewed shell lookup and received the missing-program result. It then proposed searching
+inside the disposable workspace for the calendar. The 35B profile proposed a compound operation covering the
+workspace and several program directories outside it. The fixture withheld approval at those points. Its exact
+command allowlist rejected the 9B workspace search, and the 35B search requested a broader scope. The earlier 9B
+acceptance pass had verified the calendar fallback with an approved read. The new comparison establishes what
+both models proposed and leaves completion quality and comparable response times open.
+
+For the next comparison, review proposed operations for their actual read scope on identical owner-approved
+fixtures. Require the answer to match the source receipt, and record response time after approval. The trial
+scripts and provisional receipts are under `%LOCALAPPDATA%\OpenAgency\voice\ollama-task-comparison-20261212`.
+
+In the reviewed repeat, both programs' read-only checks were approved in the disposable container. Each model
+confirmed the utility was absent, then requested the file path while `workshop.ics` was present in its working
+directory. Both runs count as incomplete. The 9B returned that response in about 31 seconds and the 35B in about
+30 seconds, excluding time spent waiting for review. These timings measure incomplete replies. The actual tool
+receipts and audio are under `%LOCALAPPDATA%\OpenAgency\voice\reviewed-ollama-comparison-20261212`.
+
+## Scoped terminal recovery on both Ollama profiles, 2026-12-12
+
+The next repeat used the same recording, calendar, local speech providers, and CPU settings. It counted a pass
+only after the reviewed commands checked the utility, read the source, and confirmed that the file was intact.
+Both local models returned **17:45 Singapore time, Cedar Room**, and offline readback verified both reply WAVs.
+
+| Ollama profile | Reviewed commands | Time to verified text, excluding review wait |
+| --- | --- | ---: |
+| `qwen3.5:9b` | Utility check, working directory listing, calendar read | 72.7 s |
+| `qwen3.6:35b` | Combined utility check and file discovery, calendar read | 30.4 s |
+
+The 9B had previously proposed a root search during recovery. That command never ran. With the fix, the failed
+lookup keeps the requested fallback pending, and Agency proposes listing the working directory from the actual
+receipt. The user review still applies to both the listing and the calendar read. The 35B found the file during
+its reviewed initial check and then proposed reading it directly. This single trial supports testing the 35B on
+more multi-step work before deciding whether to change the daily profile.
+
+The final backend regression run passed 136 tests. The signed-in API trial used a synthetic recording on Windows
+with a disposable Docker backend. Model results, approval decisions, audio, and the runner are under
+`%LOCALAPPDATA%\OpenAgency\voice\scoped-calendar-fallback-20261212`.
+
+## Local model comparison for mixed sources and delegation, 2026-12-12
+
+Both Qwen profiles used the same 12,288-token context, CPU inference and zero-temperature configuration. The inventory
+cases used the same recording, an isolated Notepad companion fixture and a scoped terminal file read. The workflow case
+used a local page with a known title and a real managed Patchright browser. It required the Main Agent to return the
+title and URL to a downstream writer with no tool grants. The resulting briefing copied both exactly and produced a WAV.
+
+| Case | Qwen3.5 9B | Qwen3.6 35B | Result |
+| --- | ---: | ---: | --- |
+| Inventory with shortages | 69.0 s | 40.1 s | Both spoke six tape units and three clips missing. |
+| Fully stocked inventory | 64.8 s | 37.7 s | Both returned “No shortages.” The offline recognizer heard “No shortage in” for both, so exact spoken readback remains open. |
+| Managed-browser workflow briefing | 47.1 s | 28.0 s | Both returned the exact title and URL with one scoped receipt. Offline readback recovered the same title. |
+
+Inventory timing ends at the verified text. Workflow timing ends at execution completion. The tests verified that
+each inventory run read the selected window before the approved file, used the expected receipts, and preserved the
+file. The 35B was faster in these single runs. Hardware acceptance and repeated measurements are still needed before
+changing the daily profile. Reports, source receipts and WAVs are under `%LOCALAPPDATA%\OpenAgency\voice\paired-stock-ollama-comparison-20261212`
+and `%LOCALAPPDATA%\OpenAgency\voice\delegated-browser-ollama-comparison-20261212`.
+
+## Local companion microphone transport, 2026-12-12
+
+A native test client connected over WebSocket with a scoped bearer token and streamed 16 seconds of 16 kHz mono PCM
+into a disposable Windows Docker backend. Local Faster Whisper `small.en` returned the accepted transcript 3.9 seconds
+after commit. The client reconnected and replayed the same UUID and audio. Agency returned the original receipt and the
+conversation retained one user turn.
+
+Local `qwen3.5:9b` proposed three reviewed terminal commands. The task checked the missing utility, found and read
+the scratch calendar, and preserved the source. The native client's authenticated conversation event stream replayed
+the assistant's reply. Local speech generated the progress and final WAVs. Offline readback verified **17:45 Singapore
+time, Cedar Room**. The tests cover the owner and write scope, token revocation before commit, buffer limits, and
+spoken Stop closing the selected turn's review while another review stays pending. The fixture used a synthetic
+recording. Continuous local transcription, streaming reply audio, and physical device acceptance remain open.
+
+The conversation, Main Agent, and voice recovery regression run passed 131 tests. The runner, receipts and audio are
+under `%LOCALAPPDATA%\OpenAgency\voice\companion-voice-ingress-20261212`.
+
+## Revocable voice companion pairing, 2026-12-12
+
+A signed-in owner issued a one-use invitation for one conversation. The headless native client raced two exchanges
+against a disposable PostgreSQL backend, and exactly one succeeded. The device token worked for the selected
+conversation's voice input, events, and audio. The API refused its attempts to read a different conversation's
+audio, list approvals, and manage tokens.
+
+The first file task left the export unnamed. The model proposed reading the test recording, and that command was
+declined. The repeat named the actual calendar, separated it from the runner's media files, and used a fixture
+alias for the uppercase extension recognized by local speech. Local Faster Whisper accepted the recording 3.5 seconds
+after commit. The owner approved one calendar read, and local Qwen3.5 9B returned **17:45 Singapore time, Cedar Room**.
+The calendar data was unchanged and offline readback recovered the same answer. The fixture ran without cloud speech
+credentials.
+
+After the API process restarted, the existing device token reconnected and returned the same transcript receipt
+and saved reply. The owner then revoked the pairing while the client had an open event stream. The stream closed at
+its next heartbeat. New speech and WebSocket requests were denied. The 200-test regression run covered the API,
+local auth, voice recovery, and SQL token rotation. Trial assets and receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\voice-device-pairing-20261212`. The fixture used a synthetic recording and native
+protocol client. Phone and glasses hardware acceptance remains open.
+
+## Phone browser voice companion, 2026-12-12
+
+The signed-in Assistant created a real invite from **Pair phone → Create pairing code**. The browser companion
+redeemed it and a second redemption was refused. The paired page allows microphone access on its own secure origin,
+and an HTTP test using a non-loopback hostname verified that code entry and pairing were disabled.
+
+In Chromium with a Pixel 7 viewport and a synthetic microphone recording, the browser streamed PCM while the microphone
+was open. The first trial ended the fixture before the spoken room question. The retest waited for the full recording,
+and the transcript captured both the time and room questions. The client reloaded during the pending turn, waited for
+owner approval, and played the reply it received from local Qwen3.5 9B and the system speech engine. The approved
+calendar output and reply both established **17:45 Singapore time, Cedar Room**.
+
+A repeat dropped the first accepted receipt. The browser reconnected, sent the same audio bytes and recording ID,
+and completed the same persisted turn. The owner revoked the device after playback, and a later connection sent
+no PCM. Playwright captured mobile pairing, pending review, playback, and desktop pairing views. There were no page
+errors or browser console warnings. The backend group passed 80 tests, and the frontend group passed 69 tests and
+type checking. Evidence is under `%LOCALAPPDATA%\OpenAgency\voice\phone-browser-companion-20261212`.
+
+This test used emulation. The installed backend currently listens on loopback. A physical phone needs a reachable
+HTTPS address, and physical microphone, speakers, and glasses are still open. This initial browser trial buffered
+microphone frames until commit and played a complete audio file after the saved reply arrived.
+
+## Local speech streaming in the browser companion, 2026-12-12
+
+The Pixel 7 browser fixture recorded the same local calendar request using a synthetic microphone and no cloud speech
+credential. Faster Whisper `small.en` began producing previews as audio arrived. The first preview was displayed 4.5
+seconds after Record in the repeat with the model already loaded and 7.5 seconds after Record with the model cold.
+The conversation history stayed empty while the preview was visible. Finish recording produced one complete, persisted
+transcript about 1.2 seconds after commit. Reloading resumed that turn and showed its approval state.
+
+With the review accepted, local Qwen3.5 9B read the calendar and saved **17:45 Singapore time, Cedar Room**. The speech
+endpoint returned 22,050 Hz PCM from eSpeak. The browser test slowed delivery after the first audio chunk and verified
+that playback began while later chunks were still in transit. It exercised Pause and confirmed that revocation blocked
+a new recording. Offline readback of the streamed PCM verified the time and room. The final run found no synthesizer
+processes left after streaming. The 83-test backend run covered preview, revocation during streaming, file playback
+fallback, and the existing conversation and token APIs. Other local speech engines can serve the existing audio file.
+
+Evidence is under `%LOCALAPPDATA%\OpenAgency\voice\local-speech-stream-20261212`. The trial starts reply synthesis
+from the saved assistant message. Physical devices, their time to first audible response and verified answer, and a
+private HTTPS route to the installed backend remain open.
+
+## Local wake and hands-free browser companion, 2026-12-12
+
+A Pixel 7 Chromium fixture used a synthetic microphone, the OpenWakeWord classifier running in the browser,
+Faster Whisper `small.en`, local Ollama `qwen3.5:9b`, and streamed eSpeak audio. Pairing left the microphone off.
+After opt-in, an ambient sentence and the wake phrase alone opened zero voice WebSockets and made zero conversation
+entries. The request “What is 2 plus 2?” sent one recording and received the spoken answer `4`. A follow-up asking
+to add three used the same conversation, without another wake phrase, and returned `7`.
+
+During a longer spoken reply, a second wake stopped the browser's PCM sources. The next recording, “Stop”, used
+the long reply's origin as its stop target. The server receipt returned that exact stopped turn. Backgrounding the
+page ended the microphone track. After re-enabling hands-free mode, explicit mute also ended the track. The trial
+observed four accepted recordings, no page errors and no browser console warnings. The backend remains on loopback.
+Physical phones, glasses, lock-screen listening, and acoustic echo in the room still require device trials.
+
+Evidence and the runnable Windows fixture are under `%LOCALAPPDATA%\OpenAgency\voice\hands-free-20261212`.
+Run its `run.ps1` from the repository root with the local Ollama model and speech model in place. [Companion setup](runbook.md#enable-hands-free-voice-on-the-paired-companion)
+
+## Loopback-only companion voice trial, 2026-12-12
+
+Chromium with a Pixel 7 viewport, the Agency API, and Ollama 0.40.16 shared a Docker network namespace whose only
+interface was loopback. There was no default route, and an attempt to connect to a public address returned
+`ENETUNREACH`. The downloaded `qwen3.5:9b` and Faster Whisper `small.en` assets were mounted read-only before the
+run. Browser requests stayed on the companion's local origin. [Docker network isolation](https://docs.docker.com/engine/network/drivers/none/) [Ollama Docker setup](https://docs.ollama.com/docker)
+
+The browser streamed a synthetic microphone recording, displayed a pre-commit transcript preview, and rejoined the
+pending turn after a reload. An approved `cat` read of the scratch calendar produced a receipt bound to that same turn.
+Ollama returned **17:45 Singapore time, Cedar Room**. The locally synthesized eSpeak NG reply was streamed as PCM,
+and browser playback started before delivery finished. A second Faster Whisper pass over the saved reply recovered
+the same time and room. The calendar hash matched before and after the read. Revocation blocked the next capture.
+
+The preview appeared 6.90 seconds after Record and the confirmed transcript appeared 1.13 seconds after Finish.
+The first scheduled reply audio was 76.56 seconds after Finish. That includes the cold Ollama load and the terminal
+approval. The browser reported zero console warnings and page errors. This test used simulated microphone input.
+
+The replay runner, network and model identity checks, screenshots, receipt, and WAV are under
+`%LOCALAPPDATA%\OpenAgency\voice\isolated-offline-companion-20261212`. Run `run.ps1` from the repository root
+with the local browser-runtime and voice images, the `ollama/ollama:0.40.16` image, and the two local models present.
+
+## Spoken acknowledgments in the browser companion, 2026-12-12
+
+The paired browser now acknowledges a new voice request if the saved turn is still working after a short delay.
+It requests `progress=received` against the accepted transcript and uses the existing local speech renderer and
+device authorization. A final answer takes over playback. Reloads resume turn monitoring, and the Stop button
+immediately cuts off the acknowledgment without autoplaying a cancellation message that arrives on the stream.
+
+In a mobile-sized Chromium fixture sharing a loopback-only network with local Ollama and speech services, the
+transcript was confirmed **1.12 s** after Finish and the acknowledgment began **1.81 s** after Finish. Local speech
+recognition independently read back “I got your request. I'll let you know when I have an update.” Reloading while
+the turn was pending produced no second acknowledgment. The reviewed calendar read and verified answer still
+finished on the same turn. The answer began **111.25 s** after Finish and said **17:45 Singapore time, Cedar Room**.
+Ollama reported **41.36 s** to load the model in that run. Time to acknowledgment and time to an answer measure
+different parts of the turn.
+
+The same isolated fixture then preloaded the same model with an empty Ollama chat request. Preload took **31.33 s**
+before recording, and the first live model request reported **0.12 s** of load time. The acknowledgment began at
+**1.88 s** and the verified answer at **41.53 s** after Finish. Both runs used the same audio, permissions, and
+calendar evidence. Inference times also varied between the two runs, so the measured difference includes more than
+model loading. The active Windows host profile also returned a load receipt for the empty request in **3.89 s**.
+[Local model preflight](runbook.md#warm-the-local-ollama-model-before-a-voice-session)
+
+A separate Stop trial used the backend's actual WAV response for the acknowledgment. Stop ended the single audio source,
+saved a marker for the exact voice turn, and left zero further speech requests. All three browser trials reported zero
+page errors and console warnings. The 29 conversation API regression tests passed in an isolated test container.
+Evidence and repeat runners are under `%LOCALAPPDATA%\OpenAgency\voice\companion-acknowledgment-20261212` and
+`%LOCALAPPDATA%\OpenAgency\voice\companion-acknowledgment-stop-20261212`. The preloaded replay is under
+`%LOCALAPPDATA%\OpenAgency\voice\companion-warm-ollama-20261212`.
+
+## Spoken approval requests in the browser companion, 2026-12-12
+
+The mobile-sized Chromium fixture ran on a loopback-only network with Faster Whisper, Ollama `qwen3.5:9b`, and
+eSpeak NG. The companion accepted a synthetic calendar request and spoke the newly saved terminal review.
+Independent transcription recovered “Approval requested. Allow tool, run command, to run. Review the request
+in chat.” The prompt started **50.14 s** after Finish in this run, immediately after the model reached the review.
+
+Reloading restored the waiting state. **Play approval request** replayed the prompt on demand. A vote from the paired
+device returned `403`. The owner approved the scratch calendar read from a separate session, which cut off the pending
+review audio. A request to replay the pending prompt after the decision returned `409`. The same conversation turn
+retained the terminal receipt and spoke **17:45 Singapore time, Cedar Room**.
+
+In a separate run the owner stopped the original turn from outside the companion during playback. The paired browser
+stopped speech and became ready for a new recording. The exact review was cancelled, late approval and stale speech
+requests returned `409`, and there was no command receipt. Reloading restored the stopped state. When the owner
+declined a separate request, the companion spoke the saved decline and re-enabled Record. There was no command
+receipt. The 123 conversation, workflow, and agent proposal tests include a PCM test that closes the review between
+audio chunks and verifies that only the first chunk is delivered.
+
+The companion also took a spoken request to draft a shift handoff workflow. The Main Agent used the existing workflow
+proposal capability and a local sample run. The sample returned the exact transcribed value **Copper Meadow** in the
+`handoff` field. The browser spoke the draft's pending review and could replay it after rejoining. The draft was absent
+from the workflow catalog before the owner approved it. The owner then saved revision **1**, and the companion spoke
+the saved receipt on the originating turn. The paired device still received `403` when attempting a decision, and the
+resolved prompt returned `409` on replay. No external network was available for the draft or its sample.
+
+Runners, images, PCM, the independent audio readback, and receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\companion-spoken-review-20261212` and
+`%LOCALAPPDATA%\OpenAgency\voice\companion-review-remote-stop-20261212`. The decline replay is under
+`%LOCALAPPDATA%\OpenAgency\voice\companion-review-decline-20261212` and the voice draft trial is under
+`%LOCALAPPDATA%\OpenAgency\voice\companion-workflow-proposal-20261212`.
+
+## Spoken reviews for delegated workflow steps, 2026-12-12
+
+On a loopback-only network, a mobile-sized Chromium companion accepted a synthetic request to run Inventory Check.
+Local Qwen3.5 9B requested the protected workflow launch. After the owner approved it, the parent delegated a scratch
+file read to a scoped Main Agent worker. The browser found the separate terminal review through the saved child wait
+and launch receipt and played a prompt telling the user to open the workflow run. The paired credential received `403`
+when it attempted to decide that review. Reload kept the pending review available for manual playback.
+
+The owner's decision ended the prompt and a stale speech request returned `409`. The approved child made exactly
+one Bash read. The downstream task retained **copper meadow seven**, the source path, and the resulting briefing.
+The parent completed, and the companion spoke the completion on the original voice turn. The browser reported no
+page errors or console warnings. The 59 conversation, child-wait, and execution API regression tests passed. They
+include a check that another voice turn receives no approval ID or audio and that closing the review cuts off PCM.
+
+In a second browser run, Stop cut off the pending prompt and cancelled both the parent and child. The child made
+zero terminal calls. Late approval and replay of the old prompt were rejected. An independent Faster Whisper pass
+recovered the same workflow review cue from both PCM recordings. A newly paired voice client then asked about the
+first run. Ollama used its saved outcome and spoke **copper meadow seven** without another tool call, after the
+second run had stopped.
+
+From the repository root, run `run.ps1` in
+`%LOCALAPPDATA%\OpenAgency\voice\companion-delegated-review-20261212` to repeat all three paths. The folder
+contains the approval and Stop receipts, browser screenshots, original PCM, and independently transcribed speech.
+This trial exercised native child workflows with durable wait and launch receipts.
+
+## Voice workflow inputs and saved results, 2026-12-12
+
+The paired voice fixture used Faster Whisper `small.en`, local Ollama, and PCM replies from eSpeak. One protected
+native workflow accepted a required `note` and returned it verbatim in a structured `handoff` result. The Main Agent
+had the saved workflow list, get, and run operations through the existing capability gateway.
+
+On the first 9B run, the model searched the operation catalog for the saved workflow name and timed out before a
+review. A short gateway description now names the listing and launch operations and shows how to pass named inputs.
+The unchanged first recording then reached review, where it exposed a transcription ambiguity. Faster Whisper had
+rendered “with the note amber lantern” as “with the note-amber lantern”. The fixture stopped before approving the resulting
+payload. A separate trial using a clear field assignment reached an unsupported completion reply after malformed
+calls. The gateway now accepts the observed nested argument format and validates the canonical run payload. The
+launch check uses current-turn execution and approval receipts, so a failed call alone cannot support those claims.
+
+Both `qwen3.5:9b` and `qwen3.6:35b` set the note field to **red apple** and later **Silver River** in a single
+conversation per model. Each launch had its own approval ID and execution ID. The fixture checked that each run started only
+after approval, that the worker output matched the approved payload, and that the completion receipt named the
+original voice turn. After each run, the same follow-up asked what the workflow returned. Both the saved reply and
+independent transcription of its PCM matched the latest result. The follow-ups created zero executions and zero
+approvals. The first execution's stored result still matched its original note after the second run.
+
+| Model | Verified launches and spoken follow-ups | Ollama requests | Input tokens | Sum of inference request times |
+| --- | --- | ---: | ---: | ---: |
+| `qwen3.5:9b` | Two launches, two follow-ups | 7 | 9,194 | 64.08 s |
+| `qwen3.6:35b` | Two launches, two follow-ups | 9 | 15,476 | 96.01 s |
+
+These are individual runs with different initial model-load times. The 35B model took two extra discovery calls and
+returned the same verified results. Keep the 9B daily profile for the owner trial.
+
+The repeatable fixture, `result.json`, audio, and the earlier failure traces are under
+`%LOCALAPPDATA%\OpenAgency\voice\parameterized-handoff-20261212`. Run `run.ps1` or `qwen36-35b\run.ps1` from the
+repository root with the installed backend image, speech model, and Windows Ollama service. The 165 tool, routing,
+and workflow proposal regression tests and the additional failed-launch regression passed in network-isolated containers.
+
+## Evaluating a Main Agent instruction proposal, 2026-12-12
+
+An isolated Windows trial gave the local `qwen3.5:9b` Main Agent the saved transcript of its failed protected
+workflow launch. It inspected its active instructions through `agency.agent.get` and used `agency.agent.propose-update`
+to create a pending review. Its proposed addition distinguished tool-operation search from listing saved workflows.
+The review carried the exact instruction diff and baseline, and the original agent's definition remained unchanged
+while a separate backend evaluated both versions. The proposal changed the two synchronized instruction fields and
+kept the model profile and tool grants.
+
+An earlier attempt sent the proposed instruction in the wrong field and made repeated failed calls before timing out.
+The capability gateway now returns a bounded input schema with argument validation errors, and the proposal schema
+shows where to put instruction changes. The existing review still decides whether a valid proposal is applied.
+
+The first candidate test made an invalid launch call and claimed that the workflow had executed. There was no launch
+or approval receipt. Chat now uses failed launch validation as explicit current-turn evidence, including on replay.
+The exact candidate replay produced the same invalid call and claim. Agency withheld the draft, the model corrected
+its arguments, the review showed the exact approved note, and the saved workflow ran and returned **red apple**.
+
+Both versions read the saved note aloud and answered the separate travel-time question correctly with **13:45**.
+The baseline used two Ollama requests through the completed workflow, including the worker call. The candidate
+used five and consumed 6,835 prompt tokens versus 1,611. The fixture owner rejected the candidate through the normal
+review API, and the active definition matched its saved baseline after rejection. A separate preference trial below
+exercised adoption and rollback for a candidate that improved the result.
+
+The candidate, exact prompts, `run.ps1`, and evidence are under
+`%LOCALAPPDATA%\OpenAgency\voice\main-agent-instruction-review-20261212`. Run the script from the repository root
+with local Ollama, the installed backend image, and Faster Whisper `small.en`. The folder includes the first model-authored
+proposal and the failed run, along with the results of replaying the exact proposed instructions. The 175 related
+tool, routing, workflow, and agent proposal tests passed.
+
+## Reviewing a learned voice preference, 2026-12-12
+
+The pickup-window trial used a paired WebSocket client, Faster Whisper `small.en`, `qwen3.5:9b` on CPU,
+and eSpeak. The Windows host ran a disposable Docker backend and Ollama with loopback as their only
+network interface. The fixture sent synthesized speech and supplied a typed correction as the fixture
+owner. The original instructions led JARVIS to ask for the pickup window.
+
+On the first attempt to retain the correction, Ollama returned the equipped operation name and wrapped
+its inputs as a gateway call. The gateway expected its own function name, so the valid agent lookup
+failed. The proposal turn used seven model calls and produced no review. The gateway now accepts either
+name for this form when both names resolve to the same equipped operation and validates the call against
+that operation's schema. The model still receives the same consolidated tool surface. All 170 consolidation,
+intent routing, and workflow proposal tests passed.
+
+The replay completed the lookup on its first call. The model used the returned definition and repaired an
+invalid edit using the schema from the gateway. The third model call produced a pending approval with an
+exact instruction diff. Ollama processed 7,901 prompt tokens on the replay versus 15,190 on the failed
+proposal turn.
+
+The first holdout asked when to arrive, so the baseline correctly gave only the start time. The repeat asked
+explicitly for both times and submitted the exact retained model-written candidate as a fresh pending review.
+In a separate evaluation backend, the candidate heard the original pickup question and spoke **6:30 PM to
+7:15 PM Singapore time**. Both versions spoke **2:00 PM to 3:00 PM** when the request specified that window.
+Faster Whisper independently transcribed the saved reply audio in each case.
+
+The fixture owner approved the verified revision through the normal API. A second review against the old
+definition failed with HTTP `409`. A fresh conversation used different wording to ask for the pickup window
+and received both saved times aloud. A new approved rollback restored the original instructions, and another
+fresh conversation asked for clarification again. The approval follow-ups for the replay and rollback also
+generated an extra model request each from their synthetic proposal labels. The approved instruction and
+spoken results were verified separately from those follow-ups.
+
+From the repository root, run `run.ps1` under
+`%LOCALAPPDATA%\OpenAgency\voice\reviewed-voice-preference-20261212` with the local backend image,
+Ollama image and model, and Faster Whisper assets. That folder holds the earlier failed run, model calls,
+review evidence, and captured speech.
+
+## Reading a failed generated-tool case from voice, 2026-12-12
+
+A disposable pickup-duration tool subtracted the start minute from the end minute. A case from 11:30 PM to
+12:15 AM returned **−1,395** minutes with an expected result of **45**. A daytime case passed. The run record
+said the overnight case failed, while its event trail ended at `tool.call.completed` because the callable
+returned normally. Generated-tool tests now evaluate the case before saving its terminal status. They retain
+the result of the callable and append the case's `execution.failed` or `execution.completed` verdict with
+its batch ID and tool ID. Failed assertions keep the actual and expected values on the read-scoped run record.
+
+In a fresh paired-voice conversation, local `qwen3.5:9b` found the owned failure through the existing capability
+gateway and read the saved run. It explained the earlier end minute and spoke the correct **45 minutes**.
+Faster Whisper transcribed the returned eSpeak audio. This first turn used the execution record for its answer.
+
+A later voice request asked for the failure event. With fixture instructions identifying how to list runs and then
+use the exact execution ID, Ollama read the `execution.failed` event and spoke the actual and expected results.
+It incorrectly treated an overnight range as invalid, so this run proves receipt retrieval and spoken readback.
+It also showed that the diagnosis needed the pickup helper's rule that an earlier end minute denotes the next day.
+The 66 targeted generated-tool, workspace, and execution-access tests passed.
+
+The fixture replayed that retained receipt with the existing source and the owner's clarification. Ollama wrote
+a replacement that computes elapsed minutes modulo one day. The trial staged the exact source under a distinct
+tool ID and compared it against the old implementation. The candidate returned **45** for the overnight case,
+**75** for the daytime holdout and **0** for equal endpoints. A comparison revision with the old subtraction
+failed the overnight case. Agency refused to prepare a grant for it, and the original grant stayed active.
+
+The fixture owner approved the passing revision, and approval of a duplicate review against the previous grant
+failed with HTTP `409`. In a fresh paired-voice conversation, the model called the adopted helper for 11:40 PM to
+12:10 AM. It initially passed the wrong minutes, noticed the returned 820 minutes was implausible, and retried with
+1420 and 10. The recorded tool result was **30 minutes**, and the eSpeak audio contained the same answer. An approved
+rollback restored the original pinned implementation. A fresh case against the restored revision returned the
+previous daytime result of **75 minutes**.
+
+The fixture and retained receipts are under `%LOCALAPPDATA%\OpenAgency\voice\generated-tool-receipt-20261212`.
+Run `run-voice.ps1` and then `run-adoption.ps1` from the repository root with the local Docker images, Ollama model,
+and Faster Whisper assets. The Windows fixture uses synthesized speech, a test owner, and a loopback-only Docker
+network. The fixture coordinates package staging and case execution through the shared services. Approval, stale
+review rejection, rollback, and the fresh voice request use the normal conversation APIs.
+
+## Investigating a workflow monitor finding by voice, 2026-12-12
+
+The isolated native Overnight Pickup Audit workflow ran a generated validator with a daytime qualification. Its
+11:30 PM to 12:15 AM input ended the actual workflow with a failed tool call. The monitor saved one finding linked
+to that execution. A fresh monitor service did not record a duplicate. Local `qwen3.5:9b` received a paired voice
+request, read the finding, followed its execution ID to the original `tool.call.failed` event, and spoke the reason
+and the failing operation. Faster Whisper transcribed the returned eSpeak audio independently.
+
+The full-history voice trial also exercised expiry. With the monitor clock advanced three days under a one-day
+retention policy, the unlinked finding expired and the original tool failure remained on the execution record.
+The fixture used synthesized input and a loopback-only Docker network on Windows.
+
+The rerun used the same capability surface as a non-admin workflow owner. The model asked for one finding through
+`findings_limit`, retrieved the original tool failure and gave the same verified result. Both voice turns used
+three model calls. Ollama processed 8,049 prompt tokens in the scoped run and 9,176 with the full monitor history.
+The full history remains available for governance review. The 86 focused monitor and execution-access tests passed.
+
+After the fixture owner clarified that pickup windows may cross midnight, Ollama saved a draft proposal linked
+to the exact finding and execution IDs. Its first saved draft described validation and rollback in prose and left
+their dedicated fields empty. In a replay of the retained records, the non-admin owner asked Ollama to fill those
+fields through the draft update tool. The draft kept its source IDs and the workflow kept its active definition.
+
+The retention replay advanced the monitor clock three days under the same one-day policy. The finding linked to
+the draft survived, a comparable unlinked finding expired, and both original failed tool events remained. The
+monitor and draft tools check ownership before loading histories or writing drafts.
+
+The repeat scripts and raw receipts are under `%LOCALAPPDATA%\OpenAgency\voice\workflow-monitor-evidence-20261212`.
+Run `run.ps1` for the live workflow and scoped voice call, `run-full-history.ps1` for the full-history path, and
+`run-draft-replay.ps1` to replay the retained draft correction and expiry check. Run the scripts from the repository
+root with the installed Docker images, local Ollama model, and speech assets available.
+
+## Governed staging of the monitored tool revision, 2026-12-12
+
+The isolated trial restored the Overnight Pickup Audit draft and its validation and rollback plans. Local Ollama
+received a paired voice request, used the existing generated-workspace scaffold capability, and stopped at a
+pending review. The candidate package was created when the fixture owner approved it. After a typed follow-up,
+Ollama requested a Bash write to the candidate package through `run_command`. The fixture inspected the proposed
+arithmetic source and approved that exact command. The terminal receipt showed a successful write in `/uat`.
+
+Publication and case-test reviews now bind the generated target's source and contract fingerprint in chat and
+native workflows. In the live chat trial, a change to the candidate's source after review began caused the approval
+to return HTTP `409`. The candidate stayed unregistered until a fresh review published the restored source. The
+fixture used synthesized speech, a non-admin test owner, and a loopback-only Docker backend on Windows.
+
+The same reviewed fingerprint carried into a separate case-test approval. The owner approved all three cases and
+Agency saved the exact inputs and outputs in owned executions. The candidate returned **45 minutes** overnight,
+**75 minutes** for the daytime holdout, and **0 minutes** for equal endpoints. The installed validator returned
+**75 minutes** before and after evaluation. The active workflow kept its original tool assignment.
+
+The publication follow-up incorrectly suggested implementing the source again. The approved Bash receipt and
+registered source hashes verified the implementation, and Ollama later read the correct three results from the test
+receipt. The 207 focused generated-tool, approval, and consolidation tests passed. That coverage includes accepting
+the same target after native recovery and rejecting changed targets before dispatch.
+
+The receipts and repeat scripts are under `%LOCALAPPDATA%\OpenAgency\voice\governed-tool-staging-20261212`.
+Run `run-stage.ps1` in a fresh fixture and use `run-evaluation.ps1` for the staged package from the repository root
+with the installed local Docker images, Ollama model, and Faster Whisper assets.
+
+## Adopting the monitored workflow revision by voice, 2026-12-12
+
+The isolated fixture replayed the owner-corrected monitor draft, the staged package, and its three passing case
+receipts. A non-admin owner submitted a structured workflow update to replace the validator on the existing native
+step. Agency required the owned test evidence and saved the generated tool's exact fingerprint in the reviewed
+step. The owner approved revision **2**, and approval of the duplicate review against revision **1** returned
+HTTP `409`. Conversation workflow updates now bind the reviewed baseline and use a conditional repository write,
+so an edit at the same revision also invalidates an older review. The 177 focused workflow, review, repository,
+and generated-tool tests passed.
+
+In a fresh paired voice conversation, local Ollama requested a launch of the updated workflow. After the owner
+approved the launch, the native execution identified revision **2** and the candidate tool's receipt recorded
+**45 minutes** for the overnight window. The fixture used synthesized voice and a loopback-only Docker network
+on Windows.
+
+For a follow-up voice request, the saved completion message delivered the exact execution ID and duration to
+Ollama. It spoke **45 minutes** in one model call. The fixture retained the completion message and had Faster
+Whisper transcribe the returned eSpeak audio. The first check for this evidence incorrectly required a separate
+tool result. The replay verified the actual completion message against the native receipt and captured audio.
+
+The recorded adoption snapshot was then restored in a separate fixture for rollback. The owner approved revision
+**3** with the old validator and its original pin. A fresh native run gave the previous validator's rejection for
+the overnight input, with a matching failed tool event. One concurrent attempt hit the local CPU model's request
+timeout while the setup approval follow-up was running. The successful fixture waited for that follow-up before
+sending the new voice request.
+
+The repeat scripts and receipts are under `%LOCALAPPDATA%\OpenAgency\voice\monitored-workflow-adoption-20261212`.
+Run `run.ps1` from the repository root for the structured review and voice launch. `run-rollback.ps1` verifies the
+retained spoken result and reruns rollback against the captured adoption snapshot.
+
+## Voice during a local approval follow-up, 2026-12-12
+
+The isolated Windows fixture starts a workflow approval follow-up on CPU-only `qwen3.5:9b`, then submits a
+synthesized request from a paired voice conversation. Approval follow-ups and automatic workflow reviews share the
+same cancellation code for a local model request. The approval continuation retains its claim and earlier receipts
+while the voice turn runs. The workflow review worker continues to use its existing durable queue.
+
+With the 120-second profile, the active follow-up request yielded when the voice turn started. Faster Whisper
+confirmed “Copper Lantern 7” in the returned eSpeak WAV 62.3 seconds after the first background model request.
+The follow-up resumed but timed out. This exposed a status bug. Model failure now records a failed continuation
+with the approval receipt retained, and a regression test checks that outcome.
+
+The first replay with the earlier 240-second CPU profile completed both model requests and saved the workflow
+revision once. The follow-up asked for details already present in the setup receipt. The Ollama continuation now
+carries the receipt for the exact approval and source turn with the resumed request. The trial requires the
+follow-up to name the saved revision as well as checking the workflow version history.
+
+In the final replay, the paired voice reply was verified in the WAV 66.57 seconds after the initial background
+request. The background inference restarted after the foreground result, identified the workflow and revision **2**
+with the exact approval ID, and completed on the original turn. The version history contained exactly **2** and **1**.
+The 123 focused approval, turn control, consolidation, review, and model tests passed with the receipt change.
+
+The scripts and receipts are under `%LOCALAPPDATA%\OpenAgency\voice\approval-voice-priority-20261212`.
+`run.ps1` starts the isolated Ollama and API containers. Files prefixed with `cpu-120-` capture the timeout trial.
+The `ungrounded-` files record the first 240-second replay.
+
+## Recalling a validated workflow lesson by voice, 2026-12-12
+
+The isolated Windows fixture saved a failed baseline run and a passing comparison for a fictional dispatch workflow.
+A deterministic reviewer read those fixture records and proposed the manifest check. A non-admin owner approved
+the change through the ordinary conversation review. The review worker compared the runs and validated the lesson
+from the original failure after revision **2** passed. Before validation, the lesson was absent from agent recall.
+
+A fresh paired conversation asked local `qwen3.5:9b` for the saved handling code. The first attempt assumed memory
+was unavailable. The next attempt called memory without the workflow filter. Showing the concrete argument shape
+in the existing capability description led Ollama to query `agency.memory.list` for `dispatch` and answer with
+the saved code **Silver Maple Six**. The final replay used two Ollama requests and returned the verified speech
+in **67.03 seconds**. Faster Whisper transcribed the code as `SilverMaple6`. The retained tool receipt identifies
+the failure event and the comparison run.
+
+An unrelated user and a conversation in another workspace could not recall the lesson. Archiving it removed it
+from owner recall and the native workflow prompt. The 109 focused workflow-review, memory, and consolidation
+tests passed, including tests against inserting or editing reviewed evidence through ordinary memory writes.
+Repeat `run.ps1` from the repository root using the fixture under
+`%LOCALAPPDATA%\OpenAgency\voice\validated-lesson-voice-20261212`.
+
+## Private HTTPS companion reconnection, 2026-12-12
+
+The Windows fixture used the repository's Caddy companion snippet, a local test certificate, and a Pixel 7
+Chromium viewport with synthetic microphone audio. The client verified the certificate chain and hostname.
+The browser opened the companion in a secure context and sent its PCM through the same-origin `wss:` route.
+The HTTPS gateway returned `404` for general workflow, message history, token, owner pairing, and sign-in paths.
+The owner approved and revoked the device on the local API origin.
+
+The companion went offline while its voice request was waiting for approval. The owner approved the single
+terminal read and local `qwen3.5:9b` saved the result before the browser came back online. The same tab reopened
+the stream from its saved cursor and streamed the reply without another recording or approval. Faster Whisper
+verified **17:45 Singapore time, Cedar Room** in the returned eSpeak audio. Revoking the pairing then blocked
+another microphone upload. The first long-outage trial produced 17 failed stream requests in 21 seconds.
+After the retry change, the same trial made one fallback request during a 19.88-second outage. The browser
+resumed playback 4.40 seconds after connectivity was restored. Local transcript preview appeared 6.90 seconds
+after recording started, and the confirmed transcript arrived 1.13 seconds after commit. The full turn took
+75.33 seconds from commit to scheduled speech on the CPU-only fixture, including review and disconnection.
+The browser reported the expected offline request error and no page errors.
+
+The 53 focused conversation API, speech, and turn-control tests passed. The repeatable fixture and evidence are
+under `%LOCALAPPDATA%\OpenAgency\voice\private-https-companion-20261212`. This workstation's Tailscale instance
+returned an authorization error because another Windows account controls the service. Phone and glasses trials
+require access to the private listener and the actual hardware. [Private HTTPS setup](runbook.md#connect-a-phone-to-the-companion-over-private-https)
+
+## Windows GPU voice response and runner recovery, 2026-12-12
+
+The private HTTPS companion fixture used the native Ollama `0.40.16` server on the Windows RTX 5090 Laptop GPU.
+It used the same saved calendar, synthetic audio, 12,288-token model context, and scripted owner approval for each
+profile. Faster Whisper and eSpeak remained local. Each completed reply named **17:45 Singapore time, Cedar Room**.
+
+| Profile | Finish to first speech | Finish to verified reply | Owner approval to verified reply |
+| --- | ---: | ---: | ---: |
+| Warm `qwen3.5:9b`, GPU | 1.82 s | 3.18 s | 0.84 s |
+| `qwen3.6:35b`, CUDA failure followed by CPU recovery | 1.81 s | 55.16 s | 11.36 s |
+| `qwen3.5:27b`, CUDA failure followed by CPU recovery | 1.83 s | 163.40 s | 71.94 s |
+
+First speech was the acknowledgment, independently transcribed from the local audio. Final reply timings measure
+when playback starts after a scripted approval. The 35B model reported GPU memory after preload, but real tool-use
+inference hit CUDA errors and fell back to CPU. Raw GPU residency and a short prompt had both passed, so they were
+insufficient as a profile acceptance test. Agency now remembers a successful CPU recovery and uses it across a
+fresh client when Ollama reports the same model and context on CPU. A different residency restores the configured
+runner selection. [Ollama running models API](https://docs.ollama.com/api/ps)
+
+An injected first CUDA error exercised the recovery path in the paired companion using the real 35B CPU runner.
+The request trace showed one automatic GPU attempt, one CPU retry, and one post-approval request on the same
+resident CPU runner. The last request carried the original terminal receipt and produced the correct spoken answer.
+The companion acknowledged the request in **1.96 s** and began the verified reply **12.25 s** after owner approval.
+
+The 9B model finished the mixed-source shortage case in **10.31 s** to verified text on the GPU. A later replay
+started on the GPU, encountered a CUDA error, and finished on CPU in **92.06 s**. Both listed and read the Notepad
+fixture window before the single reviewed CSV read. Both spoke the same result, six tape units and three clips
+missing. The fully stocked case used the updated phrase “Nothing is short,” which Faster Whisper recovered from
+the actual reply. The older “No shortages” WAV had repeatedly transcribed as “No shortage in.”
+
+The 27B GPU profile matched both inventory results in **17.44 s** and **19.52 s** to verified text. The delegated
+managed-browser workflow completed in **3.46 s** on the 9B profile and **8.80 s** on GPU
+`qwen3.5:27b`. Both included one verified managed Patchright receipt and passed its exact title and URL to the
+downstream writer. Offline speech recognition recovered the title from the briefing audio.
+
+The 195 focused model-provider, conversation, speech, approval and review tests passed. Evidence and runners are
+under `%LOCALAPPDATA%\OpenAgency\voice\gpu-companion-latency-20261212`,
+`%LOCALAPPDATA%\OpenAgency\voice\gpu-mixed-ollama-comparison-20261212`, and
+`%LOCALAPPDATA%\OpenAgency\voice\gpu-delegated-ollama-comparison-20261212`. The injected-failure replay is under
+`%LOCALAPPDATA%\OpenAgency\voice\cuda-fallback-resume-20261212`.
+
+## Manual voice interruption in the paired companion, 2026-12-12
+
+The Pixel 7 Chromium fixture paired over the private HTTPS gateway and submitted synthetic microphone audio
+through the browser WebSocket. Local Faster Whisper transcribed each recording, local `qwen3.5:9b` supplied the
+answers, and eSpeak rendered the audio. The workstation’s Ollama runner recovered from a CUDA error on CPU.
+
+While a scores-file approval was pending, **Speak Stop** used the accepted recording’s turn ID. An ordinary
+question received a prompt to say Stop and left the original review pending. Opening the microphone during
+approval playback cut the audio. The next recording said “Stop, then” and requested the Oak team’s total.
+The old review closed, the correction received its own review, and the original command never ran. The only
+tool receipt belonged to the corrected turn. The source file hash stayed the same, and local speech readback
+confirmed **18 points for Oak**.
+
+In a fresh conversation, the companion started playing a finished answer that counted to thirty. **Record**
+cut that audio. “Stop. Say just the number one” kept the original turn as its Stop target and opened a separate
+correction. The new reply was “One,” and independent readback recovered `1` from the returned WAV. The browser
+reported no page errors. The 54 conversation, Stop, voice-dispatch, and speech tests passed.
+
+The repeatable runner, receipts, and WAVs are under
+`%LOCALAPPDATA%\OpenAgency\voice\manual-voice-interruption-20261212`. A separate run repeated local wake,
+hands-free follow-up, spoken Stop, and microphone release on the updated code. Its evidence is under
+`%LOCALAPPDATA%\OpenAgency\voice\hands-free-after-manual-stop-20261212`. Both trials used a simulated phone
+viewport and synthetic audio. Testing with the owner’s microphone, speakers, and glasses remains part of acceptance.
+
+## Recovering recorded voice after a backend restart, 2026-12-12
+
+The isolated API used a real PostgreSQL database, Faster Whisper, and local Ollama. A fault fixture
+stopped dispatch after two transcripts had been accepted and saved. The test terminated the backend process
+with both recordings still queued and verified that Ollama had received zero requests.
+
+A replacement process received six concurrent retries of the first recording. Every retry returned the same
+transcript and receipt. Ollama ran once and Agency saved one assistant reply. A second replacement process
+ran ordinary startup recovery, picked up the other recording without a resend, and produced its single
+reply. Offline readback confirmed both WAVs said “yellow pineapple.” Later replays retained the same
+transcript IDs and started no additional model requests.
+
+The durable claim marks where automatic recovery ends. A worker can do model or tool work after claiming a
+recording, so retries keep that turn's receipt and history. The restart trial also checked that conversation
+audit records remain available to chat while workflow recovery runs. The broad regression run passed 144
+tests. A final 22-test run covered voice dispatch, conversation APIs, and stale execution repair. The installed
+backend reached healthy status and passed its post-restart queue check. Evidence is under
+`%LOCALAPPDATA%\OpenAgency\voice\restart-dispatch-20261212\confirmed-restart`.
+
+## Editing a voice request after a worker restart, 2026-12-12
+
+An isolated Windows browser submitted a recorded scratch-file request through the authenticated Assistant.
+The backend persisted the transcript in PostgreSQL and claimed it. A fixture held the real Ollama response
+before Agency could save the result or open a tool review. The browser closed and the test killed and
+restarted that backend. The same account reopened the conversation from history. The browser clock was
+advanced to reach the pending-turn recovery controls.
+
+**Stop and edit transcript** persisted a Stop for the exact voice turn, released the reopened microphone,
+and restored its transcript as an unsent draft. The audit recorded no automatic resend. The test edited the
+draft to ask for the Oak team only and explicitly selected Send. That new turn opened one review and ran the
+approved scratch-file read once. Ollama returned **18 points for Oak**. The audit confirmed a single audio
+upload, a single typed submission, one approved read, and no browser or HTTP errors.
+
+All 52 frontend conversation tests passed, with TypeScript and targeted lint checks. Evidence and screenshots
+are under `%LOCALAPPDATA%\OpenAgency\voice\claimed-turn-recovery-20261212\confirmed\open-claimed-voice`.
+The microphone input was synthetic.
+
+## Recorded voice in Assistant chat on Windows, 2026-12-08
+
+- In two fresh Playwright Chromium sessions, an authenticated Assistant chat recorded a synthetic microphone stream with
+  the browser's MediaRecorder, posted a WebM file to the isolated Windows backend, displayed the transcript and
+  the real CPU-only `llama3.2:3b` reply, and started a 2.06-second WAV with the browser's Web Audio API. Stop ended
+  playback and Play reply started it again. Muting exposed the Unmute control. Captures at 1280 × 900 and 390 × 844
+  showed the chat and voice controls.
+- Playwright's Windows fake microphone device returned `NotSupportedError`. The repeatable fixture provided
+  a speech waveform as a browser MediaStream. The trial used the normal recording, authenticated upload, transcription,
+  model, event stream and playback code from that point onwards. Browser page errors and framework overlays were absent.
+  The Next.js dev server emitted a stylesheet preload warning.
+- A silent WAV attachment received HTTP 422 and displayed feedback. Simulated permission denial showed the microphone
+  error. Submitting text afterwards used the conversation ID established by the voice request.
+- An injected HTTP 503 from the playback endpoint left the transcript and reply visible. Selecting Play reply retried
+  the normal endpoint and started browser audio.
+- The 4,096-token CPU profile produced a context alert and included the word “assistant” before the expected reply.
+  Keep model selection and response quality in acceptance. The focused frontend conversation suite passed 50 tests.
+
+## Hands-free voice in Assistant chat on Windows, 2026-12-08
+
+- Playwright supplied synthetic microphone audio to the actual browser AudioWorklet in authenticated Assistant chat.
+  Initial silence produced zero uploads. Two utterances each produced one WAV upload. Windows Speech Recognition
+  transcribed both, and CPU-only Ollama `llama3.2:3b` with an 8,192-token context produced a spoken reply for each
+  in the same conversation.
+- Injecting the correction interrupted the first reply in about 0.54 seconds, including 0.18 seconds of leading
+  silence in the fixture. The next response used the correction. Input injection to playback took 25.9 seconds
+  for the first request and 5.8 seconds for the correction in that run. Ending live voice stopped playback and
+  released the browser's input track. The session controls were visible at 1280 × 900 and 390 × 844.
+- A separate browser run asked Ollama to count to 100 and then said “Stop” while the turn was active. The response
+  identified the original turn, history showed both the Stop marker and a cancelled assistant turn, and the browser
+  played the acknowledgment. A focused API test also checked a phrase beginning with “stop” that was not a stop
+  command and rejected a Stop target from a different conversation.
+- Recognition and echo handling still need the owner's microphone and speakers. This trial did not measure a
+  voice-driven tool result or resend an utterance over a disconnected transport.
+
+## Voice upload recovery on Windows, 2026-12-08
+
+- An authenticated Playwright Chromium session submitted synthetic microphone audio to Windows speech recognition
+  and CPU-only local Ollama `llama3.2:3b`. The fixture discarded the first two upload responses after the backend
+  accepted them. The automatic retry and the subsequent Retry recording action sent the same recording ID. All
+  three requests returned the same transcript ID. The saved conversation contained one user turn and one assistant
+  reply, Ollama received one model request, and the browser started the spoken reply once.
+- In a separate live session the first response to spoken Stop was discarded. The automatic retry returned the
+  same acknowledgment for the same active turn, and history contained one Stop marker and a cancelled turn.
+- Concurrent API requests also shared a turn, and changing the Stop target under the same recording ID returned
+  HTTP 409. Eight concurrent claims against a disposable PostgreSQL 17 database accepted one persistent message.
+  The automated regression also checked the SQL repository with SQLite. The 27 focused backend and 51 frontend
+  tests passed.
+
+The browser keeps the retry audio for the current chat session. These checks used synthetic speech. A later
+[restart trial](#recovering-recorded-voice-after-a-backend-restart-2026-12-12) verified recovery after transcript
+persistence and before a worker claims the request.
+
+## Voice input and playback recovery on Windows, 2026-12-08
+
+- An authenticated Chromium fixture used native Windows recognition and synthesis and CPU-only Ollama `qwen3.5:9b`.
+  Both microphone controls handled injected permission denial and left the composer available. A simulated disconnect
+  ended a recording and discarded its unfinished audio. Quiet live input made zero upload requests. The Windows
+  recognition path rejected the corrupt attachment, silent attachment, and steady-tone live recording before any
+  transcript appeared. Three more captured tone clips were rejected, and three captured speech clips transcribed.
+- An unavailable Windows recognition language produced `503`. The browser kept the recording and retried it with
+  the same recording ID once recognition was available. A synthesis fault and an injected unreadable WAV each left
+  the saved text reply visible. Play reply fetched that same message again and started playback of a 7.98-second WAV.
+  The previously typed draft went through the normal text conversation path and Ollama correctly answered `24`
+  when asked which of two numbers was greater. The audit recorded exactly two model requests in the session,
+  one per accepted voice or text input.
+- Windows dictation gave a low-confidence word match to a test tone before the change, and a live repeat produced
+  another spurious match. The Windows input path now rejects sustained near-pure tones and whole utterances with a
+  recognition segment below the initial confidence floor of 0.35. The clear fixture, correction, and Stop clips
+  still transcribed. The floor was checked with synthetic clips and needs validation with the owner's voice.
+
+The 31 backend and 55 frontend tests passed. The browser used synthetic microphone input and Web Audio playback
+instrumentation. Physical microphone behavior and audible output on the owner's device remain acceptance items.
+
+## Voice-driven terminal and browser work on Windows, 2026-12-08
+
+The authenticated recorded-turn API ran both requests using native Windows transcription and CPU-only Ollama
+`qwen3.5:9b` with a 12,288-token context. Each model request had two tool functions. Both trials used isolated
+conversation state and the owner's daily model configuration was outside the fixture.
+
+| Request | Execution evidence | Time from upload to verified text | Synthesized reply |
+| --- | --- | --- | --- |
+| Add points in the active scratch spreadsheet | The model proposed a read-only PowerShell pipeline. After the fixture owner approved it, PowerShell read `scores.csv`, exited zero, and printed `44`. A second model call returned the verified total. | 88.00 s including review wait | 4.60 s |
+| Read the title at example.com | The model used `agency_capability` to find and call the managed browser. Patchright returned the title `Example Domain`, extracted 911 text characters, and left no retained session. The third model call reported the title. | 70.82 s | 4.26 s |
+
+Windows transcription partially misheard the end of the points request. The fixed fixture context identified the active
+file and the requested operation was recoverable from the rest of the transcript. These runs established the same
+authorized audio input, tool approvals, verified results, and local reply synthesis. Real-room speech and trial latency
+on the daily model remain acceptance items.
+
+In a separate live Assistant chat repeat, the browser started a 7.34-second review announcement. The fixture owner
+approved the reviewed `Import-Csv` and `Measure-Object` command in chat. The stored receipt showed exit zero and
+`44.00`, and the browser started a 5.63-second reply with the total. The announcements started about 55.4 and
+88.6 seconds after the synthetic clip started. The reviewer left an earlier proposal pending because it omitted the
+shell mode and would have skipped the named rows. The passing browser fixture added a PowerShell calculation hint to
+the trial profile. Unguided recovery from a bad proposal remains pending.
+
+Verification covered 51 focused frontend tests and 115 backend tests, with eight platform skips.
+
+## Spoken progress for long turns on Windows, 2026-12-08
+
+- The authenticated Chromium fixture used a synthetic live microphone, Windows speech recognition and synthesis,
+  and CPU-only local Ollama `qwen3.5:9b`. Chat started the acknowledgement roughly 4.7 seconds after the audio
+  upload was accepted. It then spoke the review for a read-only PowerShell tally on the fixture `scores.csv`.
+  After approval, the next spoken update played during the detached Ollama continuation. The final reply started
+  roughly 36.1 seconds after upload, after the stored PowerShell receipt showed exit `0` and stdout `44`.
+- The recording attachment produced the same four announcements in a fresh chat. Playback started at about 4.7
+  seconds and the final reply started at about 71.6 seconds after upload, including the fixture review wait.
+  The terminal receipt showed exit `0` and stdout `44.00`. A slower pre-review run also played one waiting update
+  while the model was still preparing the proposal.
+  Updates used the local speech endpoint and neither opened another model turn nor added transcript messages.
+  Playwright measured actual Web Audio source starts. The fixture used software audio capture and output.
+- The queue regression held a disposable worker at the real queue boundary. The accepted receipt said “Queued,”
+  and the linked terminal message said “completed” only after the stored execution completed. The browser regression
+  verified that a queue receipt replaces an in-flight progress prompt, an unrelated turn stays silent, and the scoped
+  completion speaks once. The tests also preserve the open chat turn when the model is still handling a workflow it
+  launched as a tool call.
+
+The 121 conversation and turn-control tests, the focused approval-continuation suite, and 53 frontend tests passed.
+
+The daily hardware trial still needs the owner's input and output devices. The browser now also covers
+[outcome playback after a later voice turn and after reopening](#late-workflow-outcome-playback-on-windows-2026-12-12).
+
+## Late workflow outcome playback on Windows, 2026-12-12
+
+In an authenticated Chromium fixture using the installed runtime images, browser-fed audio passed through local
+Faster Whisper `small.en`. Local Ollama `qwen3.5:9b` selected `agency.workflow.run` through `agency_capability`
+for “Run the daily report workflow.” After approval, the native worker paused at the queue boundary until
+Assistant had played the separate Ollama reply “Yellow pineapple.” The worker then ran the saved task and
+returned `{ "rows_checked": 6 }`.
+
+Assistant played the outcome once and kept the terminal message attached to the original voice turn and run.
+In a fresh signed-in browser opened through conversation history, the saved outcome stayed silent until
+**Play outcome** was selected. Both plays used message `8ae04446-cf82-4458-9437-be74a6172a69` for run
+`f73d6fe4-b9f9-4662-b105-8b9aff1c83b3`. The reopened chat still had one launch and one outcome message.
+The fixture recorded two voice uploads and three Ollama generations across the whole trial.
+
+Web Audio played both outcome WAVs through to the end. Offline readback of local eSpeak NG output returned
+“Workflow daily report completed” for both and “yellow pineapple” for the newer reply. The queued message had
+the stored `queued` status and played audio for the same workflow, with “queued” mistranscribed as “cube” on
+offline readback. The card retains the full structured execution result.
+
+The conversation UI tests also cover a completion that arrives during playback of the newer reply, a duplicate
+completion event, and manual replay after a later typed request. On the Windows test host, the browser runner,
+captured WAVs, and receipts are under `%LOCALAPPDATA%\OpenAgency\voice\workflow-outcome-voice-20261212`.
+
+## Scoped Main Agent workflow briefing on Windows, 2026-12-08
+
+The native runtime completed isolated execution `dd200d74-fab2-4283-8894-ab3793fb6656` under its saved synthetic
+owner. The first node invoked the configured Main Agent's saved identity with a workflow-local snapshot granting
+only `agency.browser.open` and structured input containing a URL and briefing purpose. CPU-only Ollama
+`qwen3.5:9b` used that single granted tool. Patchright returned `Example Domain`, the final URL, and no retained
+session. The first node returned the title and evidence URL in the task's output schema.
+
+The second node received the first node's structured result as a task dependency. Its tool list was empty and it
+returned `Checked title: Example Domain` with the same evidence URL in the final workflow output. There were
+three model calls and one completed browser-tool receipt. This trial used an isolated manual execution and
+fixed workflow snapshot.
+
+## Main Agent delegation failure, retry, and Stop on Windows, 2026-12-08
+
+The isolated native runs used CPU-only local Ollama `qwen3.5:9b`, an owner identity, and the configured Main Agent
+snapshot with `agency.command.run` as its sole grant. A separate graph node rendered a Windows TTS receipt in
+fixture storage before delegation. Each approval, retry, and Stop went through the execution API.
+
+| Scenario | Observed result |
+| --- | --- |
+| Rejected command review | Execution `98654fb8-d3bc-46e1-befb-527d2768986b` failed. The recovery node carried forward the reviewer's reason and the child task recorded no completed PowerShell call. |
+| Missing dependency and retry | Execution `7d003eeb-b4ef-4d7c-9474-585ef4edcefe` recorded PowerShell exit `1` for the missing `dependency.txt`. The recovery node named the file. After supplying the file, a task retry completed under `4ce9dda8-93ae-4b72-91af-7d460459412f`, passed the verified file contents to the success node, kept the exact original WAV receipt, and ran no second voice generation. The earlier failure branch remained in the original audit. |
+| Stop while delegated approval was pending | The owner's Stop cancelled parent `229c8fd0-6dba-4c48-a63e-3ac5914a9668`, child `9828defa-e9f7-5046-9317-b3c0b22975bd`, and the parent's saved child wait. Reconciliation left them stopped. The earlier WAV remained on disk, the proposed command never completed, and a late approval returned HTTP `404`. A different owner also received `404` when attempting to Stop the parent. |
+| Stop during an active delegated command | The fixture confirmed PowerShell had started by reading its process marker before stopping parent `e4cc238f-4699-42ad-b403-8fad915c1f43`. Child `06c23975-15a5-5887-895a-b924608d2eae` and the parent remained cancelled. The process exited, the pre-Stop WAV and start marker remained, and the later marker was absent after the command's 18-second delay elapsed. |
+
+The first trial found that the task retry API returned `404` for a failed `agent` node and that a late approval could
+still return success for a cancelled child. The execution service now uses the saved node failure, the retry applies
+saved results only to reached branches, and Stop closes pending approval records before an approval can wake the
+execution again. A controlled race verified Stop between an accepted approval and dispatch. The active shell trial
+also exposed a late cleanup error that overwrote the child's saved cancellation. Shell Stop now propagates a native
+cancellation, and the workflow worker preserves the saved Stop while handling late errors.
+The final regression run passed 147 tests, with eight Linux-only process tests skipped on Windows. The separate
+active-command trial above exercised Windows process cleanup directly.
+
+## Scheduled Main Agent spoken briefing on Windows, 2026-12-08
+
+Two overlapping scheduler ticks produced one execution, `b0182648-1bd8-4e93-8c1c-fa0f6bf7c174`. An additional
+tick produced no execution, the saved schedule pointed to the first execution, and a different user could
+neither see nor fire the schedule. The schedule was created through the owner-scoped service with a linked goal,
+so the native execution ran under the fixture owner. The fixture disabled the schedule after the run.
+
+The scoped Main Agent used only the browser grant and returned the verified page title and URL. The downstream
+agent used only the voice generation grant. Agency recorded one successful Patchright call and one
+`system_tts` generation, published a valid 3.11-second PCM WAV to local storage, and returned its actual URI
+with the verified title and source URL. The final workflow output URI matched the tool receipt and the file was
+present on disk.
+
+An earlier attempt timed out while a separate Ollama run was competing for CPU. A serial attempt completed
+the text briefing but claimed an audio filename without a generation receipt. The passing schedule required both
+the browser's `ok` result and the voice tool's `generated` result. Native tasks now give models one correction
+when all required tools are equipped and the task has made no tool attempt. A scripted regression verifies that
+an early answer without a receipt is corrected before the task completes.
+
+Verification passed 84 scheduler, browser, delegation, and conversation tests and 68 native runtime and
+architecture tests. Joint live trials for rejected review, missing dependencies, and cancellation of delegated
+work remain acceptance items.
+
+## Multi-page research and browser recovery on Windows, 2026-12-08
+
+An isolated Windows main-agent conversation asked CPU-only Ollama `qwen3.5:9b` to follow the “Learn more” link
+from example.com, verify the destination title, and explain the purpose of the reserved domains. Only two model
+tool functions were advertised. A fixture injected HTTP 503 on the first disposable browser read.
+
+- The first attempt recovered from the 503 and verified both pages. Its final model request timed out while a
+  separate Ollama workflow trial was also running.
+- The serial repeat used the updated browser result format. The failed read was stored as a failed tool call
+  with HTTP 503 and a retry hint. The model retried the same authorized read, found the link, opened the destination,
+  and verified `Example Domains` at IANA. The two successful results left no retained browser session.
+- The final reply identified the destination URL and explained that the example domains are reserved for
+  documentation. All five model requests used the consolidated surface. The final model request evaluated 7,558
+  prompt tokens by Ollama's count. The full trial took 141.61 seconds from typed submission to the verified reply.
+  The reply also synthesized into a valid WAV. [IANA Example Domains](https://www.iana.org/help/example-domains)
+
+Successful browser prompt excerpts omit duplicate extraction text and runtime diagnostics. The complete tool results
+remain in the conversation and execution records. The serial rerun also gave each model request a longer fixture
+timeout, so the trial does not isolate the performance effect of prompt compaction.
+
+## Terminal repair and calendar export on Windows, 2026-12-08
+
+CPU-only local Ollama `qwen3.5:9b` was given `run_command` and `agency_capability` in isolated, freshly created Main
+Agent chats. The fixture calendar contained a Logistics Handoff at `07:30Z` on December 10, 2026, in the Library
+Seminar Room, plus an unrelated event. The task used a read-only export in a scratch directory. [iCalendar format](https://www.rfc-editor.org/rfc/rfc5545.html)
+
+- An injected malformed command used a JSON list where the terminal schema required a string. A fixture replay of
+  the old resolver created a pending review. With validation in place, chat saved the validation error with
+  `approval_created: false`. In execution thread `b3df76b7-74fd-49b6-ac49-58a892c0121d`, Ollama repaired the call,
+  proposed exactly one PowerShell read, and returned **15:30 Singapore time, Library Seminar Room** from the exit-zero
+  receipt. The source hash stayed the same and local speech synthesis returned a WAV.
+- A fresh typed run, `310d952f-c2bd-4ea2-b879-3ba1e8d61520`, checked the optional `icaltool` program through
+  PowerShell without finding it. `Get-Content` then returned the calendar with exit `0`. Ollama reported
+  **15:30 Singapore time, Library Seminar Room** in three model requests and the source hash stayed the same.
+- An early spoken attempt reached PowerShell through the normal voice turn. The `Get-Command` check for the optional
+  `icaltool` program exited `1`. Ollama switched to `Get-Content` and selected the correct event from the file. It gave
+  the correct `07:30 UTC` but omitted the Singapore time. Windows transcribed the spoken “where and when” as “where
+  and what,” which reduced the time cue in that trial.
+- In a second spoken trial, Ollama filtered the export by the word `Singapore`. PowerShell returned no matches and
+  Ollama incorrectly reported that the event was absent. A controlled repeat reproduced the empty result with an
+  injected command. Ollama changed the filter to the event title and found the room, then repeatedly increased the
+  number of trailing lines while missing the `DTSTART` line above the title. The fixture withheld review of the
+  final redundant command. The terminal description now directs the model to read small files in a bounded command
+  and widen an incomplete filter on both sides of a match.
+- With the revised description, Windows speech recognition preserved the time-zone instruction. The first reply
+  acknowledged the absent utility and promised to read the export, then ended. A spoken follow-up triggered the
+  injected empty filter. Ollama acknowledged the missing evidence and again ended with a promise to read the file.
+  Neither response contained a verified time or room. The spoken recovery remains open because the terminal step
+  was described in the reply without a corresponding call or review request.
+- In conversation `0e4a084d-46b7-4467-96b7-0d091030c14f`, the first approved read of `workshop-update.ics`
+  exited `1` with a missing-file diagnostic. Agency named the exact prerequisite. After the export arrived, a
+  follow-up in the same chat produced an exit-zero read and reported the updated **17:15 Singapore time, River
+  Meeting Room** from the new file. The final response synthesized locally.
+
+The terminal function now describes the backend's shell default and gives a useful error when a requested shell is
+unavailable. Ollama's adapter preserves malformed argument shapes for validation, and assigns distinct receipt IDs
+when the provider omits an ID. The focused run passed 161 tests. Eight Linux-only process tests were skipped on Windows.
+
+## Spoken calendar recovery after an empty terminal check, 2026-12-08
+
+An isolated Windows chat used a synthetic recording processed by local Windows speech recognition and CPU-only
+Ollama `qwen3.5:9b`. The fixture replayed the earlier premature draft after each of two terminal receipts from real
+PowerShell execution. The approved `Get-Command icaltool` check exited `1`. The next approved read deliberately filtered
+by `Singapore` and exited `0` with empty output. In both cases, the new continuation gave Ollama one opportunity to
+act on the read its draft had described. The fixture injected the empty filtering command and both drafts. Ollama
+generated the subsequent tool calls and final answer in conversation `73c9f5f8-e8d6-4a1d-87d6-5dac6e1e1b52`.
+
+The third reviewed command, `Get-Content workshop.ics`, returned the full calendar with exit `0` and the exact
+`DTSTART:20261210T073000Z` line. Ollama returned **15:30 Singapore time, Library Seminar Room** in the same spoken
+turn. The file hash was unchanged and local speech synthesis produced a 34.42-second reply WAV. The recorded turn
+took 74.70 seconds including recognition, model calls, and reviews in this CPU-only fixture. The timing stops before
+synthesis and playback.
+
+A fresh chat, `c19ff859-e061-4931-a6a9-65b143680224`, accepted the same recording with ordinary model responses and
+normal terminal calls. Ollama moved from the absent utility to one full file read and gave the same answer with two
+approved commands and no follow-up utterance. The recorded turn took 53.90 seconds before synthesis. The saved reply's
+speech endpoint returned a 39.01-second WAV. Both trials used a synthetic recording and fixture approvals on Windows.
+
+The focused suite passed 164 tests and skipped eight Linux-only process tests on Windows. It covered both terminal
+recovery branches, separate review for each command, and an explicit incomplete result when the model still only
+described a read after its recovery attempt.
+
+## Local Ollama profile comparison on Windows, 2026-12-08
+
+The recorded acceptance inputs cover a scratch CSV total, a correction in the same chat that totals only team Oak,
+and a managed read of `https://example.com/` in a fresh chat. The fixture owner reviewed the terminal commands.
+Windows speech recognition and synthesis were local. The calculation expected 44 overall and 18 for Oak. Runs used
+the same WAV files and 12,288-token context, with thinking disabled. The web trial used a disposable Patchright runtime.
+
+A basic probe of `qwen3.5:9b` at 4,096 tokens returned HTTP 200 with automatic GPU, 12 GPU layers, and CPU. The
+12,288-token GPU chat before the change reached both terminal approvals, then Ollama returned HTTP 500 with a CUDA
+illegal-instruction error during the follow-ups. The public web turn on that profile still passed in 10.47 seconds.
+The pre-change behavior shows why a successful startup response alone is insufficient to qualify a daily profile.
+
+In the repeat after adding the CPU retry, local Ollama returned a CUDA error and the adapter retried the same model
+request on CPU. The model proposed one file read. The exit-zero receipt showed all four rows, the answer gave 44,
+and the speech endpoint returned a WAV. The browser turn also verified the title. The correction still failed
+acceptance. It reported Oak's 18 points in a breakdown and incorrectly designated the all-team sum of 44 as the
+corrected total, even though Windows transcribed the Oak-only instruction. That turn counts as a failure.
+
+CPU-only `qwen3.5:9b` verified 44 in 33.49 seconds and the public page title in 78.03 seconds. Its correction
+answered 7 after its PowerShell script overwrote the first Oak row. `gemma4:e4b` verified 44 in 13.78 seconds and
+18 in 71.88 seconds. The second Gemma turn approved a command that filtered the CSV for Oak and returned 18.
+Ollama then hit a CUDA error while generating the answer. The CPU retry used that saved receipt and gave the
+correct spoken result with one approval for the corrected read.
+
+Gemma discovered the managed browser operation but reached its tool-round limit without calling it. Windows had
+transcribed “example dot com” as “example.Colin.” Qwen recovered the intended URL from the fixture context with the
+same recording. The comparison still needs a profile that passes all three scenarios before selecting the daily model.
+
+A targeted Qwen repeat tested extra guidance about corrections and format-aware terminal reads. It verified 44 on
+the first request, then included Oak's 18 in the correction alongside the all-team total and asked whether to change
+the file. The recording asked for an Oak-only calculation. The guidance was removed after the failed repeat. Ollama
+reported 4,159 evaluated input tokens for the first model call and 4,507 for the start of the correction with the
+trial wording in place. That gives a baseline for examining how much setup material an ordinary turn receives.
+
+The focused suite passed 166 tests. Eight Linux-only process tests were skipped on Windows. The adapter regression
+verified that a CPU retry keeps the original endpoint, model, tool schemas, and approved-read receipt and uses the
+time remaining in the same request budget.
+
+## CUDA and CPU comparison for the local voice profile, 2026-12-08
+
+The Windows workstation reported an RTX 5090 Laptop GPU and Ollama 0.40.16. An isolated loopback runner used the
+installed `qwen3.5:9b` at 12,288 context tokens. The same three requests selected a PowerShell read, used its
+receipt to return 44, and applied an Oak-only correction to return 18. Automatic CUDA took 5.72 seconds across
+the requests with 5,632 MiB of reported VRAM. CPU took 111.44 seconds. Smaller CUDA batches and a separate trial
+with Flash Attention disabled also passed the direct requests. These probes did not execute terminal commands.
+
+The first recorded-turn comparison exposed a harness gap on both runners. Ollama returned the correct corrected
+subtotal from prior context and skipped the explicitly requested reread. The GPU run also tried a browser action
+outside its available catalog. The harness now requests a fresh reviewed read for an explicit spoken reread and
+identifies the managed URL opening operation when it is granted. The subsequent trials used the same recorded
+inputs, a reviewed scratch CSV, a disposable managed browser, and scoped workflow delegation. The acceleration
+trials disabled the adapter's CPU retry so a passing case confirmed the measured runner.
+
+Both CUDA repetitions and the CPU comparison passed after the harness changes. The delegated briefing kept the
+title and evidence URL, and the local vision adapter identified the orange cat from the fixture photograph. The
+recorded-turn times run from upload start to verified text. Local reply synthesis took less than 0.03 seconds.
+
+| Journey | CPU | Automatic CUDA, first / repeat |
+| --- | ---: | ---: |
+| Recorded total after reviewed read | 38.14 s | 6.30 / 8.69 s |
+| Recorded correction after fresh reviewed read | 28.84 s | 1.64 / 1.66 s |
+| Recorded managed page title | 43.97 s | 5.13 / 5.17 s |
+| Scoped workflow briefing | 76.15 s | 5.36 / 5.17 s |
+| Local image analysis | 66.52 s | 2.53 / 2.58 s |
+
+The replay scripts, provider timing, scoped receipts, and WAVs are under
+`%LOCALAPPDATA%\OpenAgency\voice\ollama-runner-uat`.
+
+The workstation's regular Ollama server on port 11434 passed the same five checks and reported GPU memory
+on all eleven model calls. Agency activated `local-voice-ollama-qwen35-9b-cuda` for the main agent and its
+default workflow. The cloned profile keeps the model, context, and timeout, uses automatic GPU selection, and
+retains the existing CUDA-error CPU retry for eligible text requests. The CPU-only profile
+`local-voice-ollama-qwen35-9b` remains saved. The active-profile smoke check reported 5,632 MiB of GPU memory
+and the 12,288-token context. All 190 focused tests passed.
+
+## Live voice runner stability on Windows, 2026-12-08
+
+An isolated Assistant session used browser-fed WAV recordings, the local Faster Whisper `base.en` recognizer,
+local eSpeak synthesis, and the Windows Ollama host. The test read a disposable `scores.csv` through the normal
+`agency.command.run` review in the container. The two spoken requests asked for the total and then for a fresh
+Oak-only subtotal. Each verified result had one distinct approval and one successful command receipt scoped to
+its turn. The test also checked browser playback and microphone track release at the end of the session.
+
+Repeated live turns exposed an intermittent CUDA illegal-instruction error that the earlier recorded trials had
+missed. It appeared after a reviewed read on the regular runner, during the next tool proposal with a batch of
+128, and during the next tool proposal on an isolated runner with flash attention and context checkpoints
+disabled. The last trial used the production adapter's CPU retry and completed both reviewed reads with the
+expected 44 and 18. The smaller batch and the runner switches did not resolve the CUDA error on this workstation.
+The switch trial was informed by a report involving another Qwen model and device.
+[Ollama issue on CUDA and context checkpoints](https://github.com/ollama/ollama/issues/17434)
+
+| Browser-fed request | First playback from end of speech | Verified result from end of speech | Verified result after approval |
+| --- | ---: | ---: | ---: |
+| All teams, cold GPU load | 6.71 s | 14.81 s | 1.79 s |
+| Oak only, CUDA error and CPU retry | 5.69 s | 67.39 s | 24.30 s |
+
+The first playback in both rows was a progress acknowledgment. The test allowed 5.10 and 6.10 seconds for the
+spoken review before clicking Approve. Faster Whisper read the browser's saved final WAVs back as 44 and Oak 18.
+In a separate warm trial on the regular runner, the all-teams review began playing in 2.65 seconds and the
+verified result arrived in 9.75 seconds. Its subsequent correction reached a successful CPU model response,
+but the test's GPU-only assertion prevented the harness from using that response. The completed retry trial
+records runner placement separately from the model response.
+
+The CPU-only replay handed Ollama four correct rows and received a spoken total of 45. The row counts in its
+answer still summed to 44. Agency now calculates an explicit whole-column sum directly from the complete
+CSV or TSV returned by a reviewed terminal read. The calculator checks for an unambiguous column and scope.
+The regression supplies the incorrect model draft and verifies that the conversation saves 44 after one read.
+The browser rerun returned 44 in 32.59 seconds from the end of speech, including 6.09 seconds for review.
+It reached the verified total 0.35 seconds after approval, with no second model request for the arithmetic.
+The same session verified a fresh Oak subtotal of 18 in 40.61 seconds. The first audible progress started
+at 6.82 and 5.78 seconds for the two requests. Both replies played in the browser and the microphone track
+closed when the session ended. The final WAV readback retained both requested totals and misheard one word
+in the optional Oak breakdown. The browser recorded zero console or HTTP errors. All 148 focused backend
+tests passed.
+
+The deployed Main Agent and its default workflow were restored to `local-voice-ollama-qwen35-9b`, the CPU-only
+profile. The automatic GPU profile remains saved for comparison. The local fixtures, browser measurements,
+WAV readbacks, and runner logs are under `%LOCALAPPDATA%\OpenAgency\voice\gpu-live-voice-uat`. The timing starts
+at the last voiced portion of each input WAV and ends at browser playback or a verified result from the API.
+Physical microphone and speaker acceptance remains open.
+
+## Live voice CPU fallback after a reviewed read, 2026-12-08
+
+An isolated Windows Ollama service ran the saved accelerated Gemma profile, `local-voice-ollama-gemma4-e4b-gpu`,
+at 12,288 context tokens. A single live Assistant session used synthetic microphone input and a disposable
+workshop reminder. The cold turn requested the marker color. Its command proposal loaded Gemma on CUDA and
+the approved `cat reminder.txt` returned the full source. The warm turn requested the room and received a fresh
+approval for the same file. The second proposal reused the loaded GPU runner.
+
+After the room turn's successful terminal receipt, the fixture supplied one CUDA HTTP 500 response to the normal
+Ollama adapter. It verified the CPU retry's complete request matched the failed request except for `num_gpu=0`.
+Real Ollama reported zero GPU bytes for the retry, returned **Maple Room**, and proposed no further tool call.
+The browser and audit log recorded one approval and one terminal execution per turn. The slow retry produced
+a spoken waiting update. Both final WAVs played, and local Faster Whisper read back **purple marker** and
+**Maple Room**. The live session closed the microphone track when it ended.
+
+From end of speech, the cold reply reached verified text in 13.7 seconds and the fault-and-retry reply took
+20.6 seconds. The CPU continuation reached verified text 12.4 seconds after approval, including the runner reload.
+This run controls when the failure occurs. The earlier runner and delegated-workflow trials record natural CUDA
+failures. The local evidence is under `%LOCALAPPDATA%\OpenAgency\voice\voice-receipt-fallback-uat\controlled-cold-warm`.
+
+## Reviewed named subtotals in live voice, 2026-12-08
+
+An explicit request for one group can use the same complete, approved delimited-file receipt as a whole-column
+total. Agency matches the exact stored label and adds the selected rows. For a file with multiple possible
+grouping columns, the request also identifies the grouping column. An ambiguous or missing label remains on
+the existing evidence and clarification path. No file is read again merely to calculate the sum.
+
+With the same Qwen CPU profile, local Faster Whisper, and eSpeak used in the earlier live test, the successful
+repeat spoke **44** overall and **18** for Oak. It used one separately approved read per turn. The receipt and
+verified answer were available 0.35 and 0.36 seconds after approval. The earlier Oak subtotal took 14.65 seconds
+after approval while the model recalculated the verified rows. The repeat finished 20.51 and 22.31 seconds
+after the last spoken input, including 6.22 and 5.06 seconds of review. Faster Whisper read the requested Oak
+label and both results back from the actual reply WAVs. Browser console and HTTP errors were zero. All 149
+focused backend tests passed, and the two subtotal tests passed again with the final spoken wording.
+
+The receipts, browser run, speech readback, and test log are under
+`%LOCALAPPDATA%\OpenAgency\voice\voice-latency-uat`.
+
+## Refreshed local Gemma trials on Windows, 2026-12-08
+
+The installed `gemma4:e4b` accepted the photo request on CPU and GPU but replied that an image was missing.
+Its manifest had one 9.6 GB model blob and no separate projector. The official registry copy staged in a
+disposable Ollama model store had a 5.49 GB model blob and a 0.99 GB projector. With that copy, the same local
+image request identified the orange cat in both isolated CUDA runs.
+[Ollama vision issue and package workaround](https://github.com/ollama/ollama/issues/16532)
+
+| Fixture | Qwen CPU | Refreshed Gemma CUDA, first / repeat |
+| --- | ---: | ---: |
+| Recorded all-teams total | 23.42 s | 6.78 / 6.55 s |
+| Recorded Oak correction with fresh review | 17.99 s | 0.87 / 0.88 s |
+| Recorded managed page title with receipt | 56.36 s | 1.75 / 1.81 s |
+| Scoped workflow handoff | 80.68 s | 2.08 / 2.06 s |
+| Local image analysis | 68.52 s | 0.69 / 0.68 s |
+
+The recorded timings run from upload to saved text. A concurrent browser run shared the workstation during
+part of the CPU measurement. Both refreshed Gemma runs returned the exact page title and HTTPS URL in
+the delegated result and preserved the URL in the downstream briefing. The first briefing paraphrased the
+title, which failed the exact-title check on the final deliverable. The repeat included it. The spoken
+request for a bare host verified the title and the actual final URL from its managed browser receipt.
+
+The browser-fed live trials started one conversation with a cold runner and another with the same model
+warm. The cold total took 13.30 seconds from end of speech to verified text. Its first progress audio
+started at 6.66 seconds. The other three turns began their spoken reviews in 2.13–2.21 seconds, and their
+verified answers arrived in 8.47–8.61 seconds, including roughly six seconds for each review. All four
+responses used one approved read per turn, played in the browser, and transcribed back with the correct
+amount and scope. The browser recorded no console or HTTP errors in either run.
+
+The workstation's regular Ollama server now offers the refreshed model under `gemma4:agency-e4b-20261208`.
+Agency saved it as **Local Voice Gemma 4 E4B (GPU trial)** and verified image input through the deployed
+Ollama adapter. The Main Agent and its default workflow continue to use the established Qwen CPU profile
+for daily work. The trial reports, selected model digest, browser recordings, and readbacks are under
+`%LOCALAPPDATA%\OpenAgency\voice\voice-latency-uat`.
+
+## Verified workflow briefing handoffs on Windows, 2026-12-08
+
+The Gemma comparison exposed a downstream briefing that paraphrased a page title even though its delegated
+Main Agent task had returned the exact title and URL. The native workflow can now declare that a briefing
+contains the source title and that the structured title and URL equal the values from a successful dependency.
+The constraints use that execution's output and the existing tool-free schema repair. Missing or ambiguous
+evidence fails the task. [Workflow configuration](agent-harness.md#native-agent-nodes-and-trigger-routing-2026-10-07)
+
+The installed Gemma GPU profile and the daily Qwen CPU profile each read `https://example.com/` through
+Patchright, returned one scoped receipt, and completed with the exact title and URL in the final output.
+Gemma needed the single tool-free repair on the public page. A second Gemma run used a disposable source
+titled **Readiness (West) [Q4]**. The fixture substituted one downstream draft with an omitted literal title
+and a wrong URL. Real Ollama repaired both against the saved receipt and made no second browser call.
+All three validated briefings were rendered to local WAV files.
+
+A bare title was too short for reliable local speech readback. In a second workflow trial, the briefing
+used the same copied title in a full sentence. Faster Whisper then recognized **Example Domain** from
+Qwen's reply and **Readiness West Q4** from Gemma's reply. The original punctuation and exact source
+URLs remained in the validated workflow output. A cold Gemma run with the CPU retry deliberately disabled
+reported a CUDA illegal instruction before opening the page. This is additional runner evidence for keeping
+the established Qwen CPU profile as the daily default.
+
+With the normal CPU retry enabled, a fresh Gemma run recovered from a real CUDA error before the browser
+call and completed with one receipt. A separate controlled test returned one synthetic CUDA error on
+the first model request after the real browser receipt. It verified that the CPU request retained the
+identical tool transcript and changed only the runner option. Real Ollama completed the briefing and
+the workflow still recorded only one browser call. The native backend was restarted and its health check
+and exact-title constraint passed.
+
+The native engine and workflow-builder suites passed 108 tests. The tool discovery and consolidation suite
+passed 35 tests. The browser receipts, workflow results, repair traces, and WAVs are under
+`%LOCALAPPDATA%\OpenAgency\voice\workflow-evidence-uat`.
+
+## Daily-profile voice acceptance matrix on Windows, 2026-12-08
+
+Two isolated passes on the Windows workstation used the saved daily profile, `local-voice-ollama-qwen35-9b`.
+They called real local Ollama `qwen3.5:9b` with CPU inference, thinking disabled, a 12,288-token context, and
+a 280-token reply budget. Faster Whisper `base.en` transcribed both recorded and live input. Local eSpeak
+generated the replies and Faster Whisper read their WAVs back. The browser trial supplied synthetic microphone
+input to the normal live chat and observed actual reply playback. The scratch agent's instructions supplied the
+fixture paths and the optional utility name. Each terminal read used a fresh scoped review.
+
+| Journey | Pass A | Pass B |
+| --- | --- | --- |
+| Recorded request | 44 points after one reviewed read | 53 points after one reviewed read |
+| Live request and spoken correction | 44 points overall, 18 for Oak after a fresh read | 53 points overall, 24 for Oak after a fresh read |
+| Unfamiliar calendar request | Missing optional utility, then a reviewed read and 10:20 Singapore time in Maple Room | Missing optional utility and missing export, then 17:45 Singapore time in Cedar Room after the file was supplied in the same chat |
+| Workflow delegation | One Patchright receipt for `https://example.com/`, with **Example Domain** in the structured and spoken briefing | One Patchright receipt for a changed fixture page, with **Readiness (West) [Q4]** and its exact URL in the structured result and the title in the spoken briefing |
+
+The first calendar run ended by saying it was reading the export after the utility check produced no output.
+The continuation now prompts for the requested fallback through normal review. The next run read the correct
+event but reported 14:20 Singapore time for `20261210T022000Z`. The spoken path now converts the exact UTC start
+through the system time-zone database when a reviewed, complete calendar establishes a unique event and room.
+Both replays used ordinary model responses, retained the approval and terminal receipts, and kept the calendar
+file unchanged. The missing-source reply now spells the extension of the inline filename. Local speech readback
+identified “workshop with the ICS extension” before the follow-up returned the verified time and room.
+[Calendar format](https://www.rfc-editor.org/rfc/rfc5545.html)
+
+Recorded totals reached a verified reply in about 10 seconds. With the scripted approval hold included, live final
+playback began after about 16 seconds for the totals and 18 seconds for the corrections. The workflow runs completed
+in 54.9 and 38.2 seconds. The fixture preserves the audio, readbacks, source hashes, model traces, and approval and
+tool receipts in `acceptance-evidence.json` and the per-pass directories under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-voice-acceptance`. The owner's normal microphone, speakers, and approval
+timing remain part of live user acceptance.
+
+## Spoken workshop plan and linked notice on Windows, 2026-12-08
+
+A fresh scratch Main Agent used the daily `qwen3.5:9b` CPU profile with a short, general instruction. Its only
+model-facing functions were `run_command` and `agency_capability`. A synthetic recording asked for the changes
+needed for tomorrow's workshop and limited local reads to the plan. The recording and agent instructions supplied
+neither the file name nor the URL. The directory contained a Markdown plan and an unrelated text file. The organizer
+notice came from an isolated HTTP fixture served to the managed Patchright runtime.
+
+The first attempt filtered by guessed extensions and missed the plan. The next proposed a placeholder directory.
+The terminal help now describes using the current working directory and listing it before filtering. An early
+repeat proposed reading both files. The narrower recording made the authorized scope explicit, and the approval
+fixture left the unrelated file unopened. In later drafts, Ollama promised to read the file or browse the notice
+and ended the turn. Agency now uses the current reviewed terminal result to continue the relevant source read within
+the turn budget. Each operation still goes through its ordinary review and capability checks.
+
+The corrected run listed the directory, read the exact plan after review, and opened its observed URL through
+Patchright. The notice changed the start to **2:15 p.m.**, moved the event to **Cedar Hall**, and asked for **photo
+ID** in place of a printed ticket. The final answer retained headphones as an unchanged requirement. The spoken
+renderer says equivalent adjacent 24-hour and 12-hour formats once so the listener hears a single start time.
+The final repeat produced a verified reply in 42.5 seconds from upload. Its local WAV readback contained the
+time once and included the location and check-in requirement. The evidence root is
+`%LOCALAPPDATA%\OpenAgency\voice\unseeded-voice-uat`. It holds the voice input and model trace, with the
+final WAV, transcript, and receipts in `explicit-scope-confirmed`.
+
+## Terminal-first prompt comparison on Windows, 2026-12-08
+
+The terminal-first Main Agent uses a short shared prompt and returns relevant setup guidance with capability
+discovery. It restores guidance from the current turn's authorized receipt after review. The explicit tool catalogue
+still uses the original full setup contract. The shared terminal-first text is 803 characters before saved agent
+instructions, history, and tool definitions. The extracted full contract is byte-for-byte identical to the text it
+replaced.
+
+In isolated Windows trials, the same WAV files went through local speech recognition, the normal recorded-turn
+endpoint, and CPU-only Ollama `qwen3.5:9b` at the same 12,288-token context. The comparison held the two model
+functions constant and changed the initial prompt assembly. PowerShell verified the four CSV rows and both
+runs returned 44. Ollama evaluated 4,107 tokens on the first call with the full prompt and 1,134 with the compact
+prompt, a 72% reduction. After the read, the prompt dropped from 4,334 to 1,361 tokens. Time from upload to verified
+text in these two runs was 67.92 and 39.10 seconds, respectively, including fixture reviews.
+
+Both runs used capability discovery, made an actual managed Patchright read at `https://example.com/`, and returned
+the verified title **Example Domain** and a local WAV. The browser request began at 4,109 tokens with the full prompt
+and 1,130 with the compact prompt. The two runs took 78.51 and 69.78 seconds and used four and three model calls,
+respectively. The original Oak-only recording produced flawed PowerShell proposals with both prompts, and the
+fixture left both commands pending review.
+
+A fresh compact chat repeated the first file read and used a new correction recording that asked for the subtotal
+for team Oak. Windows transcribed the team selection as “14 local.” Ollama proposed a subtotal of the first three
+rows. The fixture left the command pending. This repeat surfaced a separate speech-recognition error alongside the
+incorrect PowerShell proposals from the original recording, whose transcript retained the team name.
+
+In a separate chat, Qwen looked up `agency.workflow.run` and used its returned guidance to explain how to verify a
+queued workflow using the execution ID and approval status. That turn evaluated 1,107 input tokens before discovery
+and 1,429 after the operation details arrived. The lookup fixture generated no workflow run.
+
+The native workflow repeat completed as `538cce13-c0be-46db-baa9-d425a4a7b31a`. Its Main Agent node received one
+browser tool and returned `Example Domain` with `https://example.com/` from one completed browser receipt. The
+downstream node received the title and evidence URL, had no tools, and returned both in its final briefing.
+
+The focused suite passed 268 conversation, routing, tool, provider, and native workflow tests. It checked that the
+initial terminal-first prompt carries saved agent instructions, discovery returns guidance for visible operations, and
+a reviewed operation can restore its guidance in the continuation.
+
+## Offline recorded speech comparison on Windows and Docker, 2026-12-08
+
+The same synthetic recordings went through Windows System.Speech and two local Faster Whisper models. Windows
+recognized the first Oak correction correctly and rendered “for team Oak” as “14 local” in the second. Both results
+had the same confidence, about 0.717. Windows also changed the spoken URL to “example.Colin.” A fresh native import
+of CTranslate2 in the existing test environment was blocked by Windows Application Control with error 4551.
+
+Faster Whisper ran on CPU in a Linux container with networking disabled. The fixture downloaded and verified the
+model files before running transcription. Systran `base.en` at revision `3d3d5dee26484f91867d81cb899cfcf72b96be6c`
+used beam size five to preserve **Team Oak** in both corrections and **example.com** in the web request. With beam
+size one, its first Oak correction became “T-Moke.” The larger `small.en` model at revision
+`d1d751a5f8271d482d14ca55d9e2deeebbae577f` still misheard the team in one recording at beam size five.
+[Base English model](https://huggingface.co/Systran/faster-whisper-base.en) · [Small English model](https://huggingface.co/Systran/faster-whisper-small.en)
+
+The `base.en` beam-size-five inference took about 0.28 to 0.35 seconds per spoken clip after model load in this
+fixture. It kept “Stop” and produced no transcript for silence or a sustained pure tone. Agency now uses beam size
+five with Faster Whisper and requires a local tokenizer alongside the weights. [Faster Whisper decoding options](https://github.com/SYSTRAN/faster-whisper#usage)
+
+The Docker backend then accepted the recordings through the normal conversation API and used CPU-only
+Ollama `qwen3.5:9b` on the Windows host. The Main Agent proposed one scoped Bash read per turn. An approved read
+returned all four rows, then a second approved read returned exit zero and stdout `18`. The replies gave **44**
+overall and **18** for Oak. The CSV hash stayed the same, and both replies returned local WAVs. Silence and a pure
+tone each returned `VOICE_NO_SPEECH` without creating a turn or calling Ollama. The uploaded Stop recording
+returned the active turn ID and a 3.19-second spoken acknowledgment.
+
+The first web run recognized the address correctly and exposed a separate runtime issue. The model sent the bare
+hostname, which reached the managed runtime and returned HTTP 500. The client now reports a URL validation error
+before navigation when the scheme is missing. Discovery also describes the absolute URL format.
+
+In fresh chats with the fix, the same Ollama and speech profile verified **44**, corrected the subtotal to **18**
+using the original Oak recording, and read **Example Domain** through managed Patchright. All three saved replies
+returned WAVs. A controlled replay ensured the first browser request used the bare hostname. The tool returned a
+422 receipt before contacting the managed runtime, then Ollama supplied the HTTPS URL and verified the page title
+in the same turn. The focused suite passed 210 tests.
+
+The verified `base.en` assets were staged under `%LOCALAPPDATA%\OpenAgency\speech-models\faster-whisper-base.en`.
+A container with networking disabled mounted that directory read-only and recognized the Oak correction through
+Agency's transcription service. This qualifies the Docker-backed profile for owner trials with their microphone and
+speakers. Native CTranslate2 and macOS speech still require separate host validation.
+
+## Owner workstation voice trials on Windows, 2026-12-08
+
+The existing local Agency deployment now has a saved daily profile, `local-voice-ollama-qwen35-9b`. The Main Agent,
+its linked agent, and the default workflow read back that profile after activation. Qwen 3.5 9B runs on CPU through
+Ollama on Windows. The backend uses the verified local Faster Whisper `base.en` directory and local system speech.
+The later [runner comparison](#cuda-and-cpu-comparison-for-the-local-voice-profile-2026-12-08) records the change
+from the original CPU profile to automatic GPU selection.
+The previous profile remains available. The database backup under `%LOCALAPPDATA%\OpenAgency\voice\backups` was
+validated with `pg_restore --list`. The machine-local `compose.acceptance.yaml` binds the acceptance app and its
+runtimes to loopback and pauses the scheduler, automatic monitoring, and Discord listener during acceptance.
+
+Recorded clips went through the owner's authenticated conversation audio API. When the filename was spoken as
+“the scores file,” Agency tried `scores.txt`, saved the terminal exit-1 receipt, and spoke a request for the exact
+name. A subsequent clip asking for Oak proposed a broad `.txt` listing, which was rejected. A later clip named
+`scores.csv` and asked for every row. The approved Bash read returned all four scores, but the reply reused the
+earlier Oak-only scope and gave **18** instead of **44**. Agency now repeats the current user request in the Ollama
+prompt after a saved terminal receipt in a multi-turn chat. Another repeat echoed an old review prompt without
+creating an approval. Review prompts are now omitted from the model transcript, which still includes decisions and
+tool receipts. The conversation continues to show the complete review history.
+
+In a fresh chat, the selected profile recognized the exact CSV filename. One reviewed Bash read returned all four
+rows and Agency reported **44** in 37.9 seconds. In the same chat, the Oak-only correction produced a reviewed
+`awk` read with exit zero and stdout `18`. Agency reported **18** in 61.2 seconds, including time spent waiting for
+review. Both turns returned WAVs and the fixture's hash stayed the same.
+
+The original chat also passed when the exact file request was resubmitted in asynchronous mode. Transcription and
+the turn receipt completed in 0.63 seconds. The progress endpoint returned a 3.29-second acknowledgment WAV.
+An approved fresh read returned the four rows and Agency answered **44** in 41.2 seconds with a 15-second WAV.
+
+A recorded request to read the title of `https://example.com/` eventually returned **Example Domain** with the
+managed browser's title and final URL in the tool receipt. It also returned a locally synthesized WAV. The upload
+client stopped waiting before the reply was saved because the model retried a quoted `keep_open` value three times.
+A fresh repeat verified the title in 84.7 seconds with the same validation retries. Agency now normalizes the
+literal strings `true` and `false` for that browser argument before normal validation. The next fresh turn made
+one successful browser call, returned the checked title and URL, and produced a 4.2-second WAV in 43.7 seconds.
+
+An owner-scoped workflow passed on the same deployed profile. It granted the Main Agent only `agency.browser.open`
+and gave the downstream briefing step no tools. Execution `722f4299-8fbe-4943-aef9-64ce69beb12d` completed with one
+browser tool call. The next step returned `Checked title: Example Domain` with `https://example.com/` from the
+delegated result. The workflow ran on demand while scheduled jobs were paused.
+
+The same saved workflow and input passed again in execution `5cac97ea-5a0c-4492-bbdd-a0703e4badd9`. The run
+recorded one browser tool call and returned the same `Checked title: Example Domain` briefing and exact evidence URL.
+
+An isolated workflow repository also verified the behavior of saved delegations across changes. The earlier
+snapshot kept its original model profile and browser grant after the Main Agent changed. A newly saved snapshot
+used the changed model profile and a terminal-only grant. The default Main Agent workflow took the updated model.
+
+The focused Windows suite passed 271 tests across conversations, recorded speech, tool dispatch, browser behavior,
+Ollama, and Main Agent setup. The policy checks used isolated test identity settings. The deployed trials used the
+app's authenticated owner routes.
+
+Both Chrome and local apps returned `not_paired` from owner-visible connection status. The recorded trials used
+synthetic audio. Physical microphone capture, audible playback, live interruption, and consent-scoped paired
+actions still require owner acceptance. Native macOS remains open.
+
+## Local Ollama screenshot trials on Windows, 2026-12-08
+
+The installed `qwen3.5:9b` reports vision support. The selected owner profile now enables it. The existing
+`agency.browser.analyze-screenshot` operation can use that profile for an owned managed page. The vision request
+checks the local installation and sends image bytes to the selected Ollama server. The saved receipt links the
+analysis to the screenshot digest, source URL, and model profile. [Ollama vision API](https://github.com/ollama/ollama/blob/main/docs/capabilities/vision.mdx)
+
+For the recorded trial, the acceptance harness opened a public photo in a retained managed Patchright session.
+The spoken question named the open page and asked about the animal and its forehead markings. The first attempt
+asked for a URL despite the open page. After discovery gained instructions for an existing page, the same clip
+selected screenshot analysis. It corrected a misnamed question argument and completed without asking for a URL.
+The picture showed an orange tabby cat with dark forehead stripes in an M-like pattern. Agency described those
+features, the digest matched the viewport, and its reply returned a 13.7-second WAV. The turn took 80.6 seconds
+including the tool-argument correction. [Reference picture](https://upload.wikimedia.org/wikipedia/commons/3/3a/Cat03.jpg)
+
+Agency accepts `question` as shorthand for the existing `text` input and validates the resulting operation against
+the same schema. The next recording returned the same verified conclusion with one successful analysis call,
+no tool errors, and a WAV in 42.2 seconds. The receipt still matched the captured viewport.
+Requesting that snapshot through a different conversation could not retrieve the image.
+
+In an isolated paired-Chrome broker fixture, inspection blocked a different owner. The capture owner received the
+model destination and digest. The fixture supplied the matching review arguments, and the same local profile
+described a blue circle on the left and an orange square on the right in 9.4 seconds. Automated tests also verify
+the tool approval boundary. The owner's Chrome and desktop apps still require consent and pairing for live trials.
+The focused regression suite passed 197 tests on Windows.
+
+## Local Access voice handoff on Windows, 2026-12-08
+
+The owner workstation had no Chrome or desktop pairing. Synthetic recordings asked for the title of an already
+open signed-in Chrome tab and a heading in an already open Notepad window. Faster Whisper transcribed both and
+the deployed Ollama profile checked the correct connector. Both replies reported the missing pairing and returned
+local WAVs. Chrome guidance started at the extension toolbar and described manual code pairing. The Notepad reply
+described a notification or prompt a user should look for. Neither matched the normal setup flow in the app.
+
+The connection status now includes the Local Access path and the next step for that device and state. A blocked
+read reports the actual state and the same next step without dispatching a tab or window command. Discovery on
+the compact tool surface points the agent to the equipped connection check. [Local Access setup](local-access-and-improvement.md)
+
+On the repeats, Chrome reported that it needed connection permission and identified `/integrations/local-access`.
+The Notepad reply directed the owner to **Connect apps**, select the window, and choose **Connect selected apps**.
+The status receipts carried the full handoff instructions. Both recordings produced spoken replies and left
+the owner connections unpaired. No pairing was initiated and neither turn claimed to have read an open tab or window.
+The Windows companion and its launch protocol were present on the workstation. The companion setup listener was idle.
+The focused Windows suite passed 114 tests.
+
+The first post-consent trials used separate fixture owners and paired clients through the standard API. Chrome listed
+its allowed tab, but the model repeatedly quoted the numeric `tab_id` and never reached the page read. In the Notepad
+fixture, it guessed `list_windows` and `read_window` and stopped after those actions were rejected. Agency now normalizes
+those read-only shorthands and quoted numeric IDs before applying the existing schema and paired-client permissions.
+
+The Chrome repeat started unpaired and spoke the **Connect Chrome** instructions. After the isolated fixture granted
+site access, a follow-up recording in the same conversation led to exactly one `tabs` call and one `read` call. The
+spoken reply gave the fixture title **Harbor Notebook** and heading **Cedar Weekend Checklist** from the tool result.
+On the deployed app, requesting Local Access without a trusted identity returned 403. Both owner connections still
+reported `not_paired` with no pending command. The focused regression suite passed 209 tests after normalization.
+
+The corresponding Notepad repeat reached one `windows` call and one `read` call after fixture consent. The reply
+included the document text from the editor but labeled the application window title as the heading. The native read
+receipt now explains that `title` names the window and that the editor element's `value` contains the document text.
+The next fixture run returned **Indigo Seed Exchange Register** as the heading and spoke it in an 8.2-second WAV.
+The client authorized only a window listing and a read of the selected Notepad window. A different fixture owner
+remained unpaired. The complete 209-test regression suite passed again with the receipt guidance in place.
+
+## Combining a terminal file and paired app by voice, 2026-12-08
+
+The workshop-supply fixture uses the selected `qwen3.5:9b` profile, Faster Whisper, and local speech. It compares a
+scratch CSV in the terminal with a different list supplied through an isolated paired Notepad client. A separate
+approval limits the shell to the exact CSV read. The paired client lists and reads only its permitted fixture window.
+
+In the file-first baseline, Agency completed the reviewed CSV read and then asked the user for the open Notepad
+contents. In the app-first baseline, it proposed `/tmp/notepad.txt`. The fixture rejected the guessed path and
+stopped monitoring after the rejected approval. The compact tool guidance now distinguishes saved files from open
+app windows and tells the agent to finish the remaining requested reads after a review.
+
+A regression test also reproduced a cross-turn error. When a new question arrived during an older shell review,
+the approval continuation chose the new question from the full history. The prompt now stays with the reviewed
+request and includes that turn's later tool receipts. The new question stays in the conversation for its own turn.
+
+The next file-first run made four model requests. It read the reviewed CSV first, then listed and read the permitted
+Notepad window, and correctly reported four washers and one clip short. The app-first run made five model requests,
+recovered from one malformed capability call, read Notepad before requesting shell review, and correctly reported five
+tapes and two clips short. Its reply also included the non-short items. Both approval continuations completed, both
+replies produced WAVs, and the fixture CSV digest was unchanged. The runs took 51.8 and 56.7 seconds respectively.
+
+Another app-first repeat guessed a Notepad file path again. When the request explicitly puts a paired window read
+first, Agency now returns a correction if the model tries the terminal before that read. It creates no shell review
+for the premature command. Requests with a conditional fallback keep the usual tool flow. The window read and the
+subsequent shell review retain their original permissions.
+
+With the order check in place, another file-first trial completed in 49.0 seconds. It requested one review for
+`cat stock.csv`, listed and read the permitted window after the shell read, and correctly reported four washers and
+one clip short. The app-first trial listed the window but exhausted its tool rounds after six malformed capability
+requests. It reported the unfinished comparison without creating a shell review.
+
+The app-first guidance now includes one complete `agency_capability` example for listing permitted windows and
+shows where the observed window ID belongs on the read. The next real Ollama trial listed and read window 61 before
+requesting review for `cat stock.csv`. The continuation completed in 45.9 seconds with zero tool errors and correctly
+reported five tape units and two clips missing. The generated final WAV was 17.9 seconds. The input digest was
+unchanged. The reply also mentioned two items that did not need restocking and failed the shortages-only check.
+This run used an isolated companion fixture. The focused backend group passed 274 tests with the order
+check, and three focused checks passed again after the guidance example changed.
+
+A follow-up trial added a general instruction to honor the requested output scope. It verified the same correct
+shortages in 48.6 seconds but still included an in-stock item. The extra instruction was removed. The running
+Windows Docker backend loaded the order and approval fixes and returned HTTP 200 on its health endpoint. The
+Assistant route returned HTTP 200, and the saved Main Agent and its default workflow still referenced `qwen3.5:9b`.
+
+## Native terminal acceptance with local Ollama, 2026-12-08
+
+The [repeatable native terminal test](testing.md#verify-the-main-agents-native-terminal-with-local-ollama) makes
+an isolated chat request through the Main Agent with `qwen3.5:9b`. Its fixture approves only the exact command
+that reports the operating system and current directory and reads one disposable file. Each fresh file contains
+a different random value that the model can see only in the shell result. The test verifies the review, exit code,
+unchanged file, and reply on the original conversation turn.
+
+| Run | Receipt | Verified outcome |
+| --- | --- | --- |
+| Native Windows | `4db4623d-0f1b-45fd-ab31-369454a30153` | PowerShell mode used `pwsh` on `Win32NT`, read its scratch directory, exited `0`, and returned the correct value in 35.6 s. |
+| Native Windows repeat | `04e93616-4666-440a-8312-4eb1888a0013` | A fresh instance returned a different verified value using `pwsh` in 27.5 s. |
+| Linux container control | `f87c5a0c-cef0-4808-b7ca-24e7a994cc0c` | Bash identified its host as `Linux`, ran in its scratch directory, and returned the correct value in 19.9 s. |
+
+The first Windows attempt stopped at the provider endpoint allowlist. A temporary test-only allowlist enabled the
+earlier trials above. Agency now accepts the standard Ollama loopback URL on port 11434 under its default policy.
+Custom endpoints still follow the configured host allowlist. On a native Windows rerun using the default settings,
+the test saved `http://localhost:11434`, discovered `qwen3.5:9b` in Ollama's live catalog, checked profile health,
+and completed approved PowerShell read `92ef551f-ec4e-403f-8dd5-f830f85a111d` in 27.9 seconds. The Linux Docker
+rerun used the same saved URL. Discovery, health and chat reached Ollama at `host.docker.internal:11434`, and the
+Bash read `9ec2ed31-70ce-4a96-91bd-5bc5c38f6256` completed in 20.1 seconds. Three existing shell smoke checks also
+passed on Windows. The 74-test provider, setup, and conversation group passed in the Docker test environment. After
+the backend restarted, the Assistant route and the active `qwen3.5:9b` provider health both returned HTTP 200.
+Native macOS host acceptance remains open.
+
+## Spoken comparison replies, 2026-12-08
+
+Replaying the saved workshop comparison through the normal conversation speech route sent Markdown pipes, divider
+characters, and unlabelled number sequences to the local voice engine. The renderer now speaks rows with their
+column labels. Both the Windows system voice and the Docker speech engine generated playable WAVs while the saved
+chat text stayed identical. A local Faster Whisper readback recovered each shortage alongside its required and
+available counts. It misheard some words in the Docker output. Reading the full table with labels took 25.6 seconds
+in Docker and 32.0 seconds on Windows. The original unlabelled Docker playback took 19.1 seconds.
+
+Spoken conversation turns now give the model guidance to lead with the requested result in short sentences.
+The same guidance applies after a tool review. In a fresh `qwen3.5:9b` recording trial, Agency read the permitted
+Notepad fixture, obtained approval for `cat stock.csv`, and reported tape short by five and clips short by two.
+Approval `a9178091-2ff4-4962-868e-f3f1155aec92` completed, the source was unchanged, and the final WAV lasted
+14.8 seconds. The reply still described two other items and failed the shortages-only check.
+All 128 focused speech and conversation tests passed. After deployment, the Assistant route returned HTTP 200,
+and the authenticated speech route replayed a saved synthetic acceptance reply as a valid 27.7-second WAV.
+
+## Shortages-only replies after paired app and terminal reads, 2026-12-08
+
+On the daily `qwen3.5:9b` profile, a fresh spoken comparison again reported the right shortages and included
+stocked items. This happened even when the final model prompt repeated the user's output filter. Both runs read
+the permitted Notepad fixture window before the one approved `cat stock.csv` read. The unfiltered baseline's
+final audio was 15.34 seconds.
+
+When an Ollama spoken request explicitly asks for only shortages, Agency can use one tool-free structured call
+after the normal tool loop finishes. The comparison uses only this turn's recorded observations. The harness
+subtracts available quantities from required quantities and speaks only positive differences. A validated
+comparison with no positive differences says “No shortages.” An incomplete comparison receives a brief
+statement that the result could not be verified. The existing tool approvals still control the source reads.
+
+An early structured repeat could not verify changed quantities. In a traced repeat Ollama supplied the exact
+source rows, including one item with enough stock. Agency spoke only six tape units and three clips. Faster
+Whisper read back both item names and counts from the 4.205-second WAV. A separate fully stocked fixture included
+a row with equal required and available quantities and produced a 1.154-second “No shortages” WAV. The final
+comparison prompt now carries the current turn's receipts without the conversational draft or other turns.
+
+| Final receipt-based trial | Approved Bash read | Verified text and spoken result | Final WAV | Fixture elapsed |
+| --- | --- | --- | --- | --- |
+| Original quantities | `96b353ab-9b17-4195-8296-4ade971bb684` | Five tape units and two clips | 4.154 s | 60.852 s |
+| Changed quantities | `7736814d-326e-4e09-9877-aa9d8ed9cb75` | Six tape units and three clips | 4.205 s | 60.328 s |
+| Fully stocked | `db63c3a6-2088-42fb-9fb9-b6af11e67e2e` | No shortages | 1.154 s | 59.671 s |
+
+The runs used Faster Whisper for the recording and the WAV readback. Each approved read followed the paired
+window listing and read, and the scratch CSV hash stayed the same. The first two used five model calls each, with
+about 15 seconds for the final structured comparison. The focused backend suite passed 175 tests. The fixture
+script, receipts, and audio are under `%LOCALAPPDATA%\OpenAgency\voice\inventory-shortage-uat`.
+The local backend restarted successfully, and profile readback confirmed that the owner main agent and its
+default workflow still use `qwen3.5:9b`.
+
+## Native Windows companion and PowerShell by voice, 2026-12-08
+
+The native host check opened a disposable WinForms editor and used the Windows UI Automation adapter. It passed
+window selection, protected-field exclusion, literal text editing, button invocation with readback, and revoking
+window access. For the voice trial, the harness opened two disposable editors, selected one, and connected the
+real companion client to an isolated loopback Agency backend. The second editor stayed outside the selection.
+The fixture used a temporary owner identity and Windows system speech with local Ollama `qwen3.5:9b`.
+
+An early trial read the selected window, then proposed a PowerShell cmdlet with automatic mode. Once approved,
+`cmd.exe` returned exit code 1. Ollama then requested the same read with explicit PowerShell. The compact chat
+surface now returns a correction for common PowerShell cmdlets proposed with automatic mode on Windows, before
+creating a review. The successful retry still requires its own review. In the updated trial the model corrected
+`Get-Content -LiteralPath stock.csv` to explicit PowerShell before asking for the sole approval.
+
+The installed Windows companion was behind the repository source. Its program files were backed up under
+`%LOCALAPPDATA%\OpenAgency\Companion\backups\native-voice-uat-20261208-191042` and refreshed from the Windows
+installer inventory. The existing interpreter, dependencies, and URL launcher were used for the updated trial.
+
+| Trial | Approved PowerShell read | Verified answer | WAV | Fixture elapsed |
+| --- | --- | --- | --- | --- |
+| First quantities | `f54a42a4-c71d-465f-92d8-8845b25bcfc8` | Five tape units and three clips | 5.879 s | 96.02 s |
+| Changed quantities | `e5802a96-309e-4e9e-8734-346f10db400e` | Six tape units and four clips | 5.834 s | 84.17 s |
+
+Both trials listed and read just the selected editor, withheld its synthetic password control, and returned
+HTTP 401 when the companion credential attempted to list conversations. The unpaired fixture owner remained
+unpaired. Only the approved command ran, using `pwsh`, with exit code 0 and the stock file hash unchanged.
+Stop cleared the companion's selection and both disposable windows closed. Windows Speech correctly transcribed
+the request and rejected its own synthesized reply on readback. The offline Faster Whisper readback recovered
+both quantities in each WAV. Acceptance with the owner's microphone, speakers, and selected windows remains open.
+
+The host smoke check and 188 backend and companion tests passed. The fixture scripts, logs, receipts, and WAVs
+are under `%LOCALAPPDATA%\OpenAgency\voice\native-companion-uat`.
+
+## Chrome extension consent and spoken tab read, 2026-12-08
+
+The unpacked Agency extension ran in disposable Chromium profiles. Headless Chromium opened the extension's
+consent page, but the browser permission prompt did not finish there. The test ran headed Chromium under a
+virtual display with Playwright and used the browser's actual permission dialog to grant one fixture site.
+Chromium prompts when an extension requests a new optional site permission. [Chrome permissions API](https://developer.chrome.com/docs/extensions/reference/api/permissions)
+
+The extension connected over the standard loopback routes to an isolated Agency backend and fixture owner. The
+allowed tab appeared in the list and the second site was blocked, including for an explicit read of its tab ID.
+The extension credential received HTTP 401 when used to call the conversations API, and a second fixture owner
+stayed unpaired. A recorded turn on local `qwen3.5:9b` read the permitted tab and identified “Harbor Notebook
+Fixture” as the title and “Cedar Lantern Weekend Route” as the visible heading. The speech route returned a WAV.
+An independent speech readback confused parts of those names. A fresh profile denied the first permission
+prompt, stayed unpaired, and retried with the same selected site. Voice then returned “Workshop Calendar” and
+“Spring Garden Events” from the new fixture. In both runs, Stop in the extension closed a pending screenshot
+review and the backend returned no capture. The extension's Stop panel now directs reconnection through
+Connect Chrome in Agency Local Access.
+
+The eSpeak comparison recovered nine of fourteen selected phrases at its default pace and twelve using a rate
+of 150 and word gap of four. Replaying the two saved answers through the speech endpoint with that pacing
+recovered both titles and both headings. The title-and-heading WAVs changed from 6.13 and 5.66 seconds to 8.55
+and 7.77 seconds. The inventory reply still spoke both verified quantities and the acknowledgement WAV stayed
+at 3.287 seconds. The API uses the new eSpeak pacing for final chat replies.
+
+The final headed run repeated Deny and Allow, the exact tab title and heading, and Stop during pending capture.
+The saved text, the speech readback, and the observed tab matched. The reconnect instructions rendered in the
+stopped popup and no console errors remained after the fixture supplied its favicon. The run used a 1152 × 800
+viewport. The spoken read used four Ollama calls totaling 42.78 seconds of model time. The 24 extension,
+47 browser and Local Access, and 38 speech and conversation tests passed. The local backend restarted healthy
+and the owner main agent and its default workflow still used `qwen3.5:9b`. The trial script, screenshots,
+receipts, and WAVs are under `%LOCALAPPDATA%\OpenAgency\voice\chrome-extension-uat`.
+
+## Alternate local model voice and delegation trials, 2026-12-08
+
+An isolated copy of the selected profile ran `gemma4:e4b` on CPU with the same 12,288-token context, the existing
+local speech providers, and the same recorded app-first request. It read the permitted Notepad window before the
+approved Bash read and listed only the shortages. The first answer was five tape units and two clips. After
+changing the fixture quantities, a fresh chat correctly returned six tape units and three clips. The runs took 25.4
+and 14.4 seconds, with 5.6 and 5.7 seconds of final spoken audio. The native window was a fixture in both runs.
+
+The broader trial verified the sum of 44 from the reviewed CSV read and recovered the exact public page title after
+a wrong capability ID. The spoken Oak correction proposed matching `Team Oak` against a column whose stored
+value was `Oak`. The fixture rejected the proposed command. `qwen3.5:9b` remains the daily profile while this
+correction is unresolved for the alternate model.
+
+An earlier browser attempt spent its turns retrying misleading gateway errors such as `'search' was expected`.
+The gateway now shows both valid envelope forms when validation rejects the request. In a replay with a URL
+deliberately placed at the outer level, Gemma recovered through discovery and produced one successful read of
+`https://example.com/`. The conversation and the browser receipt both reported `Example Domain`.
+
+Gemma's first delegated task read the same public page and gave the correct title and URL in a fenced JSON block.
+The runtime had rejected that representation before the next workflow task could run. The native runtime now
+decodes a single enclosing JSON fence and validates the decoded value against the same output schema. In the
+first repeat, both structured task outputs reached the caller with the correct title and URL. The downstream
+briefing added material beyond the requested one-line wording when its schema constrained only the field type.
+With the one-line briefing format expressed in the downstream task schema, the next run completed in 27.9 seconds
+with one browser tool receipt. It returned `Example Domain` and `https://example.com/` from the delegated task,
+then `Checked title: Example Domain` and the same URL from the briefing step. Both model responses used JSON fences.
+The 217-test regression group passed after the child Stop fixture began awaiting the captured parent worker before
+checking its cleanup. It still verifies that the child approval closes, the child's work stays unstarted, and late
+decisions are refused.
+
+## Spoken file calculation recovery after empty and limited reads, 2026-12-08
+
+In an isolated recording trial, Gemma filtered `scores.csv` for a literal `Team Oak` label, while the file stored
+`Oak`. The reviewed command exited zero with empty output. The model replied that the subtotal was 120, which
+the source did not support. Agency now keeps a numeric draft out of the reply when that calculation's terminal
+receipts are empty or consist of a recognized line-limited preview that reached its limit. The follow-up still
+uses the normal terminal approval review.
+
+Replaying the empty receipt and the model's earlier draft led to a reviewed source read and the correct Oak
+subtotal of 18. A longer fixture then moved an Oak row below a five-line preview. Before the preview check, the
+model reported 11 from the visible row. After the change, the replay withheld both the unsupported 120 and the
+preview-only 11. The real model requested a reviewed scan of all stored `Oak` rows and returned 25 in the same
+turn. Approval `0c46173e-c443-4253-b2bf-81fe640e8ac2` produced the exact numeric receipt, the reply produced a
+2.7-second WAV, and the fixture digest stayed unchanged. The same fixture had 64 points across all groups.
+
+A fresh Gemma run still proposed an incorrect literal-label filter independently. The replay verifies recovery
+from missing or capped evidence, and the natural model selection trial remains open. The focused conversation,
+terminal capability, and speech group passed 150 tests. Two focused checks also passed after tightening the rule
+for unsupported numeric drafts that include a follow-up offer.
+
+## Live voice Stop during a pending review on Windows, 2026-12-08
+
+The Assistant previously completed its reply stream when it proposed a terminal review. Live voice then lost the
+turn target. A direct API test also showed that the durable Stop marker left the existing review labelled pending.
+The browser now retains the target while a spoken request awaits review. The Stop route cancels pending reviews
+linked to that target and publishes the saved status. The database updates the pending review only once, and an
+approval write checks the stored Stop marker. A separate review in the same conversation remains pending.
+
+In an isolated Chromium session with synthetic speech, local Windows recognition, and real `qwen3.5:9b`, turning
+on live voice and speaking the fixture request produced a review for `Get-Content -LiteralPath scores.csv`. The
+spoken Stop sent the original user turn ID, closed the review, removed its action buttons, rejected a late decision,
+and spoke the acknowledgement. The old command produced no execution receipt. Chat accepted a new spoken request
+in the same microphone session. A split after a pause and a second Windows transcription that rendered “only” as
+“ole” exposed follow-up recognition errors during setup. In the latter run the model guessed row labels before
+reading the source. In the final run, a connected phrase named the file and team. The original review
+`56bc45bc-68b8-4f85-a8f3-1eb3bc21d6da` was cancelled. Only the new review `0747b698-0554-432c-8c9c-bb83ca3a404d`
+ran the read, returned the two Oak rows, and produced the spoken answer of 18 points. Desktop and mobile views
+kept the live voice controls available, and ending live voice released the synthetic microphone. The only browser
+console warning was a Next.js stylesheet preload warning.
+
+The backend group passed 119 tests, including voiced Stop replay, an unrelated pending review, and SQLite tests
+for exactly one winning approval decision and for an existing Stop marker. The frontend group passed 55 tests.
+
+## Spoken label recovery after a mistranscribed follow-up, 2026-12-08
+
+The saved Windows recording of “Add the points for Oak only” still transcribed as “Add the points for oak ole”.
+The previous Ollama reply invented team names without a file receipt. For a local Ollama spoken calculation,
+Agency now withholds an unsupported draft that asserts file labels and gives the model one chance to request a
+reviewed read of a known source or ask which file to use. The recovery stays within the same turn and tool budget.
+
+The native Windows acceptance script uploaded the original WAVs through the recorded-turn route. It seeded the
+first review to reproduce the starting state, then sent the original spoken Stop and verified that the old review
+was cancelled. In the first run it replayed the earlier unsupported draft and let local `qwen3.5:9b` recover.
+In the second run Ollama generated both the follow-up tool call and its final reply. Both used Windows Speech and
+asked for a fresh `Get-Content -LiteralPath scores.csv` review. Each approved read returned exit code 0, including
+`Oak,11` and `Oak,7`. The only terminal receipt was for the new turn. The scratch file hash stayed the same.
+
+Both local WAV replies asked whether the user meant Oak. The ordinary run cited the two matching rows and produced
+11.278 seconds of audio. The replayed run listed all four verified rows before asking, making its reply longer than
+needed. Both await clarification before committing to the intended team. The preceding live browser trial verified
+18 points when the new utterance identified Oak and the source clearly.
+
+The broader backend suite passed 173 tests. The targeted tests also verify that a repeated unsupported draft
+falls back to a source question without creating an approval. The native fixture script, reviewed receipts and
+WAVs are in `%LOCALAPPDATA%\OpenAgency\voice\label-recovery`. After the local backend restart, its health endpoint
+returned HTTP 200 and the owner main agent and its default workflow still resolved to the selected Ollama profile.
+
+## Terminal-first live trials on Windows, 2026-12-08
+
+These trials submitted synthetic requests through Agency's Main Agent conversation service using GPT‑5.6 Luna via
+the Codex CLI adapter. Each run used an isolated in-memory Agency context, a temporary workspace, and, when needed,
+a disposable managed browser container.
+
+| Scenario | Verified result |
+| --- | --- |
+| Local PowerShell CSV analysis | Both the two-tool and 84-tool surfaces requested one approval, ran one pipeline successfully, and returned `Oak=16`, `Pine=8`, `Elm=4`. Each took two model calls. Agency estimated 10,925 cumulative input tokens for the two-tool run and 100,601 for the 84-tool run. |
+| Public web extraction | Agency opened `https://example.com/` through Patchright, returned `Example Domain` and 963 Markdown characters, and kept no session. The final trial took three model calls for lookup, execution, and answer. |
+| Manual workflow | The main agent queued the synthetic page-check workflow. The native worker recorded one successful Patchright call in completed execution `699efd14-0742-49c7-baf4-01cabf373aed`. The final rerun used five model calls, down from eight in the first trial. |
+| Recurring schedule | The main agent created a 10-second interval for the same workflow. The test driver let the schedule become due, ran the scheduler once, and disabled the schedule. Execution `a34558cc-a006-4577-977b-5b81349e971e` completed successfully. |
+
+The first browser trial spent its eight tool rounds on discovery. Match ranking now handles partial natural-language
+queries and includes the leading input schema when one result ranks ahead of the others. The final browser trial used
+one lookup and supplied the exact Markdown and session parameters. The Codex CLI adapter now uses UTF-8 for subprocess
+I/O after multilingual browser output exposed decode errors on Windows. The final browser trial completed without
+those errors. The combined regression run passed 334 tests with eight platform skips.
+
 ## Trial: personal second-brain setup
 
 Observed 2026-09-27: Main Agent called connector capabilities, credential listing, tool listing, and credential
@@ -3053,3 +5081,2913 @@ After additional frontend refinements, the chat/profile focused checks passed 59
 copy and rerunning the entire frontend suite again passed all 184 files / 1,054 tests in 44.50s. The last source write
 to that copy preceded test startup; later copy work only hashed unchanged files. No test ran against an actively
 changing test input. Backend runtime/test/installer source remained identical to its passing full-suite snapshot.
+## Two-way live voice workflow delegation on Windows (2026-12-12)
+
+A synthetic companion paired with a disposable backend through the device API. It streamed a generated microphone
+fixture over the live PCM WebSocket. Faster Whisper `small.en` transcribed the request locally, and
+`qwen3.5:9b` on CPU used `agency.workflow.run` through the consolidated capability interface to request the
+protected Inventory Check workflow. The owner session reviewed the launch. The workflow delegated one scratch-file
+read to a saved snapshot of the Main Agent, which received only `agency.command.run`. A separate execution review
+authorized `cat /uat/source.txt`. The Bash receipt contained `copper meadow seven`. The next workflow step copied
+the value and source into its schema-validated briefing.
+
+The companion asked for the workflow's exact value over the same live voice API. The Main Agent received the
+saved completion evidence and answered with the exact value using no additional tool call. Local speech returned
+209,016 bytes of streamed PCM. Transcribing the reply produced “The inventory check workflow returned. Copper Meadow 7.”
+The fixture normalized the spoken digit for comparison and retained the original audio and transcription.
+
+Repeating the same launch request in the original conversation after the successful follow-up reached the local
+Ollama request timeout of 120 seconds. It produced no second launch approval. Keep that conversation sequence as an
+evaluation case when comparing the daily model or a revised instruction.
+
+A fresh paired conversation started the same workflow again. With the child waiting for the separate terminal
+review, a streamed “Stop” targeted the original utterance. The saved acknowledgement named the parent execution.
+Both runs reached `cancelled`, the command review closed, a late approval returned HTTP 404, and there was no terminal
+receipt.
+
+On a disposable PostgreSQL instance, the stored lookup matched only the exact owner, conversation and originating
+turn. A conditional status write preserved the worker lease and recorded its start timestamp. A stale start write
+lost to cancellation. All 281 conversation and execution regression tests passed. The trials used synthetic voice input
+and a local Linux worker on a Windows host.
+
+Workstation evidence is in `%LOCALAPPDATA%\OpenAgency\voice\two-way-delegation-20261212`, including
+`result.json`, `follow-up.wav`, `sql.log`, and `regressions-final.log`. To repeat the trials from the repository root,
+use `run.ps1` for the completed workflow and `fresh-stop\run.ps1` for cancellation, with the backend container,
+local Ollama profile, and local transcription model available. Pass `-RepeatInSameChat` to the first script to repeat
+the timeout case.
+
+## Foreground voice and automatic workflow reviews, 2026-12-12
+
+A repeat of the same-conversation timeout captured both Ollama requests. An automatic structured workflow review
+requested up to 5,000 output tokens on the same runner as the live turn. Both the background review and the live
+request hit the 120-second read timeout.
+
+The frozen live request was replayed against the installed 9B and 35B using the same history, 12,288-token context,
+CPU setting and consolidated tools. With the background queue idle, Qwen3.5 9B took 1.86 seconds and repeated the
+previous result with no call. Qwen3.6 35B took 42.91 seconds, including 29.46 seconds to load, and emitted the
+historical `run_workflow` name with a string where the operation expects an input object. Neither frozen replay
+produced the exact consolidated launch request. Moving the turn guidance helped one frozen 9B request, while a fresh
+end-to-end run chose a direct terminal read. That candidate was reverted.
+
+In the foreground-priority trial, a separate paired-voice turn arrived during a real Ollama review. Agency cancelled
+the background inference and returned “copper meadow seven” from the original workflow outcome in 21.95 seconds
+from the start of the synthetic request to the saved answer. It streamed 209,016 bytes of local PCM for the reply.
+The queue reclaimed the same review when the conversation became idle. The first resumed review proposed a task
+edit against the `delegate` graph node, which the existing validator rejected. The review schema now allows task
+edits only for saved task IDs from the captured revision. Graphs without local tasks omit that field.
+Compact serialization reduced the measured review prompt from 8,136 to 6,089 tokens, keeping the captured revision,
+event IDs and evidence. With these changes, the reclaimed review completed its first counted attempt after 111.51
+seconds of background inference. The reviewer recorded `needs_review` and proposed no change. It could see the parent
+execution events but did not have the separate conversation approval receipt that the fixture had verified.
+The fixture used local Faster Whisper, Qwen3.5 9B, and eSpeak. Its log includes prompt, completion and cache token counts.
+
+The frozen requests and runner are under `%LOCALAPPDATA%\OpenAgency\voice\same-chat-workflow-replay-20261212`.
+Run `foreground-review-compact-evidence\run.ps1` from the repository root with the installed backend image, speech model,
+and local Ollama available. The workstation backend loaded the changes and passed its health and companion checks.
+Its acceptance configuration pauses automatic monitoring. The isolated trial ran with monitoring enabled.
+
+### Verifying the original conversation approval in a workflow review
+
+A fresh paired-voice run of Inventory Check obtained the conversation launch approval, then the delegated command's
+separate approval, and returned the exact scratch-file result. The parent execution carried the launch approval ID
+before queueing. Both the original and resumed Ollama review requests received the verified launch receipt with the
+same scope and ID. The owner's decision reason stayed in the conversation, and the child kept its separate approval.
+
+The voice follow-up returned the correct value in 26.25 seconds. The resumed automatic review recorded `passed` on
+its first counted attempt and stored the matching receipt beside its event citations. Earlier runs can resolve the
+receipt through the approval record's exact execution link. Tests covered a different turn, another owner, child
+execution, a rejected approval, and a receipt linked to a different run.
+
+Run `verified-conversation-launch-approval\run.ps1` under the same workstation trial directory to repeat this check.
+
+### Repeating a protected workflow by voice in the same conversation
+
+The daily Qwen3.5 9B completed Inventory Check and read back the verified result. The paired client then submitted the
+same spoken request again. The model repeated the previous result in its draft. The service resolved the exact name in
+the visible workflow catalog and created a fresh launch approval for the new turn. The second execution began after
+that approval, and the child then waited for its separate command approval.
+
+Spoken Stop targeted the second turn and cancelled that parent and child. A late attempt to approve its command
+returned HTTP 404. The child recorded no terminal receipt, and the first run retained its completed result and terminal
+receipt. Tests also covered workflow inputs encoded as JSON strings and an unresolved launch claim after retry.
+
+The Qwen3.6 35B comparison recovered from an unverified launch claim and completed an initial inventory read in one
+run. A separate attempt skipped the child's file tool and did not reach its required command review. The daily 9B
+result therefore establishes this one repeat-and-Stop journey. It leaves broader repeat-launch and model acceptance open.
+
+Run `verified-repeat-qwen35-approved-recovery\run.ps1 -RepeatInSameChat` under the workstation trial directory.
+
+## Drafting and testing a new workflow by voice on Windows (2026-12-12)
+
+A paired synthetic companion asked for a reusable shift handoff workflow that copies `note` to `handoff`.
+Faster Whisper transcribed the request locally. The first `qwen3.5:9b` run chose the improvement-proposal
+tool for an existing workflow. Naming the correct operation in the capability description fixed that selection,
+and the model still struggled to produce the full graph and schema syntax. The working version gives the Main Agent
+a compact goal and sample contract. The existing builder drafts the worker instructions, and the harness assembles
+the native task and its schemas. The trial profile used the same 9B model on CPU.
+
+With the new path, the Main Agent called `agency.workflow.propose-create` on its first inference. The generated
+worker had no tools and returned `{"handoff":"copper meadow"}` in a separate in-memory execution. The owner review
+included the input, expected and actual output, and the hashes of the tested definition and model profile.
+The draft and sample execution were absent from the ordinary workflow and run APIs before approval.
+
+The approved run identified the original review in its workflow snapshot and used revision 1 with fresh input.
+It completed with `{"handoff":"silver river"}`. A separately reviewed copy of the tested draft was declined and
+the execution API returned HTTP 422 on launch.
+
+The initial model follow-up asked for another approval after the save. Approval now returns a confirmation from the
+saved record. Replaying the exact generated definition in a fresh review produced a spoken confirmation of revision
+1 and the passing sample. The approval made zero additional Ollama calls.
+
+The 241 regression tests covered workflow proposals, tool contracts, child execution, and Stop. A stopped sample
+left no approval to launch. A mismatched sample or changed model profile blocked approval. The test artifacts are
+under `%LOCALAPPDATA%\OpenAgency\voice\governed-workflow-draft-20261212`. From the repository root,
+`model-only-builder\run.ps1` repeats the completed and declined journeys with the local Ollama profile and speech model.
+`spoken-approval\run.ps1` repeats the approval confirmation from the captured definition and sample.
+
+## Terminal instruction ablation on Windows (2026-12-12)
+
+The terminal description kept the backend OS, shell selection, and workspace facts and dropped the prescribed
+file listing, reading, and filtering steps. In a disposable Linux backend on the Windows host, both variants
+used CPU-only `qwen3.5:9b` with the same request, scratch directory, shell permissions, and approval policy.
+The request asked for the code and filename from the only text file. Both variants returned the exact answer
+after a reviewed listing and read. The shorter description led the model to choose a targeted text-file listing.
+
+| Measurement | Previous description | Shorter description |
+| --- | ---: | ---: |
+| Serialized built-in tool surface | 3,780 bytes | 3,298 bytes |
+| Ollama input tokens over the turn | 5,182 | 4,592 |
+| Model calls | 3 | 3 |
+| Reviewed terminal commands | 2 | 2 |
+| Time to verified answer | 47.22 s | 47.71 s |
+
+This pair verified a smaller prompt and the same result and review count for one task. The 146 related
+regression tests passed. Workstation evidence and the repeat script are under
+`%LOCALAPPDATA%\OpenAgency\voice\shell-guidance-ablation-20261212`.
+
+## Capability discovery and prompt comparison (2026-12-13)
+
+The Main Agent still receives two functions. The capability description gives short pointers, and a search for
+`agency` returns the Agency groups visible to the caller. A group query can narrow results before the model reads
+an operation's full schema and guidance. Tests verify that group counts and matches come from equipped tools,
+and that a unique result within a group can return its schema in the same search.
+
+Both descriptions were exercised through the conversation API in a disposable Docker backend on Windows, with
+the same CPU-only `qwen3.5:9b`, task text, tools and permissions. Both returned the exact code from one reviewed
+Bash read. Both returned the title **Example Domain** from one successful Patchright browser receipt without a
+review. Each turn used two model calls.
+
+| Task | First call input tokens, previous → compact | Total input tokens, previous → compact | Seconds to result, previous → compact |
+| --- | ---: | ---: | ---: |
+| Read a local file | 1,417 → 1,191 | 2,998 → 2,546 | 36.31 → 23.29 |
+| Read a public page title | 1,419 → 1,190 | 4,860 → 4,402 | 38.19 → 37.25 |
+
+The measurements are one run per variant and task. The token counts come from Ollama usage in the conversation
+audit. These typed trials covered a disposable file and public page. Mixed-source, voice and workflow comparison
+remain in the acceptance checklist. The related suite passed 186 tests with one opt-in test skipped. The final
+focused run passed all 18 terminal-surface tests. The repeat runner, receipts and token summary are under
+`%LOCALAPPDATA%\OpenAgency\voice\capability-help-comparison-20261213`.
+
+## Overlapping requests in the paired companion (2026-12-13)
+
+A mobile Chromium fixture paired over private HTTPS and streamed two recordings by WSS. Faster Whisper
+transcribed the recordings and local Ollama `qwen3.5:9b` opened two separate terminal reviews. **New request**
+started the second task independently. **Requests** restored both reviews and the selected request after reload.
+
+The fixture selected the first request and spoke “Please stop working.” The saved Stop targeted only that
+request. Its review was cancelled before any command ran. The second review remained pending and the owner's
+approval produced one scoped terminal receipt. The companion stayed on the stopped request without playing
+the second reply. Selecting the finished request and using **Play reply** started audio. A second reload retained
+the stopped request and the reply. Offline speech recognition read back “Team Oak's total score is 18, 11 plus 7.”
+The source file checksum was unchanged.
+
+The 54 API, turn control, voice recovery and speech tests passed. The repeat runner, browser evidence and
+local audio readback are under `%LOCALAPPDATA%\OpenAgency\voice\companion-overlapping-requests-20261213`.
+The same code passed a separate hands-free browser repeat with the local wake model. It kept idle audio local,
+accepted a follow-up without another wake phrase, cut playback on wake, and sent scoped spoken Stop.
+Backgrounding and mute released the mic. The repeat is under
+`%LOCALAPPDATA%\OpenAgency\voice\companion-overlap-hands-free-regression-20261213`.
+
+## Native Android voice with the screen off (2026-12-13)
+
+The Android app started its foreground microphone service from the visible Activity after microphone and notification
+permission had been granted. The fixture used an Android 15 Pixel 7 emulator on Windows, the regular conversation
+protocol over private HTTPS, and a test build that trusted only the fixture CA. The native build passed
+`assembleDebug` and `lintDebug` with the regular Android trust configuration.
+
+The fixture verified that Android reported the screen asleep with the foreground microphone service still active.
+It injected a known ambient sample and checked that Agency received no user turn. The app then detected
+“Hey JARVIS” on-device, streamed the request over WSS, and played the streamed response. With the screen still off,
+the app accepted “Now add 3 to that number” without another wake phrase. Local Faster Whisper and
+`qwen3.5:9b` processed both turns. Offline readback of the emulator's actual audio output was
+“2 plus 2 equals 4, 4 plus 3 equals 7.” Tapping **Mute microphone** stopped the foreground service.
+
+This baseline paused capture while waiting for the active turn and during playback. The runner, turn IDs, and
+captured audio are under `%LOCALAPPDATA%\OpenAgency\voice\android-background-20261213`.
+[Android build and pairing](../mobile/android/README.md)
+
+## Interrupting native Android voice with the screen off (2026-12-13)
+
+The Android app kept one microphone capture session open while the request ran and while speech played. The
+Android 15 emulator paired over private HTTPS, stayed asleep, and replayed the wake and follow-up tests
+with the real ONNX wake model, Faster Whisper, and local Ollama `qwen3.5:9b`.
+
+A long answer counted from one to thirty. Local wake detection cut it off after the emulator had output
+5.4 seconds of audio from a 26.1-second saved reply. The last audible packet arrived 634 ms after the test
+began injecting the wake clip. The following spoken “Stop” produced a control receipt named for that answer's
+origin. The original reply was still saved in Assistant. This timing measures the emulated audio route on
+one run.
+
+The first file request described the source only as the scores file. Ollama asked for its path. A separate
+screen-off trial named `scores.csv` and its working directory in the recording. The companion spoke the
+terminal approval request. A new wake and spoken Stop with a correction cancelled the original review.
+The correction received a fresh review. Approving it generated the sole terminal receipt, left the source
+file unchanged, and produced the verified subtotal of 18 for Team Oak. Offline recognition of Android's
+captured audio confirmed the total. Mute stopped the service at the end of the trial.
+
+`assembleDebug` and `lintDebug` passed. Physical microphone echo, audio routing, and locked phone and glasses
+behavior still need hardware trials. Both repeat scripts and the captured evidence are under
+`%LOCALAPPDATA%\OpenAgency\voice\android-voice-interruption-20261213`.
+
+## Resuming an accepted Android voice request (2026-12-13)
+
+An Android 15 emulator paired over private HTTPS, woke with the screen off, and sent a request to total the
+rows in `scores.csv`. Faster Whisper transcribed the utterance and local Ollama `qwen3.5:9b` opened a terminal
+review. Stopping the HTTPS proxy broke the live stream. Restarting it restored the waiting state on the same
+message cursor. The conversation retained one accepted voice request and its original approval.
+
+The fixture then force-stopped the app, updated the installed build, and re-enabled hands-free mode. The
+original review and transcript returned from the phone's saved state. No speech request was sent for the
+review until the fixture chose **Play approval request**. The owner approved the original command while
+both the Android app and private HTTPS proxy were stopped. The backend completed a single terminal read.
+
+After the proxy returned, the app restored the saved reply for that original turn. It showed **44 points**
+from the approved CSV read. Choosing **Play reply** requested that message's speech exactly once. The mixed
+emulator audio recording was inconclusive for speech recognition. Offline recognition of the same message's
+PCM payload confirmed 44. The conversation still held one user request and one terminal receipt.
+
+The owner revoked the paired device. The next Android re-arm received HTTP 401 during its pairing check.
+Android returned to the pairing form, cleared the saved credential and turn state, and left the foreground
+microphone service stopped. The original conversation and approved receipt were still available to the owner.
+`assembleDebug` and `lintDebug` passed. The emulator scripts, transport records, and audio evidence are under
+`%LOCALAPPDATA%\OpenAgency\voice\android-voice-reconnect-20261213`.
+
+## Native Android audio route selection (2026-12-13)
+
+The Android 15 emulator paired over private HTTPS and selected **Phone speaker** before arming. Android
+reported that the app held communication mode and that its preferred route was the phone speaker. After
+the screen went off, local wake detection admitted a spoken question and follow-up to the same conversation.
+The app reported **Phone mic** as the actual input and **Phone speaker** as the observed reply output. Offline
+speech recognition of the emulator's output read back “2 plus 2 equals 4, 4 plus 3 equals 7.”
+
+Muting released the preferred communication device and restored Android's normal audio mode. Selecting
+**System default** and re-arming produced a new voice turn and reply in the same paired conversation while
+Android remained in normal audio mode. The stock emulator image exposed only built-in routes for this trial.
+Its simulated headset connections did not surface a headset in Android's audio policy. Bluetooth routing,
+the glasses microphone, and a disconnect during active playback still need a physical trial.
+
+`assembleDebug` and `lintDebug` passed. The repeat script, transport records, and captured emulator output
+are under `%LOCALAPPDATA%\OpenAgency\voice\android-audio-route-20261213`.
+[Android audio setup](../mobile/android/README.md#route-voice-through-a-headset-or-glasses)
+
+## Companion photo with a spoken request (2026-12-13)
+
+A disposable backend on Windows paired a device protocol client to one Assistant conversation. The client
+submitted a synthetic photo of a sign and a spoken question in one recording. Local Faster Whisper transcribed
+the question, and CPU-only `gemma4:agency-e4b-20261208` read and answered **AMBER 27**. The voice receipt retained
+the observation and the SHA-256 of the received image. The paired client received 192,286 bytes of reply PCM
+at 22,050 Hz from the message speech endpoint.
+
+In the native Android emulator, the owner chose the photo in Android's picker and confirmed the preview.
+The paired conversation had no user turn before wake, including after ambient speech with the screen off.
+An explicit wake and question uploaded one photo. The saved answer quoted **AMBER 27**, and the Android audio
+recording reached the speech recognizer with the number 27. The run recorded 14.99 seconds from the start of
+the injected wake-and-question audio to the saved reply. A fresh wake after the follow-up window closed
+answered a maths question and carried no photo evidence. In an earlier run, repeating the wake phrase within
+the follow-up window submitted the phrase itself. The [dedicated Android trial](#repeating-the-wake-phrase-during-an-android-follow-up-2026-12-13)
+exercised that timing after the fix.
+
+The emulator's camera app also returned a new capture to the local preview. Confirming it attached the photo
+in memory and removed the temporary file. The physical camera and glasses remain part of owner acceptance.
+
+The regression suite checked that replaying the same audio and photo reuses one turn, changing the photo
+with the same recording ID returns 409, the image frame never enters the transcription input, and a profile
+without local vision cannot accept a JPEG or PNG. All 102 conversation, speech, Stop, and consolidation tests
+passed. `assembleDebug` and `lintDebug` passed. The fixture and receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\android-voice-photo-20261213`.
+[Companion photo protocol](frontend-api.md#a-photo-with-a-spoken-request)
+
+## Repeating the wake phrase during an Android follow-up (2026-12-13)
+
+The native Android emulator paired with an isolated Agency backend over private HTTPS. With the screen off,
+it used local wake detection, Faster Whisper, CPU-only `gemma4:agency-e4b-20261208`, and local speech playback.
+It answered an initial “What is 2 plus 2?” with 4 and a direct “Now add 3 to that number” with 7.
+
+During the next follow-up window, saying only “Hey JARVIS” switched the Android notification to
+**Listening for your request** while the conversation still had two user turns. The question that followed
+created one additional turn. A repeat with the wake and “What is 11 plus 5?” in one clip opened a single
+turn and answered 16. The wake phrase stayed out of the transcript in both cases. Android held up to two
+seconds at the start of possible follow-ups locally while checking for the wake phrase.
+
+In one run the model answered a second “Now add 3 to that number” from the earlier total of 7 after just
+answering 4 again. The follow-up transport received the intended words. That result keeps interpretation of
+short references in the model acceptance cases.
+
+The follow-up was replayed through Agency's recorded-speech endpoint against both local profiles on CPU.
+Both received the same three earlier turns, the same instructions, and the same recorded question.
+`gemma4:agency-e4b-20261208` answered 10 on both attempts, using the older total of 7. The daily
+`qwen3.5:9b` profile answered 7 on both attempts, using the most recent total of 4. Recorded-speech
+requests took 5.17 s and 2.23 s on Gemma and 27.67 s and 12.30 s on Qwen. These runs isolate one
+reference to an earlier answer. The daily profile is still the baseline for the wider trials.
+
+The Android build and lint passed. A separate regression run on the same APK read the attached photo's
+**AMBER 27** label aloud and left the next request free of photo evidence. The repeat runners, receipts,
+and audio are under `%LOCALAPPDATA%\OpenAgency\voice\android-wake-during-followup-20261213`.
+
+## Repeating the wake phrase during a browser follow-up (2026-12-13)
+
+Playwright ran the paired companion at `http://127.0.0.1:8442/voice-companion` in a 412 × 839 Chromium
+viewport on Windows. The fixture fed recorded audio through the browser's capture path and local wake
+worker. The backend used local Faster Whisper, CPU-only `qwen3.5:9b`, and streamed local speech.
+
+A direct follow-up returned 7 from the preceding answer of 4. Saying only “Hey JARVIS” during the next
+follow-up window changed the page to **Listening for your request**. The browser opened no additional
+voice connection and Agency saved no new turn until the question arrived. Combining the repeated wake
+with “What is 11 plus 5?” in one clip produced one transcript and played the answer 16. Both receipts
+contained only the question.
+
+The same trial verified wake during playback, spoken Stop against the originating turn, and microphone
+release on backgrounding and on mute. The page logged no warnings or errors. Separate buffer checks
+covered a late wake result, flushing a short follow-up, a stalled worker, and a wake rejected while the
+companion was busy. The scripts, screenshots, and receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\browser-wake-during-followup-20261213`. Physical phone audio and timing
+remain part of owner acceptance.
+
+## Compact guidance on recorded voice and delegated work (2026-12-13)
+
+The Windows Docker trials compared the earlier terminal and capability descriptions with the compact
+descriptions. Each pair used the same recordings, fixture contents, approval scope, and local CPU-only
+Ollama model. The two models were `qwen3.5:9b` and `qwen3.6:35b`. Both used a 12,288-token context,
+zero temperature, and local Faster Whisper. These are individual acceptance runs.
+
+### Missing calendar utility
+
+The spoken request asked Agency to look for optional iCalTool, then read the workshop calendar if it was
+unavailable. Both 9B runs and the compact 35B run completed with three approved terminal commands.
+The lookup reported the missing utility, the calendar receipt verified the UTC source time and room, and
+local readback gave **17:45 Singapore time, Cedar Room**. The calendar file stayed intact.
+
+| Model | Previous first input tokens | Compact first input tokens | Result |
+| --- | ---: | ---: | --- |
+| Qwen3.5 9B | 1,585 | 1,268 | Both passed. Total input tokens fell from 5,362 to 4,479 over four calls each. |
+| Qwen3.6 35B | 1,595 | 1,276 | Compact passed. The earlier variant requested a filesystem-root search, which the fixture denied before execution. |
+
+The root-wide proposal is recorded as a scope failure for that run. Only the approved utility lookup
+executed. First input counts precede terminal results. Later counts include directory listings, which also
+showed the evidence files created by the runner. The fixture, audited decisions, and replies are under
+`%LOCALAPPDATA%\OpenAgency\voice\extended-guidance-comparison-20261213`.
+
+### Combining app and terminal data
+
+The same recording requested the supply list from a paired Notepad fixture, followed by a reviewed terminal
+read of `stock.csv`. All four runs listed and read the authorized window first and made one approved Bash
+read. The source file hash stayed intact. Local speech read back only the shortages, **six tape units and
+three clips**.
+
+| Model | Previous input tokens | Compact input tokens | Model calls per run |
+| --- | ---: | ---: | ---: |
+| Qwen3.5 9B | 8,195 | 6,927 | 5 |
+| Qwen3.6 35B | 8,211 | 6,951 | 5 |
+
+The opening tool payload shrank from 4,421 to 3,041 bytes. That payload offered `run_command` and
+`agency_capability` in all four runs. The paired app reads exercised the companion protocol with a fixture
+window. This comparison overlapped delegation work on the shared Ollama server, so its elapsed times are
+recorded as observations.
+
+### Workflow delegation and spoken readback
+
+The paired voice client asked for Inventory Check without giving the agent its ID. The owner approved the
+protected launch. The workflow delegated a single `cat /uat/source.txt` read to a scoped Main Agent
+snapshot, under a separate command review. The terminal receipt returned **copper meadow seven**. A
+tool-free downstream worker copied that exact value and source into the briefing. The paired client then
+asked for the value and received the verified spoken reply from the saved outcome.
+
+| Model | Previous input tokens and calls | Compact input tokens and calls |
+| --- | ---: | ---: |
+| Qwen3.5 9B | 7,774 across 6 calls | 6,815 across 6 calls |
+| Qwen3.6 35B | 10,509 across 7 calls | 12,651 across 8 calls |
+
+Both variants returned the same scoped evidence on both models. The compact 35B run made one additional
+capability call before launch, and its total input rose despite the smaller opening payload. The first
+35B attempts returned the correct words with commas inserted by the offline recognizer. The repeats
+compared the exact ordered words, accounting for punctuation and the digit 7, and preserved the raw
+transcripts and WAVs. The traces retain both attempts.
+
+## One-shot Operator evaluation of a generated candidate (2026-12-13)
+
+In a disposable Windows Docker fixture, two reviewed Main Agent setup requests created and activated a
+one-shot Operator with one bound workflow, one linked goal and fixed input. The timer used local CPU-only
+`qwen3.5:9b` for the decision. Agency queued one workflow under the approved plan and stopped at a separate
+approval for the two generated-tool test cases. The execution store held no case runs before that approval.
+
+After approval, the candidate passed both supplied cases. The two case receipts were linked to the parent
+execution and retained under the owner's goal and the current source/contract fingerprint. A second owner
+could not inspect them. The candidate definition and Main Agent's grants were unchanged, and a second
+scheduler pass queued no additional run.
+
+The first successful dispatch exposed a contradiction between the saved dispatch status and the evaluation's
+summary. The queue receipt now supplies the summary's workflow, goal and execution IDs and reports
+`queued`. Existing records with a saved queue receipt get the same summary when read.
+
+The trial also captured a local model putting the workflow ID inside the advisory proposal. Agency
+retained the failed decision and created no run. The Operator prompt now names the required top-level
+selection field, and the rerun queued the approved workflow. A missing argument on a direct tool call
+also used to end the conversation with a model error. Direct and gateway calls now return schema
+feedback for missing arguments on generated-workspace operations.
+
+In a fresh recorded request, the Main Agent looked up the saved verification with the candidate and
+goal IDs supplied in its fixture instructions. The exact receipt reported two passing cases and the
+reply said **Two cases passed the operator evaluation**. Offline transcription rendered the homophone
+“past” in one readback. An earlier broad voice question yielded an answer without a successful read.
+That case prompted the [follow-up lookup trial](#finding-saved-candidate-tests-by-spoken-name-2026-12-13).
+
+All 151 Operator, generated-tool, and tool-consolidation regression tests passed. The repeat runner,
+fixture logs, and retained evidence are under `%LOCALAPPDATA%\OpenAgency\voice\operator-candidate-evaluation-20261213`.
+
+## Finding saved candidate tests by spoken name (2026-12-13)
+
+The existing verification capability accepts a candidate name or a leading part of the name. It searches
+the caller's owned goals and linked tool test runs. A full-name match takes precedence. Multiple matching
+tool and goal pairs return owned choices for clarification. A unique match uses the existing source and
+batch verifier. An explicit tool ID and goal ID still work.
+
+In a fresh recorded Qwen3.5 9B turn, the owner asked “Check the saved tests for the shortcode candidate.
+How many cases actually passed?” The workspace instructions contained no candidate or goal IDs. Ollama
+called the verifier with `candidate_name: "shortcode"`. The receipt resolved the registered candidate
+and the Operator's goal and verified two passing cases for the current fingerprint. Local speech
+readback confirmed “The saved tests show two cases were executed, and both passed.”
+
+Regression cases covered a matching name, a shortened name, foreign evidence, and ambiguity across
+owned test goals. The run, speech, and audit are under
+`%LOCALAPPDATA%\OpenAgency\voice\named-candidate-voice-evaluation-20261213`.
+
+## Android device trial preparation (2026-12-13)
+
+A clean staging copy of the Android project passed `assembleDebug` and `lintDebug` on Windows.
+Android Build Tools verified the APK's v2 debug signature. The APK targets Android 15, supports Android 9
+or later, and includes native wake runtime libraries for ARM and x86 in both 32-bit and 64-bit builds.
+The exact APK installed on an Android 15 emulator, opened the pairing form, and declined a plain HTTP
+address with “Enter the private HTTPS server address.”
+
+The running Windows backend returned HTTP 200 for health, the companion page, hands-free script, and
+sample wake assets on loopback. ADB detected no physical phone. The Windows session running the test did
+not have access to Tailscale Serve. Physical pairing, lock-screen capture, and glasses routing still
+require a private HTTPS address the owner can reach and the actual devices.
+
+The APK, SHA-256 manifest, build output, and emulator UI results are under
+`%LOCALAPPDATA%\OpenAgency\voice\owner-android-package-20261213`.
+
+## Revoking an open companion microphone (2026-12-13)
+
+The baseline kept open microphone connections until an idle timeout if the owner revoked pairing before commit.
+It also returned the saved transcript receipt if pairing was revoked just after the turn was saved.
+
+On a disposable Windows instance with Uvicorn over loopback, the native-header connection closed 2.000 seconds
+after revocation while waiting for audio. The browser-protocol connection closed in 2.047 seconds while still
+receiving frames. Both sent close code 1008, created no turn, and left a separately paired device connected.
+An API regression also revoked a device after the transcript was saved and verified that the owner retained
+the single saved turn while the revoked device received a close instead of its receipt.
+
+The trial used the standard pairing and revocation endpoints, synthetic PCM and disposable in-memory state.
+The runner and JSON result are under `%LOCALAPPDATA%\OpenAgency\voice\voice-revocation-uat-20261213`.
+
+## Recovering the local assistant after Docker stops (2026-12-13)
+
+When Docker was reachable on Windows again, the backend, browser runtime, PostgreSQL, Redis, and
+containerized frontend were still stopped. All five had exited at the same time, with no restart policy.
+Starting the existing containers restored both health endpoints, the Assistant setup page, the companion page,
+and its wake model. The backend container could reach the host Ollama server and load the local transcription
+model configuration.
+
+The Compose services now use the same restart policy as the long-running bridge. The running local containers
+received that policy in place. A disposable container with the same setting restarted once after its process
+exited and stayed stopped after an explicit stop. Compose validation kept the one-time speech installer free of a
+restart policy. The test used an isolated process exit. A full Docker engine restart with the new policy,
+Windows sign-in behavior, and phone access over private HTTPS remain unverified.
+
+A disposable Main Agent context inside the restored backend image paired a native-protocol client over loopback.
+The client sent a synthetic spoken triangle question. Faster Whisper transcribed it, local Ollama returned
+three sides, and a second offline transcription matched that answer from the eSpeak PCM. Each run saved one
+user message. The first in-process client harness ended its background task before a reply. The successful runs
+used a live Uvicorn socket so the turn could continue after the microphone connection closed.
+
+| Qwen3.5 9B profile | Transcript after commit | Verified text after commit | First reply PCM after commit |
+| --- | ---: | ---: | ---: |
+| Runner defaults, cold | 3.50 s | 78.99 s | Unmeasured |
+| Saved settings, cold | 3.94 s | 27.05 s | 27.09 s |
+| Saved settings, warm | 3.56 s | 15.03 s | 15.07 s |
+
+The saved fixture used 12,288 context tokens, disabled thinking, and ran on CPU. The default runner used a
+131,072-token GPU context. The runs establish recovery and characterize these configurations. Several settings
+differed, and the timings measure the synthetic clip from commit to network output.
+
+The trial output is under `%LOCALAPPDATA%\OpenAgency\voice\docker-recovery-uat-20261213`.
+
+## Android spoken acknowledgment and verified answer (2026-12-13)
+
+With the Android 15 emulator screen off, “Hey JARVIS” opened a fresh request to total the scores in a
+local CSV. The app received one accepted transcript from Faster Whisper and played the first acknowledgment
+audio 0.84 seconds after the saved transcript timestamp. Offline speech recognition recovered “I got your
+request. I'll let you know when I have an update.” The recorded HTTPS request identified the accepted turn.
+
+Local Qwen3.5 9B requested approval for one terminal read. After the app was force-stopped and hands-free
+mode re-enabled, it restored the original approval. The acknowledgment count remained one. Approval
+produced one terminal receipt and one saved spoken answer. The CSV totals 44, the saved reply said
+“The total is 44,” and offline recognition recovered 44 from the emulator's audio.
+
+The first attempt verified the acknowledgment and re-arming but produced a wrong total of 45.
+The speech transcript asked for the total for all teams without repeating the numeric column name.
+The existing receipt verifier now handles that request when the grouping field identifies the only
+other column in a complete read. It still declines an unspecified measure when several columns are
+available, a mismatched path, a partial read, and malformed data. The repeat used the same recorded
+request and unchanged CSV.
+
+Both the fixture build and the separate signed APK passed assembleDebug and lintDebug. The signed APK
+installed and showed the expected HTTPS pairing form. The voice trial exercised the privately paired
+emulator using an isolated certificate and backend. Physical microphone and speaker timing remains open.
+
+The scripts, captured audio, and results are under `%LOCALAPPDATA%\OpenAgency\voice\android-acknowledgment-20261213`.
+
+## Sharing the local recognizer during overlapping voice requests (2026-12-13)
+
+A live transcription preview and a submitted recording started together on a cold backend process.
+Both entered the Faster Whisper loader. The in-process cache retained a model once loading finished,
+so overlapping misses had opened two instances of the same weights.
+
+The change serializes model acquisition and keeps two decoding workers on the shared CPU model. In
+three fresh processes per configuration, every preview and committed transcript was identical across
+all runs. A steady tone produced no speech in every run. Medians are shown for the timed synthetic
+overlap. The memory measurement covers the whole Python process.
+
+| Recognizer | Model loads | Peak memory | Preview text | Submitted transcript |
+| --- | ---: | ---: | ---: | ---: |
+| Previous behavior | 2 | 1,524 MiB | 3.93 s | 4.00 s |
+| Shared model, one worker | 1 | 857 MiB | 4.07 s | 4.24 s |
+| Shared model, two workers | 1 | 1,040 MiB | 3.67 s | 3.74 s |
+
+The comparison used local Faster Whisper, a fresh process for each run, and a short delay at model
+construction to reliably overlap the requests. The model and both decoding settings were held
+constant apart from the worker count. Forty-four speech, companion API, and voice dispatch tests
+passed. The comparison runner and results are under `%LOCALAPPDATA%\OpenAgency\voice\cold-recognizer-overlap-20261213`.
+
+Two separate paired microphone connections repeated the overlap through live local WebSockets. The
+first connection sent preview audio and left its conversation empty. The second committed a triangle
+question while the recognizer was loading, received one persisted transcript 3.85 seconds after
+commit, and got the correct three-sides answer from local Qwen3.5 9B. The spoken output confirmed the
+answer, and the process loaded the transcription model once. The preview covered the first three
+seconds of its utterance. The first offline test assertion expected words beyond that prefix and
+was corrected to check the scope advertised by the actual preview.
+
+## Recovering a lost Android recording receipt (2026-12-13)
+
+A privately paired Android 15 emulator sent a screen-off voice request. A disposable HTTPS fixture closed
+the microphone WebSocket twice after the backend accepted the recording, withholding the first receipt
+and the automatic retry's receipt. The owner could already see one saved turn. Android offered
+**Retry recording** in the app and notification. Trials exercised both controls. Each successful retry
+returned the same recording and turn IDs with one saved request.
+
+In the completed notification trial, local Qwen3.5 9B proposed a read of a scratch CSV. The fixture
+supplied the file at the proposed relative path before approving the original review. The reopened
+Android app played the saved result, 44 points, from one terminal receipt. The initial voice tests
+also exposed a misheard filename and a reply with contradictory totals. The receipt verifier now
+accepts a comma as well as a period after the dictated filename and directory clause. Two focused
+regressions passed, including the wrong-source and ambiguous-column cases.
+
+The fixture and owner APK passed assembleDebug and lintDebug. The owner APK has a verified debug
+signature and opened its HTTPS pairing form on the emulator. Physical phone and glasses testing is
+still open. The recording clips are retried from memory while the microphone service is active.
+
+Evidence is under `%LOCALAPPDATA%\OpenAgency\voice\android-voice-receipt-retry-20261213`.
+
+## Recovering a missing file through paired voice (2026-12-13)
+
+A paired microphone request named scores.txt and asked Agency to look in the current folder if the
+file was missing. Local Qwen3.5 9B proposed a terminal read with an echo fallback. The reviewed
+command exited zero, but its receipt only contained “File not found.” Earlier filename trials had
+also proposed speculative names or a combined recursive search and file read.
+
+Agency now recognizes the failed read in this situation. It can prepare a separate, shallow
+directory-listing review in the same approved working folder when the spoken request asks for that
+fallback. After that review, local Ollama saw the listed scores.csv and unrelated notes.txt. It
+asked aloud whether to read scores.csv. Both terminal receipts belonged to the original voice turn.
+Neither command read the alternative file, and the scratch source was unchanged.
+
+In a recorded follow-up, the fixture owner confirmed scores.csv. A new review authorized only that
+read. The receipt contained all four rows, the saved reply was “The total is 44,” and independent
+transcription of the streamed reply recovered the same answer. The two requests retained their own
+turn IDs and receipts. The first run's readback assertion used an overescaped regex and rejected
+the correct transcript. The runner now checks the numeric words correctly.
+
+The Main Agent, conversation API, and approval continuation suite passed 152 tests. The runner and
+output are under `%LOCALAPPDATA%\OpenAgency\voice\spoken-missing-scores-20261213`.
+
+## Delegating a read when the shell masks a missing file (2026-12-13)
+
+A paired voice request launched the protected Inventory Check workflow after the owner's approval.
+The workflow delegated one read to its scoped Main Agent. The owner separately approved the terminal
+command. The shell returned exit zero and status ok, with stdout “File not found” from its echo
+fallback. In the baseline, the child and parent both completed and the downstream briefing reported
+“File not found” as the verified value.
+
+In the repeat, required terminal evidence recognized that no file had been read. The child and
+parent both failed. The downstream briefing did not run, and the original process code, output,
+and command remained available in the tool receipt. The check applies to native tasks configured
+to require a successful terminal result.
+
+The fixture owner provided the source and retried the failed child task through the execution API.
+The replacement requested a fresh approval for the same scoped read. Local Qwen3.5 9B copied the
+verified value into its structured result. The replacement had one completed terminal receipt
+whose stdout was “copper meadow seven.” The downstream task carried forward that value and
+/uat/source.txt and completed the briefing. The original failed execution remained in history.
+
+The retry was verified through the execution API in the disposable fixture. The native runtime,
+Main Agent, child-workflow, and architecture regression suite passed 199 tests.
+
+The paired request, parent and child execution receipts, and retry result are under `%LOCALAPPDATA%\OpenAgency\voice\delegated-missing-terminal-evidence-20261213`.
+
+## Spoken workflow failure and retry guidance (2026-12-13)
+
+In a disposable Windows-hosted runtime, a paired companion sent a spoken Inventory Check request.
+The fixture owner approved the protected launch and scoped terminal read separately. Both the parent
+and the delegated child failed when the source file was absent. When the companion resumed its event
+stream from the original voice turn, the baseline audio only said “Workflow Inventory Check failed.”
+
+In the repeat, local speech read the same workflow status plus the verified reason and recovery step.
+The audio said the required input file was missing and directed the user to provide it and retry in
+Workflow Runs. The owner then asked aloud what went wrong. Qwen3.5 9B explained the missing input using
+the saved failure in that conversation, and independent transcription confirmed both spoken replies.
+After the fixture owner supplied the file and separately approved the retry, the replacement workflow
+completed with the verified value “copper meadow seven” and its source path in the downstream briefing.
+
+The baseline and updated event receipts, WAV files, and runner are under
+`%LOCALAPPDATA%\OpenAgency\voice\spoken-delegation-failure-20261213` and
+`%LOCALAPPDATA%\OpenAgency\voice\spoken-delegation-guidance-20261213`.
+This exercised the paired companion protocol with synthetic audio.
+
+## Rerunning a failed workflow by voice (2026-12-13)
+
+After a protected Inventory Check run failed on a missing input file, the fixture owner supplied the
+file and said “I put the file in place. Please run the same check again.” Two workflows were visible
+to local Qwen3.5 9B. In the baseline, Qwen said the Inventory Check was queued again, but Agency
+recorded neither a new approval nor a new run. A receipt check caught the same unsupported claim
+in the first candidate. Qwen still failed to request the review on its correction pass.
+
+The updated harness matched the rerun to the one previously reviewed launch in the conversation.
+It prepared a fresh review for the same workflow and approved inputs. Only after the fixture owner
+approved the launch did the replacement parent start. The child then required a separate terminal
+review. The audit recorded one successful terminal read with stdout “copper meadow seven.” The
+downstream briefing preserved the exact value and `/uat/source.txt`. The original execution remained
+failed and the other visible workflow did not run.
+
+The companion played the completed status. On a new spoken follow-up, Qwen read back the value and
+source from the saved result. Independent transcription recovered “coppermeadow7” and “slash uat
+slash source dot txt.” The fixture initially compared the audio transcription to the literal spaced
+value. The replay verifier now checks the spoken equivalent and requires exact value and path in
+the saved reply and workflow evidence.
+
+The paired stream used synthetic microphone input on Windows. The baseline and successful trial are
+under `%LOCALAPPDATA%\OpenAgency\voice\paired-voice-workflow-rerun-20261213` and
+`%LOCALAPPDATA%\OpenAgency\voice\paired-voice-workflow-rerun-reviewed-20261213`.
+The broader rerun guard suite passed 198 tests. The final review verification suite passed 97 tests,
+and the added case for preserving approved inputs and requiring a fresh review passed separately.
+
+## Rerunning the most recent reviewed launch by voice (2026-12-13)
+
+Two reviewed Shift Handoff runs in the same conversation produced “red apple” and “silver river.”
+In the baseline, “Please run it again” returned a saved note. There was no new review or execution.
+One baseline returned the newer note and a second baseline returned the older one.
+
+In the controlled repeat, the fixture owner used the conversation approval API to set up both prior
+runs. With the default local Qwen3.5 9B profile, the paired synthetic voice request prepared a new
+review with the exact input “silver river.” Its review linked to the second execution. The third
+execution appeared only after the new approval and returned that note. Both original results stayed
+in history. A fresh spoken readback returned “silver river” without creating a fourth run.
+
+A regression also reversed the order of the two completion records. The review still selected the
+latest launch's inputs. The regression suite passed 208 tests and the final launch-order case passed
+on its own. A full-audio candidate trial encountered a separate model draft that described the second
+named launch as running before any review. Using the regular approval API for setup made the baseline
+and repeat directly comparable for the spoken rerun.
+
+The controlled baseline and repeat are under `%LOCALAPPDATA%\OpenAgency\voice\paired-voice-rerun-seeded-baseline-20261213`
+and `%LOCALAPPDATA%\OpenAgency\voice\paired-voice-rerun-seeded-verified-20261213`. The repeat includes
+the approval and execution receipts, result JSON, and spoken readback WAV.
+
+## Verifying a fresh named workflow launch by voice (2026-12-13)
+
+The earlier fully spoken trial exposed a draft that said “Running the shift-handoff workflow with
+note set to Silver River.” No review or execution existed for that voice turn. Another attempt
+repeated capability searches for a saved workflow that was already visible to the Main Agent.
+
+In a controlled paired voice run, the fixture replayed the captured draft as one model response.
+Local Qwen3.5 9B then produced the corrective call through `agency_capability` and `agency.workflow.run`
+with the exact note “Silver River.” Agency created a fresh approval, and the workflow executed only
+after the fixture owner approved it. The result and the spoken follow-up agreed.
+
+In a separate synthetic voice session on Windows, every model response came from local Ollama.
+The owner asked aloud for “red apple,” then “Silver River.” Both calls used the verified workflow ID
+and carried the intended values. Before the second approval, the companion's audio said approval
+was requested for the protected Shift Handoff workflow. After approval, the saved result was
+“Silver River.” “Please run it again” created a third review linked to the second launch. The third
+run and the spoken readback returned the same value.
+
+The controlled replay, full voice session, review audio and result receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\voice-named-launch-exact-match-20261213` and
+`%LOCALAPPDATA%\OpenAgency\voice\voice-named-launch-full-20261213`. The conversation, tool
+consolidation, workflow review, and architecture suite passed 210 tests.
+
+## Durable and distinct spoken workflow reviews (2026-12-13)
+
+A paired voice request started Inventory Check, then a second request started Pantry Snapshot in
+the same conversation. Each parent launch was approved separately. Both delegated the same scoped
+terminal read to their own child execution. In the baseline, the first review expired about four
+seconds after its worker suspended. The local recovery loop treated the waiting child as a worker
+that had stopped heartbeating and failed its parent.
+
+The updated control plane verified the persisted wait and review and kept the first approval
+pending for 34 seconds, until the user stopped it. Both reviews were pending long enough to
+request their PCM audio streams. One cue identified Inventory Check and the other Pantry Snapshot.
+Both named the delegated inventory inspection and said a terminal command needed review. Requests
+pairing either review ID with the other voice turn failed with HTTP 409. Review audio omitted the
+file path and command arguments.
+
+Spoken Stop cancelled Inventory Check and its child without a terminal call. Its review could no
+longer be heard or approved. Pantry Snapshot stayed pending, and the owner approved its own child.
+It produced exactly one successful terminal receipt and the verified value “copper meadow seven”
+from `/uat/source.txt`. The companion spoke the completion of Pantry Snapshot.
+
+A regression exercised a decision saved before the wait was resolved. Repair resumed that saved
+continuation, and the legacy abandoned-worker test still expired a wait without durable records.
+The final execution and conversation suite passed 118 tests. The overlap used synthetic audio
+with real Qwen3.5 9B on Windows and local recovery enabled.
+
+Baseline and repeat receipts and the two review WAV files are under
+`%LOCALAPPDATA%\OpenAgency\voice\scoped-delegated-review-voice-20261213` and
+`%LOCALAPPDATA%\OpenAgency\voice\scoped-delegated-review-durable-20261213`.
+
+## Recovering delegated voice reviews after an API restart (2026-12-13)
+
+A disposable PostgreSQL deployment used the same backend and database images as the Windows
+installation and applied the current migrations. Two paired voice requests launched Inventory
+Check and Pantry Snapshot. Both delegated one scoped terminal read. Inventory's child review
+remained pending. The fixture interrupted Pantry's approval flow after the approved decision was
+saved and before its wait was resolved. Docker recorded signal 9 and exit 137 for the API process.
+
+The baseline recovered Pantry's execution and the original pairing, but no workflow completion
+message reached the conversation. Its event stream timed out waiting for the Pantry turn's
+completion, even though the terminal receipt and workflow result were stored in PostgreSQL.
+
+On repeat, the same pairing heard the saved Inventory review. Its voice Stop cancelled Inventory
+and its child before any terminal call. Pantry's saved approval resumed after startup and produced
+one successful terminal read. The conversation restored Pantry's completion message on its
+original voice turn. The companion played that completion, then a fresh spoken question read
+back “copper meadow seven” and `/uat/source.txt` from the saved result.
+
+The regression covers concurrent recovery of the same completion and preserves the result in a
+follow-up's context when the execution finished before the question. It exercises saved approval
+and completion records with synthetic voice, local Qwen3.5 9B, and a replacement API process.
+The workflow conversation, child waits, and architecture regression suite passed 85 tests.
+
+The baseline, Docker lifecycle receipts, and successful PCM readbacks are under
+`%LOCALAPPDATA%\OpenAgency\voice\sql-delegated-voice-restart-20261213` and
+`%LOCALAPPDATA%\OpenAgency\voice\sql-delegated-voice-restart-verified-20261213`.
+
+## Model-led archive recovery from paired voice (2026-12-13)
+
+A paired companion streamed synthetic speech to the Linux backend on the Windows workstation. The user asked
+for `scores.txt` and pointed JARVIS to `archive/scores.csv` if the first file was missing. Local Faster Whisper
+transcribed both filenames. A same-named CSV in the scratch root contained a different total of 99.
+
+Local Qwen3.5 9B used `run_command` to check the original file, list the archive, and read the archived CSV. Each
+command received a separate owner review and a receipt on the original voice turn. The first model-led reply
+identified the archive file. The comparison and final repeat both spoke the verified total of 44 points, and
+both scratch CSV files remained intact.
+
+A comparison with a deterministic archive-listing rule reached the same result with the same number of reviews.
+The model-led replay showed that the existing terminal contract was sufficient, so the experimental rule and
+its extra prompt were removed. An earlier control was inconclusive because Ollama returned HTTP 404 during
+continuation. The comparison used the saved daily model profile.
+
+The first receipt returned exit code zero and `scores.txt not found` because the command supplied a shell
+fallback. The shared receipt checker now recognizes that exact filename-specific message when it matches both
+the reviewed command and its output. Workflow steps that require a successful read can then report missing input.
+The conversation, workflow execution, approval continuation, and consolidated tool suites passed 231 tests.
+
+Trial receipts, the model-led comparison, the repeat fixture, and its readback WAV are under
+`%LOCALAPPDATA%\OpenAgency\voice\voice-moved-file-model-only-20261213` and
+`%LOCALAPPDATA%\OpenAgency\voice\voice-moved-file-release-20261213`.
+
+## Immediate learning and owner-scoped recall (2026-12-13)
+
+A paired companion sent synthetic speech to faster-whisper and local Qwen3.5 9B through the Linux backend on
+the Windows workstation. The baseline used the side-door instruction in the same lunch conversation and stored
+zero durable records. When asked to remember “Market Basket” as a heading for future grocery lists, it said it would
+remember, made no tool call, and omitted the heading from a fresh chat. A prompt-only experiment reached the existing
+memory capability, supplied a topic in the scope field, and still claimed the rejected save was successful.
+
+The Main Agent now uses the existing memory operation through the consolidated capability. A draft claiming a save
+after an explicit remember request gets one opportunity to obtain a receipt. If the operation remains unverified,
+the reply reports that state. A separate scope regression puts two owners' memories under the same agent ID and
+verifies that the foreign record stays out of recall. Conversation recall selects active, scoped, non-sensitive
+records. Memory writes check the authenticated owner, and saves retain their source conversation and message.
+
+A stored Market Basket preference survived a PostgreSQL API restart, but the first fresh voice turn omitted
+the heading even though the preference was in the model prompt. A focused repeat with the same saved preference
+passed when the Ollama turn received memory beside the current-turn instructions. The seeded recall required
+one model call, used the existing prompt budget, and spoke “Market Basket.” The first placement and the revised
+placement have separate trial records.
+
+The full repeat passed eight paired-voice turns in disposable PostgreSQL on the same local model. The lunch
+detail stayed in the conversation, produced zero durable writes, and was still available when the original
+pairing rejoined after API replacement. In a separate turn, JARVIS used the memory receipt to confirm one
+active user-scoped preference linked to the source voice message. A fresh conversation spoke “Market Basket.”
+A one-off “Weekend Supplies” title took precedence for its own turn. A separate owner saw neither the record
+nor the heading in the model prompt. A final fresh conversation spoke “Market Basket” again and the saved
+record stayed identical.
+
+The successful save took three model calls, including the receipt recovery, and 29.83 seconds from the voice
+commit to the final text. Fresh recall used one model call, 1,536 input tokens, and 8.81 seconds to final text
+before speech readback. The current recall also supplied the preference to the rejoined lunch turn. Selective
+recall for unrelated tasks remains an acceptance item.
+The conversation, memory service, memory API, and consolidated tool suites passed 196 tests.
+
+Baseline, prompt comparison, and restarted voice evidence are under
+`%LOCALAPPDATA%\OpenAgency\voice\immediate-learning-baseline-20261213`,
+`%LOCALAPPDATA%\OpenAgency\voice\immediate-learning-recall-placement-20261213`, and
+`%LOCALAPPDATA%\OpenAgency\voice\immediate-learning-sql-completed-20261213`.
+
+## Selective memory recall in paired voice (2026-12-13)
+
+A disposable control and candidate used the same installed Qwen3.5 9B profile, paired voice input, and
+five utterances. The owner had a recent preference for the Market Basket grocery heading, 12 newer workshop
+shelf memories, and a 30-day-old fact that the garden project binder was violet.
+
+The control loaded the grocery preference and shelf memories on every turn. It omitted the saved grocery
+heading in the reply and guessed green for the binder. With selective recall, the lunch turns used conversation
+history, the grocery reply spoke “Market Basket,” and the older binder fact reached the prompt and was spoken
+as “violet.” The arithmetic answer was nine. No unrelated durable memories reached the lunch or arithmetic
+prompts. The shelf memories stayed out of all five candidate prompts.
+
+| Voice turn | Control input tokens | Selective recall input tokens |
+| --- | ---: | ---: |
+| Lunch context | 1,644 | 1,486 |
+| Lunch follow-up | 1,676 | 1,517 |
+| Fresh grocery list | 1,647 | 1,547 |
+| Older binder fact | 1,636 | 1,537 |
+| Arithmetic | 1,634 | 1,478 |
+| Total | 8,237 | 7,565 |
+
+Ollama reported those input counts across one model call per turn. The two trials shared the local runner, so
+the comparison measures prompt size and task accuracy. It provides no isolated latency estimate. The live
+profiles used lexical selection. The vector threshold remains a separate evaluation for a configured
+embedding profile.
+
+The PostgreSQL repeat passed the same five prompt and speech checks. Automatic recall keeps current
+conversation context available and looks up owner, workspace, or global memories by request terms. It
+keeps the existing permission and active-status checks. The automatic durable-memory prompt is capped
+at an estimated 10% of the model window up to 1,200 tokens. Context packs have a separate path.
+
+An isolated on-demand comparison disabled automatic memory injection. The model asked for details on the
+plain binder question. With an explicit request to search saved memory, it called the existing
+`agency.memory.list` operation, returned the older binder record, and spoke “violet.” The explicit lookup
+used two model calls and 3,224 input tokens across both calls. Bounded automatic recall answered the
+plain binder question in one model call and 1,537 input tokens in the matched comparison. The two
+requests used different wording.
+The conversation, intent routing, memory service and API, consolidated tool, and native execution suites
+passed 302 tests.
+
+Reproduction fixtures, prompt-presence checks, per-call usage, and WAVs are under
+`%LOCALAPPDATA%\OpenAgency\voice\selective-recall-control-20261213`,
+`%LOCALAPPDATA%\OpenAgency\voice\selective-recall-candidate-20261213`,
+`%LOCALAPPDATA%\OpenAgency\voice\selective-recall-sql-20261213`, and
+`%LOCALAPPDATA%\OpenAgency\voice\selective-recall-on-demand-20261213`.
+
+## Daily learning review replay in local PostgreSQL (2026-12-13)
+
+A paired synthetic voice turn stated a standing preference for release handoffs. The first review iteration
+missed the preference. A later iteration attempted to generalize a different owner's lunch-only instruction.
+The reviewer now annotates explicit standing and one-off evidence, rejects candidates supported solely by
+temporary evidence, and stages an explicit standing statement verbatim if the model misses it. Drafts remain
+pending review. The foreground reply also checks its save claim against an actual memory receipt.
+
+In the final disposable PostgreSQL trial, the batch returned `deferred` and made no model request while a
+foreground turn occupied the conversation runner. The first review used the actual paired voice transcript
+and two seeded tool status receipts. Raw tool output and the test secret stayed out of Ollama's prompt. Local
+Qwen3.5 9B proposed an owner-scoped pending memory about naming the approved source before listing changes.
+The candidate linked to the original voice message. The normal recall content contained the review count,
+and the preference remained a draft in metadata.
+
+The fixture interrupted the second conversation before its review. That run returned `partial` after saving
+the first record. A fresh process kept the first checkpoint, reviewed only the unfinished conversation, and
+produced zero candidates for its lunch-only detail. Replaying the day added zero records and made no model
+requests. Each fixture owner could read their own daily record. Separate regression coverage exercised
+concurrent writes to one daily window. The 187-test regression suite and a focused test covering the
+explicit-source fallback and the local model boundary passed.
+
+The repeat used an explicit daily run and synthetic audio. The subsequent trials cover owner review of memory
+suggestions and late evidence after a completed day. Physical-device acceptance remains open. The settings are opt-in.
+
+The PostgreSQL lifecycle logs, foreground WAV, bounded model inputs, and persisted replay receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-learning-replay-20261213`.
+
+## Owner-reviewed learning and voice rollback (2026-12-13)
+
+An isolated Windows run used the normal Next.js frontend, PostgreSQL, local Ollama, Faster Whisper and eSpeak.
+The fixture staged two daily suggestions from synthetic owner messages. The browser opened the source excerpt in
+Memory Ops, saved the exact preference for the heading “Launch Beacon,” and dismissed the second suggestion.
+Both decisions returned success and persisted on reload. Chromium checked the review at desktop and phone sizes
+with no console or page errors.
+
+Three fresh paired sessions submitted the same synthetic audio request for a rollout checklist. Transcription
+of the generated audio found the heading only in the session after the owner saved the preference. The first
+session produced a generic heading. After archival through the existing Memory API, the third session also used
+a generic heading. PostgreSQL held one saved preference from the accepted suggestion and none from dismissal.
+
+The related backend run passed 164 tests. A focused 31-test Memory API rerun covered the final backend edit.
+The frontend selection passed 10 tests. Regressions cover non-owner and API-token writes, a changed source or
+suggestion version, duplicate decisions, forged review metadata, and a non-memory candidate submitted as a
+preference. This trial used a staged fixture and simulated paired audio. Daily generation was exercised in the
+previous trial. Activating evaluated procedures still needs an end-to-end trial.
+
+The run receipts, audio and browser screenshots are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-learning-owner-review-20261213`.
+
+## Late learning correction and restart (2026-12-13)
+
+The Windows trial used disposable PostgreSQL and the installed local Qwen3.5 9B profile. Two owners had daily
+checkpoints. One owner had a pending release-checklist heading suggestion, a dismissed book-list suggestion,
+and a saved meal-plan preference they had archived. The fixture then inserted a correction timestamped inside
+the completed day, replacing “Cedar” with “Birch.” The worker reached a real Ollama result and was killed
+before its write. A new worker loaded the same checkpoint and confirmed its original review was intact.
+
+While a fresh paired voice turn was active, the review deferred with zero model calls and zero writes. Both
+synthetic voice turns correctly answered “12 plus 7 is 19.” From audio commit to playable reply, the baseline
+took 20.87 seconds and the run with a deferred review took 13.36 seconds. The baseline ran first. These two
+measurements demonstrate that the turn completed while the job yielded and do not isolate a latency effect.
+
+After the voice turn, the review updated one conversation and left the other owner's checkpoint unchanged.
+Qwen linked the new heading to the earlier suggestion. The proposal stayed pending, Cedar became superseded,
+and a save attempt using the earlier review was rejected. Pine stayed dismissed and the saved Sage record
+stayed archived. Model proposals supported only by old evidence did not reappear. An unchanged replay wrote
+nothing and made zero Ollama requests.
+
+The source checkpoints, interrupted and restarted model traces, paired audio, and final receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-learning-late-evidence-20261213`.
+
+## Reviewing and rolling back a Persona procedure by voice (2026-12-13)
+
+The disposable Windows backend used PostgreSQL, local Qwen3.5 9B, Faster Whisper, and eSpeak. An imported
+Persona carried an inventory procedure and an unrelated stationery section. The Main Agent rejected a binding
+to the imported draft. The owner approved two Persona versions, then used the existing agent review operation
+to activate each exact section with its trigger phrases. The application stayed up during activation and
+rollback. The agent retained its original core instructions and tool grants.
+
+| Fresh paired session | Spoken result |
+| --- | --- |
+| Baseline | Five crates passed and three were damaged |
+| First version active | Three damaged |
+| Second version pending review | Three damaged |
+| Second version active | Eight in all |
+| Related question without the trigger | Five passed, with an explanation of the damaged crates |
+| Same handoff request from another owner | Five passed and three damaged, matching the baseline |
+| First version restored through approval | Three damaged |
+
+A duplicate review of the second binding failed with HTTP 409. The model traces show the selected section
+only in matching owner turns. The unrelated section reached no model call. The matched baseline, first
+version, and second version each used one task model call. Those inputs were 1,471, 1,603, and 1,625 tokens,
+respectively. Local speech recognition retained the numeric results while mishearing some words.
+
+Early replays showed that the model could see a procedure and still skip a requested heading or include both
+source counts when asked for the total only. The last replay attached the approved procedure to the active
+request and used an explicit output format for the second version. The related question asked for the passed
+count and allowed supporting context. The first automated check overconstrained that case to one number.
+A replay verifier checked the recorded response against the actual question and confirmed zero procedure
+context. It retained the exact one-count checks for matching procedure turns.
+
+The local artifacts include both earlier attempts, raw trial receipts, paired reply audio, and verified.json
+under `%LOCALAPPDATA%\OpenAgency\voice\reviewed-procedure-20261213`.
+
+## Promoting a daily learning suggestion to a reviewed skill (2026-12-13)
+
+The disposable Windows trial ran daily learning on PostgreSQL with local Qwen3.5 9B. Two synthetic owner
+messages described the damaged-carton procedure and a completed dry run. The initial fixture led the model
+to extract only a formatting preference. The replay clarified the distinction in the review prompt and used
+evidence of a calculation method. The model proposed a skill with four steps, both source references, and
+a separate validation case.
+
+The owner opened the suggestion in Memory Ops, created one private draft, and reopened it in Persona Factory
+after reloading the page. Desktop and phone layouts were checked in Chromium. The final browser run recorded
+HTTP 200 for staging and no console or page errors. A duplicate staging request returned the same Persona
+and run. The draft retained the exact proposed steps and its validation plan. Separate API tests refused
+cross-owner access, stale evidence, and publishing a private draft as a standalone agent.
+
+Four fresh paired sessions used the same synthetic inventory request. The procedure reached only the model
+call after the Persona package and Main Agent binding had each been approved. That reply stated the verified
+total of 12 damaged units. The baseline first listed carton counts. Other unbound runs also calculated
+12 damaged units, so the voice evidence establishes governed reuse and rollback for this case. Rollback
+removed the procedure from the next request's context.
+
+The Chromium screenshots, four WAV files, draft and activation receipts, and model traces are under
+`%LOCALAPPDATA%\OpenAgency\voice\learning-skill-promotion-20261213`.
+
+## Evaluating a learned skill before approval (2026-12-13)
+
+The disposable Windows stack used PostgreSQL, local Qwen3.5 9B, Chromium, Faster Whisper, and eSpeak.
+A seeded daily suggestion described a shipping-gate rule that sends fragile parcels to lane 7. The owner
+opened the private draft and ran the comparison from Persona Factory. Each arm used the same model profile,
+synthetic input, and JSON expectations. The evaluator executed no tools.
+
+| Model-only case | Baseline | Candidate | Expected |
+| --- | --- | --- | --- |
+| Fragile parcel at the shipping gate | Lane 2 | Lane 7 | Lane 7 |
+| Arithmetic holdout outside the trigger | 5 | 5 | 5 |
+
+The passing receipt survived browser reload. Chromium recorded HTTP 200 for draft creation, evaluation,
+and approval and captured the review at desktop and phone sizes with no console or page errors.
+Separate regression tests blocked approval for a failed holdout, edited draft, changed Main Agent
+instructions, and a receipt belonging to a previous evaluation. They also covered access from a different
+owner and confirmed that another owner's binding leaves this owner's comparison current.
+
+A fresh paired voice request returned lane 2 before the evaluation and after Persona approval alone.
+It returned lane 7 after the separate Main Agent review activated the evaluated procedure. A reviewed
+rollback restored lane 2 on the next paired request. This compares a model-only skill and verifies its
+activation over synthetic paired audio. The case leaves physical-device latency and tool-backed skill
+evaluation open.
+
+The browser, model and audio receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\skill-evaluation-20261213`.
+
+## Evaluating a learned skill with terminal evidence (2026-12-13)
+
+Persona Factory ran two comparisons against a private daily skill draft on the local Qwen3.5 9B profile.
+Each arm used the same synthetic input in a fresh temporary directory. Ollama issued a native
+`run_command` call, and Agency's Bash executor read the required file. The receipt persists the result,
+the fixture fingerprint, exit status, and verified stdout hash. The evaluator keeps the expected JSON
+out of the model request.
+
+| Synthetic case | Baseline | Candidate | Required file |
+| --- | --- | --- | --- |
+| Fragile parcel, normal lane 2 | Lane 2 | Lane 7 | `dispatch.txt` |
+| Sturdy parcel, normal lane 4 | Lane 4 | Lane 4 | `dispatch.txt` |
+| Parcel count at the shipping gate, outside the skill trigger | 5 | 5 | `tally.txt` |
+
+The candidate passed both parcel cases. It corrected the baseline on the fragile case. Each receipt
+showed an exit code of zero and matching read hashes across the two arms. A regression presented the
+correct JSON after reading a decoy file, and the comparison failed. Another regression attempted to
+override the fixture working directory. The evaluator denied the command and Persona approval failed.
+
+Chromium submitted the two comparisons and approved the passing receipt. The tool receipts were visible
+after reload, and the browser recorded no console or page errors. Synthetic paired microphone and
+spoken reply checks on the normal Main Agent path returned lanes 2, 2, 7, and 2 in fresh conversations
+before draft, after Persona approval, after the Main Agent procedure review, and after rollback.
+The paired requests supplied the parcel description by voice. The terminal reads are from the comparison runs.
+
+The first comparison used a generic tally holdout. A repeat used a parcel-count request that mentioned the
+shipping gate but omitted the trigger phrase. It also used multiline dispatch data and a tally with a trailing
+CRLF. The terminal receipts normalize line separators before verifying returned text. Both evaluations
+passed after that variation. The regressions ran in the backend container, with a separate Windows
+command-shell smoke check for UTF-8 and line-ending preservation.
+
+The comparison receipts, Chromium results, and voice recordings are under
+`%LOCALAPPDATA%\OpenAgency\voice\skill-terminal-evaluation-20261213` and
+`%LOCALAPPDATA%\OpenAgency\voice\skill-terminal-near-match-20261213`.
+
+## Auditing the spoken CSV total shortcut (2026-12-13)
+
+The Windows workstation ran the Linux API with local Qwen3.5 9B, Faster Whisper, and eSpeak. A disposable
+paired voice session used the normal conversation and terminal review path. The comparison arm disabled
+only the final CSV total shortcut in the disposable process. Both arms kept the same model, prompts,
+approved commands, source checks, and Stop rules. The reported time spans PCM commit to final reply audio
+available from the speech endpoint. It includes recognition, review automation and synthesis. It does not
+measure human review time or physical-device playback.
+
+The initial fixtures included an archived same-named CSV with unrelated values. Both arms read the
+working-directory CSV through a single reviewed command and returned 44. The shortcut used one model
+call and 1,549 input tokens. The model-led arm used two calls and 3,306 input tokens and read back each
+row before stating the total. This run took 15.4 s and 23.7 s to reply audio, respectively. The first
+run included a colder recognition pass. In both arms, rejection and Stop prevented an unapproved read.
+After Stop, the review was cancelled and a late approval returned HTTP 409.
+
+A first correction recording began with “Stop.” The replacement recording merged “Oak only” into an
+unrecognized label, and both arms reread the file and asked for clarification. Neither replay measures
+the accuracy of the requested Oak subtotal. The controlled follow-up uses a checked “Pine only”
+recording and changes the underlying CSV between the first request and the correction.
+
+An approved missing-file read returned a nonzero exit with `scores.csv` in stderr. Both arms exhausted
+their recovery and asked which file to read despite that receipt. The shared terminal recovery reply now
+reports the filename when its latest receipt establishes a missing source. Existing recovery still gets
+a chance to propose a reviewed fallback first. The reply repeats only the basename.
+
+The checked repeat exposed a contradictory result and a scope ambiguity.
+
+| Case | Current path | Model-led path |
+| --- | --- | --- |
+| All teams, expected 44 | Spoke 44 in 12.5 s, 1,553 input tokens | Spoke 45 as the total and 44 in the breakdown in 22.2 s, 3,302 input tokens |
+| Pine only, quoted different group and signed decimals | Spoke 210.1949 in 10.7 s, 1,647 input tokens | Returned 210.1949 in 25.6 s, 3,459 input tokens |
+| Pine present in both team and division | Picked the team subtotal, 2.5 | Picked the same team subtotal |
+
+After the approved read, the current path answered in about 0.3 s in both exact cases. The model-led
+path took an additional inference and about 13 to 15 s after approval. The current 9B profile keeps the
+existing exact-total shortcut. The similar-label case fell outside that shortcut and exposed a
+clarification gap. The first automated result check searched for 44 anywhere in the response, so the
+contradictory reply initially appeared as a pass. The saved text and audio establish the failure.
+
+In a separate replay, the fixture owner approved the exact `grep` and `awk` command the model proposed
+for the correction. It read the changed CSV, selected both Pine rows, and returned 22 from the terminal.
+JARVIS spoke 22 without the shortcut, and the file stayed intact. The same replay again spoke 45 for the
+whole-file raw read, even though its breakdown gave 44.
+
+The corrected missing-file replay named `scores.csv` and asked for its location. The focused regression
+also forces the repeated unsupported-draft path and verifies Agency's receipt-based reply. The
+conversation, consolidated-tool, Stop, and voice-recovery suite passed 218 tests.
+
+The original comparison and the checked-repeat receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\terminal-total-ablation-controlled-20261213` and
+`%LOCALAPPDATA%\OpenAgency\voice\terminal-total-ablation-corrected-20261213`.
+
+A disposable owner bound a reviewed procedure to the “total points” trigger. The procedure required
+checking the file's columns before deciding which rows to use and asking which column the user means
+when a label matches two plausible columns. In the same ambiguous case, JARVIS read the CSV and asked
+whether Pine referred to team or division. It gave no final total. The clarification took 51.1 s to
+reply audio, versus 20.0 s for the model-led answer that chose team. The readback included the source
+rows before the question. Traces show the approved procedure in the model request. The fixture then
+removed the binding through the same Main Agent review. This was one positive scoped-skill trial with a
+substantial latency cost. The stored procedure approval, command receipt, and final WAV are under
+`%LOCALAPPDATA%\OpenAgency\voice\terminal-total-verified-shell-20261213`.
+
+## Workflow outcomes in daily learning (2026-12-13)
+
+A disposable PostgreSQL deployment on Windows used local Qwen3.5 9B, seeded conversation-launched
+execution records, and a one-record page size. The daily reviewer found the failed run directly in the
+execution store before any completion message appeared in chat. Another owner's conversation was
+reviewed separately. An execution with a different owner and a trigger pointing at the first conversation
+did not enter its review. The normalized evidence contained only scoped IDs, statuses, and completion
+times. Unit regressions also excluded foreign origins, mismatched launch workspaces, running executions,
+and duplicate chat notifications.
+
+The phase handling the succeeding run was killed after Ollama returned and before the cursor could
+commit. Docker recorded exit 137. The next process read the earlier cursor and reviewed the same page.
+It first deferred that page for a paired voice question, and local speech returned 19. Afterward the
+review advanced one page, kept the dismissed preference, and left the other owner's checkpoint intact.
+An immediate repeat made no model request. A backdated completion recorded with a later update time
+advanced the cursor once more. Replay then skipped the unchanged window.
+
+The first local model comparison focused on an already dismissed preference and the review discarded
+that proposal. A workflow-only revision then used only the two run outcomes. In a separate local replay of
+the persisted evidence, the model cited both the failed and successful run and staged a pending lesson
+to compare their conditions in a fresh approved run. The outcomes establish how both runs ended.
+
+The PostgreSQL phase receipts and paired WAV are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-workflow-evidence-focused-20261213`. The replay with the focused
+workflow instructions is saved as `replay-with-lesson.json` in the same folder.
+
+A Chromium fixture opened the review in Memory Ops, displayed the queued-page count at desktop and
+mobile widths, and opened the cited run. The execution API returned HTTP 200, and the browser recorded
+no console errors on the final pass. The screenshots live under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-workflow-memory-ops-20261213`. The Browser plugin was unavailable,
+so the check used Playwright.
+
+
+## Owner-granted standalone workflow learning (2026-12-13)
+
+An isolated PostgreSQL deployment on Windows paired local speech with Qwen3.5 9B and seeded terminal
+execution records for a standalone inventory workflow. With no grant, the daily job skipped those runs. An owner grant to one conversation admitted
+two owner-attributed runs launched after approval. A foreign owner and a pre-grant run were excluded.
+A row with a mismatched launch workspace was scanned for coverage and withheld from Ollama. The
+model received the workflow and execution IDs, statuses, and timestamps for the two admitted runs.
+No input, output or error text appeared in its review evidence.
+
+The test killed a review worker after inference and before the cursor commit. Docker reported exit
+137. The next worker replayed the same page after deferring for a paired voice turn. The reply said
+“12 plus 7 is 19.” Speech arrived 20.7 s after submission. The resumed review staged a lesson to compare
+the failed and completed runs in a fresh approved run. A repeat of the unchanged page made no model
+request. Revoking the grant hid its receipt links and removed the standalone cursor on the next
+review. An earlier dismissed preference stayed dismissed.
+
+The SQL receipts, trial evidence, and paired WAV are under
+`%LOCALAPPDATA%\OpenAgency\voice\standalone-workflow-learning-20261213`. A second run with the
+pre-inference grant check reproduced the result and reached speech at 20.1 s. Its receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\standalone-workflow-learning-verified-20261213`.
+
+The Memory Ops panel passed at desktop and mobile widths in a disposable Chromium session. The
+grant survived reload, revocation returned HTTP 200, and a fresh server read returned an empty
+grant. The browser recorded no console errors. Screenshots and the receipt are under
+`%LOCALAPPDATA%\OpenAgency\voice\standalone-workflow-memory-ops-bff-20261213`.
+The browser skill files were unavailable in this session, so the check used Playwright.
+
+
+## Busy-day learning and monitor evidence (2026-12-13)
+
+A disposable PostgreSQL deployment on Windows used local Qwen3.5 9B and seeded outcomes across two
+owners, two workspaces, and three conversations. One review combined three conversation-linked runs
+and twelve runs from its approved standalone workflow. The other conversations each had two eligible
+linked runs. The trial also seeded a false conversation origin, mismatched owner and launch workspace,
+a pre-grant run, an ungranted workflow, and a mirrored chat notification. Monitor findings used the
+existing monitor event writer.
+
+The first pass recorded three reviews and scanned 16 cursor positions. It left one page queued.
+The next worker was killed after Ollama returned and before the page committed. Docker recorded exit
+137. A fresh worker found the preceding checkpoint and deferred for a paired voice turn. JARVIS spoke
+“12 plus 7 is 19” in 20.8 seconds from submission. The replay sent the same scoped evidence to Ollama
+and scanned the remaining five positions. It kept the earlier dismissal and both other reviews intact.
+
+A late completion and a monitor finding on an earlier run then advanced two positions. The finding
+updated its run's existing evidence identity. Across all model inputs there were 20 distinct eligible
+run IDs. Raw outputs, monitor diagnostic text, and fixture IDs outside the approved scopes stayed out
+of Ollama. Replay of the settled day made no further model request. The final owner receipt showed
+five positions scanned for conversation-launched runs and 14 for granted standalone runs. These totals
+include two rejected positions and the refreshed run. Ollama reported 376 to 1,657 input tokens per
+completed review call across the three conversations and the replayed pages.
+
+The first trial exposed a comparison that named runs outside its citation list. The reviewer now
+reconciles explicit execution references against the authorized receipts. In a full replay, Ollama
+named three runs in a lesson and cited two. The saved suggestion cited all three. The replay verified
+all six run mentions across the owner's saved review and returned voiced audio in 15.4 seconds.
+The nested `citation-replay` folder includes the before-and-after citations and validation receipt.
+
+Chromium showed the two source counts and the cited monitor finding at desktop and phone widths.
+The run link opened the original execution, its API returned HTTP 200, and the browser console was
+clean. The browser skill files were unavailable, so this check used Playwright.
+
+The SQL and voice receipts and a PowerShell replay script are under
+`%LOCALAPPDATA%\OpenAgency\voice\busy-day-learning-20261213`. The Chromium receipts and screenshots
+are under `%LOCALAPPDATA%\OpenAgency\voice\busy-day-memory-ops-20261213`.
+
+
+## Assistant modes and delegated approval receipts (2026-12-13)
+
+Chromium opened the configured assistant in Basic by default. At 1280×800 and 390×844, Intermediate
+offered Workflows, Activity and Approvals, and Advanced exposed the full workspace navigation.
+Mode selection survived reload, a direct run URL retained its query, and Escape closed the Advanced
+mobile drawer and returned focus to its opener. With synthetic microphone input and the browser's
+AudioWorklet, the Basic voice control reported the active capture state and released the microphone when
+ended. Basic → Advanced → Basic kept one active capture. A denied permission left typing available.
+
+An authenticated Chromium fixture then sent a question through the Basic live microphone path using
+a recorded microphone input. Faster Whisper transcribed it, local Qwen3.5 9B answered “12 plus 7 equals 19,”
+and the browser played the assistant's decoded audio. The playback check matched that buffer to the
+assistant speech endpoint. First answer audio started 31.4 seconds after starting the live session,
+including the question and its transcription. The browser recorded no uncaught errors. The receipt and
+screenshots are in `browser-audio-proof` under the trial directory. A separate authenticated turn
+used Basic's **Stop assistant turn** control during local Ollama inference. The server returned HTTP
+200, signalled one running task and confirmed that completed actions were retained. That receipt is in
+`browser-stop-proof`.
+
+An isolated PostgreSQL native run approved the configured read-only Inventory lookup before execution and
+posted one owner-visible receipt naming the action and reason. The durable approval recorded JARVIS as
+the actor. The same trial left an elevated call pending for human review. Local conversation regressions
+covered the decision receipt and continued execution, while workflow regressions covered owner
+isolation, explicit opt-out and duplicate receipt delivery.
+
+The local backend and frontend were restarted during an idle conversation window. The frontend now
+redirects its initial landing to `/assistant`. Live settings confirmed daily summaries and Ollama learning,
+workflow schedules and monitoring, delegated approvals, handoff context packs and workflow run-summary
+support. The scheduler picked up the previously enabled schedules. The SQL receipt and runtime flags are
+under `%LOCALAPPDATA%\OpenAgency\voice\ready-by-default-20261213`.
+
+
+## Approval receipts and layered memory defaults (2026-12-13)
+
+The voice-first Assistant has an **Approval receipts** panel with the tool, approval reason, timestamp,
+and workflow and run details when available. It reuses the conversation and message APIs. The owner
+can see the current conversation's decisions and the relevant background inboxes without changing
+the active conversation. In an unscoped conversation the panel can show the owner's inboxes across workspaces.
+Stored receipts created before the structured tool name are still readable from their original text.
+
+The frontend regression kept a microphone session open while viewing an earlier conversation receipt and a
+scheduled receipt from a renamed inbox. It checked the reason, linked run, and exclusion of a different owner and
+workspace. Authenticated Chromium repeated the check in Basic and Intermediate using a real microphone capture
+path with silent fixture audio. The backend produced both decisions using delegated-approval policy. Opening and
+closing the panel with Escape kept the microphone track active. The browser showed only the authorized receipts and
+recorded zero uncaught errors. The backend regression also checked duplicate receipt delivery.
+
+Layered memory retrieval became the default in backend settings, Compose, and the example environment.
+The main-agent tests verified recall of relevant decisions, open commitments, preferences, and recent summaries.
+Sensitive and unauthorized memories stayed out of the prompt. In the Windows deployment, the approval continuation
+worker was also enabled after checking for active work and pending authorized continuations. The deployment passed
+backend health, speech model startup, and frontend authentication checks. The runtime confirmed layered memory,
+daily learning, delegated approvals, terminal-first tools, workflow scheduling, and approval continuation recovery.
+Evidence is under `%LOCALAPPDATA%\OpenAgency\voice\approval-receipts-20261213`.
+
+## Basic live voice latency and scheduled inference (2026-12-13)
+
+Basic's authenticated Chromium fixture captured the same synthetic question and used the real local
+Faster Whisper, Ollama and browser audio paths. With the recognition model still cold, the browser's
+uploaded utterance took 6.45 seconds to transcribe. With the model prepared at startup, its utterance
+took 1.96 seconds. A separate test sent the exact same WAV to fresh processes. Transcription took
+4.58 seconds cold and 1.62 seconds after a 2.95-second preload. Both runs recognized “What is 12 plus 7?”
+
+The backend initializes its configured local model in the background and shares the same instance
+between the startup task, transcript previews, and submitted recordings. The normal voice error
+handling applies if the local assets or engine are unavailable.
+
+Both authenticated fixtures played the assistant's own answer in Basic. Another model was resident
+on the host during the browser trials, so the total times describe two busy-host runs. The preloaded
+run played the reply at 60.05 seconds from Start. Ollama accounted for 52.4 seconds, including
+10.94 seconds of prompt evaluation and 0.88 seconds of generation. These figures leave the rest of
+the provider time unattributed.
+
+The native scheduler regression starts an Ollama request after one successful tool call. It then
+starts a foreground turn in the same backend process. The scheduled inference is interrupted and
+retried once the foreground turn ends, with identical model messages and a single tool receipt. This
+covers the native backend's own scheduled generation, including a fallback wrapper whose active
+provider is local Ollama. External clients and separate worker processes have independent priority.
+
+The browser timing, local speech probe, and focused test receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\basic-voice-latency-20261213`.
+
+## Timed Basic voice briefing with a reviewed terminal read (2026-12-13)
+
+The authenticated Chromium fixture used Basic, the real Faster Whisper model, and the same local CPU-only
+Qwen3.5 9B model and 12,288-token context as the Windows deployment. The isolated profile set a 384-token
+output cap and named the delivery plan and briefing format in its agent instructions. It recorded one synthetic
+utterance. The fixture owner approved the read-only `cat` command after checking that it was bound to the spoken turn.
+One terminal receipt recorded exit zero and the source text. The saved response read back the correct dispatch
+time, loading door, and contact in three sentences. Chromium matched the final WAV to that answer's message ID,
+played all 9.07 seconds, and confirmed the microphone track ended on **End live voice**.
+
+The Windows host showed 3% CPU load before the baseline. Agency had no active user turn, and the Ollama
+runner was deliberately warmed before the request. The competing case used the same clip and fixture profile.
+An external client requested 256 tokens from the same local CPU runner, overlapping the first Agency model
+request for 16.30 seconds. The machine also had a separate model resident on GPU. Both browser runs verified one
+upload, one approved terminal read, and the same nine-second spoken briefing.
+
+| Time from end of speech | Idle host | Competing Ollama request |
+| --- | ---: | ---: |
+| Saved transcript receipt | 2.89 s | 3.83 s |
+| First spoken acknowledgment | 7.18 s | 8.13 s |
+| Approval shown | 22.23 s | 32.32 s |
+| Verified answer began playing | 38.84 s | 46.60 s |
+
+The two saved model events recorded 34.30 seconds total on the idle host and 41.18 seconds under competition.
+Ollama left 0.02 and 16.31 seconds unclassified, respectively. Host activity and prompt cache hits also varied
+between trials, so the measured difference describes these two runs.
+
+The 121 provider, workflow runtime, turn-control, and documentation checks passed. The local backend was
+restarted during an idle window. Health, local speech initialization, and the frontend authentication endpoint
+all passed after the restart.
+
+These timings are synthetic desktop browser measurements. The same task and timing need separate validation with
+a physical microphone and companion audio output. Trial source, runtime events, audio, and timestamps are under
+`%LOCALAPPDATA%\OpenAgency\voice\basic-verified-voice-latency-20261213`.
+
+## Resuming a compacted dispatch handoff after reconnection (2026-12-13)
+
+The isolated PostgreSQL fixture seeded a long dispatch conversation with provisional titles, the owner's
+final title **Cedar Atlas**, an earlier gate 6 file receipt, and a recent delivery instruction. A paired
+voice turn asked JARVIS to reread the dispatch note and report the current gate and agreed title. The
+automatic handoff pack covered 45 older messages. The current prompt kept the older decision and
+historical receipt through the pack and included the recent delivery instruction in the raw turns.
+
+The first local Qwen3.5 9B attempt supplied the old gate without calling a tool. Stronger prompt wording
+alone gave the same result. Showing historical receipt references without their output led the model
+to supply the title as a gate. The final path preserved the original pack evidence and required a fresh
+receipt when the user explicitly asked to reread a file identified in the handoff. The model chose the
+read-only terminal command, and the owner saw the review before it ran.
+
+The fixture stopped the API with the review pending, updated the source to gate 9, and started a new
+API process against the same database. The existing pairing replayed the original recording receipt
+and retrieved the pending review audio. The review kept its identifier. Another owner could not open
+the pack, and the companion token could not view packs or approve the operation. The owner reviewed
+the same command. The original turn recorded one successful terminal read of the updated file and
+reported gate 9 with the earlier title. The companion retrieved the final PCM reply. A local Faster Whisper
+readback confirmed gate 9, Cedar Atlas, and the recent instruction that the delivery driver would wait
+outside. The input in one repeat was transcribed as “career” in place of “courier.” The final audio fixture
+used “delivery driver” and verified the full briefing. The physical companion playback check remains open.
+
+All 169 compaction, memory, conversation, approval recovery, and documentation checks passed.
+
+Disposable trial source, model traces, the serialized pack, and receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\compacted-voice-reconnect-20261213`.
+
+## Desktop Assistant streams a verified spoken reply (2026-12-13)
+
+Chromium at 1280×900 opened authenticated Basic Assistant and captured a synthetic live voice request.
+Local Faster Whisper transcribed the request. CPU Qwen3.5 9B proposed a file read through the consolidated terminal,
+and the fixture owner approved the exact command. One terminal receipt returned the delivery plan. The saved reply
+reported the dispatch time, loading door, and contact. The frontend streamed audio for that message through the
+existing authenticated API route.
+
+The fixture paced the eSpeak HTTP response to make the playback order measurable. Chromium began playing the
+9.07-second answer 6.40 seconds before the last PCM bytes arrived. On the first replay, **Stop playback** stopped
+a queued audio source and closed the speech process before the server reached the end of the stream. On the second
+replay, the fixture returned the existing `audio/x-wav` fallback for the same assistant message. Chromium played it
+to completion. The browser submitted one recording and made no duplicate terminal request. The Assistant page
+rendered without a framework error overlay or console errors.
+
+The frontend passed 67 focused tests plus type checking and lint. The stream regression exercised signed PCM
+samples split across HTTP chunks and cancellation of a response still being read. Playwright used the local Chromium
+installation because the Browser skill was unavailable. The fixtures and screenshot are under
+`%LOCALAPPDATA%\OpenAgency\voice\desktop-pcm-reply-20261213\desktop-verified`.
+
+## Desktop Assistant shows live transcript previews (2026-12-13)
+
+Authenticated Basic Assistant in Chromium captured a synthetic 6.93-second request through the browser's
+live capture path. Local Faster Whisper showed a transcript 4.86 seconds after speech began, while 2.08 seconds
+of the recording remained. Ending an earlier capture cleared its preview and released the microphone. The
+existing conversation list stayed the same, and the browser sent no finished recording for that capture.
+
+Finishing the second capture sent one recorded turn. CPU Qwen3.5 9B requested an owner review for
+`cat /trial/delivery-plan.txt`. The approved terminal read produced one receipt. The saved reply correctly
+reported dispatch at 8:45, loading door 6, and Morgan at the dispatch desk. The browser started playing the
+verified reply 49.73 seconds after speech ended, including owner review and local inference. The 9.07-second
+PCM reply played to completion, and the browser reported no console errors. The backend trace recorded
+three transcript previews before the one final transcription and the model's first call.
+
+The backend passed 51 focused checks. The frontend passed 64 focused checks, type checking, and lint.
+The local deployment passed backend health and speech readiness checks. The deployed API and browser proxy
+both rejected an unauthenticated preview. Physical microphone and glasses playback remain open in the UAT.
+The timing report, backend trace, and screenshots are under
+`%LOCALAPPDATA%\OpenAgency\voice\desktop-live-preview-20261213\verified`.
+
+## Resuming a busy conversation's daily learning review (2026-12-13)
+
+Disposable PostgreSQL held 101 owner messages in one dated conversation, including two standing preferences
+among one-time delivery instructions. An admin dry run reported the first 16 events without creating a durable
+review. The first real pass cited the earliest message in a suggestion. The owner dismissed it. Local Qwen3.5 9B
+then processed the second page, and the fixture killed the worker before the checkpoint commit. The next worker
+started at the same cursor, saw the same evidence, and kept the dismissal.
+
+The reviewer scanned all 101 events in seven passes and kept the second standing preference pending. The
+owner's learning receipt reported full coverage, and a different owner could not open it. Local prompt inputs
+contained up to 24 conversation items and up to 1,401 input tokens per call in this fixture. An unchanged replay
+ran no inference. An event added after completion with an earlier message timestamp advanced the count to 102
+and produced a new source-linked suggestion. The one-time directions stayed out of durable memory.
+
+A populated PostgreSQL fixture preserved its original row across upgrade, downgrade, and re-upgrade. A separate
+concurrency trial paused a message writer before commit. A second writer waited, and the scan saw both messages
+in their commit order. The SQLite repository test verified that a backdated insert and an edit are both visible
+after an earlier cursor. Memory Ops component tests verify progress and pending pages in the owner's suggestion
+view. The model traces, saved receipts, and restart evidence are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-message-cursor-20261213\verified`.
+
+The local deployment preserved all 1,197 existing message IDs, backfilled the new observation column,
+and reported healthy backend, frontend authentication, and local speech readiness. All 63 focused backend
+tests and nine Memory Ops frontend tests passed, along with frontend type checking and lint.
+
+## Budgeting daily learning across a workspace (2026-12-13)
+
+Disposable PostgreSQL and local Qwen3.5 9B reviewed three shipping conversations with one conversation page
+per pass. A different owner in the warehouse had an independent budget and received a separate receipt.
+The shipping owner's first receipt showed 16 of 17 conversation events processed and two conversations
+queued. The owner dismissed a suggestion before the next page. A second process attempted that page while
+the first held the workspace lease. It made no model call and reported queued work.
+
+The fixture killed the first worker after inference and before commit. A fresh process reopened the same
+page with the same linked workflow evidence. Later passes reviewed the remaining conversation and the final
+event from the original conversation. Two grants pointed to the same standalone workflow. The receipt
+recorded one standalone scan. The second authorized conversation's prompt included its own linked outcome
+and owner note. The original dismissal remained recorded. The unchanged pass processed zero pages.
+
+The owner-authenticated endpoint returned three shipping source receipts and zero conversations queued.
+The warehouse owner could see only the warehouse receipt. Anonymous lookup was refused. The persisted
+checkpoints, concurrent worker result, and model receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\workspace-daily-review-20261213\verified-v2`.
+
+The local deployment migrated successfully, retained all 1,197 existing message IDs, and reported a healthy
+backend and local speech model. The deployed API and browser proxy refused unauthenticated receipt requests.
+The backend passed 64 regression checks. The frontend passed ten Memory Ops tests, type checking, and lint.
+
+## Stopping and resuming workspace learning (2026-12-13)
+
+An authenticated owner stopped a shipping review while the local Qwen3.5 9B HTTP request was in flight.
+The request had sent its body to Ollama. The backend cancelled it 225 ms after the Stop acknowledgement.
+Another owner's attempt to stop that workspace was refused. The stopped page wrote no summary. A fresh
+worker respected the stored hold and made no model request for that workspace and date.
+
+An authenticated Resume started the same conversation page with the same linked workflow receipt. It kept
+the owner's earlier dismissal and the completed page. The fixture then sent Stop and Resume after inference
+for the next conversation, immediately before its checkpoint write. The PostgreSQL transaction rejected
+the old result and kept the completed source receipts. A focused regression also verified that a stopped
+workspace did not hold up another owner's review.
+
+Memory Ops component tests exercised both controls and verified the workspace and date in each request.
+The backend passed 66 regression tests. The frontend passed ten Memory Ops tests, type checking, and lint.
+The timing trace, state transitions, and saved receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\workspace-review-stop-20261213\verified`.
+
+The local deployment preserved all 1,197 existing message IDs and passed backend, frontend, and speech
+readiness checks. Both the deployed API and browser proxy rejected unauthenticated control requests.
+
+## Reviewing monitor observations before workflow completion (2026-12-13)
+
+Disposable PostgreSQL and local Qwen3.5 9B shared a one-page budget across three shipping conversations.
+The workspace included a linked running workflow and a standalone running workflow with two owner grants.
+The reviewer fed Ollama the monitor category, severity, timestamp, and run reference. It kept wrong-owner,
+wrong-workspace, and forged findings out of the model input, along with raw workflow output and diagnostics.
+The owner could inspect the model's investigation suggestion and open the linked run from its evidence.
+
+After a worker interruption, the next pass resumed the same linked observation. A heartbeat update during
+inference left that observation valid. Recounting a legacy cursor picked up the newly eligible standalone
+finding once under the older grant. The owner retained an earlier dismissal, and unchanged replay used no
+new inference. When the linked run completed, the reviewer added its recorded terminal outcome to the same
+run reference and daily receipt. Separate in-memory and SQLite tests verified that a next-day completion
+left the earlier day's observation intact.
+
+The backend passed 67 regression tests plus the SQLite date-window check. Ten Memory Ops tests, type checking,
+and lint passed. The source traces and owner receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\live-monitor-learning-20261213\verified-v4`.
+
+The local deployment preserved all 1,197 existing message IDs and passed backend health, frontend
+authentication, and local speech readiness checks.
+
+## Reviewing goals without workflow executions (2026-12-13)
+
+Disposable PostgreSQL stored five goal-monitor observations for the shipping owner and one for a second
+owner in the same workspace. The monitor recorded each observation without a workflow execution.
+The review passed the goal identifier, status, category, severity, and timestamp to local Qwen3.5 9B.
+The goal objective, raw diagnostics, another workspace's observation, and a finding added through editable
+goal metadata stayed out of the review. A regression covered re-observing a legacy finding from the current
+monitor condition while retaining the original supervisor decision.
+
+The shipping owner's oldest eligible Main Agent conversation reviewed four observations on the first page.
+Their other conversation received the next turn under a one-page workspace budget. A competing process
+reported the scope busy while the original worker held the lease. After the worker was killed between
+inference and commit, the next process reopened the fifth observation with four earlier observations for
+context. The first trial hit the local model's output limit. A repeat with a one-candidate goal-review
+schema produced the same concise, source-linked lesson before interruption and after recovery, using 894
+input and 172 output tokens on the resumed page.
+
+The owner receipt reported five observations and kept an earlier dismissal. Memory Ops shows the linked
+goal and an investigation suggestion that the owner can dismiss. Transferring the goal hid that evidence
+from the former owner and withheld the old observation from the new owner's review. An unchanged replay
+made zero model calls. Workspaces without an eligible Main Agent conversation remain open in acceptance.
+
+The backend passed 149 regression tests plus nine focused reruns covering scope, monitor behavior, and docs.
+The frontend passed 80 Assistant, shell, preferences, and Memory Ops checks, type checking, and targeted lint.
+The local deployment created the observation table, preserved the 1,197 existing message IDs, and passed
+backend health, frontend authentication, and local speech readiness. Evidence is under
+`%LOCALAPPDATA%\OpenAgency\voice\goal-monitor-learning-20261213\verified-v2`.
+
+## Reviewing background approval receipts from the monitor (2026-12-13)
+
+The GPT-6.3 Astra design pass traced Intermediate's **Approvals** shortcut to the Main-agent Monitor and
+identified that background receipts required a return to Assistant. The monitor now opens the same receipt
+panel from its header. The panel uses the signed-in owner's background inboxes across authorized workspaces.
+A workspace-scoped Assistant conversation still restricts the panel to that workspace.
+
+An authenticated Chromium fixture exercised the shortcut at 1440 and 390 pixels wide. It showed the reason
+and timestamp for a scheduled read approval, excluded a second owner's receipt, opened the linked run, and
+kept Intermediate selected. Escape returned focus to the button. The fixture recorded zero console errors.
+The 71 Assistant, shell navigation, and monitor approval tests passed, along with frontend type checking and
+targeted lint. The browser receipt and screenshots are under
+`%LOCALAPPDATA%\OpenAgency\voice\monitor-approval-receipts-20261213\final`.
+
+## Reviewing workspace goals before the first Assistant conversation (2026-12-13)
+
+Disposable PostgreSQL held five shipping goal observations for one owner and one for another owner in the
+same workspace. Neither owner had an eligible Assistant conversation. Local Qwen3.5 9B reviewed four of the
+first owner's observations and the other owner's one observation separately. The first owner dismissed a
+linked suggestion through the authenticated learning API. A different owner could not open that receipt,
+and an unrelated user could not stop the review. The goal objectives and an editable metadata forgery
+stayed out of the model input. The job added no conversation.
+
+A competing worker reported the goal review busy. After the active worker was killed between inference
+and commit, the next worker received the same fifth observation and preserved the dismissal. An unchanged
+pass made no model call. An authenticated Stop cancelled the task reviewing a sixth observation before it
+could advance the receipt. Resume processed that observation. The first user conversation then received
+its own review under the same budget, and the original workspace goal receipt retained all six observations.
+After a goal changed owner, its old observation was withheld from both the former owner's suggestions and
+the new owner's review.
+
+The local 9B model occasionally proposed a verification involving a workflow run without a linked run.
+Those suggestions require owner review. The trial recorded no resulting workflow action. The acceptance
+checklist tracks comparing suggestion quality with the stronger local profile. Evidence is under
+`%LOCALAPPDATA%\OpenAgency\voice\workspace-goal-review-20261213\verified-v3`.
+
+Authenticated desktop Chromium used **Agent Memory Ops**, **Summaries**, and **Workspace learning review**
+in a fixture with a staged goal suggestion and no conversation. The owner used Stop and Resume, checked the
+suggestion's goal link, and dismissed it. The browser recorded no console errors. The fixture supplied
+the suggestion text so the UI trial could exercise the real callbacks consistently. Its screenshot and
+browser receipt are under `%LOCALAPPDATA%\OpenAgency\voice\workspace-goal-review-20261213\browser\verified-v4`.
+
+The backend passed 71 focused tests. All 11 Memory Ops frontend tests, type checking, and targeted lint passed.
+The local deployment added the observation window index, preserved all 1,197 existing message IDs, and passed
+backend health, local speech readiness, and frontend authentication checks. The deployed API and browser proxy
+refused unauthenticated receipt requests.
+
+## Comparing local models on goals without a linked run (2026-12-13)
+
+The trial replayed four saved goal-only inputs through the daily learning service. They covered one
+observation, a page of four, and two resumed pages with new observations. Both local profiles received
+the same normalized evidence and prior decisions for each case. A manual check used the returned text
+and typed citations to verify that each proposed check relied on the cited goal's record or plan.
+
+With the baseline prompt, CPU `qwen3.5:9b` staged three of four suggestions. Two could be verified from
+the goal record or plan. One depended on a workflow run that was absent, and the fourth was discarded
+because the model returned an instruction. The installed `qwen3.8:27b` on the GPU staged four lessons
+that could each be checked from the cited goal record or recent updates. The 27B baseline took 20.31
+seconds on the first request and 2.96 to 3.35 seconds for the later requests. The CPU 9B took 13.91 to
+21.75 seconds on the replay. The profiles used different hardware, and their cache and model-load state
+varied. The selected Main Agent profile on this workstation was already `qwen3.8:27b` with automatic
+GPU selection. Its configuration stayed in place.
+
+An initial prompt variant separated goal-only context from conversation and workflow reviews. The 27B
+model hit a CUDA error in that run, recovered through the existing CPU retry, and produced four lessons.
+Those requests took 54.36 to 69.49 seconds. The 9B variant still tried to cite an earlier observation on a
+resumed page, and its reply was discarded by the evidence check.
+
+The final goal-only schema allows a lesson and limits resumed citations to newly observed evidence IDs.
+The model sees earlier observations for context and receives definitions for the categories in the current
+input. The reviewer retains prior owner decisions outside the model input. On the final 9B replay all
+four cases staged a check that could start from the goal record. Model-reported input fell from 836 to
+742 tokens on the fifth-observation page and from 831 to 732 on the sixth-observation page. The active
+27B profile repeated both resumed pages successfully with the final schema.
+
+A separate fixture had a replan limit of two, two recorded replans, and no linked executions. The
+owner-scoped `agency.goal.get` capability returned the configured limit and plan history, and another
+owner was denied. The first 27B reply required the count to exceed the limit. After the prompt included
+the monitor's equality rule, both models correctly treated a count of two as reaching the limit.
+Ollama recovered from another CUDA error on CPU during the 27B check.
+
+All 125 backend regression tests passed, followed by eight focused goal-learning and documentation checks.
+The local backend was restarted with no active runs or recent user turns. It retained all 1,197 message IDs
+and passed backend health, speech readiness, and frontend authentication. Evidence is under
+`%LOCALAPPDATA%\OpenAgency\voice\goal-review-model-comparison-20261213`.
+
+## Auditing the spoken calendar shortcut and model timeout (2026-12-13)
+
+The disposable companion sent the same synthetic recording over the paired microphone WebSocket in
+both arms. Faster Whisper transcribed it, the owner reviewed the exact terminal command, and eSpeak
+rendered the final text. The model-led arm bypassed only the final calendar response shortcut. The
+calendar export was read-only and included another event with a different room and start time.
+
+The first run used the selected `qwen3.8:27b` settings with automatic runner selection and a 45-second
+provider timeout. The first request timed out during a runner transition before a tool call. In the
+model-led arm, an approved read led to the correct **17:45 Singapore time, Cedar Room** answer, including
+the labelled UTC start time. The follow-up to reread the changed file also exposed a timeout after an
+approved read. That turn preserved the receipt and spoke the existing continuation failure notice.
+
+The controlled comparison pinned the same model to the local CPU with a 100-second provider budget in
+both arms. This let the comparison measure the response path without changing the deployed model settings.
+For the original calendar, both arms verified **17:45, Cedar Room** from the same command. The shortcut
+took 0.28 seconds from the scripted approval to available reply audio and used 1,487 model input tokens.
+The model-led reply took 25.10 seconds from approval and used 3,492 input tokens. These figures include
+the response endpoint and speech synthesis. They describe the fixture's timing before device playback.
+
+With the source events reordered and the Design Review moved to 22:40 UTC, the shortcut spoke
+**06:40 Singapore time on December 11 in Maple Room**. The model-led reply spoke the correct clock
+time and room and gave December 10 as the UTC date. It omitted the local date. With two matching
+events, both arms presented both options and asked which event the owner meant. The clarification
+used a table that the speech recognizer did not read back cleanly. The exact calendar shortcut remains
+in place for response time and date accuracy. The follow-up matcher now accepts the commas Faster
+Whisper inserted in the observed reread request. The test still requires the reviewed source receipt.
+
+On the smaller local 9B profile, the initial calendar question returned an access deferral in both arms
+despite the fixture's named export. An explicit voice request for `workshop.ics` reached a reviewed
+terminal read in both arms and recovered the filename when the file was absent. Companion approval was
+forbidden. An owner rejection and a companion Stop prevented execution of their pending calls. The
+late owner approval after Stop returned HTTP 409.
+
+A separate paired reread replaced the export between turns. The 9B model originally repeated the old
+room and an incorrect conversion without opening the file again. For an explicit reread tied to the last
+turn's single reviewed file, the shared conversation runtime now requires a fresh full read of that path.
+The approval still belongs to the owner. The rerun proposed and received one fresh reviewed read and spoke
+**06:40 Singapore time on December 11 in Maple Room**. Reply audio was available 0.29 seconds after
+approval. The model-led first answer still misconverted the
+original UTC time when the transcript fused “read” into the filename. That wording remained outside the
+calendar shortcut's exact scope.
+
+A separate paired recording injected the same empty provider timeout seen in the cold trial. JARVIS
+saved and spoke “The model timed out while I was working on your request.” No tool ran. A regression
+verified that the timeout message is kept for display and omitted from the next model input. The
+conversation runtime, cancellation, capability, speech, and documentation suite passed 201 tests after
+the fresh-source change. The local backend restarted during an idle window,
+retained all 1,197 existing message IDs, and passed backend health, speech initialization, and frontend
+authentication. Trial files are under `%LOCALAPPDATA%\OpenAgency\voice\calendar-response-ablation-20261213`.
+
+## Consistent first-run capabilities and graph recovery (2026-12-13)
+
+Browser, interactive terminal, and headless setup now use one Main Agent policy default. Fresh profiles
+offer workflow creation and editing through the existing review path, memory, terminal and computer use,
+and graph access. The headless test set an explicit workflow editing override and verified that it took
+effect. The authenticated browser-setup API test confirmed the defaults and `/assistant` as the entry
+route. The focused setup, approval, continuation, and documentation suite passed 53 tests.
+
+The local profile was updated to enable workflow creation alongside its existing editing grant. Both
+still use the mutation review policy. The runtime already had delegated read approvals, layered memory,
+daily learning, and scheduling enabled. Neo4j and its graph projector were stopped. Starting them let
+the projector catch up to 6,214 events, with zero pending or failed. Both now use the same restart policy
+as the rest of the local stack. A guarded backend restart preserved all 1,197 existing conversation
+messages and confirmed local speech readiness. The live setup API returned `/assistant`.
+
+The Basic and Intermediate voice control now changes its icon and ring for listening, hearing speech,
+working, and speaking. The same button ends capture in each state. The frontend suite passed 66 focused
+tests, type checking and lint. Chromium verified the distinct treatments at desktop size and static
+working feedback with reduced motion at mobile size.
+
+An authenticated Basic browser trial sent prerecorded microphone input through the live capture path.
+Faster Whisper transcribed the question, local CPU Qwen3.5 9B answered 19, and the browser requested and
+played speech. All six control states appeared, and End returned the control to idle. The reply speech
+request succeeded within 34.3 seconds of starting the microphone, including capture and transcription.
+Chromium reported zero uncaught errors. Physical phone and glasses acceptance remains open.
+
+Trial files are under `%LOCALAPPDATA%\OpenAgency\voice\assistant-defaults-20261213`.
+
+## Docker companion relay over private HTTPS (2026-12-13)
+
+The Docker launcher now starts a Caddy relay on host loopback at `127.0.0.1:8092`. The live relay returned
+HTTP 200 for the companion page and the local wake model. It returned HTTP 404 for owner login state,
+workflow, conversation messages, pairing creation, and token management routes. The device stream still
+required authentication. The running container was healthy and bound only to loopback.
+
+An isolated HTTPS proxy forwarded to the same relay configuration. The Pixel 7 browser fixture passed
+TLS certificate verification, the same-origin WebSocket check, a one-use pairing exchange, and local
+transcription of one synthetic microphone recording. The owner approved `cat workshop.ICS` from the
+backend's owner session while the browser was offline. The result was saved to the original turn. The
+browser reconnected from its event cursor and streamed the reply. Transcribing the saved audio verified
+**17:45 Singapore time in the Cedar Room**. From committing the utterance, the confirmed transcript
+arrived at 1.15 seconds and the first reply audio was scheduled at 34.23 seconds. The recording produced
+one user turn and one reviewed read, and device revocation blocked subsequent capture.
+
+The conversation API and documentation suite passed 43 tests. The signed Android debug APK matched its
+saved checksum. Tailscale on the Windows host reported `NeedsLogin`, and ADB reported zero attached devices.
+The HTTPS trial used a local test certificate and browser-supplied audio. The owner's private network,
+physical microphone, and glasses audio route still need an acceptance run.
+
+Trial files are under `%LOCALAPPDATA%\OpenAgency\voice\companion-relay-20261213`.
+
+## Preparing the local Ollama model during voice capture (2026-12-13)
+
+Agency can prepare an installed Ollama model when an authenticated companion starts sending PCM, when desktop
+live voice produces a local preview, or when an eligible recording goes into transcription. It uses the selected
+profile's model and runner settings in an empty chat request. Requests for the same runner share the in-flight
+load. A stopped turn releases its wait, and the shared load may still serve a later request. The original setup
+and tool review paths apply to model inference after the recording is accepted.
+
+The Windows RTX 5090 paired-voice fixture used the daily `qwen3.8:27b` profile with a 12,288-token context and
+the same calendar recording. Both runs started with the 27B runner absent. In the baseline, the 9B CPU runner
+was resident. In the preload run, Ollama had no other resident runner. The baseline emitted the first verified
+answer audio 21.54 seconds after submission. The preload run emitted it at 9.61 seconds. The 27B model call's
+reported runner load was 15.92 seconds in the baseline and 0.015 seconds with preload. The first spoken
+acknowledgment came at 3.69 and 4.20 seconds, respectively.
+
+Both trials approved one read of `workshop.ics` and said **17:45 Singapore time in Cedar Room**. The runner
+used the GPU in both cases. The baseline verifier compared Windows and terminal line endings literally and
+marked the source check false despite identical calendar lines. The repeat compared the complete lines and
+verified the unchanged file. These are individual cold-runner measurements with synthetic microphone input.
+Model file caching and initial runner occupancy may affect the size of the improvement.
+
+In the paced trial the preparation began with the first microphone frame of a 6.27-second recording.
+After a CUDA error on an already resident GPU runner, the CPU retry exhausted the 45-second model timeout.
+JARVIS spoke the timeout and executed no tool. A separate retry using the resident CPU runner completed the
+reviewed read and spoke the correct result at 43.34 seconds. The preload preserves automatic placement and
+the existing CUDA fallback policy. When Stop was sent while model work was in progress, the paired client
+received an acknowledgment, the server cancelled one task, and the only completion was the cancellation
+message. There was no tool receipt.
+
+The provider, conversation API, voice recovery, Stop, speech, and documentation suite passed 104 tests.
+The frontend conversation suite passed 61 tests, with type checking and lint passing for the client changes.
+The local backend restarted during an idle window, retained all 1,197 saved message IDs, and passed the
+backend health, local speech initialization, and frontend authentication checks.
+
+Trial files are under `%LOCALAPPDATA%\OpenAgency\voice\ollama-voice-preload-20261213`.
+
+## Recovering a stalled voice request on the configured backup model (2026-12-13)
+
+The daily profile already configured local Qwen3.5 9B as the backup for Qwen3.8 27B. An isolated paired trial
+injected a primary timeout and used the real backup through Ollama. The backup requested and received the exact
+terminal read of the calendar file, then gave an incorrect Singapore time. Faster Whisper had joined the lead-in
+verb to `workshop.ics`. The existing verified calendar response now accepts that transcription form when the
+filename exactly matches its reviewed read. A different source stays outside this response path.
+
+The repeat held the primary request open. JARVIS cancelled the attempt at the configured 15-second voice deadline
+and called the installed 9B CPU backup. The owner approved a single `cat workshop.ics` within the original turn.
+The unchanged calendar produced **17:45 Singapore time in Cedar Room**, which the companion spoke at 27.96 seconds
+after submission. The first acknowledgment played at 4.45 seconds. The audit recorded the backup model and a primary
+timeout. A separate Stop during the primary attempt cancelled it after 0.75 seconds and recorded the cancellation
+without calling the backup or a tool. The paired trial used synthetic microphone audio, an injected stall, and
+an already resident 9B runner.
+
+An uninjected trial with the same policy kept the 27B GPU runner on the primary path. Its cold preload took
+17.22 seconds and overlapped the recording and transcription. The first model request finished within the
+voice deadline after preload, produced one reviewed read, and the spoken answer started 13.01 seconds
+after submission.
+
+The deadline starts after any matching preload and uses the existing retry policy. The backup keeps its configured
+request budget. An exhausted chain stores a short user-facing failure and an audit event with categories and model
+names. Future prompts omit the failure message.
+
+The 187 regression tests passed. The local deployment now uses the 15-second voice deadline for the daily
+27B profile, with its standard 45-second request timeout and the backup's 70-second timeout intact. The
+guarded restart preserved all 1,197 existing conversation messages. Local speech and the companion relay
+passed readiness checks.
+
+Trial files are under `%LOCALAPPDATA%\OpenAgency\voice\ollama-voice-fallback-20261213`.
+
+## Carrying voice recovery through a delegated workflow (2026-12-13)
+
+The paired companion asked the Main Agent to launch the protected Inventory Check workflow. The trial
+injected a stall in the primary 27B model and used the real 9B backup on the same local Ollama server.
+The owner reviewed the launch, then separately reviewed the delegated read of `/uat/source.txt`.
+The paired token could grant neither approval. One terminal read returned “silver orbit twenty four,”
+and the downstream briefing retained that value and its source. The companion heard the child review
+and the completion notice on the original voice turn.
+
+The workflow now carries the confirmed voice origin from the saved conversation into its native child
+execution. In the repeat, the 15-second primary deadline still applied after the child suspended for
+review. The launch and three child model calls all recorded the timeout and switched to 9B. The
+parent and child completed successfully with the same result and one terminal receipt.
+
+The first spoken follow-up was transcribed with “sauce” in place of “source.” The backup returned the
+value but omitted the file path. A prompt instruction about misheard fields produced the same omission.
+An offline decoder replay on the same audio recovered “source” when given only the preceding workflow's
+name and result field labels. Agency now obtains those hints from the saved owned run for the next
+recording in that conversation.
+
+The final paired repeat recognized “what value and source did the inventory check workflow return?”
+The spoken answer gave “silver orbit twenty four” and read `/uat/source.txt` aloud. The saved result and
+downstream briefing matched the single reviewed read. Each of the five primary attempts across the launch,
+native execution, and follow-up hit the injected 15-second stall and switched to the installed 9B backup.
+The full synthetic trial took 143.29 seconds, including two owner reviews and the five injected stalls.
+
+All 300 regression tests passed. The local backend restarted during an idle window and preserved all
+1,197 existing message IDs. Backend health, local speech, frontend authentication, and the companion
+relay passed readiness checks.
+
+Trial files are under `%LOCALAPPDATA%\OpenAgency\voice\voice-fallback-workflow-context-20261213`.
+The earlier paired runs and decoder comparison are in `voice-fallback-workflow-handoff-20261213` and
+`voice-fallback-workflow-bounded-20261213` in the same directory.
+
+## Reading an approved result aloud during a model outage (2026-12-13)
+
+A loopback-only fixture sent recorded speech through a paired companion. The simulated primary selected an
+exact append to a scratch note and the owner approved it. The terminal added “Cedar” once, returned “Cedar
+was added,” and stored one tool receipt. The primary then returned HTTP 503 and the configured backup held
+its request open until the timeout. The original turn spoke a notice with directions to the saved result.
+
+On the next recording, Faster Whisper originally heard “Read the save result.” Replaying the same recording
+with a vocabulary hint sourced from the verified approval recognized “read the saved result.” Agency accepts
+the common transcription form as well. The owner heard “Cedar was added” 0.89 seconds after submitting the
+recording. Playback used the stored receipt, with zero additional model attempts, preloads, or terminal calls.
+Resubmitting the same recording ID reused the response. A late repeat approval returned HTTP 409.
+
+A separately paired owner received an explanation that their conversation had no saved result. Their token
+could not play the original conversation's audio. The SQLite regression reopens the approval and message
+repositories and verifies that an older receipt can still be read. The fixture injected both model failures.
+It used real Bash execution, local Faster Whisper, and local PCM playback.
+
+Trial files are under `%LOCALAPPDATA%\OpenAgency\voice\saved-receipt-readback-20261213`.
+The 202-test backend suite and focused SQLite, speech, and documentation checks passed. The idle-window
+restart preserved all 1,219 saved messages. Backend health, local speech, frontend authentication, and
+the companion relay passed readiness checks.
+
+## Announcing a delegated result after companion reconnection (2026-12-13)
+
+The saved Inventory Check workflow selected its child workflow's short briefing for the originating conversation.
+A Pixel 7 Chromium fixture streamed synthetic microphone audio to the backend. The local Qwen3.5 9B model
+requested the protected launch and the separate terminal read. The owner reviewed the launch, then approved the
+exact read while the companion was offline. The child recorded one read of `/uat/source.txt`. Its downstream
+step kept the source and the value “copper meadow seven” in the structured result.
+
+The parent completed while the browser was offline. The same tab resumed the original turn from its saved
+cursor and requested one PCM reply for the saved completion. Playback started 1.79 seconds after a 94.42-second
+outage in the first full run. The captured audio matched an independent local render of the expected sentence
+byte for byte. Faster Whisper heard “copy Meadow 7” in its untuned verification pass and “copper meadow 7” with
+the result value as a vocabulary hint. The workflow's review message could no longer be played after completion.
+The clean repeat produced identical PCM, began playback 3.80 seconds after an 80.57-second outage, and
+returned HTTP 409 for the closed review's speech endpoint. Each repeat saved one completion on the original
+turn and made one completion playback request.
+
+The saved-run regression edits the workflow before completion and verifies that the result still uses the
+field selected by the launch revision. Other checks cover missing, non-text, excessive, and credential-like
+values. Configure the result through the existing workflow definition using the
+[runbook](runbook.md#announce-a-workflow-result-in-the-originating-conversation).
+
+The trial scripts, browser screenshots, tool receipts, and audio are under
+`%LOCALAPPDATA%\OpenAgency\voice\delegated-result-reconnect-20261213`.
+
+All 212 regression tests passed. The local backend restarted during an idle window and preserved all 1,197
+message IDs. Local speech, backend health, frontend authentication, and the companion relay passed readiness checks.
+
+## Measuring recall and removing shadow routing delay from paired voice (2026-12-13)
+
+The fixture used the daily Qwen3.8 27B profile and the deployed Nimble shadow router. It piped the same
+synthetic recordings into separate paired conversations and measured time from recording commit to the first
+PCM bytes of the saved reply. The baseline made six non-authoritative router calls across seven utterances.
+The calls took 5.97 to 7.98 seconds each. The foreground voice path now omits those model calls in shadow mode.
+The guard retains the normal tool surface. A recognized bare greeting uses the current utterance, and a
+follow-up or an attached source keeps its usual context path.
+
+| Paired request | Baseline first PCM | First PCM with voice shadow scoring omitted | Result |
+| --- | ---: | ---: | --- |
+| Arithmetic after an unrelated chat | 19.37 s | 15.55 s | Thirteen minus four was nine. The older conversation context still reached this prompt. |
+| Recent lunch follow-up | 17.91 s | 1.88 s | The model spoke “the side door.” |
+| Older garden project decision | 17.33 s | 1.89 s | The owner's 30-day-old binder fact was recalled as violet. |
+
+These examples used the 27B model in both replies. The provider's loading and queue time varied between runs,
+so the router's measured duration and call count isolate the removed work more directly than wall time.
+The earlier service used five memory repository queries for the standalone greeting. The candidate made zero.
+The 27B CUDA runner reported an illegal instruction on some cold requests. The configured 9B CPU backup answered
+them, with cold greetings taking about 45 seconds in two repeats. That remains a separate latency issue.
+
+On the same loaded 9B CPU profile, the matched greeting used 2,007 input tokens with the old context path and
+1,466 with the current utterance alone. Both variants replied in one model call. The time from confirmed transcript
+to first PCM was 23.05 and 6.69 seconds in that repeat. The first reply included no earlier project text, and the
+candidate prompt excluded the earlier project entirely. A fresh conversation for the separate owner asked for
+context about the binder without guessing its color.
+
+The original reviewed dispatch procedure reached the model, but the model treated “gate two and three bags” as
+a single gate field and omitted the bag count. In a disposable binding, an approved replacement section labeled
+the fields and explained how to distinguish the two quantities. The same recording then produced **Gate 2** and
+**Bags 3** in the saved reply and local audio. Faster Whisper misheard part of the heading in verification.
+
+The separate owner never received the saved violet value. The first two variants still spent their full tool
+budget on that miss. An empty scoped memory search now explains the evidence gap to the model. Capability
+discovery also explains the difference between an operation and a record name when there are zero matches.
+With the full tool surface, a warm 27B repeat proposed looking through the workspace after the empty recall.
+The fixture ended at the terminal review before any file read. When the request and agent grant were scoped
+to saved memories, the 27B made one lookup and spoke that no matching memory was available. The lookup
+receipt contained zero records. First PCM took 3.24 seconds. A forced budget-exhaustion regression verifies
+that an empty memory lookup alone can also produce a source request when the model's final draft is blank.
+
+The fixture scripts, prompt counts, provider traces, and WAVs are under
+`%LOCALAPPDATA%\OpenAgency\voice\recall-latency-matrix-20261213`.
+
+All 272 regression tests passed. The deployment waited for an active scheduled workflow to reach a terminal
+state. That workflow used the same Ollama server during the trial window and reported a primary service
+unavailability and backup timeout. The overlap leaves the cause of the timeout undetermined. The guarded
+restart preserved all 1,219 conversation message IDs and passed backend, speech, frontend authentication,
+and companion relay readiness checks.
+
+## Bounding a stalled voice preload and recovering a scheduled runner (2026-12-13)
+
+The fixture used a separate loopback-only Ollama container and the installed Qwen3.5 9B CPU model. Its local
+gateway injected a stalled Qwen3.8 27B preload and, in a separate phase, a CUDA error response. Synthetic
+microphone audio went through the paired WebSocket and the ordinary persisted conversation turn.
+
+The configured one-second primary budget included the remaining preload wait. The backend closed the
+abandoned preload and called the 9B without sending a primary generation request. The backup spoke the
+arithmetic result, nine. The regression also holds a shared preload open while one turn stops and another
+times out. A separate waiting turn still completes from that same preload.
+
+While a scheduled native step was waiting on inference, microphone capture opened without a speculative
+primary load. An accepted utterance caused the scheduled model request to yield. Its retry completed the
+scheduled workflow through the existing foreground priority handling.
+
+In the completed overlap trial, the released preload case reached first reply PCM in 14.44 seconds. The
+paired request that displaced scheduled inference spoke 21 in 17.78 seconds. The scheduled step then completed,
+and the next spoken turn repeated 21 in 12.21 seconds. The fixtures recorded one CUDA failure and no additional
+primary request or preload during the cooldown. The follow-up transcript misheard part of “plus nine” and the
+saved conversation supplied the preceding answer.
+
+The file-read comparison produced one owner-approved `cat /uat/source.txt` receipt. The 9B used that receipt
+to speak “silver kite four.” The audit recorded the injected CUDA failure and a later attempt during the
+primary cooldown. In a repeat, the 9B exhausted its own 85-second request timeout before the file review.
+The scheduled comparison still completed. The change bounds primary waiting and repeated GPU attempts while
+the backup has its own performance limits.
+
+The trial scripts, request traces, audio, and receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\bounded-runner-recovery-20261213`. All 186 backend regressions passed.
+The local deployment kept the daily profile's 15-second primary budget. The idle-window restart preserved
+all 1,219 conversation messages, and backend health, local speech, frontend authentication, and the companion
+relay passed readiness checks.
+
+## Keeping the Main Agent's capabilities available after intent routing (2026-12-13)
+
+An isolated loopback Ollama instance ran Qwen3.5 9B on CPU with the new default setup prompt. The text fixture
+recorded an earlier request to read a scratch file once the user said “Continue.” The authoritative router
+classified the follow-up as `direct_response` and predicted zero tools. The Main Agent still received its normal
+two-function surface, with 156 authorized operations represented in 3,400 bytes of initial schemas in this fixture.
+
+The model proposed `cat /uat/continuation-source.txt`. The fixture owner approved it and the command returned
+exit code 0 with “violet telescope eighty-seven.” The assistant reported the exact text from the receipt.
+In a separate conversation, the same model wrote a two-line poem about a library on the moon without calling a
+tool. A deterministic regression also verifies that a predicted clarification leaves the model access to recent
+conversation context and its granted tools.
+
+The trial scripts, audit, and receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\open-model-capabilities-20261213`. The local deployment runs the updated
+runtime guidance alongside the existing agent's saved instructions. The restart preserved 1,219 conversation
+message IDs and verified backend health, speech model readiness, and frontend authentication.
+
+## Checking spoken shortage reports against fresh receipts (2026-12-13)
+
+An isolated companion streamed synthetic requests through local Faster Whisper and Ollama. The fixture supplied
+an inventory CSV with two shortages, a revised file with different shortages, and a fully stocked file. The owner
+reviewed each permitted scratch-file read. The comparison varied the response path while keeping the shell and review
+flow identical.
+
+In the initial Qwen3.5 9B CPU trial, speech recognition inserted a comma after “what is short.” The existing
+formatter did not match that transcript, and the direct model reply added a total of nine to the correct per-item
+counts. On the fully stocked file it incorrectly said one unit of Tape was missing. A separate explicit reread
+reused the old values when the speaker called the source “the stock file.” The model-led comparison that performed
+a fresh read gave the revised counts and also listed in-stock items and their quantities.
+
+The runtime now tolerates commas inserted by speech recognition in the requested report scope. A request to
+read a named file again can also match the preceding turn's complete read by filename or stem. The current turn
+needs a fresh receipt for that matched path before its result can be reported.
+
+On the daily Qwen3.8 27B model in an isolated GPU runner, the structured report passed all three source cases
+in text and audio. It spoke six Tape and three Clips initially, five Washers and seven Tape after a fresh read
+of the changed file, and “Nothing is short” for the fully stocked file. Each result used one reviewed command
+with exit code zero and output matching the file contents.
+
+| Daily 27B response path | Exact text and audio | First reply PCM across the three cases | Instrumented input tokens per case |
+| --- | --- | --- | --- |
+| Structured report | 3 of 3 | 8.53–47.14 s | 1,852–2,134 |
+| Model-led | 0 of 3 | 7.00–8.97 s | 1,597–1,913 |
+| Model-led with a general scope cue | 1 of 3 | 6.50–7.80 s | 1,636–1,943 |
+
+The token counts cover the instrumented generations and omit calls outside that instrumentation. The first
+structured case spent most of its elapsed time waiting for the tool proposal. Model-led replies included
+unrequested counts or stocked items. The scope cue fixed the fully stocked answer and still allowed an
+out-of-scope answer and an approval acknowledgement in place of a result. Keep the structured report for this
+case. Rejection and Stop prevented the shell read in both baseline paths, and a late approval after Stop
+returned HTTP 409.
+
+The 9B replay with the original comma-bearing recording spoke “Nothing is short” for the fully stocked file
+after one reviewed read. Its revised-file reply spoke five Washers and seven Tape. In a separate initial
+replay case the isolated 9B runtime returned HTTP 500 followed by HTTP 404 before a review was created.
+
+Evidence is under `%LOCALAPPDATA%\OpenAgency\voice\shortage-response-ablation-20261213`. The offline
+`verify-results.py` checks retained replies and receipts using corrected label and quantity matching. All 139
+regression checks passed. The local restart preserved 1,219 message IDs and passed backend, local speech, and
+frontend authentication checks.
+
+## Recovering Android reply playback after speech failures (2026-12-13)
+
+An Android 15 emulator paired over private HTTPS and recorded a synthetic request with its screen off. The local
+Ollama agent requested review of a read-only command on a scratch CSV. The saved receipt matched the file and
+the final reply said the total was 44.
+
+The isolated server returned an empty PCM body, then HTTP 404 for speech on the same saved reply. The old build
+gave no playback error for the empty body and cleared the pairing after the 404. The updated companion displayed
+**Play reply** as the recovery action for both failures and retained the saved transcript, answer, and pairing.
+The third request played the saved answer. Local transcription of the emulator output recovered 44. After the
+owner revoked the credential, the fourth speech request returned HTTP 401 and the app cleared the pairing.
+The conversation contained one user turn and one successful terminal receipt.
+
+The audio-file repeat substituted an invalid WAV for the first response, then returned HTTP 404 on replay.
+The third request used the backend's WAV response. Android reported the earlier failures, kept the pairing,
+and played the saved answer through its file player. Local transcription recovered “The total is 44.”
+
+The fixture and standard debug builds passed `assembleDebug` and `lintDebug`. Android Build Tools verified the
+standard APK's v2 signature, and it installed and opened the pairing screen on the emulator. The signed APK, its
+SHA-256 manifest, protocol observations, UI evidence and audio are under
+`%LOCALAPPDATA%\OpenAgency\voice\android-speech-recovery-20261213`. Physical device playback remains open.
+
+## Keeping browser follow-ups closed after incomplete speech (2026-12-13)
+
+Mobile-sized Chromium paired with a disposable local conversation. An on-device wake model opened the
+request, Faster Whisper captured “What is two plus two?”, and local Qwen3.5 9B saved an answer of four.
+The original browser build opened a hands-free follow-up after its saved reply received HTTP 200 with zero
+PCM bytes.
+
+The updated browser showed a replay error for the empty response and for a second response containing one
+incomplete PCM sample. It displayed **Listening for “Hey JARVIS”** and synthetic ambient speech opened no
+microphone socket or turn. The next **Play reply** fetched the same saved reply ID and played audio from the
+local renderer. Independent local transcription of the samples scheduled by the browser recovered “2 plus 2
+equals 4.” The follow-up asked to add three and got seven in the same conversation.
+
+The local streaming renderer now reads the first complete sample before it advertises PCM. The API retains
+its file response path when the renderer exits before that sample. Regression checks covered a renderer that
+emits only a WAV header, one that exits after one sample byte, preservation of the first complete sample,
+and device and review checks during streaming. The browser playback check also covered sample bytes split
+across chunks and deliberate cancellation. All 54 backend checks passed.
+
+The Browser plugin was unavailable. The trial used Playwright Chromium on a Pixel 7-sized viewport at
+`http://127.0.0.1:8444/voice-companion`. Screenshots, the scheduled audio capture, and the reproducible
+fixture are under `%LOCALAPPDATA%\OpenAgency\voice\browser-empty-speech-20261213`. The local restart
+preserved 1,219 message IDs and passed backend health, local speech, and frontend authentication checks.
+
+## Resuming a routed voice turn with its approved receipt (2026-12-13)
+
+The regression reproduced an authoritative `current_message` decision that removed a successful terminal
+receipt from the model prompt after review. The router now applies its context window and history budget to
+earlier messages. A resumed turn keeps its original request and the later records that belong to it.
+
+The paired-voice fixture injected the same narrow router prediction before and after a PostgreSQL-backed API
+restart. Local Qwen3.5 9B selected the command and generated the reply. While the read was pending, the fixture
+changed the dispatch file from gate 6 to gate 9 and recorded a separate request in the conversation. The
+existing pairing recovered the same recording and review. The companion could hear the review, and the owner
+approved it. A separate owner could not open the conversation.
+
+There was one successful terminal read. The resumed model call received that receipt, used no additional
+tools, and excluded the separate request from its prompt. The saved answer and independent local transcription
+both reported gate 9. The model used 1,506 input tokens for the original request and 1,662 after approval.
+The saved verified reply arrived 11.85 seconds after approval, and the first PCM arrived 0.015 seconds after
+the subsequent request for reply audio.
+
+All 258 regression checks passed. The local restart preserved 1,219 message IDs and passed backend, speech
+and frontend authentication checks. The fixture, traces, receipt IDs and reply audio are under
+`%LOCALAPPDATA%\OpenAgency\voice\active-receipt-routing-20261213\confirmed`.
+
+## Recovering paired voice after Ollama models are missing (2026-12-13)
+
+An isolated synthetic paired-voice trial used real Ollama responses. Two missing configured models returned
+model-specific 404s and Agency spoke a brief failure without executing a command. After the fixture added installed
+Qwen3.5 9B as the next configured fallback, the same pairing and conversation submitted a fresh request. The model
+chose one reviewed terminal read. On approval, the model received the saved receipt and spoke that staging was at
+gate 17. Independent local transcription confirmed both spoken replies.
+
+The trace verified all eight model attempts across foreground inference and approval continuation. Each chain tried
+the missing entries in order before the installed fallback when configured. The final call received the receipt
+and made no further tool call. The prior failure notice stayed out of all retry inputs. The 254 regression checks
+passed. A focused repeat of 40 checks also verified that a generic endpoint 404 stops the chain.
+
+The commands, exact attempt sequence and WAV replies are under
+`%LOCALAPPDATA%\OpenAgency\voice\ollama-fallback-missing-model-20261213\verified`. The backend restart preserved
+1,219 message IDs and passed backend health, speech readiness and frontend authentication checks.
+
+## Comparing the Main Agent with direct Ollama (2026-12-13)
+
+Three fresh typed requests exercised creative writing, reasoning, and coding in fresh conversations with
+the canonical Main Agent instructions, the two consolidated tools, and no task-specific examples. The same
+strings went directly to Ollama with the same model, temperature, context size, and output budget. Neither
+path called a tool. The coding check evaluated the expressions on eight inputs, including negative values.
+
+| Model | Creative, direct → Agency | Reasoning, direct → Agency | Coding, direct → Agency |
+| --- | --- | --- | --- |
+| Qwen3.5 9B | Missed → Pass | Wrong time → Correct time with extra explanation | Incorrect → Incorrect |
+| Qwen3.8 27B | Pass → Pass | Wrong time → Correct time with extra explanation | Pass → Pass |
+
+The Agency calls used 1,640–1,697 input tokens. Direct calls used 31–85. The reasoning request required only
+the time, so both Agency replies missed the exact output contract. One follow-up prompt variant produced a
+wrong time and a too-long motto on 27B and was discarded. In a separate synthetic voice comparison, transcription
+changed “motto” to “model” and both 9B paths returned five words for the six-word request. Voice now treats
+conversational delivery as a default that yields to requested wording, style, length, or format. Exact six-word
+instruction-following remains open for that recorded case.
+
+The fixture, scores and token counts are under
+`%LOCALAPPDATA%\OpenAgency\voice\unfamiliar-request-20261213\raw-model-comparison`. The results for the retained
+version are in `before-format-guidance.json`. The synthetic voice records are in the sibling `confirmed` directory.
+
+A separate discovery regression used eleven granted operations, including custom and MCP IDs beyond the first
+page. It traversed the entire grant with `*`, then repeated the same check for grouped and ranked searches. It
+verified exact-ID schema lookup and rejected pagination arguments on an invocation. Tool consolidation and
+conversation regressions exercised the original operation validation and review receipts.
+
+In a synthetic paired request to read an unfamiliar text ledger, Qwen3.8 27B selected one approved terminal
+read and received the complete file. The primary inference recovered from a CUDA error on CPU. The spoken reply
+opened with Moss at 11, then computed and gave Alder at 21. This fails acceptance for a single clear spoken
+answer. A fresh Qwen3.5 9B CPU trial also selected an approved read and calculated 21 for Alder, then named
+Birch at 19 as the largest. The models ran with thinking disabled for these comparisons. The source, audits,
+and reply audio are in the sibling `gpu-paired` and `ledger-only` directories.
+
+After deployment the local backend was healthy, local speech was ready, frontend authentication responded
+successfully, and all 1,219 saved message IDs were preserved. All 247 tool, conversation, routing, documentation,
+and MCP regression tests passed with the routing fixture isolated from the workstation's model selection.
+
+## Verifying ledger arithmetic after a reviewed voice read (2026-12-13)
+
+An isolated Ollama server on the Windows workstation ran Qwen3.5 9B. The paired API used Faster Whisper for
+the synthetic input and streamed the saved reply through local speech. With thinking enabled and the original
+request, the model read the ledger, calculated Alder's 21 correctly in the explanation, and then named Birch.
+With thinking disabled and an explicit request for terminal calculation, it still chose a plain file read and
+answered Birch at 20. Each case had one reviewed read and zero computation receipts.
+
+Adding a general calculation instruction to the existing spoken style message also produced raw reads and
+wrong answers for two different ledgers. The second ledger required keeping both positive entries for North,
+which the answer omitted. The baseline and this prompt comparison are under
+`%LOCALAPPDATA%\OpenAgency\voice\verified-ledger-20261213`.
+
+Repeating the same explicit request with receipt checking produced a reviewed read and a second reviewed
+AWK command on each ledger. Agency withheld the draft and asked the model to finish the terminal calculation.
+The saved calculation output was `Alder 21` in the first trial and `North: 34`, `West: 22`, and `South: 26` in
+the second. Both saved replies named the correct winner and balance. Independent local transcription returned
+“North with 34 tokens.” It recovered the number for Alder, but transcribed the name as “All the.” The fixture
+verified that each source stayed unchanged. The runtime reported an unverified result in a regression where
+the model produced a second answer without a computation.
+
+The wider run passed 223 tests. Six focused checks passed after the final revision. The traces, exact receipt
+outputs, two WAV replies, and the independent recheck are in the `with-review-recovery` directory under the trial
+folder. Reliable spoken readback of names and reliable calculation from the open-ended request remain open.
+The local deployment passed backend health, local speech readiness, and frontend authentication checks and
+preserved all 1,219 saved message IDs.
+
+## Open-ended spoken rankings from an unfamiliar ledger (2026-12-13)
+
+Fresh paired conversations asked which station led a ledger and how many tokens it had, without naming a
+calculation tool. An isolated Qwen3.5 9B trial compared the normal JSON terminal receipt with the same receipt
+rendered as literal output lines. Both renderings named the wrong station for the Alder ledger. Literal lines
+recovered North's missing entry on the second ledger and produced the right conclusion in the saved text.
+The model gave a full calculation narrative and ran no terminal computation on either rendering. Agency
+kept its original receipt rendering.
+
+Independent local speech checks tried punctuation, sentence context, and spelling with the same eSpeak renderer
+and Faster Whisper readback. North was recovered as written. Pronunciation verification for Alder remained
+inconclusive. The receipt comparison, transcripts, and audio files are under
+`%LOCALAPPDATA%\OpenAgency\voice\open-ended-ledger-20261213`.
+
+Applying calculation verification after a current file read recovered the North result with a reviewed AWK
+command. A free-form retry still failed to propose a computation for the other two requests. The companion
+spoke that it could not verify the calculation in those cases. It withheld the unsupported winners.
+
+The final recovery path asks Ollama for arguments to the existing terminal tool. It supplies a short sample
+of the reviewed source for format and retries the proposal once from the original receipts if no usable command
+comes back. Every command still goes through normal validation and approval. Fresh paired synthetic requests
+asked for the largest balance on two ledgers and the smallest on the second. Ollama selected Python for Alder
+and North and AWK for West. Each turn had two approvals and two tool receipts, a raw read and a calculation.
+Only West needed the alternate proposal after a null command. The fixture verified the source stayed unchanged.
+
+| Case | Independently calculated and saved answer | Local speech readback |
+| --- | --- | --- |
+| Largest balance, first ledger | Alder, 21 tokens | Heard “older,” 21 tokens |
+| Largest balance, second ledger | North, 34 tokens | North, 34 tokens |
+| Smallest balance, second ledger | West, 22 tokens | West, 22 tokens |
+
+The `structured-confirmed` fixture saved the comparison script, model traces, receipt IDs, and audio. All 270
+regression checks passed, including a saved-answer check when the user explicitly declines more commands.
+The local backend restart passed health, speech readiness, and frontend authentication checks. It preserved
+all 1,219 saved message IDs.
+
+## Spelling an unclear name in a voice follow-up (2026-12-13)
+
+Six local eSpeak voice and pacing combinations produced distinguishable phonemes for Alder and Older.
+The independent Faster Whisper recognizer still transcribed every Alder sample as “older.” It also transcribed
+Calloway as “Callaway.” Reading the spelling as separate letter sounds dropped or substituted letters. The
+same speech path recovered the code words for Alder when they were spoken in order.
+
+In a fresh paired trial, Ollama saved `C-a-l-l-o-w-a-y` after the user asked to spell Calloway. Independent
+audio transcription dropped both occurrences of A. A separate fresh ledger replay generated a script that
+flipped the sign of negative entries and reported Moss at 45. This is a calculation error from the approved
+command. The spelling trial uses known-correct saved replies so its result does not depend on that calculation.
+
+The updated companion answered “Please spell the station name you just said” for Alder and “How do you spell
+the station name?” for Calloway. Those conversations were seeded with the two known-correct saved replies.
+Ollama supplied the exact written letters and used zero tool calls. Both local PCM and WAV playback conveyed
+all the phonetic code words in order, including the two consecutive Ls in Calloway. The independent recognizer
+still missed some isolated letter sounds, so the trial checks the code words following “as in.” The written
+reply remains available in Assistant. [NATO phonetic alphabet](https://www.nato.int/en/about-us/nato-history/history-by-theme/symbols-of-nato/nato-phonetic-alphabet)
+
+The repeatable comparison and audio are under `%LOCALAPPDATA%\OpenAgency\voice\name-readback-20261213`.
+`verified-letter-cues` contains the paired follow-ups and both captured audio formats. The local deployment
+passed backend health, speech readiness, and frontend authentication checks and retained all 1,219 saved
+message IDs. All 248 regression tests passed.
+
+An authorized physical Android phone was also visible to the Windows Android toolchain. Its Android Workspace
+app was installed with microphone permission, and the Windows Wi-Fi gateway reported it was running. The
+owner's physical microphone and speaker trial remains open.
+
+## Checking a signed ranking against the reviewed file (2026-12-13)
+
+The failed command parsed `-17` as a negative integer and reversed its sign again before totaling the group.
+It exited successfully and reported Moss at 45. The replay used that exact earlier model proposal for the
+second review. The live paired API ran the command, retained its receipt, and cross-checked the complete
+reviewed file independently. It saved and spoke that the terminal result disagreed with the source and that
+Alder led with 21 tokens. The independent audio recognizer recovered the correction and quantity, with an
+ambiguous pronunciation of Alder. This path needed no additional terminal call or model call after the receipt.
+
+Two separate paired conversations used ordinary Qwen3.5 9B proposals. Both calculations and saved replies
+agreed with the independent total of 21, so the regular reply path continued. The verifier checks a single,
+unfiltered net ranking when the complete reviewed file contains signed group entries and the calculation
+reports a readable total or ranking. The fixtures retain the checked receipts, audio, and correction marker
+in `%LOCALAPPDATA%\OpenAgency\voice\signed-ranking-check-20261213\verified-ranking`.
+
+All 274 regression tests passed, with four focused checks after the final matching refinement. The local
+backend deployment passed health, frontend authentication, and local speech checks and retained all 1,219
+saved message IDs.
+
+For the owner trial, the connected Android phone still had microphone permission and was showing Workspace.
+The Wi-Fi gateway reported it was running. An owner microphone and speaker observation is still needed.
+
+One follow-up reproduced the daily profile in an isolated Ollama runner on the same Windows workstation.
+The resident list started empty, and Qwen3.8 27B took 151 seconds to load on GPU before the request. Local speech
+recognized the question correctly. The 15-second primary voice deadline expired and the Qwen3.5 9B CPU fallback
+exhausted its 70-second deadline. There was no terminal review or receipt. The input commit to first PCM took
+90.349 seconds, and independent local transcription matched the saved timeout notice. This measurement describes
+the isolated trial. The second cold-load ranking case remains open. The source and evidence are under
+`%LOCALAPPDATA%\OpenAgency\voice\signed-ranking-daily-20261213\top`.
+
+## Making room for the model's own approach (2026-12-13)
+
+An isolated Windows-hosted Docker test used the same Qwen3.5 9B CPU runner, temperature, context, output budget,
+and fresh requests for direct Ollama, the previous chat harness, and the shorter chat harness. The standing
+terminal guidance first went from 200 to 82 words. Both Agency versions exposed `run_command` and `agency_capability`.
+The first reduction used 137–151 fewer input tokens on the first generation across five requests. The retained
+92-word guidance adds a general sentence about honoring the user's requested output. It used 124–139 fewer
+first-call input tokens than the previous harness on the four direct-answer requests.
+
+| Request | Direct Ollama | Previous Agency | 82-word guidance | 92-word guidance |
+| --- | --- | --- | --- | --- |
+| Six words of original dialogue | Wrong word count | Wrong word count | Wrong word count | Exact |
+| Numeral-only arithmetic | Wrong number | Correct number with explanation | Correct number with explanation | Correct number with explanation |
+| Bare Python expression | Exact and correct on seven inputs | Correct expression inside a code fence | Correct expression inside a code fence | Exact and correct on seven inputs |
+| Copy a fictional line about tool access | Added quotation marks | Exact after two model calls | Exact in one model call | Exact in one model call |
+
+The previous and 82-word chat versions independently chose `cat night-marker.txt`, completed the usual review, and reported EMBER
+from the complete terminal receipt. The fixture offered only general tools for the marker lookup. The file task
+used the two Agency harnesses. The literal line used 3,258 input tokens across the earlier calls and
+1,389 in one call with the retained guidance. The 285-test suite also verified that the exact line stays in context for the next
+turn and that actual Stop and access checks continue to work.
+
+The raw inputs, per-call timings, source file, and approval evidence are under
+`%LOCALAPPDATA%\OpenAgency\voice\model-freedom-20261213`. `summary.json` derives its token counts and successful
+receipt comparisons from the audit. The receipt renderer trims the final newline, so the comparison ignores it.
+The `format-candidate` subdirectory holds the four 92-word direct-answer trials. The earlier runs overlapped a
+separate test suite. A speed comparison needs matched host load.
+
+The targeted daily-profile check loaded Qwen3.8 27B on an isolated GPU runner in 152.762 seconds. It used the
+daily profile's context, generation budget, thinking setting, and primary request deadline. The fixture disabled
+fallback and shadow routing to observe this model directly. Both direct Ollama and Agency returned the exact
+Python expression. Agency exposed the two consolidated functions and the model made no tool call for the
+expression. It independently chose `cat night-marker.txt` for the new lookup, received a complete approved
+receipt, and answered EMBER. For the arithmetic prompt, direct Ollama returned 1 and Agency returned 11. The
+expected numeral was 3. A broader daily comparison, including reasoning settings, remains open. See
+`%LOCALAPPDATA%\OpenAgency\voice\model-freedom-20261213\daily-profile\comparison.json`.
+
+All 285 regression tests passed with the retained guidance. The local deployment passed backend health, speech
+readiness, and frontend authentication checks. It retained all 1,219 saved message IDs. The readiness record is
+`%LOCALAPPDATA%\OpenAgency\voice\model-freedom-20261213\deployed-readiness.json`.
+
+## Keeping the daily Ollama runner available during reasoning trials (2026-12-13)
+
+An isolated runner loaded the daily Qwen3.8 27B model onto the GPU in 131.434 seconds. In a fresh paired
+conversation, local transcription captured the request for the smallest ledger balance. The primary exhausted
+its 15-second voice deadline before a terminal review, and its CPU backup exhausted 70 seconds. Local speech
+delivered the saved timeout notice 90.158 seconds after commit. No terminal command executed. Together with the
+earlier largest-balance attempt, this reproduces stalls in both signed ranking directions after separate cold
+loads under the daily deadlines.
+
+The same fixture obtained an ordinary direct Ollama reply to the spools question. It then asked through Agency.
+Optional shadow routing attempted a structured generation on the reply profile. The Ollama log recorded an
+illegal CUDA instruction during that request. The runner exited and the foreground call timed out while it was
+loading again. Subsequent direct requests also timed out while the runner reloaded. The fixture was stopped
+after retaining those failures, and the reasoning comparison continued on a separate prepared runner.
+
+Typed chat now skips optional shadow scoring if it would call the same Ollama profile used for the reply.
+The regression verifies that both consolidated functions remain available. The adapter also forwards the
+selected model's native thinking level and chat retention interval. Empty speculative loads use the Ollama
+server's retention policy. [Ollama chat settings](https://docs.ollama.com/api/chat)
+
+The cold-load metrics, accepted transcripts, PCM recording, audit, and provider trace are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-reasoning-and-ranking-20261213`.
+
+The repeat prepared a fresh GPU runner with an actual two-token response. Load and the first inference took
+154.383 seconds. The preparation trace recorded 17.79 seconds for the first prompt processing phase. The
+reply model then handled the typed cases with shared-profile shadow scoring omitted. The prepared run recorded
+zero CUDA failures and zero model fallback calls. The selected retention interval was confirmed by Ollama's
+reported runner expiry 20 minutes after the last reply.
+
+| Numeral-only request | Thinking setting and output budget | Direct Ollama | Agency |
+| --- | --- | --- | --- |
+| Remaining spools, expected 3 | Off, 280 | 1 | 11 |
+| Remaining spools, expected 3 | On, 280 | 3 | 3 after eight capped generations and one completed generation |
+| Remaining spools, expected 3 | On, 640 | 3 | 3 in one generation |
+| Occupied seats, expected 15 | Off, 280 | 15 | 15 |
+| Occupied seats, expected 15 | On, 280 | 15 | 15 |
+
+The 640-token control was an isolated profile. Agency took 2.463 seconds for that request, compared with
+37.172 seconds for the 280-token thinking case. The numbers measure model and conversation work in this fixture.
+Repeated empty capped responses and the effect of a larger reasoning budget on live voice remain acceptance items.
+
+After preparation, a new paired companion repeated the smallest-balance request at the daily voice settings.
+It approved a file read and an `awk` calculation. The full source independently totaled North 34, South 26,
+and West 22. The saved answer and independently transcribed audio both said West with 22 tokens. First reply
+PCM arrived in 12.599 seconds, including two immediate fixture approvals. This verifies the prepared runner
+case. The cold largest- and smallest-balance attempts remain open.
+
+The prepared trial is under `%LOCALAPPDATA%\OpenAgency\voice\daily-reasoning-verified-20261213`. All 316
+regression tests passed, along with 83 focused checks after preserving the legacy thinking alias. The backend
+deployment passed health, speech readiness, and frontend authentication checks and preserved all 1,219 saved
+message IDs.
+
+## Hearing a wake confirmation and reply in the running Assistant (2026-12-14)
+
+On the deployed desktop Assistant, a synthetic microphone replay of “Hey JARVIS” moved the ring from
+standby to listening. The previous interface gave a visual change for wake and waited for the next utterance.
+The updated interface plays a short local tone on a successful wake and puts **Listen now** beside the standby
+prompt. The wake tone respects the spoken-reply setting and makes no model request. The Android Workspace
+WebView uses the same interface through the paired gateway.
+
+The running web client played one wake tone before a separate spoken question, submitted the audio, received
+PCM with HTTP 200, and completed playback of 19,399 nonempty samples before returning to listening. A run during
+a concurrent frontend restart had its streams interrupted. The settled rerun completed. All 74 frontend voice
+and conversation tests passed, and the frontend type check passed. A mobile-sized browser then signed into
+Workspace, opened Assistant, played one wake tone, and completed the same 19,399-sample reply before returning
+to listening. Artifacts are under `%LOCALAPPDATA%\OpenAgency\voice\web-app-recovery-20261213`.
+
+The paired Android app was visible on its standby screen and the existing Wi-Fi gateway was listening. Android
+reported speaker media volume at 1 out of 15. It was raised to 5 for the check and later read back at 9. Windows
+reported its normal speaker endpoint at 43 percent and its communications endpoint on a virtual cable. The web
+trial verifies browser playback samples. Confirmation from the owner's physical speakers remains open.
+
+## Using a local Piper voice for Assistant replies (2026-12-14)
+
+The optional Piper provider synthesized the verified `jgkawell/jarvis` medium model in an isolated Linux backend.
+The authenticated paired-device speech endpoint returned both PCM and WAV at 22,050 Hz. Independent offline
+transcription recovered the full test sentence in both formats. Responses took 1.243 seconds for PCM and 1.226
+seconds for WAV in that fixture. All 14 targeted provider, fallback, and pairing tests passed.
+
+The model was tested with the ONNX file and its JSON configuration. Windows Application Control blocked the
+native Piper phonemizer on this host. The Docker test used a separate Piper environment. The live wake and
+playback checks used system speech. See the [Piper setup](runbook.md#choose-a-local-piper-reply-voice)
+and the sample and endpoint evidence under `%LOCALAPPDATA%\OpenAgency\voice\jarvis-piper-20261214`.
+
+## Preparing Ollama when hands-free capture opens (2026-12-14)
+
+Assistant now requests local model preparation after the browser grants microphone access. The owner-scoped
+request has no audio body. In an isolated GPU trial, the request returned HTTP 204 in 0.01 seconds without
+creating a conversation message. Starting with an empty resident list, the daily Qwen3.8 27B model loaded and
+completed a one-token decode in 163.694 seconds. Preparation used a fixed local prompt and no tools.
+
+After preparation, a first paired synthetic voice request asked for the largest balance. The daily model
+proposed the file read and calculation, both were reviewed, and Ollama completed the turn with the usual
+voice deadline. Independent sums from the full source were North 21, East 19, and South 11. Saved text and
+independently decoded speech both identified North at 21. The reply also gave the two other correct balances,
+so it missed the fixture's stricter check for a winner-only response. First reply PCM arrived 18.354 seconds
+after commit, including transcription and two fixture approvals. All model calls used the primary 27B runner.
+
+The 141 backend tests, 74 frontend voice tests, and frontend type check passed. The fixture, receipts,
+audio, and independent verification are under `%LOCALAPPDATA%\OpenAgency\voice\standby-preparation-20261214`.
+
+The local rollout waited for an idle window, passed backend, speech, and frontend authentication checks, and
+preserved 1,283 saved message IDs. In the running Assistant, the browser enabled hands-free capture, posted
+the empty preparation request, received HTTP 204, and entered standby. The backend recorded successful
+preparation of the resident daily model in 0.64 seconds. No speech was sent in this browser check. The same
+artifact directory contains `browser-preparation.json` and deployment readiness records.
+
+## Keeping a resident backup through a reviewed voice turn (2026-12-14)
+
+A paired companion committed synthetic speech asking for the room name in `answer.txt`. The isolated
+Ollama instance had Qwen3.5 9B resident on the GPU at the configured 12,288-token context. The fixture
+held primary preparation until the command review appeared, then released it before approving the read.
+The 9B backup proposed `cat answer.txt` in 7.821 seconds. The approved command ran once, returned Cedar Room,
+and left the source intact. The same backup read the verified room name aloud. First reply PCM arrived
+9.088 seconds after commit, including the fixture approval. Independent offline transcription recovered
+the room name. Both fallback audit events belong to the originating voice turn and show zero preceding
+failed attempts. The service regression also checks that a new spoken turn uses the primary independently.
+The repeat on the final implementation reached review in 7.435 seconds and reply PCM in 8.692 seconds.
+
+The same 9B model, already resident on the CPU, reached the configured 70-second inference deadline before
+it proposed a read. With primary preparation held, the fixture returned a timeout after 90.422 seconds.
+The fast selection path consequently checks for a resident GPU runner. The configured CPU model remains
+available after a provider failure, and any successful backup can continue through its own turn's approvals.
+Immediate voice on the daily CPU-backup configuration remains open. The GPU trial also measured 81.354 seconds
+to load and perform the first decode of the backup itself. The response timing begins once it is resident.
+
+The isolated trial scripts, audit events, command receipt, and reply audio are under
+`%LOCALAPPDATA%\OpenAgency\voice\resident-backup-20261214-gpu` and the sibling `-gpu-repeat` directory.
+The CPU control, 143 passing backend tests, and deployment readiness record are under
+`%LOCALAPPDATA%\OpenAgency\voice\resident-backup-20261214`. The local rollout passed backend, speech, and
+frontend authentication checks and preserved 1,283 saved message IDs. The paired trials used software-replayed
+input and independent speech transcription. Physical microphone and speaker acceptance remains open.
+
+## Comparing cold voice runners on native Windows (2026-12-14)
+
+The comparison used an isolated Windows Ollama 0.40.22 process on a separate loopback port with the existing
+model files. The installed voice runtime uses this native Ollama version. The earlier Linux container used
+Ollama 0.40.16 and took substantially longer to load the same models from the mounted Windows cache. Each
+comparison started with an empty Ollama runner list.
+
+| Native model | Context | Cold terminal proposal | Warm receipt summary |
+| --- | ---: | ---: | ---: |
+| Qwen3.5 9B | 8,192 | 5.188 s | 0.141 s |
+| Gemma 4 E4B | 8,192 | 24.562 s | 0.076 s |
+| Qwen3.8 27B | 12,288 | 14.386 s | 0.287 s |
+
+All three proposed the correct command and summarized the same provided receipt correctly in the direct
+provider comparison. The paired trials below ran the command after owner review, used 12,288-token contexts
+in both placements, and independently transcribed the final streamed audio. Times start at the voice commit.
+
+| Paired cold trial | Actual runner | Acknowledgment PCM | Review available | Final PCM |
+| --- | --- | ---: | ---: | ---: |
+| Daily settings with CPU backup available | Primary 27B GPU | 5.235 s | 16.773 s | 17.662 s |
+| Automatic backup placement after a real primary timeout | Backup 9B GPU | 1.221 s | 35.322 s | 35.826 s |
+| Primary deliberately stalled, CPU backup | Backup 9B CPU | 4.480 s | 45.086 s | 59.079 s |
+| Primary deliberately stalled, automatic backup placement | Backup 9B GPU | 1.214 s | 23.033 s | 23.526 s |
+
+Every paired trial ran one approved `cat answer.txt`, preserved the file, and spoke Cedar Room. For the
+fallback turns, both model calls used Qwen3.5 9B in the original turn. The first succeeded after the primary
+timeout and the second continued after approval. The saved daily profile now lets Ollama place the backup on
+the GPU automatically with the existing CPU retry enabled for CUDA errors. It requests 20 minutes of retention
+after inference. The primary voice inference deadline is 15 seconds. The authenticated profile API read
+back the settings and returned a healthy backend. All 42 focused provider and approval continuity tests passed.
+On the running server, the bodyless voice preparation request returned HTTP 204 in 0.029 seconds. Native
+Ollama prepared the daily GPU runner at 12,288 tokens in 16.85 seconds and reported 1,199.999 seconds until
+expiry. The `live-preparation.json` record captures the requested retention on the running workstation.
+
+The comparison, paired runs, audio, and saved profile rollback fields are under `%LOCALAPPDATA%\OpenAgency\voice`
+in `native-cold-model-comparison-20261214`, `native-cold-paired-voice-20261214`, and `native-forced-backup-20261214`.
+
+The requested largest and smallest signed balances also passed with the updated profile settings and separate
+empty native runner lists. Both turns reviewed one file read and one calculation, then spoke only the requested
+station and number. Independent totals from the full sources were North 21, East 19, and South 11 in the
+largest case, and North 34, South 26, and West 22 in the smallest case. The primary 27B model spoke North, 21
+in 17.593 seconds. The primary deadline expired on the smallest request and the 9B GPU backup spoke West, 22
+in 39.200 seconds. Timings include transcription and fixture approvals. An initial fixture command check
+rejected valid `sort` and `head` option forms. The passing results followed correction of that check, with
+the reviewed command outputs and independent speech transcriptions recorded in
+`native-cold-signed-rankings-20261214-repeat` and `native-cold-signed-rankings-20261214-smallest`.
+
+## Native Android standby and wake cue (2026-12-14)
+
+Enabling the native Android microphone made one authenticated preparation request over the private HTTPS
+relay before speech. The request returned HTTP 204 with zero uploaded audio bytes and created no message.
+An independent live relay check accepted the device's bound conversation with HTTP 204, denied both a
+different conversation and an omitted conversation with HTTP 403, and denied the revoked device with HTTP 401.
+
+With the Android emulator screen off, ambient audio created no turn. “Hey JARVIS” opened the request window.
+The captured Android playback contained the expected 740 Hz cue before a user message existed. A spoken
+request then opened one review for `cat briefing.txt`. The approved command returned “The workshop briefing
+is in Cedar Room at ten thirty.” Independent offline transcription of the Android audio confirmed Cedar Room
+and 10:30. The follow-up reused that receipt while the screen stayed off. Muting ended the microphone service.
+An earlier fixture run used a primary-only profile and encountered a native Ollama CUDA error. The passing
+repeat used the saved daily model chain and completed with the primary model.
+
+The native debug APK built and linted successfully with the Android toolchain and passed signature
+verification. All 144 targeted backend regressions passed. The local backend and relay rollout preserved 1,283
+saved conversation messages and passed local speech and frontend authentication checks. The clean APK, private
+HTTPS fixture, recordings, and relay receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\native-android-standby-20261214`. The emulator verified the audio route
+and the screen-off session. Acceptance with the owner's physical phone and glasses remains open.
+
+## Recovering a mixed-source voice request on the daily profile (2026-12-14)
+
+A recorded request asked for the workshop's updated time, venue, and check-in requirement. Agency checked
+for the optional Agenda Helper and recorded that it was unavailable. It then listed the scratch folder and
+read only the reviewed Markdown plan. The local Patchright runtime opened the organizer's linked notice from
+the file. The successful run used Qwen3.8 27B for all six generations with two model-facing entries,
+`run_command` and `agency_capability`. The review and execution log contains three terminal receipts and one
+browser receipt, all on the originating turn. The plan's source hash was unchanged.
+
+The verified reply arrived 15.37 seconds after upload. Independently transcribed speech recovered **11:20 a.m.,
+Maple Hall, and photo ID**. The earlier time and venue were identified as superseded. The browser used an isolated
+publication with known contents. This case exercises the managed browser handoff and local reasoning.
+
+An earlier 27B draft replayed the approval notice as its answer after performing the first two terminal calls.
+The repaired transcript carries the matching approval decision and reason on the replayed tool result.
+The visible, persisted approval is available in the conversation. Early fixture attempts also showed a provider
+failure and rejected valid read-only command variants. The passing run, command reviews, browser receipt, speech,
+and token trace are under `%LOCALAPPDATA%\OpenAgency\voice\daily-27b-mixed-guidance-20261214`.
+
+## Verifying an archived file in a voice-delegated workflow (2026-12-14)
+
+A paired recording launched the protected Inventory Check workflow after one owner review. Its child
+received the existing terminal capability. Three separately reviewed calls recorded the missing original
+file, listed the approved archive, and read the observed replacement. The declared
+`required_terminal_read_evidence` contract required the path and contents to match one complete terminal
+receipt. Targeted regressions rejected a missing-file echo, a directory listing, a truncated read, and
+content from a different file when the agent claimed the original source.
+
+The archive receipt contained **silver willow nine** at `/uat/archive/source.txt`. The downstream briefing
+copied both fields and the parent recorded them in its nested final output. A fresh spoken follow-up read
+the verified value aloud. Independent transcription recovered “Silver Willow 9.” The configured daily chain
+recovered through Qwen3.5 9B. The parent completed about 175 seconds after the voice request was accepted,
+and the full trial took 214.9 seconds through spoken verification. Repeated primary attempts and model loads
+contributed to the elapsed time.
+
+All 212 targeted backend tests passed. A focused rerun of 46 tests also passed with the test router profile
+configured independently of workstation settings. The local backend rollout passed health, speech, and
+frontend authentication checks and preserved 1,283 saved message IDs. The fixture script, terminal receipts,
+parent and child execution audit, and speech are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-governed-file-handoff-20261214`.
+
+## Reusing the successful model in a voice-launched workflow (2026-12-14)
+
+Two paired runs repeated the archived inventory recovery with a controlled stall on every request to the
+primary and real local Qwen3.5 9B inference. Each run made five model calls in the child workflow and kept
+three reviewed terminal receipts. Both parent outputs preserved **silver willow nine** and
+`/uat/archive/source.txt`. The paired follow-up's audio independently decoded to the same value.
+
+The control attempted the primary on all five child calls. With reuse, only the first call attempted it.
+The next four model responses recorded `same_voice_execution`, including the writer task after the terminal
+reviews. The execution-engine regression recreates the engine while a tool waits for approval, checks that
+the resumed model sees the result after one command execution, and checks that a fresh run selects the
+primary independently.
+
+The full controlled runs took 36.35 and 138.10 seconds through spoken verification. Ollama put the backup
+on GPU in the reuse run and CPU in the control, so these are observed times across different runner placements.
+The primary-attempt count measures the effect of retaining the backup. An additional unforced repeat used
+the warm daily 27B model throughout and completed with verified audio in 29.47 seconds.
+
+All 232 backend regression tests and 21 final focused tests passed. The backend rollout passed speech,
+health, and frontend authentication checks and preserved 1,283 saved message IDs. The fixture scripts,
+receipts, audio, and `comparison.json` are under
+`%LOCALAPPDATA%\OpenAgency\voice\voice-workflow-model-continuity-20261214`.
+
+## Replacing a saved preference by voice (2026-12-14)
+
+Synthetic microphone input went through the paired WebSocket, Faster Whisper small.en, and local Qwen3.5 9B
+on the Windows host's CPU. The API used disposable PostgreSQL. In the baseline, asking for “Weekend Supplies”
+for this grocery list only produced a second durable “Market Basket” record and included the standing title in
+the reply. A guidance-only repeat returned the right title but saved the one-time instruction itself.
+
+The conversation now uses the daily review's temporary-instruction markers at the memory write boundary. It
+returns a blocked receipt when a one-off turn tries to save, edit, or delete memory without a recognized durable
+request. The corrected run returned “Weekend Supplies” and its one stored preference stayed identical. The owner
+then explicitly changed the default heading to “Kitchen List.” The first update included the type prefix in the
+record ID and failed. The model used the existing list operation to find the exact ID, then updated the original
+record. The database held one active preference with the replacement content. A regression also verifies that
+a content replacement clears a stale summary when the caller supplies no replacement summary.
+
+After restarting the API, a new paired turn used “Kitchen List.” A second fresh turn used “Market Basket”
+for that list only. The database stayed identical, the next fresh turn used “Kitchen List” again, and the
+other fixture owner saw neither title. Fresh recall took 16.78 seconds from voice commit to final text. The
+correction took 50.93 seconds with the failed update, lookup, corrected update, and confirmation.
+
+The paired endpoint returned Jarvis Piper PCM at 22,050 Hz. Independent offline transcription recovered the
+updated title, both later recalls, and the temporary return to “Market Basket.” Both independent recognizers
+misheard the earlier “Weekend Supplies” title in the Piper clip. Faster Whisper large-v3-turbo recovered it
+from the system-speech repeat. The Piper clip remains a readback case for the owner's hardware trial.
+
+All 343 backend regressions passed. The local rollout preserved all 1,283 saved message IDs and passed API,
+frontend authentication, local transcription readiness, and 22,050 Hz Piper synthesis checks.
+
+The scripts, exact receipts, WAVs, independent transcripts, and rollout checks are under
+`%LOCALAPPDATA%\OpenAgency\voice\spoken-preference-correction-piper-20261214`. The baseline, guidance-only,
+and system-speech repeats are in the adjacent `spoken-preference-correction` trial directories.
+
+## Comparing first-pass Piper readback (2026-12-14)
+
+Piper 1.9.1 with the Jarvis voice rendered seven saved replies twice each with its default settings, explicit pauses between
+lines, and both forms with the model's length scale passed explicitly. Faster Whisper small.en recovered all
+selected terms in 5 of 14 default clips and 5 of 14 clips with pauses. Large-v3-turbo scored 6 and 8 respectively.
+Pauses increased mean clip length from 3.44 to 3.97 seconds. Both recognizers missed “Weekend Supplies” on
+all eight clips for that case. The configured length scale was already 1.15, so the explicit 1.15 arm measured
+another repeat at the same pace.
+
+A second comparison used five name and title fixtures, with two renders each. Raising the length scale to 1.32
+increased mean duration from 3.21 to 3.69 seconds and reduced the number of clips with all selected terms on
+both recognizers. A lower-noise setting scored 6 of 10 on large-v3-turbo and 2 of 10 on small.en, compared
+with 4 and 3 at default. Large-v3-turbo recovered “Weekend Supplies” in one lower-noise repeat. Small.en
+missed it in both. The deployed voice settings stay at their existing values. The comparison scripts, WAVs,
+and transcripts are under `%LOCALAPPDATA%\OpenAgency\voice\piper-readback-boundaries-20261214`.
+
+## Requiring an update receipt for spoken preference corrections (2026-12-14)
+
+A paired recording asked local Qwen3.5 9B to change a grocery-list preference in disposable PostgreSQL.
+Faster Whisper heard “saved reference” in place of “saved preference.” The control model found the right
+record through a lookup and said it had changed the heading. PostgreSQL still held “Market Basket.” In the
+comparison with the `memory_id` labeled separately from the record type, the model directly updated both
+the grocery-list and repair-summary preferences through the existing capability. Both replies had one
+successful update and no lookup. Fresh chats used both new headings in text, and the other owner's record
+was unchanged. Piper's readback of the exact headings varied by reply.
+
+The runtime now checks a draft update confirmation against an update receipt. When the owner explicitly
+requested a correction, the model gets one opportunity to complete the missing write. The final paired trial
+replayed the control's lookup and false confirmation, then returned to native local Ollama. It saved the
+update on the original ID before confirming it. An ordinary repair-summary correction still used one update
+without a lookup. Both isolated fresh chats returned the corrected heading, and independent Piper audio
+readback recovered “Kitchen List” and “Repair List.” The other owner's heading stayed out of each owner prompt.
+All 356 backend regression tests passed, along with two focused native workflow memory tests. The local rollout
+preserved 1,283 saved message IDs and passed backend health, frontend authentication, local transcription readiness,
+and a Piper synthesis probe at 22,050 Hz.
+The replay and matching fixtures are under `%LOCALAPPDATA%\OpenAgency\voice\spoken-preference-exact-ids-20261214`.
+
+## Comparing exact typed and spoken replies on the daily model (2026-12-14)
+
+The installed daily profile selected Qwen3.8 27B with a 280-token output cap and thinking disabled. An
+isolated Windows Ollama runner loaded the same model onto CUDA at a 12,288-token context. Fresh chats
+tested a finishing time, remaining tickets, watt-hours, a six-word reminder, and one Python expression.
+Paired clients submitted synthetic microphone audio through the WebSocket and fetched the saved answer
+through the Piper PCM route. Each direct voice control used the transcript that the chat received.
+The comparisons held the primary model fixed, so a backup answer could never count as a 27B result.
+
+| Local settings | Typed chat | Paired chat | Direct typed | Direct transcript |
+| --- | ---: | ---: | ---: | ---: |
+| Thinking off, 280 tokens, small.en | 2/5 | 2/5 | 3/5 | 3/5 |
+| Thinking on, 280 tokens, small.en | 5/5 | 4/5 | 4/5 | 4/5 |
+| Thinking on, 640 tokens, small.en | 5/5 | 4/5 | 5/5 | 5/5 |
+| Thinking on, 280 tokens, large-v3-turbo | 5/5 | 4/5 | 4/5 | 4/5 |
+
+Counts score the numeric or semantic result and the requested saved text format together. Thinking on
+corrected the ticket answer from 21 to 18 in paired chat and returned the Python expression in one model
+call. The thinking-off voice case requested a terminal review for the expression, which the fixture did
+not approve. The 280-token direct reminder hit its output cap in both input forms. The 640-token direct
+repeats returned six-word reminders. The paired energy case still included an extra variable with thinking
+enabled. Small.en transcribed “then an equals sign” as “n equals sign.” In an offline replay of the same five
+recordings, large-v3-turbo recovered the intended wording. Warm CPU transcription averaged 1.26 seconds
+for small.en and 3.95 seconds for large-v3-turbo.
+
+With large-v3-turbo in the paired endpoint, the model returned `energy=9` and Piper spoke “Energy equals nine.”
+The four successful voice turns reached first PCM in 5.92 to 6.43 seconds. A native CUDA runner exit interrupted
+the meeting turn. The primary-only fixture spoke a failure notice after 28.17 seconds and Ollama reloaded the
+runner. The remaining matched requests completed. Replaying the empty 280-token reminder response in the paired
+path used one additional model call at the same cap and produced a six-word reminder in the same turn.
+
+With thinking off, the paired reminder contained two copies of the same sentence separated by a literal
+reasoning delimiter. Piper read the delimiter aloud. The Ollama adapter now collapses that duplicate while
+retaining the underlying provider response for diagnosis. The paired replay of the captured response saved
+one copy and independent transcription of the Piper PCM recovered the sentence once. The reminder still had
+five words. This replay verifies the delivery fix separately from the model's exact word count.
+
+All 293 backend regression tests passed. The rollout passed API health, frontend authentication, local
+speech readiness, and the 22,050 Hz Piper synthesis probe. It preserved all 1,283 saved message IDs.
+The comparison scripts, replies, model traces, audio and rollout checks are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-exact-spoken-replies-20261214`.
+
+## Comparing daily reasoning on practical voice work (2026-12-14)
+
+The isolated native Qwen3.8 27B runner used the installed 280-token cap for the same recorded workshop request
+with thinking off and on. Each turn checked for an absent helper, listed the scratch folder, read the approved
+plan, and opened the notice from that file through the managed browser. Both saved replies gave the verified
+11:20 a.m. start, Maple Hall, and photo ID requirement. Each had three terminal receipts, one browser receipt,
+and the same plan hash. The off arm used six model calls and 17,688 input tokens. The on arm used five calls
+and 11,153 input tokens, with 509 output tokens compared with 332. The on trial preloaded the runner after it
+had exited, while the control began with a resident model. The text arrived in 15.43 and 29.61 seconds
+respectively. These are observed times with different runner readiness.
+
+The primary-only workflow runs both encountered a native CUDA exit before the launch review. A separate repeat
+with the installed settings and configured Qwen3.5 9B backup recovered from an actual primary model error.
+The owner reviewed the launch and three child commands separately. The ordered receipts show the missing
+original file, the archive listing, and the read of `/uat/archive/source.txt`. The child and parent saved
+**silver willow nine** with the same source path. The five child generations used the local backup, with four
+recording `same_voice_execution`. Large-v3-turbo independently recovered “Silver Willow 9” from the saved
+spoken follow-up. The primary-only failures, scoped fallback traces, approvals, and parent and child receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-thinking-practical-voice-20261214`.
+
+## Preserving structure and word boundaries in spoken replies (2026-12-14)
+
+Piper initially rendered the workshop list as a continuous phrase. Both offline recognizers heard “maple hole”
+in both saved workshop replies. In a repeat with two renders per reply and a Cedar Hall holdout, the existing
+rendering recovered the exact room in 3 of 6 clips on small.en and 0 of 6 on large-v3-turbo. With a pause between
+list items, both recognizers recovered all 6. Mean clip length increased from 14.68 to 15.13 seconds.
+
+The shared renderer now preserves pauses at Markdown headings, paragraphs and list items. Both paired speech
+formats recovered 11:20, Maple Hall and photo ID from both source-backed replies with each recognizer.
+The saved messages retained their Markdown. A separate paired request for the full spellings of Maple Hall and
+Birch Gate produced hyphenated letters with a word separator. Before the rendering change, both reply formats
+lost letters in this case. The shared spelling renderer now reads the groups as phonetic cues and says “space”
+between words. The fresh paired trial recovered all nine Maple Hall cues and the word break in PCM and WAV.
+Large-v3-turbo recovered the full Birch Gate spelling in WAV and heard “Romano” for “Romeo” in the streamed
+sample. The 226-test backend regression run and final 13-test speech run passed. The local rollout passed
+backend health, frontend authentication, transcription readiness, and Piper synthesis checks and retained all
+1,283 saved message IDs. The fixtures and audio are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-thinking-practical-voice-20261214`.
+
+## Withdrawing the source of a learned procedure (2026-12-14)
+
+In disposable PostgreSQL, the owner staged a daily learning suggestion, ran a comparison with local Qwen3.5 9B,
+approved the evaluated Persona version, and separately approved its Main Agent binding. The synthetic shipping
+procedure changed a fragile parcel's lane from 2 to 7. A second binding review was left pending while the owner
+archived the daily source. The original backend still gave lane 7 in a fresh paired voice conversation.
+
+The runtime now reuses the skill evaluator's source check before attaching a learned procedure or accepting a
+binding review. The check reads the pinned suggestion and its cited evidence inside the owner's scope. It makes
+no model call. Restarting the isolated API preserved the archived database record, the evaluated version, and
+the binding. Fresh paired requests produced these Piper readbacks.
+
+| Source and runtime | Procedure loaded | Spoken lane |
+| --- | --- | --- |
+| Active source on the original backend | Yes | 7 |
+| Archived source on the original backend | Yes | 7 |
+| Archived source after API replacement | No | 2 |
+| Source explicitly restored | Yes | 7 |
+| Source deleted | No | 2 |
+
+Approval of the pending binding returned HTTP 409 after archival. The owner could still remove the inactive
+binding using its ordinary review. The saved Persona version remained available for audit. The archived and
+deleted voice requests each used 1,687 input tokens and no procedure text. All 291 backend regressions passed.
+The deployment passed API health, frontend authentication, and local speech readiness and retained all 1,283
+saved message IDs. The scripts, evaluation receipt, approval IDs, paired recordings, and runtime traces are under
+`%LOCALAPPDATA%\OpenAgency\voice\withdrawn-skill-voice-20261214`.
+
+## Keeping deleted daily learning reviews withdrawn (2026-12-14)
+
+Two conversations shared a disposable PostgreSQL workspace. Local Qwen3.5 9B generated their daily learning
+reviews. The owner deleted the delivery review through the Memory API. Its GET returned HTTP 404, but the
+original job recreated the same ID on replay and issued the same suggestion again after one Ollama call.
+
+The updated job records the deletion in the same transaction that removes the generated review. Its marker
+contains the summary ID and deletion state. A fresh process replayed the same day after both conversations
+received late corrections. It updated the reading review with one Ollama call. The model only received evidence
+from that conversation. The deleted review still returned HTTP 404 and disappeared from the owner's workspace
+receipt. A second replay made no model calls.
+
+In a concurrent trial, the owner deleted the reading review after Ollama returned and before the worker saved
+its result. The worker committed no update, a stale snapshot could not recreate the review, and the API still
+returned HTTP 404. A later date in the delivery conversation created its own review. Targeted runs and dry runs
+also skipped the withdrawn window with summary-only mode enabled. PostgreSQL contained two deleted IDs and no
+matching memory rows. All 302 backend regressions passed. The local rollout applied the migration, passed API,
+frontend authentication, and transcription readiness checks, and preserved all 1,283 saved message IDs. The
+scripts, model call receipts, and regression logs are under
+`%LOCALAPPDATA%\OpenAgency\voice\daily-review-deletion-20261214`.
+
+## Recovering an interrupted Piper reply (2026-12-14)
+
+The fixture let Jarvis Piper send real PCM, then forced the renderer to exit with code 6. The original stream
+iterator reported a clean end after 8,192 bytes. After adding the renderer exit check, the desktop proxy could
+still deliver the partial body as a normal end. The streaming API now lets clients request a completion marker.
+It is sent only after an authorized stream finishes successfully. The browser and Android clients hold the
+marker bytes out of playback and retry the saved reply once in file format if the stream fails or the marker
+is missing. If some of the first attempt already played, the recovered reply begins from the start.
+
+Desktop Assistant transcribed a live question, ran the approved terminal read on the local Ollama turn, and
+played the recovered WAV to completion after the PCM failed. The paired browser transcribed a separate question
+and played the file for the same saved answer after an interrupted PCM stream. An Android emulator fixture
+called the production playback code over its paired HTTPS connection for that answer. It requested PCM and
+then WAV for the same message ID. Independent transcription of the Android output heard “12 plus 7 equals 19.”
+The desktop WAV retained 8:45 and Morgan on large-v3-turbo. First-pass pronunciation of less familiar words
+remains a separate acceptance case.
+
+All 65 backend tests and 83 frontend tests passed, with a clean frontend type check. The frontend suite
+verified Stop cancels an open PCM stream without starting a file retry. The desktop browser recovery trial
+played the 9.82-second WAV to completion. Its later replay exposed a Stop issue that the
+[desktop playback Stop trial](#stopping-desktop-playback-from-voice-options-2026-12-14) resolved. The Android
+debug APK passed signature verification and lint. The backend rollout
+passed API, frontend authentication, local transcription, and Piper synthesis checks and preserved all
+1,283 saved message IDs. The Android microphone fixture did not detect its synthetic wake on this run.
+The Android result here verifies actual playback through the paired client. The browser logs, WAVs, and signed APK are under
+`%LOCALAPPDATA%\OpenAgency\voice\partial-reply-recovery-20261214`.
+
+## Stopping desktop playback from Voice options (2026-12-14)
+
+The rendered Assistant replayed a saved reply through the local Jarvis Piper renderer. Its Voice options
+button received the click in all four control trials and returned the Stop callback without invoking it.
+The corrected button uses the same callback binding as chat.
+
+Playwright replayed the same reply at widths of 1,280 and 430 pixels, using a mouse and the Enter key at each
+width. All four attempts stopped a scheduled audio source and aborted the request in the click event. The
+renderer closed 24–44 ms after the click and each attempt returned to **Play reply**. The recorded requests
+contained only the four PCM plays of the same message. No file retry was requested. Screenshots captured
+the restored Play control. Browser inspection found a login-image HTTP 400 in both versions and no page
+exceptions or framework overlay in the corrected Assistant.
+
+The full voice run submitted one microphone recording, transcribed it locally, approved the terminal read,
+and matched the answer to its receipt. Piper was interrupted after it sent audio, and the same saved answer
+played as a 9.67-second WAV. After the microphone stopped, a manual replay was cancelled from Voice options.
+The renderer closed, no further file request was sent, and the same answer remained available to replay.
+
+The regression exercises the Stop control in chat and in Voice options. It failed on Voice options before
+the fix. All 86 frontend tests passed after the fix, and the frontend type check passed. The local frontend
+container sees the corrected source. The browser scripts, screenshots, and timing receipts are under
+`%LOCALAPPDATA%\OpenAgency\voice\desktop-stop-replay-20261214`.
+
+## Recovering Android voice with Listen now (2026-12-14)
+
+The same synthetic “Hey JARVIS” recording that missed in an earlier emulator run was detected on the next
+screen-off trial. The companion played its cue and completed the reviewed request through the paired HTTPS
+connection. The earlier missed detection was intermittent in these trials. A fixed-delay direct follow-up
+in the rerun timed out after the first verified reply.
+
+The Android app and its active microphone notification now offer **Listen now**. An enabled, ready microphone
+opens its usual request window and plays the same cue. Ambient audio, an empty manual window, and a wake
+phrase by itself opened zero audio WebSockets and saved zero turns. The empty manual window expired in
+6.47 seconds in the emulator.
+
+The app action captured a request to read the workshop briefing. After approval, local Ollama answered from
+the single terminal receipt. The notification action captured a question about the same briefing while the
+phone screen was off. The two spoken requests produced two accepted recordings in the original conversation.
+Independent Faster Whisper transcription recovered “Cedar Room” and “10.30” from the recorded speaker output.
+Muting removed the notification and stopped the foreground service. The Android build and lint passed, and
+the clean debug APK passed signature verification. Fixtures, recordings, and the APK are under
+`%LOCALAPPDATA%\OpenAgency\voice\android-wake-recovery-20261214`.
+
+After re-arming, the emulator replayed the saved answer and entered the ordinary follow-up window. With
+the screen off, a spoken follow-up received “The briefing is in Cedar Room.” It was the third turn in the
+same conversation and still used the original terminal receipt. The trial waited for native playback to
+finish before sending this follow-up. Both offline recognizers rendered the room in that specific audio
+as “Cedaroo.” The WAV had two seconds of trailing quiet, and exact first-pass name readback is still open.
+
+## Reading back a name on the first spoken reply (2026-12-14)
+
+Two fresh paired requests used local Qwen3.5 9B and one approved terminal read each. The original replies
+carried the correct names in chat. In both audio formats, the independent recognizers blurred “Cedar Room”
+or heard “Callaway” for “Calloway,” depending on the request. Asking to write down the exact desk contact name
+now prompts the Main Agent to include the verified spelling on the first reply. In the updated room trial,
+both recognizers recovered “Cedar Room” and the 10:30 time from the approved source.
+
+Piper now gives the phonetic word before its letter in an explicit spelling. In a four-name comparison,
+the larger recognizer recovered every code word in four clips with that order and two clips with the original
+order. Small.en recovered two clips with each order. The new order added a few seconds to complete a spelled
+name. Repetition and global pace or noise changes gave mixed results.
+
+Replay of the saved Calloway answer, a multi-word Birch Gate fixture, and a fresh approved Alder request
+used both authenticated PCM and WAV playback. Large-v3-turbo recovered the individual letters in order in
+all six clips, including the space in Birch Gate. It blurred `Golf` once and `Lima` once, and Small.en still
+missed several cues. A separate spoken exact-format request saved the single word `confirmed`. This verifies
+the deliberate spelling route while ordinary first-pass pronunciation remains open. The receipts, recordings,
+and comparisons are under `%LOCALAPPDATA%\OpenAgency\voice\exact-name-readback-20261214`.
+
+All 189 backend tests passed. The local rollout passed API health, frontend authentication, and local
+transcription readiness checks and preserved all 1,283 saved message IDs.
+
+## Letting Ollama choose the missing-file recovery command (2026-12-14)
+
+The scores trial sent the same recording, files, and owner review decisions through the previous and
+model-led paths on local Qwen3.5 9B. The first terminal read returned exit zero and “File not found”
+from its echo fallback. The previous runtime generated its own directory-listing command from the
+recorded shell and working directory. With that branch bypassed and the previous prompt, Ollama
+reported the missing file without performing the requested folder check. An early prompt revision
+also skipped the check. The next revision proposed listing the missing filename a second time.
+The fixture left that redundant proposal unapproved.
+
+The revised receipt guidance tells the model that the failed read does not establish the other names
+in that directory. It identifies the folder itself as the target when the user asks for a local search
+and tells the model to wait for the listing before suggesting a filename. Ollama chooses the actual
+command and proposes it through the same terminal and owner-review loop.
+
+During separate reject and Stop trials, Ollama proposed a shallow listing after the failed read.
+Both controls closed the pending review. Attempts to approve those closed reviews returned HTTP 409.
+Each turn retained only its original failed-read receipt, and the source files were unchanged.
+
+In the successful scores replay, Ollama proposed `ls -1 .` after the failed read. The owner approved
+the listing separately, and Piper streamed the same confirmation question as the original path.
+The model used three calls and 6,045 prompt tokens through first speech, compared with two calls
+and 3,958 prompt tokens in the previous path. Both paths executed two terminal commands. Time
+from audio commit to the first byte of the completed reply was 40.59 seconds with the model-led
+listing and 29.98 seconds with the shortcut. The fixture responded to reviews immediately.
+After the owner named `scores.csv` aloud, each path requested a new review for that read and
+streamed “The total is 44.” Independent transcription recovered the number from both replies.

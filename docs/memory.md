@@ -1,5 +1,8 @@
 # Memory
 
+The [JARVIS learning and context design](jarvis-learning.md) builds on the memory services described here. It
+defines the acceptance work for immediate corrections, selective recall, and the scheduled learning review.
+
 ## Overview
 
 The backend uses a DB-first memory model.
@@ -269,7 +272,7 @@ approved persona memories.
 
 ## Main-Agent Retrieval
 
-The current main-agent retrieval model is layered and flag-gated by `MEMORY_RETRIEVAL_V2_ENABLED`.
+The Main Agent uses layered retrieval by default. Set `MEMORY_RETRIEVAL_V2_ENABLED=false` to select the flat retrieval path.
 
 When enabled, prompt assembly prefers:
 

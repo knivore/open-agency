@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 from typing import Any, Protocol, TypeVar
@@ -18,6 +18,9 @@ from uuid import uuid4
 
 from app.core.config import get_settings
 from app.core.time import ensure_utc, utc_now
+from app.db.models.goals import GoalMonitorObservationORM
+from app.db.repositories.goal_observations import append_goal_monitor_record
+from app.domain.goals import GoalMonitorObservation
 from app.db.models import (
     AgentORM,
     ApiTokenORM,
@@ -67,6 +70,10 @@ from app.domain import (
     ToolDefinition,
     UserDefinition,
     WorkflowDefinition,
+)
+from app.domain.conversations import (
+    DAILY_WORKFLOW_GRANT_KEY, VOICE_DISPATCH_STATUS, VOICE_FOLLOWUP_PREFIX, VOICE_INPUT_PREFIX,
+    protected_learning_grant_metadata,
 )
 from app.domain.users import apply_profile_preference_overrides
 
@@ -241,6 +248,68 @@ class SQLAgentRepository(SQLDomainRepositoryBase):
 
 
 class SQLGoalRepository(SQLDomainRepositoryBase):
+    @staticmethod
+    def monitor_observation_from_row(row: GoalMonitorObservationORM) -> GoalMonitorObservation:
+        return GoalMonitorObservation.model_validate(row, from_attributes=True).model_copy(update={
+            "recorded_at": ensure_utc(row.recorded_at),
+        })
+
+    async def record_monitor_observation(self, observation: GoalMonitorObservation, record: dict | None) -> bool:
+        async with self.session_factory.begin() as session:
+            goal = await session.get(GoalORM, observation.goal_id, with_for_update=True)
+            if goal is None or not observation.matches_goal(self._to_domain(goal)):
+                return False
+            if await session.get(GoalMonitorObservationORM, observation.id) is not None:
+                return False
+            if record is not None:
+                goal.metadata_json = append_goal_monitor_record(goal.metadata_json or {}, record)
+                goal.updated_at = observation.recorded_at
+            session.add(GoalMonitorObservationORM(**observation.model_dump()))
+            return True
+
+    async def get_monitor_observation(self, observation_id: str) -> GoalMonitorObservation | None:
+        async with self.session_factory() as session:
+            row = await session.get(GoalMonitorObservationORM, observation_id)
+            if row is None:
+                return None
+            goal = await session.get(GoalORM, row.goal_id)
+            observation = self.monitor_observation_from_row(row)
+            return observation if goal and observation.matches_goal(self._to_domain(goal)) else None
+
+    async def page_monitor_observations(
+            self, *, owner_id: str, workspace_id: str | None, start: datetime, end: datetime,
+            after: tuple[datetime, str] | None, limit: int,
+    ) -> list[GoalMonitorObservation]:
+        row = GoalMonitorObservationORM
+        query = select(row).join(GoalORM, GoalORM.id == row.goal_id).where(
+            row.owner_id == owner_id, row.workspace_id == workspace_id, row.recorded_at.between(start, end),
+            GoalORM.owner_actor == owner_id, GoalORM.metadata_json["workspace_id"].as_string() == workspace_id,
+            GoalORM.status != GoalStatus.ABANDONED.value,
+        )
+        if after is not None:
+            query = query.where(tuple_(row.recorded_at, row.id) > after)
+        async with self.session_factory() as session:
+            rows = await session.scalars(query.order_by(row.recorded_at, row.id).limit(limit))
+            return [self.monitor_observation_from_row(item) for item in rows]
+
+    async def monitor_observation_scopes(
+            self, *, start: datetime, end: datetime, owner_id: str | None = None,
+    ) -> list[tuple[str, str | None]]:
+        row = GoalMonitorObservationORM
+        query = select(row.owner_id, row.workspace_id).distinct().join(GoalORM, GoalORM.id == row.goal_id).where(
+            row.recorded_at.between(start, end), GoalORM.owner_actor == row.owner_id,
+            GoalORM.metadata_json["workspace_id"].as_string().is_not_distinct_from(row.workspace_id),
+            GoalORM.status != GoalStatus.ABANDONED.value,
+        )
+        if owner_id is not None:
+            query = query.where(row.owner_id == owner_id)
+        async with self.session_factory() as session:
+            return [(owner, workspace) for owner, workspace in (await session.execute(query)).all()]
+
+    async def purge_monitor_observations(self, cutoff: datetime) -> None:
+        async with self.session_factory.begin() as session:
+            await session.execute(delete(GoalMonitorObservationORM).where(GoalMonitorObservationORM.recorded_at < cutoff))
+
     def _to_domain(self, orm: GoalORM) -> GoalDefinition:
         return GoalDefinition.model_validate(
             {
@@ -497,7 +566,7 @@ class SQLConversationRepository(SQLDomainRepositoryBase):
             channel_user_id=item.channel_user_id,
             channel_display_name=item.channel_display_name,
             workspace_id=item.workspace_id,
-            metadata_json=item.metadata,
+            metadata_json=protected_learning_grant_metadata(item.metadata),
         )
 
     async def create(self, item: Conversation) -> Conversation:
@@ -509,13 +578,18 @@ class SQLConversationRepository(SQLDomainRepositoryBase):
 
     async def save(self, item: Conversation) -> Conversation:
         async with self.session_factory() as session:
-            existing = await session.get(ConversationORM, item.id)
+            existing = await session.get(ConversationORM, item.id, with_for_update=True)
             if existing is None:
                 entity = self._to_orm(item)
                 session.add(entity)
             else:
                 source = self._to_orm(item)
                 entity = existing
+                same_scope = (source.created_by_user_id == existing.created_by_user_id
+                              and source.workspace_id == existing.workspace_id and source.status == "open")
+                source.metadata_json = protected_learning_grant_metadata(
+                    source.metadata_json, existing.metadata_json if same_scope else None,
+                )
                 for field in (
                         "title",
                         "status",
@@ -532,11 +606,35 @@ class SQLConversationRepository(SQLDomainRepositoryBase):
             entity = await self._commit_and_refresh(session, entity)
             return self._to_domain(entity)
 
+    async def set_daily_workflow_grant(self, conversation: Conversation, grant: dict | None) -> bool:
+        async with self.session_factory() as session:
+            current = await session.get(ConversationORM, conversation.id, with_for_update=True)
+            if (current is None or current.created_by_user_id != conversation.created_by_user_id
+                    or current.workspace_id != conversation.workspace_id
+                    or (grant is not None and current.status != "open")
+                    or (current.metadata_json or {}).get(DAILY_WORKFLOW_GRANT_KEY)
+                    != conversation.metadata.get(DAILY_WORKFLOW_GRANT_KEY)):
+                return False
+            metadata = protected_learning_grant_metadata(current.metadata_json or {})
+            if grant is not None:
+                metadata[DAILY_WORKFLOW_GRANT_KEY] = grant
+            current.metadata_json = metadata
+            await session.commit()
+            return True
+
     async def list(self, *, include_deleted: bool = False) -> list[Conversation]:
         async with self.session_factory() as session:
             stmt = select(ConversationORM).order_by(ConversationORM.updated_at.desc(), ConversationORM.id.desc())
             result = await session.execute(stmt)
             return [self._to_domain(item) for item in result.scalars().all()]
+
+    async def daily_review_conversations(self, owner_id: str) -> list[Conversation]:
+        async with self.session_factory() as session:
+            rows = await session.scalars(select(ConversationORM).where(
+                ConversationORM.created_by_user_id == owner_id,
+                ConversationORM.main_agent_profile_id.is_not(None),
+            ).order_by(ConversationORM.id))
+            return [self._to_domain(row) for row in rows]
 
     async def get(self, item_id: str, *, include_deleted: bool = False) -> Conversation | None:
         async with self.session_factory() as session:
@@ -684,21 +782,66 @@ class SQLConversationMessageRepository(SQLDomainRepositoryBase):
 
     async def create(self, item: ConversationMessage) -> ConversationMessage:
         async with self.session_factory() as session:
+            # Assign the observed cursor only after older writes in this conversation have committed.
+            conversation = await session.get(ConversationORM, item.conversation_id, with_for_update=True)
+            if conversation is not None:
+                conversation.updated_at = item.created_at
             entity = self._to_orm(item)
             session.add(entity)
             entity = await self._commit_and_refresh(session, entity)
-            await session.execute(
-                select(ConversationORM).where(ConversationORM.id == item.conversation_id).with_for_update()
-            )
-            conversation = await session.get(ConversationORM, item.conversation_id)
-            if conversation is not None:
-                conversation.updated_at = item.created_at
-                await session.commit()
-                await session.refresh(conversation)
             return self._to_domain(entity)
+
+    async def create_once(self, item: ConversationMessage) -> tuple[ConversationMessage, bool]:
+        try:
+            async with self.session_factory() as session:
+                conversation = await session.get(ConversationORM, item.conversation_id, with_for_update=True)
+                if conversation is not None and ensure_utc(conversation.updated_at) < ensure_utc(item.created_at):
+                    conversation.updated_at = item.created_at
+                session.add(self._to_orm(item))
+                await session.commit()
+        except IntegrityError:
+            # The message primary key arbitrates concurrent retries across workers.
+            existing = await self.get(item.id)
+            if existing is None:
+                raise
+            return existing, False
+        return item, True
+
+    async def claim_queued_voice_dispatch(self, origin: ConversationMessage) -> bool:
+        if not origin.has_queued_voice_dispatch():
+            return False
+        async with self.session_factory() as session:
+            result = await session.execute(
+                update(ConversationMessageORM)
+                .where(
+                    ConversationMessageORM.id == origin.id,
+                    ConversationMessageORM.conversation_id == origin.conversation_id,
+                    ConversationMessageORM.metadata_json[VOICE_DISPATCH_STATUS].as_string() == "queued",
+                )
+                .values(metadata_json={**origin.metadata, VOICE_DISPATCH_STATUS: "started"},
+                        observed_at=ConversationMessageORM.observed_at)
+            )
+            await session.commit()
+            return result.rowcount == 1
+
+    async def list_queued_voice_dispatches(self) -> list[ConversationMessage]:
+        async with self.session_factory() as session:
+            result = await session.execute(
+                select(ConversationMessageORM)
+                .where(
+                    ConversationMessageORM.role == "user",
+                    ConversationMessageORM.message_type == "user_text",
+                    ConversationMessageORM.id.startswith(VOICE_INPUT_PREFIX)
+                    | ConversationMessageORM.id.startswith(VOICE_FOLLOWUP_PREFIX),
+                    ConversationMessageORM.metadata_json[VOICE_DISPATCH_STATUS].as_string() == "queued",
+                )
+                .order_by(ConversationMessageORM.created_at.asc(), ConversationMessageORM.id.asc())
+            )
+            return [self._to_domain(item) for item in result.scalars().all()]
 
     async def save(self, item: ConversationMessage) -> ConversationMessage:
         async with self.session_factory() as session:
+            await session.get(ConversationORM, item.conversation_id, with_for_update=True)
             existing = await session.get(ConversationMessageORM, item.id)
             if existing is None:
                 entity = self._to_orm(item)
@@ -741,6 +884,23 @@ class SQLConversationMessageRepository(SQLDomainRepositoryBase):
                 .order_by(ConversationMessageORM.created_at.asc(), ConversationMessageORM.id.asc())
             )
             return [self._to_domain(item) for item in result.scalars().all()]
+
+    async def page_daily_evidence(
+            self, conversation_id: str, *, start: datetime, end: datetime, types: set[str],
+            after: tuple[datetime, str] | None, limit: int,
+    ) -> list[tuple[datetime, ConversationMessage]]:
+        message = ConversationMessageORM
+        query = select(message).where(
+            message.conversation_id == conversation_id,
+            message.created_at >= start,
+            message.created_at <= end,
+            message.message_type.in_(types),
+        )
+        if after is not None:
+            query = query.where(tuple_(message.observed_at, message.id) > after)
+        async with self.session_factory() as session:
+            rows = await session.scalars(query.order_by(message.observed_at, message.id).limit(limit))
+            return [(ensure_utc(row.observed_at), self._to_domain(row)) for row in rows]
 
     async def list_recent_by_conversation(
             self,
@@ -936,6 +1096,26 @@ class SQLConversationApprovalRequestRepository(SQLDomainRepositoryBase):
         merged = current.model_dump(mode="json")
         merged.update(patch)
         return await self.save(ApprovalRequest.model_validate(merged))
+
+    async def resolve_pending(
+            self, approval_id: str, patch: dict[str, Any], *, stop_marker_id: str | None = None,
+    ) -> ApprovalRequest | None:
+        aliases = {"metadata": "metadata_json", "proposed_payload": "proposed_payload_json"}
+        values = {aliases.get(name, name): value for name, value in patch.items()}
+        statement = update(ConversationApprovalRequestORM).where(
+            ConversationApprovalRequestORM.id == approval_id,
+            ConversationApprovalRequestORM.status == "pending",
+        )
+        if stop_marker_id:
+            statement = statement.where(~select(ConversationMessageORM.id).where(
+                ConversationMessageORM.id == stop_marker_id,
+            ).exists())
+        async with self.session_factory() as session:
+            result = await session.execute(statement.values(**values).returning(ConversationApprovalRequestORM))
+            row = result.scalar_one_or_none()
+            resolved = self._to_domain(row) if row is not None else None
+            await session.commit()
+            return resolved
 
     async def soft_delete(self, item_id: str) -> bool:
         return False
@@ -2001,13 +2181,36 @@ class SQLApiTokenRepository(SQLDomainRepositoryBase):
             item = result.scalars().first()
             return None if item is None else self._to_domain(item)
 
+    async def rotate_unexpired_token(
+            self, replacement: ApiTokenDefinition, *, expected_hash: str, now: datetime,
+    ) -> bool:
+        async with self.session_factory() as session:
+            result = await session.execute(
+                update(ApiTokenORM)
+                .where(ApiTokenORM.id == replacement.id, ApiTokenORM.token_hash == expected_hash,
+                       ApiTokenORM.revoked_at.is_(None), ApiTokenORM.expires_at > now)
+                .values(token_hash=replacement.token_hash, prefix=replacement.prefix, last4=replacement.last4,
+                        expires_at=replacement.expires_at, scopes_json=replacement.scopes)
+                .returning(ApiTokenORM.id)
+            )
+            rotated = result.scalar_one_or_none()
+            await session.commit()
+            return rotated is not None
+
     async def update(self, item_id: str, patch: dict[str, Any]) -> ApiTokenDefinition | None:
-        current = await self.get(item_id, include_deleted=True)
-        if current is None:
-            return None
-        merged = current.model_dump(mode="json")
-        merged.update(patch)
-        return await self.save(ApiTokenDefinition.model_validate(merged))
+        async with self.session_factory() as session:
+            entity = await session.get(ApiTokenORM, item_id)
+            if entity is None:
+                return None
+            merged = self._to_domain(entity).model_dump(mode="json")
+            merged.update(patch)
+            validated = ApiTokenDefinition.model_validate(merged)
+            # A last-used update must never overwrite a concurrent revocation or credential rotation.
+            columns = {"scopes": "scopes_json", "metadata": "metadata_json"}
+            for field in patch.keys() & (ApiTokenDefinition.model_fields.keys() - {"id"}):
+                setattr(entity, columns.get(field, field), getattr(validated, field))
+            entity = await self._commit_and_refresh(session, entity)
+            return self._to_domain(entity)
 
     async def soft_delete(self, item_id: str) -> bool:
         item = await self.get(item_id)
@@ -2716,7 +2919,7 @@ class SQLWorkflowRepository(SQLDomainRepositoryBase):
 
     async def save_if_revision(self, item: WorkflowDefinition, expected_revision: int, *,
                                expected_definition: dict | None = None) -> bool:
-        """Publish a supervisor revision only if its source revision is still current."""
+        """Publish the next revision only if its reviewed baseline is still current."""
         if item.versioning.revision != expected_revision + 1:
             raise ValueError("Conditional workflow update must create the next revision")
         async with self.session_factory() as session:
@@ -2729,7 +2932,9 @@ class SQLWorkflowRepository(SQLDomainRepositoryBase):
                 return False
             if expected_definition is not None:
                 source = await session.get(WorkflowVersionORM, f"{item.id}:v{expected_revision}")
-                if source is None or source.definition_json != expected_definition:
+                if (source is None
+                        or WorkflowDefinition.model_validate(source.definition_json).model_dump(mode="json")
+                        != expected_definition):
                     await session.rollback()
                     return False
             session.add(WorkflowVersionORM(

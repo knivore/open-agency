@@ -131,6 +131,9 @@ class MainAgentSetupServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created.name, "Agency Assistant")
         self.assertEqual(created.default_model_profile_id, "profile-fake")
         self.assertEqual(created.metadata["operator_chat_access"]["mode"], "direct_cli")
+        self.assertTrue(created.policy["can_update_workflows"])
+        self.assertTrue(created.policy["can_read_graph_context"])
+        self.assertTrue(created.policy["require_approval_for_mutations"])
         self.assertTrue(await self.service.is_main_agent_setup_complete())
 
     async def test_ensure_startup_ready_interactive_can_onboard_provider_and_profile(self) -> None:
@@ -197,6 +200,7 @@ class MainAgentSetupServiceTests(unittest.IsolatedAsyncioTestCase):
                     "MAIN_AGENT_BOOTSTRAP_AGENT_INSTRUCTIONS": "Be helpful.",
                     "MAIN_AGENT_BOOTSTRAP_WORKFLOW_NAME": "Main Workflow",
                     "MAIN_AGENT_BOOTSTRAP_WORKFLOW_DESCRIPTION": "Workflow for the main agent",
+                    "MAIN_AGENT_BOOTSTRAP_CAN_UPDATE_WORKFLOWS": "false",
                 },
                 clear=False,
         ):
@@ -210,6 +214,10 @@ class MainAgentSetupServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created.name, "Agency Assistant")
         self.assertEqual(created.default_model_profile_id, profiles[0].id)
         self.assertEqual(created.metadata["setup_mode"], "env")
+        self.assertFalse(created.policy["can_update_workflows"])
+        self.assertTrue(created.policy["can_create_workflows"])
+        self.assertTrue(created.policy["can_read_graph_context"])
+        self.assertTrue(created.policy["require_approval_for_mutations"])
 
     async def test_ensure_startup_ready_can_bootstrap_codex_cli_profile_without_api_key(self) -> None:
         with patch.dict(

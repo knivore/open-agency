@@ -19,6 +19,7 @@ from typing import Any
 
 from app.conversation_streaming import ConversationEventBroker
 from app.core.config import get_settings
+from app.db.repositories.goal_observations import InMemoryGoalRepository
 from app.db.repositories import (
     InMemoryCatalogRepository,
     InMemoryApiTokenRepository,
@@ -83,7 +84,6 @@ from app.domain import (
     ConnectorInstallation,
     CredentialReference,
     CredentialDefinition,
-    GoalDefinition,
     MainAgentProfile,
     MCPServerDefinition,
     MCPTransportType,
@@ -103,7 +103,7 @@ from app.runtime.adapters.native_adapter import NativeRuntimeAdapter
 from app.runtime.containers import DockerRuntimeManager
 from app.runtime.control_plane import ExecutionControlPlane
 from app.runtime.governance.compaction import RuntimeContextCompactor
-from app.runtime.native.approvals import ApprovalDecision, ApprovalManager
+from app.runtime.native.approvals import ApprovalManager
 from app.runtime.native.engine import ExecutionEngine
 from app.runtime.native.graph_context import RuntimeGraphContextAutoRetriever
 from app.runtime.native.memory import SharedMemoryPromptBuilder
@@ -200,6 +200,7 @@ class ApiContext:
         # Startup seeding should persist the same builtin registry that CLI discovery and
         # runtime inspection expose, otherwise builtin families can drift between codepaths.
         from app.modules.registry import OPTIONAL_MODULE_TOOL_OWNER_CONFIG_KEY, optional_module_specs
+        from app.services.agent_tools import BUILTIN_OPTIONAL_INPUT_UPGRADES, upgrade_builtin_input_contract
 
         tools = builtin_tool_definitions()
         active_optional_module_keys = {spec.key for spec in optional_module_specs() if spec.available()}
@@ -213,9 +214,8 @@ class ApiContext:
             optional_module_key = tool.implementation.config.get(OPTIONAL_MODULE_TOOL_OWNER_CONFIG_KEY)
             if existing is None:
                 saved.append(await self.tool_repo.create(tool))
-            elif tool.id == "agency.workflow.get":
-                from app.services.agent_tools import upgrade_workflow_history_contract
-                upgraded = upgrade_workflow_history_contract(existing, tool)
+            elif tool.id in BUILTIN_OPTIONAL_INPUT_UPGRADES:
+                upgraded = upgrade_builtin_input_contract(existing, tool)
                 if upgraded is not None:
                     saved.append(await self.tool_repo.save(upgraded))
             elif optional_module_key:
@@ -459,62 +459,6 @@ class ApiContext:
         }
 
 
-_MAIN_AGENT_DELEGATION_DENY_RISK_LABELS = {
-    "browser",
-    "credentials",
-    "dangerous",
-    "filesystem",
-    "local_privileged_execution",
-    "mcp",
-    "mutation",
-    "network",
-    "shell",
-}
-
-
-def _main_agent_hitl_delegate_decision_provider(*, execution_store: object, workflow_repo: object):
-    async def decide(
-            *,
-            execution_id: str,
-            tool_id: str,
-            payload: dict[str, Any],
-            approval_metadata: dict[str, Any],
-    ) -> ApprovalDecision | None:
-        execution = await execution_store.get_execution(execution_id)
-        if execution is None:
-            return None
-        workflow = await workflow_repo.get(execution.workflow_id)
-        if workflow is None:
-            return None
-        monitoring = workflow.metadata.get("main_agent_monitoring") if isinstance(workflow.metadata, dict) else None
-        if not isinstance(monitoring, dict) or monitoring.get("delegate_hitl_to_main_agent") is not True:
-            return None
-
-        risk_labels = {str(label) for label in approval_metadata.get("risk_labels") or []}
-        denied_labels = sorted(risk_labels.intersection(_MAIN_AGENT_DELEGATION_DENY_RISK_LABELS))
-        if denied_labels or approval_metadata.get("local_privileged_execution") is True:
-            return None
-
-        return ApprovalDecision(
-            granted=True,
-            reason="Main-agent delegated HITL approval: low-risk approval request allowed by workflow policy.",
-            metadata={
-                "mode": "delegated",
-                "delegate": "main_agent",
-                "policy": "main_agent_monitoring.delegate_hitl_to_main_agent",
-                "workflow_id": execution.workflow_id,
-                "tool_id": tool_id,
-                "tool_name": approval_metadata.get("tool_name"),
-                "agent_id": approval_metadata.get("agent_id"),
-                "task_id": approval_metadata.get("task_id"),
-                "risk_labels": sorted(risk_labels),
-                "risk_gate": "low_risk_only",
-            },
-        )
-
-    return decide
-
-
 def _attach_goal_supervisor_waker(context: ApiContext) -> None:
     async def wake_goal_supervisor(goal_id: str) -> dict[str, Any]:
         # Import lazily so ApiContext remains the composition root without a module-level service cycle.
@@ -535,8 +479,13 @@ def _attach_goal_supervisor_waker(context: ApiContext) -> None:
 def _attach_native_api_tool_runtime(context: ApiContext) -> None:
     # Import lazily because ToolRuntimeExecutor depends on services that type
     # against ApiContext; wiring it here keeps ApiContext as the composition root.
+    from app.services.main_agent_approvals import MainAgentDelegatedApprovals
     from app.tools.runtime.executor import ToolRuntimeExecutor
 
+    approvals = MainAgentDelegatedApprovals(context)
+    manager = context.execution_engine.approval_manager
+    manager.delegate_decision_provider = approvals.decide
+    manager.delegate_decision_notifier = approvals.notify
     executor = ToolRuntimeExecutor(context=context)
     context.tool_service.tool_registry.api_tool_runtime_executor = executor
     context.execution_engine.agent_executor.tool_executor.tool_registry.api_tool_runtime_executor = executor
@@ -587,10 +536,6 @@ def get_default_api_context() -> ApiContext:
     mcp_registry = MCPClientRegistry()
     approval_manager = ApprovalManager(
         execution_store=execution_store,
-        delegate_decision_provider=_main_agent_hitl_delegate_decision_provider(
-            execution_store=execution_store,
-            workflow_repo=workflow_repo,
-        ),
     )
     execution_engine = ExecutionEngine(
         workflow_repository=workflow_repo,
@@ -755,13 +700,12 @@ def create_test_api_context() -> ApiContext:
     conversation_repo = InMemoryConversationRepository()
     channel_identity_mapping_repo = InMemoryCatalogRepository(ChannelIdentityMapping)
     conversation_message_repo = InMemoryConversationMessageRepository()
-    conversation_approval_repo = InMemoryConversationApprovalRequestRepository()
-    memory_repo = InMemoryMemoryRepository()
+    conversation_approval_repo = InMemoryConversationApprovalRequestRepository(conversation_message_repo)
     uploaded_document_repo = InMemoryUploadedDocumentRepository()
     persona_repo = InMemoryPersonaRepository()
     persona_version_repo = InMemoryPersonaVersionRepository()
     persona_source_repo = InMemoryPersonaSourceRepository()
-    persona_distillation_run_repo = InMemoryPersonaDistillationRunRepository()
+    persona_distillation_run_repo = InMemoryPersonaDistillationRunRepository(persona_repo, persona_version_repo)
     persona_distillation_item_repo = InMemoryPersonaDistillationItemRepository()
     main_agent_profile_repo = InMemoryCatalogRepository(MainAgentProfile)
     conversation_event_broker = ConversationEventBroker()
@@ -774,7 +718,7 @@ def create_test_api_context() -> ApiContext:
     tool_repo = InMemoryCatalogRepository(ToolDefinition)
     graph_projection_event_repo = InMemoryGraphProjectionEventRepository()
     operator_repo = InMemoryCatalogRepository(OperatorRecord)
-    goal_repo = InMemoryCatalogRepository(GoalDefinition)
+    goal_repo = InMemoryGoalRepository()
     workflow_repo = InMemoryWorkflowCatalogRepository()
     workflow_webhook_repo = InMemoryWorkflowWebhookRepository()
     model_provider_repo = InMemoryCatalogRepository(ModelProviderDefinition)
@@ -784,14 +728,15 @@ def create_test_api_context() -> ApiContext:
     runtime_revision_repo = InMemoryRuntimeRevisionRepository()
     mcp_server_repo = InMemoryCatalogRepository(MCPServerDefinition)
     execution_store = InMemoryExecutionStore()
+    memory_repo = InMemoryMemoryRepository(
+        persona_repo, persona_distillation_run_repo, conversation_repo=conversation_repo,
+        message_repo=conversation_message_repo, execution_store=execution_store,
+        workflow_repo=workflow_repo, user_repo=user_repo, goal_repo=goal_repo,
+    )
     llm_provider_registry = ModelProviderRegistry()
     mcp_registry = MCPClientRegistry()
     approval_manager = ApprovalManager(
         execution_store=execution_store,
-        delegate_decision_provider=_main_agent_hitl_delegate_decision_provider(
-            execution_store=execution_store,
-            workflow_repo=workflow_repo,
-        ),
     )
     execution_engine = ExecutionEngine(
         workflow_repository=workflow_repo,
@@ -973,10 +918,6 @@ def create_database_test_api_context() -> ApiContext:
     mcp_registry = MCPClientRegistry()
     approval_manager = ApprovalManager(
         execution_store=execution_store,
-        delegate_decision_provider=_main_agent_hitl_delegate_decision_provider(
-            execution_store=execution_store,
-            workflow_repo=workflow_repo,
-        ),
     )
     execution_engine = ExecutionEngine(
         workflow_repository=workflow_repo,

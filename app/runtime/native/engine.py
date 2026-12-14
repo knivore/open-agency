@@ -68,6 +68,7 @@ from app.runtime.native.state import (
     WorkflowRepository,
     record_graph_context_working_set_entry,
 )
+from app.runtime.native.tool_evidence import required_tool_result_error, terminal_read_output_error
 from app.runtime.native.tool_executor import ToolExecutor
 from app.runtime.workflow_snapshot import resolve_execution_workflow
 
@@ -168,36 +169,6 @@ def _node_failure_message(output: Any) -> str:
             return value.strip()
     status = str(payload.get("status") or "failed").strip()
     return f"Task returned non-success status '{status}'."
-
-
-def _required_tool_result_error(task: TaskDefinition, state: NativeExecutionState) -> str | None:
-    required_tool_ids = task.metadata.get("required_tool_ids")
-    if not isinstance(required_tool_ids, list) or not required_tool_ids:
-        return None
-    results = state.task_tool_results.get(task.id, [])
-    results_by_tool: dict[str, list[Any]] = {}
-    for item in results:
-        tool_id = str(item.get("tool_id") or "")
-        results_by_tool.setdefault(tool_id, []).append(item.get("result"))
-    missing = [tool_id for tool_id in required_tool_ids if not results_by_tool.get(str(tool_id))]
-    if missing:
-        return f"Task requires successful tool calls that were not recorded: {', '.join(map(str, missing))}."
-
-    success_statuses = task.metadata.get("required_tool_success_statuses")
-    if not isinstance(success_statuses, dict):
-        return None
-    for tool_id in required_tool_ids:
-        allowed = success_statuses.get(str(tool_id))
-        if not isinstance(allowed, list) or not allowed:
-            continue
-        normalized_allowed = {str(item).strip().lower() for item in allowed}
-        if not any(
-                isinstance(result, dict)
-                and str(result.get("status") or "").strip().lower() in normalized_allowed
-                for result in results_by_tool.get(str(tool_id), [])
-        ):
-            return f"Required tool '{tool_id}' did not return an allowed success status."
-    return None
 
 
 def _condition_signals(output: Any, outcome: str) -> set[str]:
@@ -641,6 +612,10 @@ class ExecutionEngine:
         if execution is None:
             raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
         _reject_terminal_execution_replay(execution)
+        if execution.status == ExecutionStatus.CANCELLING:
+            return execution
+        expected = execution.model_copy(deep=True)
+        execution = expected.model_copy(deep=True)
         # Retain the starting owner; a refreshed execution is not authority for
         # this coroutine to commit on behalf of a replacement worker.
         completion_worker_id = execution.worker_id
@@ -662,9 +637,16 @@ class ExecutionEngine:
         execution.status = ExecutionStatus.RUNNING
         if execution.started_at is None:
             execution.started_at = utc_now()
-        if execution.worker_id:
-            execution.last_heartbeat_at = utc_now()
-        await self.execution_store.update_execution(execution)
+        if not await self.execution_store.transition_wait_execution(expected, execution):
+            current = await self.execution_store.get_execution(execution_id)
+            if current is not None and current.status in {ExecutionStatus.CANCELLING, ExecutionStatus.CANCELLED}:
+                return current
+            raise ValueError(f"Execution '{execution_id}' changed while its native runtime was starting")
+        execution = await self.execution_store.get_execution(execution_id)
+        if execution is None:
+            raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
+        if execution.status in {ExecutionStatus.CANCELLING, ExecutionStatus.CANCELLED}:
+            return execution
         workflow_policy = _workflow_runtime_policy(workflow)
         resume_checkpoint = await self._hydrate_resume_checkpoint(execution, state)
         await self.emitter.emit(
@@ -691,10 +673,11 @@ class ExecutionEngine:
             state.terminal_node_ids = _terminal_executable_node_ids(workflow, ordered_nodes)
             retry_metadata = _task_retry_metadata(execution.metadata)
             retry_task_id = retry_metadata.get("task_id")
-            retry_started = not isinstance(retry_task_id, str) or not retry_task_id
+            retry_node_id = retry_metadata.get("node_id")
+            retry_started = not (retry_node_id or retry_task_id)
             prior_node_outputs = retry_metadata.get("prior_node_outputs")
-            if isinstance(prior_node_outputs, dict):
-                state.node_outputs = dict(prior_node_outputs)
+            if not isinstance(prior_node_outputs, dict):
+                prior_node_outputs = {}
             for completed_node_id, completed_output in state.node_outputs.items():
                 state.node_outcomes.setdefault(completed_node_id, _node_outcome(completed_output))
             previous_task_context: tuple[WorkflowNodeDefinition, TaskDefinition, AgentDefinition] | None = None
@@ -728,6 +711,17 @@ class ExecutionEngine:
                         },
                     )
                     continue
+                if node.id == retry_node_id:
+                    retry_started = True
+                # A saved result can prevent a duplicate side effect only on a
+                # path this replacement actually reaches. The prior run keeps
+                # receipts from branches the new outcome no longer selects.
+                if node.id in prior_node_outputs and node.id not in state.node_outputs:
+                    prior_output = prior_node_outputs[node.id]
+                    state.node_outputs[node.id] = prior_output
+                    state.node_outcomes[node.id] = _node_outcome(prior_output)
+                    if state.node_outcomes[node.id] == "failure":
+                        state.node_errors[node.id] = _node_failure_message(prior_output)
                 if node.node_type == "trigger":
                     # Trigger transport already created this execution. Record its
                     # supplied input so outgoing success/default edges can route.
@@ -778,7 +772,7 @@ class ExecutionEngine:
                     continue
                 task = self._resolve_node_task(workflow, node)
                 if not retry_started:
-                    if task.id != retry_task_id:
+                    if retry_node_id or task.id != retry_task_id:
                         continue
                     retry_started = True
                 agent = self._resolve_agent(workflow, node.agent_id or task.agent_id)
@@ -877,7 +871,7 @@ class ExecutionEngine:
                     state.node_errors[node.id] = str(exc)
                 self._raise_if_cancelled(state)
                 required_tool_error = (
-                    _required_tool_result_error(task, state)
+                    (required_tool_result_error(task, state) or terminal_read_output_error(task, state, output))
                     if _node_outcome(output) == "success"
                     else None
                 )
@@ -915,7 +909,7 @@ class ExecutionEngine:
 
             if not retry_started:
                 raise WorkflowNotFoundError(
-                    f"Retry task '{retry_task_id}' was not found in workflow '{workflow.id}'"
+                    f"Retry target '{retry_node_id or retry_task_id}' was not reached in workflow '{workflow.id}'"
                 )
 
             cycle_output = {
@@ -992,6 +986,8 @@ class ExecutionEngine:
             return execution
         except ExecutionPausedError:
             current = await self.execution_store.get_execution(execution.id)
+            if current is not None and current.status in {ExecutionStatus.CANCELLING, ExecutionStatus.CANCELLED}:
+                return await self._finish_worker_cancellation(current, state)
             if current is not None and current.status in DURABLE_WAIT_EXECUTION_STATUSES:
                 # A wait callback may pause the worker from another request.
                 # Preserve that durable status while the active coroutine unwinds.
@@ -1024,14 +1020,14 @@ class ExecutionEngine:
             await self.emitter.emit(state, ExecutionEventType.EXECUTION_PAUSED, payload={"execution_id": execution.id})
             return execution
         except ExecutionCancelledError:
-            execution.status = ExecutionStatus.CANCELLED
-            execution.output_payload = _execution_checkpoint_payload(state)
-            execution.completed_at = utc_now()
-            await self.execution_store.update_execution(execution)
-            await self.emitter.emit(state, ExecutionEventType.EXECUTION_CANCELLED,
-                                    payload={"execution_id": execution.id})
-            return execution
+            current = await self.execution_store.get_execution(execution.id)
+            return await self._finish_worker_cancellation(current or execution, state)
         except Exception as exc:
+            # A tool may surface a transport error as its process unwinds.
+            # Preserve a saved Stop even if the tool did not raise a control error.
+            current = await self.execution_store.get_execution(execution.id)
+            if current is not None and current.status in {ExecutionStatus.CANCELLING, ExecutionStatus.CANCELLED}:
+                return await self._finish_worker_cancellation(current, state)
             if cycle_policy.enabled:
                 await self._handle_persistent_cycle_failure(
                     execution=execution,
@@ -1061,6 +1057,16 @@ class ExecutionEngine:
             )
             await self._maybe_handle_execution_completion(execution, workflow)
             return execution
+
+    async def _finish_worker_cancellation(self, execution: Execution, state: NativeExecutionState) -> Execution:
+        if execution.status in TERMINAL_EXECUTION_STATUSES:
+            return execution
+        execution.status = ExecutionStatus.CANCELLED
+        execution.output_payload = _execution_checkpoint_payload(state)
+        execution.completed_at = utc_now()
+        await self.execution_store.update_execution(execution)
+        await self.emitter.emit(state, ExecutionEventType.EXECUTION_CANCELLED, payload={"execution_id": execution.id})
+        return execution
 
     async def _execute_direct_tool_node(self, workflow, node, state, execution, workflow_policy):
         """Execute fixed reviewed node arguments through the shared harness.
@@ -1515,6 +1521,7 @@ class ExecutionEngine:
         state.node_outcomes = {}
         state.node_errors = {}
         state.task_tool_results = {}
+        state.voice_model_fallbacks.clear()
         state.current_node_id = None
         state.current_task_id = None
         state.planned_node_ids = []
@@ -2201,13 +2208,27 @@ class ExecutionEngine:
         state.sequence = last_event.sequence
         state.last_event_id = last_event.id
         state.trace_id = last_event.trace_id or state.trace_id
+        # Only replay this execution's model responses. Workflow input and
+        # replacement checkpoints cannot supply a preferred runner.
+        for event in prior_events:
+            if event.event_type in {ExecutionEventType.EXECUTION_CYCLE_STARTED, ExecutionEventType.EXECUTION_CYCLE_COMPLETED}:
+                state.voice_model_fallbacks.clear()
+            elif event.event_type == ExecutionEventType.LLM_RESPONSE_CREATED and "voice_fallback" in event.payload:
+                profile_id = event.payload.get("model_profile_id")
+                if not isinstance(profile_id, str):
+                    continue
+                preference = event.payload["voice_fallback"]
+                if isinstance(preference, dict):
+                    state.voice_model_fallbacks[profile_id] = preference
+                else:
+                    state.voice_model_fallbacks.pop(profile_id, None)
 
     async def _hydrate_resume_checkpoint(
             self,
             execution: Execution,
             state: NativeExecutionState,
     ) -> dict[str, Any] | None:
-        if state.node_outputs or _task_retry_metadata(execution.metadata):
+        if state.node_outputs:
             return None
 
         summary = _checkpoint_payload_summary(execution.output_payload)
@@ -2229,6 +2250,8 @@ class ExecutionEngine:
                 **summary,
             }
 
+        if _task_retry_metadata(execution.metadata):
+            return None
         metadata = execution.metadata if isinstance(execution.metadata, dict) else {}
         explicit_source_id = metadata.get("resume_from_execution_id")
         source_execution_id = (

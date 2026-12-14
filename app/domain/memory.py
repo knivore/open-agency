@@ -7,9 +7,16 @@ from datetime import datetime, timezone
 from enum import Enum
 from pydantic import Field, model_validator
 from typing import Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .credentials import DomainModel
+
+
+WORKSPACE_GOAL_REVIEW_SOURCE = "workspace_goal_review"
+
+
+def daily_summary_id(conversation_id: str, day: date) -> str:
+    return str(uuid5(NAMESPACE_URL, f"open-agency:daily-summary:{conversation_id}:{day}"))
 
 
 def utcnow() -> datetime:
@@ -74,6 +81,12 @@ class MemoryRecord(DomainModel):
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
+    @property
+    def is_generated_daily_summary(self) -> bool:
+        return bool(self.source == "daily_summary_job" and self.memory_type == MemoryType.DAILY_SUMMARY
+                    and self.source_conversation_id and self.summary_date
+                    and self.id == daily_summary_id(self.source_conversation_id, self.summary_date))
+
     @model_validator(mode="after")
     def validate_scope_binding(self) -> "MemoryRecord":
         if not self.content.strip():
@@ -88,6 +101,10 @@ class MemoryRecord(DomainModel):
             raise ValueError("Conversation-scoped memory requires conversation_id.")
         if self.scope == MemoryScope.WORKFLOW and not self.workflow_id:
             raise ValueError("Workflow-scoped memory requires workflow_id.")
+        if self.source == WORKSPACE_GOAL_REVIEW_SOURCE and (
+                self.scope != MemoryScope.USER or self.conversation_id is not None or self.source_conversation_id is not None
+                or self.summary_date is None or self.archived_window_start is None or self.archived_window_end is None):
+            raise ValueError("A workspace goal review requires an owner and a dated window.")
         if self.memory_type == MemoryType.DAILY_SUMMARY:
             if self.summary_date is None:
                 raise ValueError("Daily-summary memory requires summary_date.")

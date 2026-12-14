@@ -507,6 +507,50 @@ class SchedulerApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(after_fired)
 
+    async def test_concurrent_due_ticks_preserve_owner_and_launch_one_briefing(self):
+        from app.services.schedules import ScheduleService
+
+        owner = "briefing-owner"
+        slot = utc_now() - timedelta(seconds=1)
+        service = ScheduleService(self.context)
+        schedule = await service.create_schedule({
+            "id": "owned-briefing-schedule",
+            "name": "Briefing",
+            "workflow_id": self.workflow.id,
+            "trigger_type": "interval",
+            "trigger_config": {"interval_seconds": 3600},
+            "next_fire_at": slot.isoformat(),
+            "input_template": {"topic": "Weekly briefing"},
+            "metadata": {"goal": {"mode": "create", "objective": "Produce the briefing"}},
+        }, actor=owner)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold_start(_execution_id):
+            started.set()
+            await release.wait()
+
+        self.context.scheduler.execution_starter = hold_start
+        first_tick = asyncio.create_task(self.context.scheduler.run_due_schedules())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2)
+            self.assertEqual(await self.context.scheduler.run_due_schedules(), [])
+        finally:
+            release.set()
+            fired = await first_tick
+
+        self.assertEqual(len(fired), 1)
+        execution = await self.context.execution_store.get_execution(fired[0].execution_id)
+        self.assertEqual(execution.created_by, owner)
+        self.assertEqual(execution.trigger_payload["scheduled_fire_at"], slot.isoformat())
+        self.assertEqual(execution.input_payload["topic"], "Weekly briefing")
+        goal = await self.context.goal_repo.get(execution.goal_id)
+        self.assertEqual(goal.owner_actor, owner)
+        self.assertEqual(goal.execution_ids, [execution.id])
+        saved = await service.get_schedule(schedule.id, actor=owner)
+        self.assertEqual(saved.metadata["last_execution_id"], execution.id)
+        self.assertEqual(await self.context.scheduler.run_due_schedules(), [])
+
     async def test_due_schedule_failure_is_logged_and_recorded(self):
         schedule = await self.context.scheduler.create_schedule(
             self.context.schedule_repo.model_cls.model_validate(

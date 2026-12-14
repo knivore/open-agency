@@ -15,6 +15,7 @@ from app.api.identity import resolve_current_user, resolve_current_user_if_prese
 from app.core.config import get_settings
 from app.domain import GraphProjectionEvent, UserDefinition, WorkflowDefinition
 from app.runtime.native.errors import WorkflowNotFoundError
+from app.services.execution_access import can_read_workflow
 from app.services.memory import MemoryPermissionError, MemoryService
 from app.services.workflows import WorkflowAgentPromotionConflictError
 from app.services.workflows import WorkflowRevisionConflictError, WorkflowService
@@ -205,11 +206,7 @@ def _owner_ids(workflow: WorkflowDefinition) -> list[str]:
 
 
 def _is_owner_or_admin(workflow: WorkflowDefinition, user: UserDefinition) -> bool:
-    if "admin" in user.roles:
-        return True
-    owner_ids = _owner_ids(workflow)
-    created_by = workflow.metadata.get("created_by")
-    return user.id in owner_ids or created_by == user.id
+    return can_read_workflow(workflow, user)
 
 
 def _require_owner_or_admin(workflow: WorkflowDefinition, user: UserDefinition) -> None:

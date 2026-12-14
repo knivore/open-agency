@@ -78,6 +78,16 @@ class ApprovalTargetType(str, Enum):
     OTHER = "other"
 
 
+DAILY_WORKFLOW_GRANT_KEY = "daily_workflow_learning_grant"
+
+
+def protected_learning_grant_metadata(metadata: dict, current: dict | None = None) -> dict:
+    preserved = {key: value for key, value in metadata.items() if key != DAILY_WORKFLOW_GRANT_KEY}
+    if current and DAILY_WORKFLOW_GRANT_KEY in current:
+        preserved[DAILY_WORKFLOW_GRANT_KEY] = current[DAILY_WORKFLOW_GRANT_KEY]
+    return preserved
+
+
 class Conversation(DomainModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     title: str | None = None
@@ -106,6 +116,12 @@ class ChannelIdentityMapping(DomainModel):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+VOICE_INPUT_PREFIX = "voice-input:"
+VOICE_FOLLOWUP_PREFIX = "voice-followup:"
+VOICE_DISPATCH_STATUS = "voice_dispatch_status"
+VOICE_DISPATCH_MODE = "voice_dispatch_mode"
+
+
 class ConversationMessage(DomainModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     conversation_id: str
@@ -119,6 +135,14 @@ class ConversationMessage(DomainModel):
     tool_call_id: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=utcnow)
+
+    def has_queued_voice_dispatch(self) -> bool:
+        return (
+            self.id.startswith((VOICE_INPUT_PREFIX, VOICE_FOLLOWUP_PREFIX))
+            and self.role == ConversationRole.USER
+            and self.message_type == ConversationMessageType.USER_TEXT
+            and self.metadata.get(VOICE_DISPATCH_STATUS) == "queued"
+        )
 
 
 class MainAgentProfile(DomainModel):

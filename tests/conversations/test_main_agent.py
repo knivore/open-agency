@@ -4,7 +4,11 @@ import asyncio
 import json
 import os
 import unittest
+from datetime import datetime
 from unittest.mock import AsyncMock, patch
+
+from fastapi import BackgroundTasks
+from httpx import ReadTimeout
 
 from app.api.context import create_test_api_context
 from app.core.config import reset_settings_cache
@@ -32,6 +36,8 @@ from app.domain import (
 )
 from app.graph.neo4j_read import GraphReadDocument, GraphReadEdge, GraphReadNode
 from app.llm.base import ModelResponse, ModelToolCall
+from app.llm.fallback import ModelFallbackExhaustedError
+from app.llm.ollama import OllamaModelClient
 from app.llm.registry import LLMEnvironmentConfig
 from app.services.agent_tools import (
     DEFAULT_MAIN_AGENT_SPEECH_TOOL_IDS,
@@ -81,6 +87,8 @@ class _FakeModelClient:
 
     def generate_structured(self, messages, *, schema, temperature=None, max_tokens=None, **kwargs):
         schema_name = kwargs.get("schema_name")
+        if schema_name == "terminal_calculation_command":
+            return self.generate_text(messages, temperature=temperature, max_tokens=max_tokens)
         if schema_name == "source_intelligence_classification":
             return ModelResponse(
                 content={
@@ -384,6 +392,31 @@ class _FakePersonaGraphReadService:
 
 
 class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
+    def test_tool_approval_is_replayed_with_its_result(self) -> None:
+        from app.services.conversations.transcript import build_model_messages
+
+        def record(message_type, role=ConversationRole.ASSISTANT, **kwargs):
+            return ConversationMessage(conversation_id="review-replay", message_type=message_type, role=role, **kwargs)
+
+        call = record(ConversationMessageType.TOOL_CALL, tool_call_id="approved-read",
+                      content={"tool_name": "run_command", "arguments": {"command": "cat plan.txt"}})
+        approved = record(ConversationMessageType.APPROVAL_RESULT, plain_text="Approval granted: read plan.txt",
+                          content={"tool_call_id": "approved-read", "status": "approved", "reason": "Read only the plan."})
+        receipt = record(ConversationMessageType.TOOL_RESULT, role=ConversationRole.TOOL, tool_call_id="approved-read",
+                         content={"tool_name": "run_command", "result": {"stdout": "Maple Hall"}})
+        denied = record(ConversationMessageType.APPROVAL_RESULT, plain_text="Approval rejected: read notes.txt",
+                        content={"tool_call_id": "denied-read", "status": "rejected"})
+
+        pending = build_model_messages(instructions=None, history=[call, approved])
+        self.assertEqual([item.content for item in pending], [approved.plain_text])
+        replay = build_model_messages(instructions=None, history=[call, approved, receipt, denied])
+        self.assertEqual([item.role for item in replay], ["assistant", "tool", "assistant"])
+        self.assertEqual(replay[1].tool_call_id, "approved-read")
+        self.assertEqual(json.loads(replay[1].content), {
+            "stdout": "Maple Hall", "tool_approval": {"status": "approved", "reason": "Read only the plan."},
+        })
+        self.assertEqual(replay[2].content, denied.plain_text)
+
     async def asyncSetUp(self) -> None:
         self.context = create_test_api_context()
         self.context.llm_provider_registry.register("fake", lambda profile, env: _FakeModelClient(profile, env))
@@ -893,6 +926,34 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             any(item["message_type"] == "tool_result" and "not available" in str(item["content"]) for item in messages))
 
+    async def test_requested_script_line_is_kept_as_content_in_this_and_followup_turns(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Answer the request.", model_profile_id="profile-fake"))
+        for index, (line, opening, closing) in enumerate((
+            ("I cannot continue because this turn was stopped.", '"', '"'),
+            ("I cannot continue because the tool interface is unavailable.", "“", "”"),
+        )):
+            with self.subTest(line=line):
+                conversation = await self.service.create_conversation({
+                    "id": f"dialogue-{index}", "created_by_user_id": "user-1",
+                })
+                _FakeModelClient.responses = [
+                    ModelResponse(content=line, provider="fake", model="fake"),
+                    ModelResponse(content="A stage manager.", provider="fake", model="fake"),
+                ]
+                request = f"Give me this exact line of dialogue for my play: {opening}{line}{closing}"
+                response = await self.service.post_message(conversation.id, {"message": {
+                    "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+                }})
+                self.assertEqual(response["assistant_message"]["plain_text"], line)
+                self.assertEqual(len(_FakeModelClient.responses), 1)
+
+                followup = "Who might say that line on stage?"
+                await self.service.post_message(conversation.id, {"message": {
+                    "role": "user", "message_type": "user_text", "plain_text": followup, "content": {"text": followup},
+                }})
+                self.assertIn(("assistant", line, None), _FakeModelClient.seen_messages[-1])
+
     async def test_named_next_read_only_check_continues_after_preliminary_tool(self) -> None:
         await self.setup_service.create_main_agent(MainAgentSetupConfig(
             agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
@@ -930,7 +991,7 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         tool = await self.context.tool_repo.get("agency.goal.update")
         self.assertIsNotNone(tool)
         original_description = tool.description
-        payload = self.service._build_direct_reply_tool_payload([tool])
+        payload = self.service._direct_reply_tool_surface([tool], terminal_first=False).payload()
         self.assertIn("prepare human review", payload[0]["function"]["description"])
         self.assertIn("not executed until approved", payload[0]["function"]["description"])
         self.assertEqual(tool.description, original_description)
@@ -1016,6 +1077,1002 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(_unverified_tool_deferral_reason(
                     "This turn is stopped.", goal_system_tool_definitions(), request,
                     attempted_tool_ids=[], attempted_call_names=set(), current_tool_call_ids=set()))
+
+    async def test_ollama_resumes_reviewed_terminal_read_with_current_request_after_receipt(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"id": "voice-correction", "created_by_user_id": "user-1"})
+        await self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=chat.id, role=ConversationRole.USER, message_type=ConversationMessageType.USER_TEXT,
+            plain_text="Sum the Oak rows only.", content={"text": "Sum the Oak rows only."},
+            created_at=datetime.fromisoformat("2026-01-01T00:00:00+00:00")))
+        await self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=chat.id, role=ConversationRole.ASSISTANT, message_type=ConversationMessageType.APPROVAL_REQUEST,
+            plain_text="Allow tool 'run_command' to run.", created_at=datetime.fromisoformat("2026-01-01T00:00:01+00:00")))
+        _FakeModelClient.responses = [ModelResponse(
+            content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="read-scores", name="run_command", arguments={"command": "cat scores.csv"})])]
+        current_request = "Read scores.csv and sum every row in the points column."
+        response = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": current_request,
+            "content": {"text": current_request},
+            "metadata": {"input_modality": "voice", "transcription_provider": "fixture"}}})
+        self.assertNotIn("Allow tool 'run_command' to run.",
+                         [content for _, content, _ in _FakeModelClient.seen_messages[-1]])
+        self.assertTrue(any(name == "spoken_reply" for _, _, name in _FakeModelClient.seen_messages[-1]))
+        # The operator can start another conversation turn while the first waits for review.
+        later_text = "Which day is the visit? This is an independent request."
+        await self.context.conversation_message_repo.create(ConversationMessage(
+            id="zz-voice-after-review-request", conversation_id=chat.id, role=ConversationRole.USER,
+            message_type=ConversationMessageType.USER_TEXT, plain_text=later_text, content={"text": later_text}))
+        background = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                          return_value={"status": "ok", "exit_code": 0, "stdout": "team,points\nOak,18\nElm,26"}):
+            await self.service.approve_request(
+                response["approval_request"]["id"], actor_user_id="user-1", reason="Reviewed the fixture read.",
+                background_tasks=background)
+            await background()
+
+        prompt = _FakeModelClient.seen_messages[-1]
+        receipt_index = next(index for index, (role, content, _) in enumerate(prompt)
+                             if role == "tool" and "Elm,26" in content)
+        self.assertEqual(_FakeModelClient.seen_message_tool_calls[-1][receipt_index - 1], [("read-scores", "run_command")])
+        self.assertEqual(prompt[-1], ("user", current_request, None))
+        self.assertTrue(any(name == "spoken_reply" for _, _, name in prompt))
+        self.assertNotIn(later_text, [content for _, content, _ in prompt])
+        saved = (await self.service.list_messages(chat.id))["items"]
+        self.assertEqual(sum(item["role"] == "user" for item in saved), 3)
+        reviewed_reply = next(item for item in saved if item["message_type"] == "assistant_text")
+        self.assertEqual(reviewed_reply["metadata"]["turn_id"], f"turn:{response['message']['id']}")
+
+    async def test_spoken_spelling_uses_the_written_name_in_the_conversation(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use the conversation.", model_profile_id="profile-fake"))
+        for request, spoken, expects_spelling_guidance in (
+            ("Please spell the station name you just said.", True, True),
+            ("How do you spell the station name?", True, True),
+            ("Please spell-check this paragraph.", True, False),
+            ("Please spell the station name you just said.", False, False),
+        ):
+            with self.subTest(request=request, spoken=spoken):
+                chat = await self.service.create_conversation({"created_by_user_id": "user-1"})
+                saved = "Calloway has the largest net balance with 34 tokens."
+                await self.context.conversation_message_repo.create(ConversationMessage(
+                    conversation_id=chat.id, role=ConversationRole.ASSISTANT,
+                    message_type=ConversationMessageType.ASSISTANT_TEXT, plain_text=saved, content={"text": saved},
+                ))
+                reply = "Calloway is spelled C-A-L-L-O-W-A-Y."
+                _FakeModelClient.responses = [ModelResponse(content=reply, provider="fake", model="fake-model")]
+                result = await self.service.post_message(chat.id, {"message": {
+                    "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+                    "metadata": {"input_modality": "voice"} if spoken else {},
+                }})
+                prompt = _FakeModelClient.seen_messages[-1]
+                self.assertTrue(any(role == "assistant" and saved == body for role, body, _ in prompt))
+                self.assertEqual(any(name == "spoken_spelling" and request in body for _, body, name in prompt),
+                                 expects_spelling_guidance)
+                self.assertEqual(result["assistant_message"]["plain_text"], reply)
+                self.assertIsNone(result.get("approval_request"))
+
+    async def test_ambiguous_spoken_start_time_preserves_the_confirmed_time(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"id": "voice-time-change", "created_by_user_id": "user-1"})
+        established = "For this chat, the workshop starts at 3 p.m. in Maple Room."
+        await self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=chat.id, role=ConversationRole.USER, message_type=ConversationMessageType.USER_TEXT,
+            plain_text=established, content={"text": established}))
+        unclear = "update the workshop starter for in the afternoon for this conversation. Keep the same room."
+        _FakeModelClient.responses = []
+        reply = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": unclear, "content": {"text": unclear},
+            "metadata": {"input_modality": "voice"},
+        }})
+        self.assertIn("What time in the afternoon should it start?", reply["assistant_message"]["plain_text"])
+        self.assertFalse(_FakeModelClient.seen_messages)
+
+        for text, modality in (
+            ("Update the workshop start time to this afternoon at 4 p.m.", "voice"),
+            ("Update the workshop start to sometime in the afternoon.", "voice"),
+            ("Update the rehearsal start to this afternoon.", "voice"),
+            ("Update the workshop start to this afternoon.", "text"),
+        ):
+            with self.subTest(text=text, modality=modality):
+                _FakeModelClient.responses = [ModelResponse(content="Received.", provider="ollama", model="fixture")]
+                submitted = await self.service.post_message(chat.id, {"message": {
+                    "role": "user", "message_type": "user_text", "plain_text": text, "content": {"text": text},
+                    "metadata": {"input_modality": modality},
+                }})
+                self.assertEqual(submitted["assistant_message"]["plain_text"], "Received.")
+
+    async def test_ollama_formats_only_spoken_shortages_after_approved_read(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"id": "voice-inventory-report", "created_by_user_id": "user-1"})
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="read-inventory", name="run_command", arguments={"command": "cat stock.csv"})]),
+            ModelResponse(content="Tape rolls: 5 missing. Washers are in stock.", provider="ollama", model="fixture"),
+        ]
+        request = "Read stock.csv and tell me only what is short, and how many are missing. Keep the file unchanged."
+        response = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request,
+            "content": {"text": request}, "metadata": {"input_modality": "voice"},
+        }})
+        comparison = ModelResponse(content={"complete": True, "items": [
+            {"label": "Tape rolls", "required": 7, "available": 2},
+            {"label": "Washers", "required": 9, "available": 11},
+            {"label": "Clips", "required": 4, "available": 4},
+        ]}, provider="ollama", model="fixture")
+        background = BackgroundTasks()
+        with (
+            patch.object(_FakeModelClient, "generate_structured", return_value=comparison) as finalize,
+            patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                         return_value={"status": "ok", "exit_code": 0, "command": "cat stock.csv",
+                                       "stdout": "item,required,stock\nTape rolls,7,2\nWashers,9,11\nClips,4,4"}),
+        ):
+            await self.service.approve_request(
+                response["approval_request"]["id"], actor_user_id="user-1", reason="Read the fixture inventory.",
+                background_tasks=background)
+            await background()
+
+        finalize.assert_called_once()
+        final_prompt = finalize.call_args.args[0]
+        evidence = json.loads(final_prompt[-1].content)
+        self.assertEqual(evidence["request"], request)
+        self.assertEqual(len(evidence["observations"]), 1)
+        self.assertIn("Washers,9,11", evidence["observations"][0])
+        self.assertNotIn("Washers are in stock", final_prompt[-1].content)
+        self.assertNotIn("tools", finalize.call_args.kwargs)
+        saved = (await self.service.list_messages(chat.id))["items"]
+        self.assertEqual([item["plain_text"] for item in saved if item["role"] == "user"], [request])
+        self.assertEqual([item["plain_text"] for item in saved if item["message_type"] == "assistant_text"],
+                         ["For Tape rolls, you need 5 more."])
+
+    def test_spoken_shortage_formatter_distinguishes_no_shortages_from_incomplete_data(self) -> None:
+        from app.services.conversations.shortage_report import render_shortages
+
+        self.assertEqual(render_shortages({"complete": True, "items": [
+            {"label": "Tape", "required": 3, "available": 3},
+        ]}), "Nothing is short.")
+        self.assertIsNone(render_shortages({"complete": False, "items": []}))
+        self.assertIsNone(render_shortages({"complete": True, "items": [
+            {"label": "Tape", "required": "unknown", "available": 3},
+        ]}))
+
+    def test_capped_terminal_preview_does_not_establish_a_file_total(self) -> None:
+        from app.services.conversations.core import _terminal_result_has_calculation_values
+
+        for command in ("head -n 3 scores.csv", "Get-Content -LiteralPath scores.csv -TotalCount 3"):
+            with self.subTest(command=command):
+                receipt = {"exit_code": 0, "command": command, "stdout": "team,points\nOak,11\nPine,7\n"}
+                self.assertFalse(_terminal_result_has_calculation_values(receipt))
+                self.assertTrue(_terminal_result_has_calculation_values({**receipt, "stdout": "team,points\nOak,11\n"}))
+        self.assertFalse(_terminal_result_has_calculation_values({
+            "exit_code": 0, "command": "cat scores.csv", "stdout": "team,points\nOak,11\n", "truncated": True,
+        }))
+        for command in ("cat scores.csv", "head -n 10 scores.csv", "Get-ChildItem -Name"):
+            with self.subTest(command=command):
+                receipt = {"exit_code": 0, "command": command, "stdout": "Available output\n"}
+                self.assertFalse(_terminal_result_has_calculation_values(receipt, require_computation=True))
+
+    async def test_spoken_total_uses_the_complete_reviewed_column_instead_of_model_arithmetic(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"id": "voice-verified-total", "created_by_user_id": "user-1"})
+        command = "cat scores.csv"
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="read-scores", name="run_command", arguments={"command": command})]),
+            ModelResponse(content="The total points for all teams is 45.", provider="ollama", model="fixture"),
+        ]
+        request = ("Read the file called scores.csv. It is in your terminal working directory. "
+                   "Give me the total for all teams.")
+        submitted = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request,
+            "content": {"text": request}, "metadata": {"input_modality": "voice"},
+        }})
+        background = BackgroundTasks()
+        receipt = {"status": "ok", "exit_code": 0, "command": command,
+                   "stdout": "team,points\nOak,11\nPine,7\nOak,7\nElm,19\n"}
+        with patch.object(self.context.tool_service.tool_registry, "execute",
+                          new_callable=AsyncMock, return_value=receipt) as execute:
+            await self.service.approve_request(submitted["approval_request"]["id"], actor_user_id="user-1",
+                                               reason="Reviewed the fixture read.", background_tasks=background)
+            await background()
+
+        execute.assert_awaited_once()
+        self.assertEqual(len(_FakeModelClient.seen_messages), 1)
+        saved = (await self.service.list_messages(chat.id))["items"]
+        self.assertEqual([item["plain_text"] for item in saved if item["message_type"] == "assistant_text"],
+                         ["The total is 44."])
+
+        from app.services.conversations.file_totals import reviewed_column_total
+        self.assertEqual(reviewed_column_total(
+            "Please read the scores file and tell me the total points for all teams.", receipt,
+        ), "The total is 44.")
+        self.assertEqual(reviewed_column_total(
+            request.replace("scores.csv. It is", "scores.csv, it is"), receipt,
+        ), "The total is 44.")
+        self.assertIsNone(reviewed_column_total(request.replace("scores.csv", "other.csv"), receipt))
+        self.assertIsNone(reviewed_column_total(request.replace("all teams", "all rows"), receipt))
+        self.assertIsNone(reviewed_column_total(request, {
+            **receipt, "stdout": "team,points,assists\nOak,11,3\nPine,7,2\n",
+        }))
+        self.assertIsNone(reviewed_column_total(request, {**receipt, "truncated": True}))
+        self.assertIsNone(reviewed_column_total(request, {**receipt, "command": "head -n 2 scores.csv"}))
+        self.assertIsNone(reviewed_column_total(request, {**receipt, "stdout": "team,points\nOak,11\nPine,\n"}))
+
+    async def test_spoken_group_comparison_keeps_its_reviewed_computation(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        commands = ["cat workshop.ledger", "python3 compare-balances.py workshop.ledger"]
+        steps = [
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id=f"ledger-step-{index}", name="run_command", arguments={"command": command})])
+            for index, command in enumerate(commands)
+        ]
+        wrong_answer = ModelResponse(content="Birch has 19 tokens.", provider="ollama", model="fixture")
+        answer = ModelResponse(content="Alder has the largest balance with 21 tokens.", provider="ollama", model="fixture")
+        explicit_request = "Read the ledger. Use the terminal to calculate which station has the highest balance."
+        ranking_question = "Read the ledger. Which station has the largest balance and how many tokens does it have?"
+        source = "Alder +14\nMoss +28\nAlder +9\nMoss -17\nBirch +19\nAlder -2\n"
+        result = "Alder 21\n"
+        receipts = [{"status": "ok", "exit_code": 0, "command": command, "stdout": stdout}
+                    for command, stdout in zip(commands, [source, result])]
+
+        async def speak(chat, request):
+            return await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": request,
+                "content": {"text": request}, "metadata": {"input_modality": "voice"},
+            }})
+
+        async def approve(review_id):
+            tasks = BackgroundTasks()
+            await self.service.approve_request(review_id, actor_user_id="user-1",
+                                               reason="Review the fixture command.", background_tasks=tasks)
+            await tasks()
+
+        for request, calculate in (
+            (explicit_request, True),
+            (ranking_question, True),
+            (ranking_question + " Don't run any more commands after reading it.", False),
+        ):
+            with self.subTest(request=request):
+                chat = await self.service.create_conversation({"created_by_user_id": "user-1"})
+                if request == ranking_question:
+                    proposals = [ModelResponse(content={"command": command}, provider="ollama", model="fixture")
+                                 for command in (None, commands[1])]
+                else:
+                    proposals = [steps[1]]
+                _FakeModelClient.responses = [steps[0], wrong_answer, *proposals, answer] if calculate else [steps[0], answer]
+                submitted = await speak(chat, request)
+                with patch.object(self.context.tool_service.tool_registry, "execute",
+                                  new_callable=AsyncMock, side_effect=receipts) as execute:
+                    await approve(submitted["approval_request"]["id"])
+                    approvals = (await self.service.list_approval_requests(chat.id))["items"]
+                    pending = [item for item in approvals if item["status"] == "pending"]
+                    if calculate:
+                        calculation, = pending
+                        self.assertEqual(calculation["origin_message_id"], submitted["message"]["id"])
+                        self.assertEqual(calculation["proposed_payload"]["arguments"], {"command": commands[1]})
+                        await approve(calculation["id"])
+                    else:
+                        self.assertEqual(pending, [])
+                self.assertEqual(execute.await_count, 2 if calculate else 1)
+                if calculate:
+                    repair_prompt = _FakeModelClient.seen_messages[-2]
+                    self.assertTrue(any(name == "terminal_calculation_check" and request in body
+                                        for _, body, name in repair_prompt))
+                    self.assertFalse(any(wrong_answer.content == body for _, body, _ in repair_prompt))
+                    if request == ranking_question:
+                        preview_prompt = _FakeModelClient.seen_messages[-3]
+                        preview = next(body for _, body, name in preview_prompt if name == "terminal_calculation_check")
+                        self.assertIn("Sample begins\nAlder +14\nMoss +28\n", preview)
+                        retry_request = next(body for _, body, name in repair_prompt if name == "terminal_calculation_check")
+                        self.assertNotIn("Sample begins", retry_request)
+                        self.assertTrue(any(role == "tool" and "Alder +14" in body for role, body, _ in repair_prompt))
+                    final_prompt = _FakeModelClient.seen_messages[-1]
+                    self.assertTrue(any(role == "tool" and "Alder 21" in body for role, body, _ in final_prompt))
+                saved = (await self.service.list_messages(chat.id))["items"]
+                self.assertEqual([item["plain_text"] for item in saved if item["message_type"] == "assistant_text"],
+                                 [answer.content])
+
+        _FakeModelClient.responses = [wrong_answer, wrong_answer]
+        retry = await speak(chat, explicit_request)
+        self.assertEqual(retry["assistant_message"]["plain_text"],
+                         "I couldn’t verify the requested calculation in the terminal.")
+        self.assertNotIn("approval_request", retry)
+
+    def test_signed_ranking_checks_the_claim_against_complete_entries(self) -> None:
+        from app.services.conversations.file_totals import signed_ranking_correction
+
+        source = {"command": "cat changes.txt", "exit_code": 0,
+                  "stdout": "Stock movements\nEast Bay +14\nWest -17\nEast Bay +9\nWest +28\nSouth +19\nEast Bay -2\n"}
+        question = "Read the file changes.txt. Which group has the largest net balance and how many units does it have?"
+        bad_result = {"command": "python3 compare.py changes.txt", "exit_code": 0,
+                      "stdout": "West has the largest net balance with 45 units."}
+        self.assertEqual(signed_ranking_correction(question, source, bad_result),
+                         "The terminal result disagreed with the signed entries. East Bay has the largest net balance at 21 units.")
+        self.assertIsNone(signed_ranking_correction(question, source, {**bad_result, "stdout": "East Bay 21\nWest 11\nSouth 19"}))
+        self.assertIsNone(signed_ranking_correction(question, source, {**bad_result, "stdout": "EAST BAY 21"}))
+        self.assertIsNone(signed_ranking_correction(question, source, {**bad_result, "stdout": '{"winner":"West","total":45}'}))
+        self.assertIsNone(signed_ranking_correction(question, {**source, "truncated": True}, bad_result))
+        self.assertIsNone(signed_ranking_correction(question, {**source, "stdout": source["stdout"] + "bad row\n"}, bad_result))
+        self.assertIsNone(signed_ranking_correction(question.replace("changes.txt", "other.txt"), source, bad_result))
+        self.assertIsNone(signed_ranking_correction(question + " Exclude East Bay.", source, bad_result))
+        self.assertEqual(signed_ranking_correction(question.replace("largest", "smallest"), source, bad_result),
+                         "The terminal result disagreed with the signed entries. West has the smallest net balance at 11 units.")
+
+    async def test_spoken_signed_ranking_corrects_an_approved_command_that_flipped_signs(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use the reviewed source.", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        request = "Read the file balances.txt, which station has the largest net balance, and how many tokens does it have?"
+        command = "python3 compare.py balances.txt"
+        source = {"command": "cat balances.txt", "status": "ok", "exit_code": 0,
+                  "stdout": "Station movements\nAlder +14\nMoss +28\nAlder +9\nMoss -17\nBirch +19\nAlder -2"}
+        calculation = {"command": command, "status": "ok", "exit_code": 0,
+                       "stdout": "Moss has the largest net balance with 45 tokens."}
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="reviewed-source", name="run_command", arguments={"command": source["command"]})]),
+            ModelResponse(content="Moss has 45 tokens.", provider="ollama", model="fixture"),
+            ModelResponse(content={"command": command}, provider="ollama", model="fixture"),
+        ]
+        turn = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+            "metadata": {"input_modality": "voice"},
+        }})
+
+        async def approve(review_id):
+            tasks = BackgroundTasks()
+            await self.service.approve_request(review_id, actor_user_id="user-1",
+                                               reason="Review this fixture command.", background_tasks=tasks)
+            await tasks()
+
+        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                          side_effect=[source, calculation]) as execute:
+            await approve(turn["approval_request"]["id"])
+            approvals = (await self.service.list_approval_requests(chat.id))["items"]
+            calculation_review, = [row for row in approvals if row["status"] == "pending"]
+            self.assertEqual(calculation_review["proposed_payload"]["arguments"], {"command": command})
+            await approve(calculation_review["id"])
+
+        self.assertEqual(execute.await_count, 2)
+        saved = (await self.service.list_messages(chat.id))["items"]
+        reply, = [row for row in saved if row["message_type"] == "assistant_text"]
+        self.assertEqual(reply["plain_text"],
+                         "The terminal result disagreed with the signed entries. Alder has the largest net balance at 21 tokens.")
+        self.assertTrue(reply["metadata"]["terminal_calculation_corrected"])
+        self.assertIn(calculation["stdout"], [row["content"]["result"]["stdout"] for row in saved
+                                             if row["message_type"] == "tool_result"])
+
+    async def test_spoken_missing_file_gives_the_model_evidence_for_a_reviewed_directory_check(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use actual receipts.", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"id": "spoken-missing-file", "created_by_user_id": "user-1"})
+        request = ("Read the scores file named scores.txt. If it is missing, look for it in the current folder. "
+                   "Give me the total points for all teams.")
+        first_command = 'cat scores.txt 2>/dev/null || echo "File not found"'
+        directory_check = {"command": "ls -1", "cwd": "/reviewed-workspace", "mode": "bash"}
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="missing-scores", name="run_command", arguments={"command": first_command, "mode": "bash"})]),
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="list-scores-folder", name="run_command", arguments=directory_check)]),
+            ModelResponse(content="I found scores.csv. Should I read it?", provider="ollama", model="fixture"),
+        ]
+        submitted = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request,
+            "content": {"text": request}, "metadata": {"input_modality": "voice"},
+        }})
+        origin = submitted["message"]["id"]
+        first = submitted["approval_request"]
+        self.assertEqual(first["proposed_payload"]["arguments"]["command"], first_command)
+
+        async def approve(approval):
+            background = BackgroundTasks()
+            await self.service.approve_request(approval["id"], actor_user_id="user-1", reason="Fixture review.",
+                                               background_tasks=background)
+            await background()
+
+        receipt = {"status": "ok", "exit_code": 0, "shell": "bash", "mode": "bash", "cwd": "/reviewed-workspace"}
+        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                          side_effect=[
+                              {**receipt, "command": first_command, "stdout": "File not found\n"},
+                              {**receipt, "command": directory_check["command"], "stdout": "notes.txt\nscores.csv\n"},
+                          ]) as execute:
+            await approve(first)
+            pending = (await self.service.list_approval_requests(chat.id))["items"]
+            listing = next(item for item in pending if item["status"] == "pending")
+            self.assertEqual(listing["origin_message_id"], origin)
+            self.assertEqual(listing["proposed_payload"]["arguments"], directory_check)
+            self.assertTrue(any(
+                role == "system" and name == "terminal_read_evidence" and "explicitly asks for that folder check" in content
+                for role, content, name in _FakeModelClient.seen_messages[-1]
+            ))
+            self.assertTrue(any(role == "tool" and "File not found" in str(content)
+                                for role, content, _name in _FakeModelClient.seen_messages[-1]))
+            execute.assert_awaited_once()
+            await approve(listing)
+
+        self.assertEqual(execute.await_count, 2)
+        conversation = (await self.service.list_messages(chat.id))["items"]
+        self.assertEqual([row["plain_text"] for row in conversation if row["message_type"] == "assistant_text"],
+                         ["I found scores.csv. Should I read it?"])
+        self.assertEqual([row["id"] for row in conversation if row["role"] == "user"], [origin])
+
+
+    async def test_spoken_correction_can_require_a_fresh_reviewed_file_read(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"id": "fresh-spoken-file-read", "created_by_user_id": "user-1"})
+        await self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=chat.id, role=ConversationRole.ASSISTANT, message_type=ConversationMessageType.ASSISTANT_TEXT,
+            plain_text="The previous total for Oak was 18.", content={"text": "The previous total for Oak was 18."},
+        ))
+        _FakeModelClient.responses = [
+            ModelResponse(content="Oak has 18 points.", provider="ollama", model="fixture"),
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="fresh-score-read", name="run_command", arguments={"command": "cat scores.csv"})]),
+            ModelResponse(content="Oak has 120 points.", provider="ollama", model="fixture"),
+        ]
+        request = "Please, read scores.csv again and tell me the total points for Oak only."
+        submitted = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request,
+            "content": {"text": request}, "metadata": {"input_modality": "voice"},
+        }})
+        approval = submitted["approval_request"]
+        self.assertEqual(approval["proposed_payload"]["arguments"], {"command": "cat scores.csv"})
+        before_review = (await self.service.list_messages(chat.id))["items"]
+        self.assertFalse(any(item["plain_text"] == "Oak has 18 points." for item in before_review))
+        self.assertTrue(any("Propose a fresh read for this turn" in str(content)
+                            for _, content, _ in _FakeModelClient.seen_messages[0]))
+
+        background = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                          return_value={"status": "ok", "exit_code": 0, "command": "cat scores.csv",
+                                        "stdout": "team,points\nOak,15\nPine,98\nOak,7"}) as execution:
+            await self.service.approve_request(approval["id"], actor_user_id="user-1", reason="Read new scores.",
+                                               background_tasks=background)
+            await background()
+        execution.assert_awaited_once()
+        self.assertEqual(len(_FakeModelClient.seen_messages), 2)
+        completed = (await self.service.list_messages(chat.id))["items"]
+        scoped = [item for item in completed if item["metadata"].get("turn_id") == f"turn:{submitted['message']['id']}"]
+        self.assertEqual([item["plain_text"] for item in scoped if item["message_type"] == "assistant_text"],
+                         ["For Oak only, the total is 22."])
+
+    async def test_calendar_reread_requires_a_fresh_receipt_from_the_previous_source(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools.", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        calendar = ("BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Design Review\nDTSTART:20261210T094500Z\n"
+                    "LOCATION:Cedar Room\nEND:VEVENT\nEND:VCALENDAR\n")
+        shifted = calendar.replace("094500Z", "224000Z").replace("Cedar", "Maple")
+
+        def read(command, call_id):
+            return ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[
+                ModelToolCall(id=call_id, name="run_command", arguments={"command": command}),
+            ])
+
+        async def submit(text):
+            return await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+                "metadata": {"input_modality": "voice"},
+            }})
+
+        async def approve(review, stdout):
+            background = BackgroundTasks()
+            with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                              return_value={"status": "ok", "exit_code": 0, "cwd": "/fixture",
+                                            "command": review["proposed_payload"]["arguments"]["command"],
+                                            "stdout": stdout}) as execute:
+                await self.service.approve_request(review["id"], actor_user_id="user-1", reason="Review source read.",
+                                                   background_tasks=background)
+                await background()
+            execute.assert_awaited_once()
+
+        _FakeModelClient.responses = [read("cat workshop.ics", "initial-calendar")]
+        original = await submit("What time does Design Review start in Singapore time, and which room is it in?")
+        await approve(original["approval_request"], calendar)
+
+        stale = "Design Review starts at 17:45 in Cedar Room."
+        _FakeModelClient.responses = [ModelResponse(content=stale, provider="ollama", model="fixture"),
+                                      read("cat /fixture/workshop.ics", "current-calendar")]
+        reread = await submit("Read the file again, and report Singapore time, and room for design review.")
+        review = reread["approval_request"]
+        self.assertEqual(review["proposed_payload"]["arguments"], {"command": "cat /fixture/workshop.ics"})
+        before = (await self.service.list_messages(chat.id))["items"]
+        self.assertFalse(any(message["plain_text"] == stale for message in before))
+        await approve(review, shifted)
+        completed = (await self.service.list_messages(chat.id))["items"]
+        active = f"turn:{reread['message']['id']}"
+        self.assertEqual([item["plain_text"] for item in completed if item["message_type"] == "assistant_text"
+                          and item["metadata"].get("turn_id") == active],
+                         ["Design Review starts at 06:40 Singapore time on December 11 in Maple Room."])
+
+        _FakeModelClient.responses = [
+            ModelResponse(content="It is still in Maple Room.", provider="ollama", model="fixture"),
+            read("cat /fixture/workshop.ics", "named-calendar-reread"),
+            ModelResponse(content="Design Review is in Cedar Room.", provider="ollama", model="fixture"),
+        ]
+        named_reread = await submit("Read the workshop file again. Which room is Design Review in?")
+        review = named_reread["approval_request"]
+        self.assertEqual(review["proposed_payload"]["arguments"], {"command": "cat /fixture/workshop.ics"})
+        await approve(review, calendar)
+        completed = (await self.service.list_messages(chat.id))["items"]
+        active = f"turn:{named_reread['message']['id']}"
+        self.assertEqual([item["plain_text"] for item in completed if item["message_type"] == "assistant_text"
+                          and item["metadata"].get("turn_id") == active],
+                         ["Design Review is in Cedar Room."])
+
+    async def test_compacted_handoff_reread_requires_a_current_receipt(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools.", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        await self.context.memory_repo.create(MemoryRecord(
+            scope="conversation", conversation_id=chat.id, source_conversation_id=chat.id,
+            source="compact_tool", memory_type="context_pack", metadata={"mode": "handoff"},
+            content=("Current state\nThe dispatch-note.txt file belongs to Cedar Atlas.\n\n"
+                     "Recent tool outcomes (historical; verify current state before acting)\n"
+                     "- old-receipt: Gate 6."),
+            tags=["context_pack", "conversation", "handoff"],
+        ))
+        _FakeModelClient.responses = [
+            ModelResponse(content="The current gate is 6.", provider="ollama", model="fixture"),
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="fresh-dispatch-read", name="run_command", arguments={"command": "cat dispatch-note.txt"})]),
+            ModelResponse(content="The current gate is 9. The title is Cedar Atlas.", provider="ollama", model="fixture"),
+        ]
+        text = "Please read the dispatch note again and tell me the current gate and handoff title."
+        submitted = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": text, "content": {"text": text},
+            "metadata": {"input_modality": "voice"},
+        }})
+        review = submitted["approval_request"]
+        self.assertEqual(review["proposed_payload"]["arguments"], {"command": "cat dispatch-note.txt"})
+        self.assertTrue(any("Read dispatch-note.txt with the terminal now." in str(content)
+                            for _, content, _ in _FakeModelClient.seen_messages[-1]))
+        self.assertFalse(any(item["plain_text"] == "The current gate is 6."
+                             for item in (await self.service.list_messages(chat.id))["items"]))
+
+        background = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                          return_value={"status": "ok", "exit_code": 0, "command": "cat dispatch-note.txt",
+                                        "stdout": "Current gate: 9."}) as execution:
+            await self.service.approve_request(review["id"], actor_user_id="user-1", reason="Verify the updated note.",
+                                               background_tasks=background)
+            await background()
+        execution.assert_awaited_once()
+        rows = (await self.service.list_messages(chat.id))["items"]
+        self.assertEqual([row["plain_text"] for row in rows if row["message_type"] == "assistant_text"],
+                         ["The current gate is 9. The title is Cedar Atlas."])
+
+    def test_spoken_subtotal_requires_an_exact_unambiguous_scope(self) -> None:
+        from app.services.conversations.file_totals import reviewed_column_total
+
+        receipt = {"command": "cat results.tsv", "exit_code": 0,
+                   "stdout": "team\tdivision\tpoints\nOak\tEast\t4.5\nPine\tOak\t900\nOak\tWest\t-2\n"}
+        self.assertEqual(reviewed_column_total(
+            "Read results.tsv and tell me the subtotal points for team Oak only.", receipt),
+            "For Oak only, the total is 2.5.")
+        self.assertIsNone(reviewed_column_total("Read results.tsv and tell me the total points for Oak only.", receipt))
+        self.assertIsNone(reviewed_column_total("Read other.tsv and tell me the total points for team Oak only.", receipt))
+        self.assertIsNone(reviewed_column_total(
+            "Read results.tsv and tell me the total points for team Maple only.", receipt))
+        self.assertIsNone(reviewed_column_total(
+            "Read results.tsv and tell me the total points for team Oak only.",
+            {**receipt, "stdout": "team\tpoints\nTeam Oak\t25\nOak\t4"}))
+
+    async def test_spoken_calculation_verifies_a_mistranscribed_label_before_reply(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use scores.csv for team points.", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"id": "voice-team-label", "created_by_user_id": "user-1"})
+
+        invented = 'There is no team named "oak ole" in the `scores.csv` file. The available teams are Oakland and Oaks.'
+        read_command = "Get-Content -LiteralPath scores.csv"
+        _FakeModelClient.responses = [
+            ModelResponse(content=invented, provider="ollama", model="fixture"),
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="verify-labels", name="run_command", arguments={"command": read_command, "mode": "powershell"})]),
+            ModelResponse(content='There is no "oak ole" in scores.csv. Did you mean Oak? Oak has 18 points.',
+                          provider="ollama", model="fixture"),
+        ]
+        transcript = "Add the points for oak ole"
+        outcome = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": transcript,
+            "content": {"text": transcript}, "metadata": {"input_modality": "voice"},
+        }})
+        review = outcome["approval_request"]
+        self.assertEqual(review["proposed_payload"]["arguments"]["command"], read_command)
+        self.assertFalse(any(item["message_type"] == "assistant_text"
+                             for item in (await self.service.list_messages(chat.id))["items"]))
+        background = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                          return_value={"status": "ok", "exit_code": 0, "command": read_command,
+                                        "stdout": "team,points\nOak,11\nPine,7\nOak,7\nElm,19"}) as execution:
+            await self.service.approve_request(review["id"], actor_user_id="user-1", reason="Read the fixture scores.",
+                                               background_tasks=background)
+            await background()
+        execution.assert_awaited_once()
+        saved = (await self.service.list_messages(chat.id))["items"]
+        replies = [item["plain_text"] for item in saved if item["message_type"] == "assistant_text"]
+        self.assertEqual(replies, ['There is no "oak ole" in scores.csv. Did you mean Oak? Oak has 18 points.'])
+
+    async def test_spoken_calculation_asks_for_source_after_repeated_unsupported_labels(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools.", model_profile_id="profile-local"))
+        chat = await self.service.create_conversation({"id": "voice-no-score-source", "created_by_user_id": "user-1"})
+        invented = ModelResponse(content="The only teams listed in scores.csv are Oak and Elm.",
+                                 provider="ollama", model="fixture")
+        _FakeModelClient.responses = [invented, invented]
+        transcript = "Add the points for oak ole"
+        outcome = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": transcript,
+            "content": {"text": transcript}, "metadata": {"input_modality": "voice"},
+        }})
+        self.assertEqual(outcome["assistant_message"]["plain_text"],
+                         "Which file should I read to verify the name?")
+        self.assertEqual((await self.service.list_approval_requests(chat.id))["items"], [])
+
+    async def test_spoken_calculation_recovery_reports_the_missing_file_from_its_receipt(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"id": "voice-missing-calculation", "created_by_user_id": "user-1"})
+        command = "cat scores.csv"
+        missing_draft = ModelResponse(content="scores.csv was not found.", provider="ollama", model="fixture")
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="read-missing-scores", name="run_command", arguments={"command": command})]),
+            missing_draft,
+            missing_draft,
+        ]
+        transcript = "Please read the scores file and tell me the total points for all teams."
+        submitted = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": transcript,
+            "content": {"text": transcript}, "metadata": {"input_modality": "voice"},
+        }})
+        continuation = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                          return_value={"status": "error", "exit_code": 1, "command": command, "stdout": "",
+                                        "stderr": "cat: scores.csv: No such file or directory"}) as execution:
+            await self.service.approve_request(submitted["approval_request"]["id"], actor_user_id="user-1",
+                                               reason="Exact reviewed read.", background_tasks=continuation)
+            await continuation()
+
+        execution.assert_awaited_once()
+        approvals = (await self.service.list_approval_requests(chat.id))["items"]
+        self.assertEqual([item["status"] for item in approvals], ["approved"])
+        messages = (await self.service.list_messages(chat.id))["items"]
+        replies = [item for item in messages if item["message_type"] == "assistant_text"]
+        self.assertEqual([item["plain_text"] for item in replies],
+                         ["The terminal couldn’t find scores.csv. Where should I look for it?"])
+        self.assertEqual(replies[0]["metadata"]["turn_id"], f"turn:{submitted['message']['id']}")
+
+    async def test_empty_calculation_receipt_requires_source_evidence_before_subtotal(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local calculation fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"id": "voice-subtotal", "created_by_user_id": "user-1"})
+
+        wrong_filter = "awk -F, '$1 == \"Team Oak\" {sum+=$2} END {print sum}' scores.csv"
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="filter-wrong-label", name="run_command", arguments={"command": wrong_filter})]),
+            ModelResponse(content="The subtotal for Team Oak is 120. If you want, I can check again.",
+                          provider="ollama", model="fixture"),
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="read-labelled-rows", name="run_command", arguments={"command": "cat scores.csv"})]),
+            ModelResponse(content="The subtotal for Team Oak is 18.", provider="ollama", model="fixture"),
+        ]
+        request = "Calculate the subtotal for Team Oak only, using the existing scores file."
+        submitted = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request,
+            "content": {"text": request}, "metadata": {"input_modality": "voice"},
+        }})
+        first_review = submitted["approval_request"]
+        first_continuation = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                          return_value={"status": "ok", "exit_code": 0, "stdout": "\n"}) as execution:
+            await self.service.approve_request(first_review["id"], actor_user_id="user-1", reason="Read the fixture.",
+                                               background_tasks=first_continuation)
+            await first_continuation()
+        execution.assert_awaited_once()
+
+        approvals = (await self.service.list_approval_requests(chat.id))["items"]
+        second_review = next(item for item in approvals if item["status"] == "pending")
+        self.assertEqual(second_review["proposed_payload"]["arguments"], {"command": "cat scores.csv"})
+        self.assertTrue(any(isinstance(content, str) and "verify the columns and stored row labels" in content
+                            for _, content, _ in _FakeModelClient.seen_messages[-1]))
+        saved = (await self.service.list_messages(chat.id))["items"]
+        self.assertFalse(any(item["message_type"] == "assistant_text" for item in saved))
+
+        second_continuation = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                          return_value={"status": "ok", "exit_code": 0, "stdout": "team,points\nOak,11\nOak,7"}):
+            await self.service.approve_request(second_review["id"], actor_user_id="user-1", reason="Read both rows.",
+                                               background_tasks=second_continuation)
+            await second_continuation()
+        saved = (await self.service.list_messages(chat.id))["items"]
+        final = [item for item in saved if item["message_type"] == "assistant_text"]
+        self.assertEqual([item["plain_text"] for item in final], ["The subtotal for Team Oak is 18."])
+        self.assertEqual(final[0]["metadata"]["turn_id"], f"turn:{submitted['message']['id']}")
+
+    async def test_approved_voice_turn_keeps_its_selected_local_backup(self) -> None:
+        self.context.llm_provider_registry.register("ollama", OllamaModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Voice backup fixture", provider="ollama", model="daily:27b",
+            base_url="http://localhost:11434", fallback_strategy="manual",
+            fallback_models=[{"model": "backup:9b"}], parameters={"voice_primary_timeout_seconds": 0.2},
+        ))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use the terminal when asked.", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="owner", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        models = []
+        command = "cat answer.txt"
+
+        async def generate(client, messages, **kwargs):
+            models.append(client.profile.model)
+            if len(models) == 1:
+                return ModelResponse(content=None, provider="ollama", model=client.profile.model, tool_calls=[
+                    ModelToolCall(id="reviewed-read", name="run_command", arguments={"command": command}),
+                ])
+            if len(models) == 2:
+                self.assertTrue(any(item.role == "tool" and "Cedar Room" in str(item.content) for item in messages))
+            return ModelResponse(content="Cedar Room" if len(models) == 2 else "Hello.",
+                                 provider="ollama", model=client.profile.model)
+
+        def message(text):
+            return {"message": {"role": "user", "message_type": "user_text", "plain_text": text,
+                                "content": {"text": text}, "metadata": {"input_modality": "voice"}}}
+
+        with (patch.object(OllamaModelClient, "agenerate_text", new=generate),
+              patch.object(OllamaModelClient, "voice_preload_pending", side_effect=[True, False]),
+              patch.object(OllamaModelClient, "voice_gpu_runner_resident", new_callable=AsyncMock, return_value=True)):
+            submitted = await self.service.post_message(chat.id, message("Read answer.txt and tell me the room name."))
+            self.assertIn("approval_request", submitted, (models, submitted))
+            continuation = BackgroundTasks()
+            receipt = {"status": "ok", "exit_code": 0, "command": command, "stdout": "Cedar Room"}
+            with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                              return_value=receipt) as execute:
+                await self.service.approve_request(submitted["approval_request"]["id"], actor_user_id="owner",
+                                                   reason="Review the fixture read.", background_tasks=continuation)
+                await continuation()
+            execute.assert_awaited_once()
+            fresh = await self.service.post_message(chat.id, message("Say hello."))
+
+        self.assertEqual(models, ["backup:9b", "backup:9b", "daily:27b"])
+        rows = (await self.service.list_messages(chat.id))["items"]
+        answer = next(item for item in rows if item["plain_text"] == "Cedar Room")
+        self.assertEqual(answer["metadata"]["turn_id"], f"turn:{submitted['message']['id']}")
+        self.assertEqual(fresh["assistant_message"]["plain_text"], "Hello.")
+
+    async def test_spoken_fallback_read_continues_after_missing_terminal_utility(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local fallback fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"id": "voice-calendar-fallback", "created_by_user_id": "user-1"})
+
+        check = 'which iCalTool || echo "iCalTool not found"'
+        read = "cat workshop.ics"
+        draft = "iCalTool was not found. Please confirm the path to the workshop calendar file."
+        answer = "Design Review starts at 10:20 Singapore time in Maple Room."
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="calendar-tool-check", name="run_command", arguments={"command": check})]),
+            ModelResponse(content=draft, provider="ollama", model="fixture"),
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="calendar-fallback-read", name="run_command", arguments={"command": read})]),
+            ModelResponse(content=answer, provider="ollama", model="fixture"),
+        ]
+        request = ("Check for iCalTool. If it's missing, read the workshop calendar file and tell me the "
+                   "Design Review time in Singapore and its room.")
+        submitted = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+            "metadata": {"input_modality": "voice"},
+        }})
+        receipt = {"status": "ok", "exit_code": 0, "command": check, "stdout": "iCalTool not found",
+                   "cwd": "/workshop", "mode": "auto", "shell": "bash"}
+        after_check = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute",
+                          new_callable=AsyncMock, return_value=receipt) as execute:
+            await self.service.approve_request(submitted["approval_request"]["id"], actor_user_id="user-1",
+                                               reason="Review the fixture utility check.", background_tasks=after_check)
+            await after_check()
+        execute.assert_awaited_once()
+
+        approvals = (await self.service.list_approval_requests(chat.id))["items"]
+        listing, = [item for item in approvals if item["status"] == "pending"]
+        self.assertEqual(listing["proposed_payload"]["arguments"],
+                         {"command": "ls -1", "cwd": "/workshop", "mode": "auto"})
+        self.assertEqual(listing["metadata"]["turn_id"], f"turn:{submitted['message']['id']}")
+        self.assertEqual(len(_FakeModelClient.seen_messages), 2)
+        after_listing = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                          return_value={**receipt, "command": "ls -1", "stdout": "notes.txt\nworkshop.ics\n"}):
+            await self.service.approve_request(listing["id"], actor_user_id="user-1",
+                                               reason="Review the fixture directory listing.", background_tasks=after_listing)
+            await after_listing()
+
+        approvals = (await self.service.list_approval_requests(chat.id))["items"]
+        pending, = [item for item in approvals if item["status"] == "pending"]
+        self.assertEqual(pending["proposed_payload"]["arguments"], {"command": read})
+        self.assertEqual(pending["metadata"]["turn_id"], f"turn:{submitted['message']['id']}")
+        saved = (await self.service.list_messages(chat.id))["items"]
+        self.assertFalse(any(message["plain_text"] == draft for message in saved))
+
+        result = {
+            "status": "ok", "exit_code": 0, "command": read,
+            "stdout": "DTSTART:20261210T022000Z\nSUMMARY:Design Review\nLOCATION:Maple Room\n",
+        }
+        after_read = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute",
+                          new_callable=AsyncMock, return_value=result) as execute:
+            await self.service.approve_request(pending["id"], actor_user_id="user-1",
+                                               reason="Review the fixture calendar read.", background_tasks=after_read)
+            await after_read()
+        execute.assert_awaited_once()
+        final = (await self.service.list_messages(chat.id))["items"]
+        self.assertEqual([item["plain_text"] for item in final if item["message_type"] == "assistant_text"], [answer])
+
+    def test_terminal_fallback_only_follows_an_unresolved_utility_probe(self) -> None:
+        from app.services.conversations.core import _terminal_fallback_listing, _terminal_fallback_pending
+
+        request = "Check for the utility. If it's missing, read the workshop calendar file."
+        result = {"status": "error", "exit_code": 2,
+                  "command": 'which iCalTool || find /usr/bin -name "iCalTool" | head -5; echo ---',
+                  "stdout": "---"}
+        self.assertTrue(_terminal_fallback_pending(request, result))
+        self.assertFalse(_terminal_fallback_pending("Check for the utility.", result))
+        self.assertFalse(_terminal_fallback_pending("If it's missing, read the public webpage.", result))
+        self.assertFalse(_terminal_fallback_pending(request, {**result, "command": "cat missing.ics"}))
+        self.assertFalse(_terminal_fallback_pending(request, {**result, "command": "which iCalTool || cat missing.ics"}))
+        self.assertFalse(_terminal_fallback_pending(request, {**result, "status": "ok", "stdout": "/bin/iCalTool"}))
+        self.assertTrue(_terminal_fallback_pending(request, {**result, "status": "ok", "exit_code": 0,
+                        "command": 'which iCalTool; find /usr/bin -name "iCalTool" 2>/dev/null | head -5', "stdout": ""}))
+        self.assertFalse(_terminal_fallback_pending(request, {**result, "status": "ok", "exit_code": 0,
+                         "command": "which iCalTool >/dev/null", "stdout": ""}))
+        windows = {"cwd": r"C:\Workshops", "mode": "auto", "shell": "powershell"}
+        self.assertEqual(_terminal_fallback_listing(request, windows),
+                         {"command": "Get-ChildItem -Name", "cwd": r"C:\Workshops", "mode": "auto"})
+        self.assertIsNone(_terminal_fallback_listing("If it is missing, read workshop.ics.", windows))
+
+    def test_reviewed_calendar_converts_the_exact_event_start_and_preserves_scope(self) -> None:
+        from app.services.conversations.calendar_evidence import reviewed_calendar_answer
+
+        calendar = (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+            "BEGIN:VEVENT\r\nDTSTART:20261210T010000Z\r\nSUMMARY:Operations Update\r\n"
+            "LOCATION:Pine Room\r\nEND:VEVENT\r\n"
+            "BEGIN:VEVENT\r\nDTSTART:20261210T022000Z\r\nSUMMARY:Design Review\r\n"
+            "LOCATION:Maple\r\n  Room\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        receipt = {"command": "cat workshop.ics", "exit_code": 0, "stdout": calendar}
+        query = (
+            "Use the terminal to check for the optional program, I call tool. "
+            "If it's missing, read the workshop calendar file. "
+            "What time does design review start in Singapore time, and which room is it in?"
+        )
+        self.assertEqual(reviewed_calendar_answer(query, receipt),
+                         "Design Review starts at 10:20 Singapore time in Maple Room.")
+        supplied = "I put workshop.ics in the workspace. Please read it again and report the Singapore time and room for Design Review."
+        shifted = {**receipt, "stdout": calendar.replace("T022000Z", "T204500Z")}
+        self.assertEqual(reviewed_calendar_answer(supplied, shifted),
+                         "Design Review starts at 04:45 Singapore time on December 11 in Maple Room.")
+        transcribed = "Read the file again, and report Singapore time, and room for design review."
+        self.assertEqual(reviewed_calendar_answer(transcribed, shifted),
+                         "Design Review starts at 04:45 Singapore time on December 11 in Maple Room.")
+        spoken = (
+            "I put workshop dot ICS in the workspace please read it again "
+            "and report a Singapore time and room for design review"
+        )
+        updated = {**receipt, "stdout": calendar.replace("T022000Z", "T094500Z").replace("Maple", "Cedar")}
+        self.assertEqual(reviewed_calendar_answer(spoken, updated),
+                         "Design Review starts at 17:45 Singapore time in Cedar Room.")
+        self.assertIsNone(reviewed_calendar_answer(spoken.replace("workshop", "other"), updated))
+        joined = "readworkshop.ics, and report Singapore time, and room for design review."
+        self.assertEqual(reviewed_calendar_answer(joined, updated),
+                         "Design Review starts at 17:45 Singapore time in Cedar Room.")
+        self.assertIsNone(reviewed_calendar_answer(joined.replace("workshop", "other"), updated))
+        for unsupported in (
+                {**receipt, "command": "head workshop.ics"},
+                {**receipt, "command": "cat other.ics"},
+                {**receipt, "truncated": True},
+                {**receipt, "stdout": calendar.replace("T022000Z", "T022000")},
+                {**receipt, "stdout": calendar.replace("SUMMARY:Design Review", "RRULE:FREQ=WEEKLY\r\nSUMMARY:Design Review")},
+                {**receipt, "stdout": calendar.replace("SUMMARY:Operations Update", "SUMMARY:Design Review")},
+        ):
+            with self.subTest(unsupported=unsupported):
+                self.assertIsNone(reviewed_calendar_answer(supplied, unsupported))
+        self.assertIsNone(reviewed_calendar_answer(f"Send an invite first. {query}", receipt))
+
+    async def test_explicit_desktop_first_read_precedes_terminal_review(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        chat = await self.service.create_conversation({"id": "read-window-first", "created_by_user_id": "user-1"})
+        _FakeModelClient.responses = [
+            ModelResponse(provider="fake", tool_calls=[ModelToolCall(
+                id=call_id, name=name, arguments=arguments)], content=None)
+            for call_id, name, arguments in (
+                ("premature-terminal", "run_command", {"command": "cat /tmp/notepad.txt"}),
+                ("window-list", "desktop_apps", {"action": "windows"}),
+                ("window-read", "desktop_apps", {"action": "read", "window_id": 61}),
+                ("stock-file-read", "run_command", {"command": "cat stock.csv"}),
+            )
+        ]
+        with patch.object(ConversationService, "_execute_conversation_connector_tool", new_callable=AsyncMock,
+                          side_effect=[{"result": {"status": "ok", "windows": [{"window_id": 61}]}},
+                                       {"result": {"status": "ok", "window_id": 61, "elements": []}}]):
+            reply = await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text",
+                "plain_text": "Read the already open Notepad first. Then compare the result with stock.csv.",
+            }})
+
+        self.assertEqual(reply["approval_request"]["proposed_payload"]["arguments"]["command"], "cat stock.csv")
+        saved = (await self.service.list_messages(chat.id))["items"]
+        self.assertEqual(sum(item["message_type"] == "approval_request" for item in saved), 1)
+        refused = next(item for item in saved if item["tool_call_id"] == "premature-terminal")
+        self.assertFalse(refused["content"]["result"]["approval_created"])
 
     async def test_admitted_missing_check_runs_before_final_reply(self) -> None:
         await self.setup_service.create_main_agent(MainAgentSetupConfig(
@@ -1273,6 +2330,63 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_model_timeout_is_explained_and_omitted_from_later_model_input(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        with patch.object(_FakeModelClient, "generate_text", side_effect=ReadTimeout("")):
+            result = await self.service.post_message(conversation.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": "Find the start time for the design review.",
+            }})
+        response = result["assistant_message"]
+        self.assertEqual(response["plain_text"], "The model timed out while I was working on your request.")
+        self.assertEqual(response["metadata"]["error"], "model_timeout")
+        await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": "Try finding the design review time again.",
+        }})
+        provider_input = [text for _, text, _ in _FakeModelClient.seen_messages[-1]]
+        self.assertNotIn(response["plain_text"], provider_input)
+        self.assertTrue(any("Try finding the design review time again." in (text or "") for text in provider_input))
+
+    async def test_exhausted_model_fallback_has_a_reason_without_replaying_provider_diagnostics(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        failure = ModelFallbackExhaustedError("Fixture private diagnostic", attempts=[{
+            "model": "backup", "category": "timeout", "error": "Fixture private diagnostic",
+        }], last_error=ReadTimeout("Fixture private diagnostic"))
+        with patch.object(_FakeModelClient, "generate_text", side_effect=failure):
+            result = await self.service.post_message(conversation.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": "Find the start time for the design review.",
+            }})
+        response = result["assistant_message"]
+        self.assertEqual(response["metadata"]["error"], "model_timeout")
+        self.assertNotIn("Fixture private diagnostic", response["plain_text"])
+        events = await self.context.execution_store.list_events(f"conversation-audit-{conversation.id}")
+        event = next(item for item in events if item.event_type == ExecutionEventType.MODEL_FALLBACK_FAILED)
+        self.assertEqual(event.payload["attempts"], [{"model": "backup", "category": "timeout"}])
+        self.assertIsNotNone(event.model_request_id)
+
+    async def test_spoken_provider_failure_keeps_diagnostics_out_of_the_reply_and_next_turn(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        diagnostic = "Fixture detail for http://internal-model.example.test/api/chat"
+        with patch.object(_FakeModelClient, "generate_text", side_effect=RuntimeError(diagnostic)):
+            result = await self.service.post_message(conversation.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": "What is two plus two?",
+                "metadata": {"input_modality": "voice"},
+            }})
+        response = result["assistant_message"]
+        self.assertEqual(response["plain_text"], "I couldn’t get a response from the configured models.")
+        self.assertEqual(response["metadata"]["error"], "model_unavailable")
+        await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": "How about now?",
+        }})
+        provider_input = [text for _, text, _ in _FakeModelClient.seen_messages[-1]]
+        self.assertNotIn(response["plain_text"], provider_input)
+        self.assertFalse(any(diagnostic in (text or "") for text in provider_input))
 
     async def test_legacy_oversized_provider_error_is_safe_to_display_without_rewriting_history(self) -> None:
         await self.setup_service.create_main_agent(MainAgentSetupConfig(
@@ -2265,25 +3379,13 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
 
         assert _FakeModelClient.last_system_message is not None
         self.assertNotIn("Main Agent Capability Catalog:", _FakeModelClient.last_system_message)
-        self.assertIn("create the UI approval request", _FakeModelClient.last_system_message)
-        self.assertIn("backend apply/persist step", _FakeModelClient.last_system_message)
-        self.assertIn("backend/UI mismatch", _FakeModelClient.last_system_message)
+        self.assertNotIn("Workflow Planning Contract", _FakeModelClient.last_system_message)
+        self.assertIn("Use saved receipts to report actions", _FakeModelClient.last_system_message)
         tool_names = [
             tool["function"]["name"]
             for tool in (_FakeModelClient.seen_tools[-1] or [])
         ]
-        actions = {action for item in (_FakeModelClient.seen_tools[-1] or [])
-                   for action in item["function"]["parameters"].get("properties", {}).get("action", {}).get("enum", [])}
-        for name, action in [
-            ("get_workflow", "workflow_get"), ("list_workflows", "workflow_list"),
-            ("propose_workflow_create", "workflow_propose_create"),
-            ("propose_workflow_update", "workflow_propose_update"),
-            ("run_workflow", "workflow_run"), ("list_tools", "tool_list"), ("get_tool", "tool_get"),
-            ("propose_tool_create", "tool_propose_create"), ("propose_tool_update", "tool_propose_update"),
-            ("list_memories", "memory_list"), ("remember_memory", "memory_remember"),
-            ("update_memory", "memory_update"), ("delete_memory", "memory_delete"),
-        ]:
-            self.assertTrue(name in tool_names or action in actions, name)
+        self.assertEqual(tool_names, ["run_command", "agency_capability"])
         messages = await self.service.list_messages(conversation.id)
         self.assertEqual(
             [item["message_type"] for item in messages["items"]],
@@ -2295,6 +3397,26 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("workflow-hidden", workflow_ids)
 
     async def test_main_agent_injects_user_scoped_durable_memories(self) -> None:
+        await self.setup_service.create_main_agent(
+            MainAgentSetupConfig(
+                agent_name="Main Agent",
+                agent_description="Configured for tests.",
+                agent_instructions="Answer briefly.",
+                model_profile_id="profile-fake",
+                profile_id="main-agent-profile",
+            )
+        )
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        for record in (
+            MemoryRecord(id="memory-inactive", scope="user", created_by_user_id="user-1",
+                         agent_id=profile.agent_id, status="archived", content="Archived timezone is Europe/Paris."),
+            MemoryRecord(id="memory-sensitive", scope="user", created_by_user_id="user-1",
+                         agent_id=profile.agent_id, sensitive=True, content="Private timezone is America/Anchorage."),
+            MemoryRecord(id="memory-foreign-workspace", scope="workspace", workspace_id="workspace-test",
+                         metadata={"owner_ids":["user-2"]}, agent_id=profile.agent_id,
+                         content="Unshared timezone is Europe/Athens."),
+        ):
+            await self.context.memory_repo.create(record)
         await self.context.memory_repo.create(
             MemoryRecord(
                 id="memory-user-1",
@@ -2309,23 +3431,16 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                 id="memory-user-2",
                 scope="user",
                 created_by_user_id="user-2",
+                agent_id=profile.agent_id,
                 content="The user's timezone preference is America/New_York.",
                 summary="Timezone preference is America/New_York.",
-            )
-        )
-        await self.setup_service.create_main_agent(
-            MainAgentSetupConfig(
-                agent_name="Main Agent",
-                agent_description="Configured for tests.",
-                agent_instructions="Answer briefly.",
-                model_profile_id="profile-fake",
-                profile_id="main-agent-profile",
             )
         )
         conversation = await self.service.create_conversation(
             {
                 "id": "conversation-memory-user-1",
                 "created_by_user_id": "user-1",
+                "workspace_id": "workspace-test",
                 "channel_type": "api",
             }
         )
@@ -2344,9 +3459,10 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         )
 
         assert _FakeModelClient.last_system_message is not None
-        self.assertIn("Relevant durable memories", _FakeModelClient.last_system_message)
+        self.assertIn("Facts and preferences", _FakeModelClient.last_system_message)
         self.assertIn("Asia/Singapore", _FakeModelClient.last_system_message)
-        self.assertNotIn("America/New_York", _FakeModelClient.last_system_message)
+        for excluded in ("America/New_York", "Europe/Paris", "America/Anchorage", "Europe/Athens"):
+            self.assertNotIn(excluded, _FakeModelClient.last_system_message)
 
     async def test_external_unmapped_channel_does_not_read_user_memory(self) -> None:
         await self.context.memory_repo.create(
@@ -2399,6 +3515,72 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
 
         assert _FakeModelClient.last_system_message is not None
         self.assertNotIn("Asia/Singapore", _FakeModelClient.last_system_message)
+
+    async def test_ollama_receives_saved_memory_beside_the_current_turn(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture",
+        ))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Answer briefly.", model_profile_id="profile-local",
+        ))
+        await self.context.memory_repo.create(MemoryRecord(
+            scope="user", created_by_user_id="user-1", content="The owner prefers totals first in spoken updates.",
+        ))
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        message = "Give me a spoken update."
+        await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": message, "content": {"text": message},
+            "metadata": {"input_modality": "voice"},
+        }})
+        prompt = _FakeModelClient.seen_messages[-1]
+        user_position = max(index for index, (role, _, _) in enumerate(prompt) if role == "user")
+        memory_position = next(index for index, (_, _, name) in enumerate(prompt) if name == "turn_memory")
+        self.assertGreater(memory_position, user_position)
+        self.assertIn("totals first", prompt[memory_position][1])
+        self.assertNotIn("totals first", prompt[0][1])
+
+        unrelated = "What side door is open for lunch?"
+        await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": unrelated, "content": {"text": unrelated},
+            "metadata": {"input_modality": "voice"},
+        }})
+        self.assertFalse(any(name == "turn_memory" for _, _, name in _FakeModelClient.seen_messages[-1]))
+
+    async def test_memory_lookup_explains_an_empty_scoped_result(self) -> None:
+        profile = await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Answer briefly.", model_profile_id="profile-fake",
+        ))
+        await self.context.memory_repo.create(MemoryRecord(
+            scope="user", created_by_user_id="first-owner", content="The garden binder is violet.",
+        ))
+        tool = await self.context.tool_repo.get("agency.memory.list")
+
+        async def lookup(owner):
+            chat = await self.service.create_conversation({"created_by_user_id": owner})
+            response = await self.service._execute_conversation_memory_tool(
+                profile=profile, conversation_id=chat.id, tool=tool, arguments={"query": "garden binder"},
+            )
+            return response["result"]
+
+        found = await lookup("first-owner")
+        self.assertEqual([item["content"] for item in found["memories"]], ["The garden binder is violet."])
+        self.assertNotIn("search_summary", found)
+        missing = await lookup("second-owner")
+        self.assertEqual(missing["memories"], [])
+        self.assertIn("No matching memory is available", missing["search_summary"])
+
+        _FakeModelClient.responses = [ModelResponse(content="", tool_calls=[ModelToolCall(
+            id=f"memory-search-{index}", name="list_memories", arguments={"query": "garden binder"},
+        )]) for index in range(8)] + [ModelResponse(content="")]
+        other_chat = await self.service.create_conversation({"created_by_user_id": "second-owner"})
+        response = await self.service.post_message(other_chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": "What color is the garden binder?",
+        }})
+        reply = response["assistant_message"]
+        self.assertTrue(reply["metadata"]["memory_lookup_empty"])
+        self.assertIn("point me to its source", reply["plain_text"])
+        self.assertNotIn("violet", reply["plain_text"])
 
     async def test_main_agent_memory_tool_requires_confirmation_for_sensitive_write(self) -> None:
         await self.setup_service.create_main_agent(
@@ -2455,6 +3637,157 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         result = next(item for item in messages["items"] if item["message_type"] == "tool_result")
         self.assertEqual(result["content"]["result"]["status"], "needs_confirmation")
         self.assertEqual(await self.context.memory_repo.list(), [])
+
+    async def test_chat_memory_writes_use_owner_identity_and_record_the_source(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available capabilities.", model_profile_id="profile-fake",
+            profile_id="main-agent-profile",
+        ))
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1", "channel_type": "api"})
+        tools = {tool.id: tool for tool in await self.context.tool_repo.list()}
+        foreign = await self.context.memory_repo.create(MemoryRecord(
+            id="foreign-memory", scope="user", created_by_user_id="user-2", content="Private owner preference",
+        ))
+
+        async def call(operation, arguments, source=None):
+            response = await self.service._execute_conversation_memory_tool(
+                profile=profile, conversation_id=conversation.id, tool=tools[f"agency.memory.{operation}"],
+                arguments=arguments, origin_message_id=source,
+            )
+            return response["result"]
+
+        save = await call("remember", {
+            "scope": "user", "content": "Prefer totals first.", "summary": "Totals first.",
+        }, source="fixture-source")
+        self.assertEqual(save["status"], "ok")
+        self.assertEqual(save["memory"]["created_by_user_id"], "user-1")
+        self.assertEqual(save["memory"]["source_conversation_id"], conversation.id)
+        self.assertEqual(save["memory"]["metadata"]["source_message_id"], "fixture-source")
+        corrected = await call("update", {"memory_id": save["memory"]["id"], "content": "Prefer actions first."})
+        self.assertEqual(corrected["status"], "ok")
+        self.assertEqual(corrected["memory"]["content"], "Prefer actions first.")
+        self.assertIsNone(corrected["memory"]["summary"])
+        self.assertEqual((await call("update", {"memory_id": foreign.id, "content": "Changed"}))["status"], "blocked")
+        self.assertEqual((await call("delete", {"memory_id": foreign.id}))["status"], "blocked")
+        self.assertEqual((await call("remember", {
+            "scope": "workspace", "workspace_id": "unrelated", "content": "Wrong scope.",
+        }))["status"], "blocked")
+        self.assertEqual((await self.context.memory_repo.get(foreign.id)).content, "Private owner preference")
+
+    async def test_main_agent_repairs_a_claim_to_remember_without_a_receipt(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available capabilities.", model_profile_id="profile-fake",
+        ))
+        _FakeModelClient.responses = [
+            ModelResponse(content="I've saved your preference.", provider="fake", model="fake-model"),
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="remember-after-retry", name="RememberMemory",
+                arguments={"scope": "user", "content": "Give the total first in spoken updates."},
+            )], provider="fake", model="fake-model"),
+            ModelResponse(content="I saved your preference.", provider="fake", model="fake-model"),
+        ]
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        request = "Please remember that I want the total first in spoken updates."
+        await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+        }})
+        memories = await self.context.memory_repo.list()
+        self.assertEqual(len(memories), 1)
+        self.assertEqual(memories[0].created_by_user_id, "user-1")
+        messages = (await self.service.list_messages(conversation.id))["items"]
+        self.assertEqual(
+            [item["plain_text"] for item in messages if item["message_type"] == "assistant_text"],
+            ["I saved your preference."],
+        )
+        self.assertTrue(any(name == "memory_save_receipt" for call in _FakeModelClient.seen_messages
+                            for _, _, name in call))
+
+    async def test_one_time_instruction_blocks_a_proposed_memory_change(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available capabilities.", model_profile_id="profile-fake",
+        ))
+        saved = await self.context.memory_repo.create(MemoryRecord(
+            scope="user", created_by_user_id="user-1", content="Read the total first in shift briefings.",
+        ))
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="unrequested-update", name="update_memory",
+                arguments={"memory_id": saved.id, "content": "Read the schedule first in shift briefings."},
+            )], provider="fake", model="fake-model"),
+            ModelResponse(content="I’ll read the schedule first today.", provider="fake", model="fake-model"),
+        ]
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text",
+            "plain_text": "For this shift briefing only, read the schedule first.",
+        }})
+        messages = (await self.service.list_messages(conversation.id))["items"]
+        result = next(item for item in messages if item["message_type"] == "tool_result")
+        self.assertEqual(result["content"]["tool_id"], "agency.memory.update")
+        self.assertEqual(result["content"]["result"]["status"], "blocked")
+        self.assertIn("read the schedule first today", messages[-1]["plain_text"])
+        self.assertEqual(await self.context.memory_repo.list(), [saved])
+
+    async def test_memory_lookup_cannot_confirm_a_saved_preference_update(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available capabilities.", model_profile_id="profile-fake",
+        ))
+        saved = await self.context.memory_repo.create(MemoryRecord(
+            scope="user", created_by_user_id="user-1", content="Read the total first in shift briefings.",
+        ))
+        claim = "I've updated your saved reference for shift briefings."
+
+        async def request_update(request, responses):
+            _FakeModelClient.responses = responses
+            conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+            await self.service.post_message(conversation.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": request,
+            }})
+            return (await self.service.list_messages(conversation.id))["items"]
+
+        messages = await request_update("Please do not update my saved preference for shift briefings.", [
+            ModelResponse(content="Your saved reference for shift briefings has been updated."),
+        ])
+        self.assertIn("couldn’t verify", messages[-1]["plain_text"])
+        self.assertEqual(await self.context.memory_repo.list(), [saved])
+
+        messages = await request_update("Please update my saved reference for shift briefings. Read the schedule first.", [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="look-up-pref", name="list_memories", arguments={"query": "shift briefings"},
+            )]),
+            ModelResponse(content=claim),
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="update-pref", name="update_memory",
+                arguments={"memory_id": saved.id, "content": "Read the schedule first in shift briefings."},
+            )]),
+            ModelResponse(content=claim),
+        ])
+        receipts = [item["content"] for item in messages if item["message_type"] == "tool_result"]
+        self.assertEqual([item["tool_id"] for item in receipts], ["agency.memory.list", "agency.memory.update"])
+        self.assertEqual(receipts[-1]["result"]["status"], "ok")
+        self.assertEqual(messages[-1]["plain_text"], claim)
+        stored = await self.context.memory_repo.get(saved.id)
+        self.assertIn("schedule first", stored.content)
+
+    async def test_main_agent_does_not_claim_an_unrequested_preference_was_saved(self) -> None:
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available capabilities.", model_profile_id="profile-fake",
+        ))
+        _FakeModelClient.responses = [
+            ModelResponse(content="This preference is now saved.", provider="fake", model="fake-model"),
+        ]
+        conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        request = "For future handoffs, name the source first. This is a standing preference."
+        await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+        }})
+        self.assertEqual(await self.context.memory_repo.list(), [])
+        messages = (await self.service.list_messages(conversation.id))["items"]
+        self.assertEqual(
+            [item["plain_text"] for item in messages if item["message_type"] == "assistant_text"],
+            ["I couldn’t verify a saved memory for that request."],
+        )
 
     async def test_main_agent_retrieval_v2_injects_layered_memory_and_excludes_sensitive(self) -> None:
         await self.context.memory_repo.create(
@@ -2526,35 +3859,44 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.dict(os.environ, {"MEMORY_RETRIEVAL_V2_ENABLED": "true"}, clear=False):
-            reset_settings_cache()
-            await self.service.post_message(
-                conversation.id,
-                {
-                    "message": {
-                        "id": "message-memory-v2-1",
-                        "role": "user",
-                        "message_type": "user_text",
-                        "plain_text": "What should you remember about the memory plan?",
-                        "content": {"text": "What should you remember about the memory plan?"},
-                    },
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("MEMORY_RETRIEVAL_V2_ENABLED", None)
+        reset_settings_cache()
+        await self.service.post_message(
+            conversation.id,
+            {
+                "message": {
+                    "id": "message-memory-v2-1",
+                    "role": "user",
+                    "message_type": "user_text",
+                    "plain_text": "What should you remember about the memory plan?",
+                    "content": {"text": "What should you remember about the memory plan?"},
                 },
-            )
-            reset_settings_cache()
+            },
+        )
+        planning_prompt = _FakeModelClient.last_system_message or ""
+        question = "Which timezone should you use?"
+        await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text",
+            "plain_text": question, "content": {"text": question},
+        }})
+        timezone_prompt = _FakeModelClient.last_system_message or ""
 
-        assert _FakeModelClient.last_system_message is not None
-        self.assertIn("Relevant operational memory", _FakeModelClient.last_system_message)
-        self.assertIn("Active decisions", _FakeModelClient.last_system_message)
-        self.assertIn("Open commitments", _FakeModelClient.last_system_message)
-        self.assertIn("Facts and preferences", _FakeModelClient.last_system_message)
-        self.assertIn("Recent summaries", _FakeModelClient.last_system_message)
-        self.assertIn("[decision:memory-decision-1]", _FakeModelClient.last_system_message)
-        self.assertIn("[task_commitment:memory-commitment-1]", _FakeModelClient.last_system_message)
-        self.assertIn("[preference:memory-preference-1]", _FakeModelClient.last_system_message)
-        self.assertIn("[daily_summary:memory-summary-1][2026-05-08]", _FakeModelClient.last_system_message)
-        self.assertNotIn("sk-secret", _FakeModelClient.last_system_message)
+        self.assertIn("Relevant operational memory", planning_prompt)
+        self.assertIn("Active decisions", planning_prompt)
+        self.assertIn("Open commitments", planning_prompt)
+        self.assertIn("Facts and preferences", timezone_prompt)
+        self.assertIn("Recent summaries", planning_prompt)
+        self.assertIn("[decision, memory_id=memory-decision-1]", planning_prompt)
+        self.assertIn("[task_commitment, memory_id=memory-commitment-1]", planning_prompt)
+        self.assertIn("[preference, memory_id=memory-preference-1]", timezone_prompt)
+        self.assertNotIn("[preference, memory_id=memory-preference-1]", planning_prompt)
+        self.assertIn("[daily_summary, memory_id=memory-summary-1][2026-05-08]", planning_prompt)
+        self.assertNotIn("sk-secret", planning_prompt)
 
-    async def test_context_pack_prompt_injection_is_disabled_by_default(self) -> None:
+    async def test_context_pack_prompt_injection_respects_explicit_opt_out(self) -> None:
+        self.enterContext(patch.dict(os.environ, {"MEMORY_CONTEXT_PACK_PROMPT_INJECTION_ENABLED": "false"}))
+        reset_settings_cache()
         await self.setup_service.create_main_agent(
             MainAgentSetupConfig(
                 agent_name="Main Agent",
@@ -2578,7 +3920,7 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                 conversation_id=conversation.id,
                 source_conversation_id=conversation.id,
                 source="compact_tool",
-                content="Compact context that should stay out of prompts by default.",
+                content="Compact context that should stay out of prompts when opted out.",
                 summary="Disabled context pack.",
                 memory_type="context_pack",
                 metadata={"mode": "handoff"},
@@ -3216,7 +4558,7 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(linked), 1)
         self.assertEqual(linked[0].input_payload, {"topic": "demo"})
         messages = await self.service.list_messages(conversation.id)
-        self.assertEqual(
+        self.assertCountEqual(
             [item["message_type"] for item in messages["items"]],
             [
                 "user_text",
@@ -3227,7 +4569,11 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                 "assistant_text",
             ],
         )
-        self.assertEqual(messages["items"][1]["content"]["tool_name"], "run_workflow")
+        by_type = {item["message_type"]: item for item in messages["items"]}
+        self.assertEqual(by_type["tool_call"]["content"]["tool_name"], "run_workflow")
+        self.assertEqual(by_type["tool_call"]["tool_call_id"], by_type["tool_result"]["tool_call_id"])
+        self.assertEqual(by_type["execution_started"]["execution_id"], linked[0].id)
+        self.assertEqual(by_type["execution_completed"]["execution_id"], linked[0].id)
 
     async def test_main_agent_routes_extended_workflow_tools_through_contract_runtime(self) -> None:
         await self.context.workflow_repo.save(
@@ -3351,13 +4697,15 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["approval_request"]["status"], "pending")
 
         _FakeModelClient.responses = [
+            ModelResponse(content="The protected workflow has been queued for your review.",
+                          provider="fake", model="fake-model"),
             ModelResponse(
                 content=None,
                 tool_calls=[
                     ModelToolCall(
                         id="tool-call-run-workflow-protected-2",
                         name="RunWorkflow",
-                        arguments={"workflow_id": "workflow-protected-tool", "input_payload": {"topic": "two"}},
+                        arguments={"workflow_id": "workflow-protected-tool", "input_payload": '{"topic":"two"}'},
                     )
                 ],
                 provider="fake",
@@ -3378,8 +4726,33 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(second["approval_request"]["status"], "pending")
         self.assertNotEqual(first["approval_request"]["id"], second["approval_request"]["id"])
+        self.assertEqual(second["approval_request"]["proposed_payload"]["input_payload"], {"topic": "two"})
+        self.assertFalse(any(execution.workflow_id == "workflow-protected-tool"
+                             for execution in await self.context.execution_store.list_executions()))
+        _FakeModelClient.responses = [ModelResponse(
+            content="The protected workflow has been run and returned the previous result.",
+            provider="fake", model="fake-model",
+        ) for _ in range(2)]
+        unresolved = await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": "Please run the protected workflow.",
+        }})
+        self.assertNotIn("approval_request", unresolved)
+        self.assertEqual(unresolved["assistant_message"]["plain_text"],
+                         "I couldn’t create a workflow launch request for this turn.")
+        _FakeModelClient.responses = [ModelResponse(
+            content="The protected workflow has been queued for your review.", provider="fake", model="fake-model",
+        )]
+        recovered = await self.service.post_message(conversation.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": "Please run the Protected Tool Workflow.",
+        }})
+        approval = recovered["approval_request"]
+        self.assertEqual(approval["origin_message_id"], recovered["message"]["id"])
+        self.assertEqual(approval["target_id"], "workflow-protected-tool")
+        self.assertEqual(approval["status"], "pending")
+        self.assertFalse(any(execution.workflow_id == "workflow-protected-tool"
+                             for execution in await self.context.execution_store.list_executions()))
         approvals = await self.service.list_approval_requests(conversation.id)
-        self.assertEqual(len(approvals["items"]), 2)
+        self.assertEqual(len(approvals["items"]), 3)
 
     async def test_main_agent_can_get_visible_workflow_from_tool_call(self) -> None:
         await self.context.workflow_repo.save(
@@ -3440,9 +4813,11 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["assistant_message"]["plain_text"], "I found the workflow.")
         messages = await self.service.list_messages(conversation.id)
-        self.assertEqual(messages["items"][1]["content"]["tool_name"], "get_workflow")
-        self.assertEqual(messages["items"][2]["content"]["result"]["status"], "ok")
-        self.assertEqual(messages["items"][2]["content"]["result"]["workflow"]["id"], "workflow-visible-get")
+        receipts = {item["message_type"]: item["content"] for item in messages["items"]
+                    if item["tool_call_id"] == "tool-call-get-workflow"}
+        self.assertEqual(receipts["tool_call"]["tool_name"], "get_workflow")
+        self.assertEqual(receipts["tool_result"]["result"]["status"], "ok")
+        self.assertEqual(receipts["tool_result"]["result"]["workflow"]["id"], "workflow-visible-get")
 
     async def test_main_agent_can_propose_workflow_create_from_tool_call(self) -> None:
         await self.setup_service.create_main_agent(
@@ -3526,16 +4901,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(packs[0].metadata["target_scope"], "workflow")
         self.assertTrue(str(packs[0].metadata["idempotency_key"]).startswith("workflow-mutation-handoff:"))
         messages = await self.service.list_messages(conversation.id)
-        self.assertEqual(
-            [item["message_type"] for item in messages["items"]],
-            ["user_text", "tool_call", "workflow_proposal", "tool_result", "approval_result", "system_note"],
-        )
-        self.assertEqual(messages["items"][-1]["metadata"]["source"], "setup_mutation_receipt")
-        self.assertEqual(messages["items"][-1]["content"]["status"], "persisted")
-        self.assertEqual(messages["items"][3]["content"]["result"]["status"], "approval_requested")
-        self.assertEqual(
-            messages["items"][3]["content"]["result"]["approval_request_id"],
-            result["approval_request"]["id"],
+        self._assert_reviewed_proposal_messages(
+            messages["items"], result["approval_request"]["id"], "workflow_proposal",
         )
 
     async def test_workflow_mutation_kill_switch_blocks_main_agent_proposals(self) -> None:
@@ -3965,17 +5332,7 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(packs[0].metadata["target_scope"], "workflow")
         self.assertTrue(str(packs[0].metadata["idempotency_key"]).startswith("workflow-mutation-handoff:"))
         messages = await self.service.list_messages(conversation.id)
-        self.assertEqual(
-            [item["message_type"] for item in messages["items"]],
-            ["user_text", "tool_call", "workflow_update_proposal", "tool_result", "approval_result", "system_note"],
-        )
-        self.assertEqual(messages["items"][-1]["metadata"]["source"], "setup_mutation_receipt")
-        self.assertEqual(messages["items"][-1]["content"]["status"], "persisted")
-        self.assertEqual(messages["items"][3]["content"]["result"]["status"], "approval_requested")
-        self.assertEqual(
-            messages["items"][3]["content"]["result"]["approval_request_id"],
-            result["approval_request"]["id"],
-        )
+        self._assert_reviewed_proposal_messages(messages["items"], result["approval_request"]["id"], "workflow_update_proposal")
 
     async def test_popup_provider_metadata_drives_workflow_update_tool_and_approval_diff(self) -> None:
         await self.context.workflow_repo.save(
@@ -4115,14 +5472,18 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(workflow.description, "Original popup description. Verified by popup provider.")
         self.assertEqual(workflow.metadata["provenance"]["approval_request_id"], approval["id"])
         messages = await self.service.list_messages(conversation.id)
-        self.assertEqual(
-            [item["message_type"] for item in messages["items"]],
-            ["user_text", "tool_call", "workflow_update_proposal", "tool_result", "approval_result", "system_note"],
-        )
-        self.assertEqual(messages["items"][-1]["metadata"]["source"], "setup_mutation_receipt")
-        self.assertEqual(messages["items"][-1]["content"]["status"], "persisted")
-        self.assertEqual(messages["items"][3]["content"]["result"]["status"], "approval_requested")
-        self.assertEqual(messages["items"][3]["content"]["result"]["approval_request_id"], approval["id"])
+        self._assert_reviewed_proposal_messages(messages["items"], approval["id"], "workflow_update_proposal")
+
+    def _assert_reviewed_proposal_messages(self, messages, approval_id, proposal_type):
+        types = ["user_text", "tool_call", proposal_type, "tool_result", "approval_result", "system_note"]
+        self.assertCountEqual([item["message_type"] for item in messages], types)
+        by_type = {item["message_type"]: item for item in messages}
+        # The repository breaks identical timestamps using message IDs.
+        self.assertEqual(sorted(types, key=lambda name: datetime.fromisoformat(by_type[name]["created_at"])), types)
+        self.assertEqual(by_type["system_note"]["metadata"]["source"], "setup_mutation_receipt")
+        self.assertEqual(by_type["system_note"]["content"]["status"], "persisted")
+        self.assertEqual(by_type["tool_result"]["content"]["result"]["status"], "approval_requested")
+        self.assertEqual(by_type["tool_result"]["content"]["result"]["approval_request_id"], approval_id)
 
     async def test_popup_agent_provider_drives_agent_update_tool_and_approval_diff(self) -> None:
         await self.setup_service.create_main_agent(
@@ -5140,16 +6501,8 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
             result["approval_request"]["id"],
         )
         messages = await self.service.list_messages(conversation.id)
-        self.assertEqual(
-            [item["message_type"] for item in messages["items"]],
-            ["user_text", "tool_call", "approval_request", "tool_result", "approval_result", "system_note"],
-        )
-        self.assertEqual(messages["items"][-1]["metadata"]["source"], "setup_mutation_receipt")
-        self.assertEqual(messages["items"][-1]["content"]["status"], "persisted")
-        self.assertEqual(messages["items"][3]["content"]["result"]["status"], "approval_requested")
-        self.assertEqual(
-            messages["items"][3]["content"]["result"]["approval_request_id"],
-            result["approval_request"]["id"],
+        self._assert_reviewed_proposal_messages(
+            messages["items"], result["approval_request"]["id"], "approval_request",
         )
 
     async def test_main_agent_can_propose_agent_update_from_tool_call(self) -> None:
@@ -5783,6 +7136,60 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tool_result["content"]["result"]["token"], "[REDACTED]")
         self.assertEqual(tool_result["content"]["result"]["nested"]["api_key"], "[REDACTED]")
 
+    async def test_live_reply_uses_its_request_while_other_turns_are_pending(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="live-reply-fixture", name="Local voice fixture", provider="ollama", model="fixture",
+        ))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Answer the current request", model_profile_id="live-reply-fixture",
+        ))
+        chat = await self.service.create_conversation({"id": "interleaved-live-turns", "channel_type": "web"})
+        messages = self.context.conversation_message_repo
+        earlier = await messages.create(ConversationMessage(
+            conversation_id=chat.id, role=ConversationRole.USER, message_type=ConversationMessageType.USER_TEXT,
+            plain_text="Read the scratch scores file.",
+        ))
+        await messages.create(ConversationMessage(
+            conversation_id=chat.id, role=ConversationRole.ASSISTANT,
+            message_type=ConversationMessageType.TOOL_CALL, tool_call_id="pending-score-read",
+            content={"tool_name": "run_command", "arguments": {"command": "cat scores.csv"}},
+            metadata={"turn_id": f"turn:{earlier.id}"},
+        ))
+        current_request = "Please say yellow pineapple."
+        later_request = "Please say red apple."
+        late_reply = "Independent earlier answer arrived late."
+        resolve_routing = self.service._resolve_direct_reply_routing
+
+        async def save_overlapping_messages(**kwargs):
+            await messages.create(ConversationMessage(
+                conversation_id=chat.id, role=ConversationRole.ASSISTANT,
+                message_type=ConversationMessageType.ASSISTANT_TEXT, plain_text=late_reply,
+                metadata={"turn_id": "turn:previous-independent-request"},
+            ))
+            await messages.create(ConversationMessage(
+                conversation_id=chat.id, role=ConversationRole.USER,
+                message_type=ConversationMessageType.USER_TEXT, plain_text=later_request,
+            ))
+            return await resolve_routing(**kwargs)
+
+        with patch.object(ConversationService, "_resolve_direct_reply_routing", side_effect=save_overlapping_messages):
+            reply = await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": current_request,
+                "metadata": {"input_modality": "voice"},
+            }})
+
+        self.assertIn("yellow pineapple", reply["assistant_message"]["plain_text"])
+        self.assertEqual(reply["assistant_message"]["metadata"]["turn_id"], f"turn:{reply['message']['id']}")
+        projected = _FakeModelClient.seen_messages[-1]
+        self.assertEqual([text for role, text, _ in projected if role == "user"],
+                         [f"Earlier messages for context:\n{earlier.plain_text}\n\nCurrent request:\n{current_request}"])
+        self.assertNotIn(late_reply, [text for _, text, _ in projected])
+        self.assertFalse(any(_FakeModelClient.seen_message_tool_calls[-1]))
+        saved = await messages.list_by_conversation(chat.id)
+        self.assertIn(later_request, [message.plain_text for message in saved])
+        self.assertIn(late_reply, [message.plain_text for message in saved])
+
     async def test_tool_results_are_replayed_into_later_direct_reply_turns(self) -> None:
         await self.context.tool_repo.create(
             ToolDefinition(
@@ -5873,6 +7280,41 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replayed_assistant_tool_calls, [[("tool-call-2", "echo_tool")]])
         replayed_tool_messages = [item for item in _FakeModelClient.seen_messages[-1] if item[0] == "tool"]
         self.assertEqual(replayed_tool_messages, [("tool", "{\"echo\":\"persist me\"}", "echo_tool")])
+
+    async def test_local_read_approval_is_reported_before_the_tool_runs(self) -> None:
+        await self.context.user_repo.save(UserDefinition(id="read-owner", email="read-owner@example.test"))
+        await self.context.tool_repo.create(ToolDefinition(
+            id="private-read", name="read_fixture", description="Read a synthetic inventory value.",
+            input_schema={"type": "object", "properties": {"text": {"type": "string"}}},
+            output_schema={"type": "object"},
+            implementation=ToolImplementationReference(target="tests.native_test_tools", callable_name="echo_tool"),
+            security=SecuritySettings(read_only=True, requires_approval=True, module_allowlist=["tests.native_test_tools"],
+                                      function_allowlist=["echo_tool"]),
+        ))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use tools when helpful.", model_profile_id="profile-fake",
+            profile_id="main-agent-profile", agent_id="main-agent", workflow_id="main-workflow",
+        ))
+        await self._assign_agent_tool_ids("private-read")
+        _FakeModelClient.responses = [
+            ModelResponse(content="", tool_calls=[
+                ModelToolCall(id="read-call-1", name="read_fixture", arguments={"text": "inventory result"})
+            ], provider="fake", model="fake-model"),
+            ModelResponse(content="The inventory result is ready.", provider="fake", model="fake-model"),
+        ]
+        conversation = await self.service.create_conversation({
+            "id": "private-read-chat", "created_by_user_id": "read-owner", "channel_type": "web",
+        })
+        result = await self.service.post_message(conversation.id, {"message": {
+            "id": "read-fixture-message", "role": "user", "message_type": "user_text", "plain_text": "Check inventory",
+        }})
+        messages = await self.context.conversation_message_repo.list_by_conversation(conversation.id)
+        self.assertEqual(result["assistant_message"]["message_type"], "assistant_text")
+        self.assertEqual([message.message_type.value for message in messages],
+                         ["user_text", "approval_result", "tool_call", "tool_result", "assistant_text"])
+        self.assertIn("read-only", messages[1].content["reason"])
+        self.assertEqual(messages[1].metadata["resolved_by"], "main_agent")
+        self.assertEqual(messages[3].content["result"], {"echo": "inventory result"})
 
     async def test_post_message_creates_approval_request_for_approval_gated_tool(self) -> None:
         await self.context.tool_repo.create(

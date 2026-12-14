@@ -6,6 +6,10 @@ from typing import Any, Dict, Iterator, List, Literal, Optional, Protocol
 ModelRole = Literal["system", "user", "assistant", "tool"]
 
 
+class ModelUnavailableError(RuntimeError):
+    """The provider identified the requested model as unavailable."""
+
+
 @dataclass(slots=True)
 class ModelToolCall:
     id: Optional[str]
@@ -35,6 +39,7 @@ class ModelResponse:
     provider: str = ""
     model: str = ""
     latency_ms: float = 0.0
+    provider_timing_ms: Dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

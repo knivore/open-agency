@@ -7,6 +7,9 @@ from app.api.context import ApiContext
 from app.domain import ToolType, WorkflowDefinition
 from app.domain.tools import ToolDefinition
 from app.integrations.connectors import normalize_connector_provider_key
+from app.runtime.native.dependency_evidence import dependency_evidence_rules
+from app.runtime.native.tool_evidence import terminal_read_evidence_rule
+from app.services.workflow_result_delivery import RESULT_PATH_KEY, conversation_result_path
 
 
 @dataclass
@@ -51,13 +54,18 @@ class WorkflowValidationService:
 
         errors: List[ValidationIssue] = []
         warnings: List[ValidationIssue] = []
+        try:
+            conversation_result_path(workflow.metadata)
+        except ValueError as exc:
+            errors.append(ValidationIssue(code="workflow.conversation_result_path.invalid", message=str(exc),
+                                          field=f"metadata.{RESULT_PATH_KEY}"))
 
         node_ids = {node.id for node in workflow.nodes}
         task_ids = {task.id for task in workflow.task_definitions}
         executable_task_ids = {
             node.task_id
             for node in workflow.nodes
-            if node.node_type in {"task", "approval"} and node.task_id
+            if node.node_type in {"task", "approval", "agent"} and node.task_id
         }
         if workflow.entrypoint not in node_ids:
             errors.append(ValidationIssue(code="entrypoint.missing", message="Entrypoint node does not exist",
@@ -148,6 +156,22 @@ class WorkflowValidationService:
                                                   message=f"Agent '{agent.name}' references a missing tool"))
 
         for task in workflow.task_definitions:
+            try:
+                dependency_evidence_rules(task)
+            except ValueError as exc:
+                errors.append(ValidationIssue(
+                    code="task.dependency_evidence.invalid",
+                    message=f"Task '{task.name}': {exc}",
+                    field="metadata.required_dependency_evidence",
+                ))
+            try:
+                terminal_read_evidence_rule(task)
+            except ValueError as exc:
+                errors.append(ValidationIssue(
+                    code="task.terminal_read_evidence.invalid",
+                    message=f"Task '{task.name}': {exc}",
+                    field="metadata.required_terminal_read_evidence",
+                ))
             if task.agent_id and task.agent_id not in available_agent_ids:
                 errors.append(ValidationIssue(code="task.agent.missing",
                                               message=f"Task '{task.name}' references a missing agent"))
@@ -168,7 +192,7 @@ class WorkflowValidationService:
                         ValidationIssue(
                             code="task.dependency.not_executable",
                             message=(
-                                f"Task '{task.name}' depends on '{dependency_id}', but no task or approval node "
+                                f"Task '{task.name}' depends on '{dependency_id}', but no task, approval, or agent node "
                                 "executes that dependency."
                             ),
                         )

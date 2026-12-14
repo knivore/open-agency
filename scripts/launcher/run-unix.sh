@@ -39,6 +39,7 @@ Commands:
   logs       Stream backend and launcher-managed frontend logs.
   doctor     Check local prerequisites without changing the environment.
   bootstrap  Create local env files and install backend/frontend dependencies.
+  voice-setup  Verify or retry the local Jarvis reply and English transcription downloads.
   tunnel-reload  Restart only the selected public tunnel without interrupting Agency.
 
 Start runs the full local setup in the background:
@@ -1427,6 +1428,9 @@ start_background() {
   # up the full graph stack without racing database initialization.
   echo "Starting graph projector..."
   docker compose up -d graph-projector
+  if ! docker compose up -d --no-deps voice-companion-relay; then
+    echo "The voice companion relay did not start. Check docker compose logs voice-companion-relay." >&2
+  fi
 
   record_public_endpoint_if_present "${public_url}" docker compose exec -T backend python
   run_startup_onboarding_sync \
@@ -1473,6 +1477,7 @@ start_background() {
       disown "${frontend_pid}" 2>/dev/null || true
       echo "Frontend started (PID ${frontend_pid}, log: ${frontend_log})."
     fi
+    workspace_wifi_gateway start
   fi
 
   echo
@@ -1567,6 +1572,7 @@ stop_frontend() {
 }
 
 stop_all() {
+  workspace_wifi_gateway stop
   if frontend_available || port_in_use "${FRONTEND_PORT}"; then
     echo "Stopping Agency frontend on port ${FRONTEND_PORT}..."
     stop_frontend
@@ -1589,6 +1595,7 @@ show_status() {
   cd "${ROOT_DIR}"
   load_dotenv_preserving_cli_tunnel_overrides
   apply_saved_or_detected_tunnel_preference
+  workspace_wifi_gateway status
 
   echo "Docker services:"
   docker compose ps || true

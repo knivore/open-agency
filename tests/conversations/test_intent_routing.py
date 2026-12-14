@@ -6,7 +6,8 @@ import os
 import unittest
 from dataclasses import dataclass
 from pydantic import ValidationError
-from unittest.mock import patch
+from starlette.background import BackgroundTasks
+from unittest.mock import AsyncMock, patch
 
 from app.api.context import create_test_api_context
 from app.core.config import Settings, reset_settings_cache
@@ -46,9 +47,9 @@ from app.services.conversations.intent_routing import (
 )
 from app.services.conversations.policy import MainAgentPolicyService
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
-from app.tools.consolidation import build_tool_payload
 from app.tools.names import tool_call_name
 from app.tools.routing import compact_tool_groups, resolve_tool_groups, tool_catalogue_version
+from app.tools.terminal_surface import CAPABILITY_NAME, TerminalToolSurface
 
 
 def _tool(tool_id: str, *, read_only: bool) -> ToolDefinition:
@@ -225,6 +226,15 @@ class ContextScopeTests(unittest.TestCase):
         )
         selected = ConversationService._history_for_routing_scope(history, decision, token_budget=120)
         self.assertEqual([message.id for message in selected], ["message-2"])
+        receipt = ConversationMessage(
+            id="approved-evidence", conversation_id="conversation-1", role=ConversationRole.TOOL,
+            message_type=ConversationMessageType.TOOL_RESULT,
+            content={"tool_name": "run_command", "result": {"stdout": "current-result" * 200}},
+        )
+        resumed = ConversationService._history_for_routing_scope(
+            [*history, receipt], decision, token_budget=120, active_origin_id="message-2",
+        )
+        self.assertEqual([message.id for message in resumed], ["message-2", "approved-evidence"])
 
 
 class UserToolVisibilityTests(unittest.TestCase):
@@ -426,6 +436,33 @@ class LightweightIntentRouterTests(unittest.TestCase):
         self.assertEqual(result.failure_code, "router_timeout")
         self.assertTrue(result.repaired)
 
+    def test_system_one_routes_direct_and_full_requests_and_rejects_invalid_scores(self) -> None:
+        class DecisionClient:
+            system_one_routing_enabled = True
+            provider_key = "ollama"
+            profile = ModelProfileDefinition(provider="ollama", model="nimble", name="Nimble")
+            ascore_system_one = AsyncMock()
+
+        client = DecisionClient()
+        for score, expected_mode in [(0.95, ExecutionMode.DIRECT_RESPONSE), (0.05, ExecutionMode.FULL_AGENT),
+                                     (True, None)]:
+            with self.subTest(score=score):
+                client.ascore_system_one.return_value = {"answers": {"direct_reply": {"type": "noul", "noul": score}}}
+                attempt = asyncio.run(LightweightIntentRouter(self.settings).route(
+                    client=client, message="Explain snowfall", available_groups=self.groups,
+                    recent_context=[{"role": "user", "content": "A weather question"}],
+                ))
+                self.assertEqual(attempt.model, "nimble")
+                if expected_mode is None:
+                    self.assertIsNone(attempt.decision)
+                    self.assertEqual(attempt.failure_code, "router_invalid_output")
+                else:
+                    self.assertEqual(attempt.decision.execution_mode, expected_mode)
+                    self.assertEqual(attempt.decision.tool_groups, [])
+        request = client.ascore_system_one.await_args.kwargs
+        self.assertEqual(request["state"]["message"], "Explain snowfall")
+        self.assertEqual(request["questions"]["direct_reply"]["type"], "noul")
+
 
 class RoutingPatternCacheTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -488,6 +525,7 @@ class _TextModelClient:
     structured_calls: int = 0
     text_responses: list[ModelResponse] = []
     seen_message_counts: list[int] = []
+    seen_message_contents: list[list[str]] = []
 
     def __init__(self, profile, _env) -> None:
         self.profile = profile
@@ -498,6 +536,7 @@ class _TextModelClient:
             next((str(message.content) for message in messages if message.role == "system"), "")
         )
         self.seen_message_counts.append(len(messages))
+        self.seen_message_contents.append([str(message.content) for message in messages])
         if type(self).text_responses:
             return type(self).text_responses.pop(0)
         return ModelResponse(content="Hello from the main agent", provider="routing-test", model=self.profile.model)
@@ -540,18 +579,20 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         _TextModelClient.structured_calls = 0
         _TextModelClient.text_responses = []
         _TextModelClient.seen_message_counts = []
+        _TextModelClient.seen_message_contents = []
         ROUTING_PATTERN_CACHE.clear()
 
     async def asyncTearDown(self) -> None:
         reset_settings_cache()
 
-    async def test_authoritative_direct_route_sends_no_tool_schemas(self) -> None:
+    async def test_legacy_authoritative_direct_route_sends_no_tool_schemas(self) -> None:
         with patch.dict(
                 os.environ,
                 {
                     "MAIN_AGENT_ROUTER_ENABLED": "true",
                     "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
                     "MAIN_AGENT_ROUTER_DIRECT_RESPONSE_ENABLED": "true",
+                    "MAIN_AGENT_TERMINAL_FIRST": "false",
                 },
         ):
             reset_settings_cache()
@@ -581,12 +622,107 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(routing_events), 1)
         self.assertEqual(routing_events[0].payload["routing_mode"], "direct_response")
 
-    async def test_authoritative_selected_route_exposes_only_approved_group(self) -> None:
+    async def test_continuation_can_run_a_command_after_review_on_a_direct_route(self) -> None:
+        arguments = {"command": "echo agency-terminal-ready", "timeout_seconds": 5}
+        with patch.dict(os.environ, {
+            "MAIN_AGENT_ROUTER_ENABLED": "true",
+            "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+            "MAIN_AGENT_ROUTER_DIRECT_RESPONSE_ENABLED": "true",
+            "MAIN_AGENT_ROUTER_FAST_PATH_ENABLED": "true",
+            "MAIN_AGENT_TERMINAL_FIRST": "true",
+        }):
+            reset_settings_cache()
+            await self.setup.create_main_agent(MainAgentSetupConfig(
+                agent_name="Main Agent",
+                agent_instructions="Answer briefly.",
+                model_profile_id="routing-test-model",
+                profile_id="routing-main-profile",
+            ))
+            conversation = await self.service.create_conversation({"created_by_user_id": "owner"})
+            previous_request = "Run echo agency-terminal-ready when I ask you to continue."
+            await self.context.conversation_message_repo.create(ConversationMessage(
+                conversation_id=conversation.id, role=ConversationRole.USER,
+                message_type=ConversationMessageType.USER_TEXT, plain_text=previous_request,
+            ))
+            _TextModelClient.text_responses = [ModelResponse(
+                content=None, provider="fake", model="routing-test",
+                tool_calls=[ModelToolCall(id="continuation-shell", name="run_command", arguments=arguments)],
+            )]
+            response = await self.service.post_message(conversation.id, {
+                "message": {"role": "user", "message_type": "user_text", "plain_text": "Continue."},
+            })
+            self.assertIn(previous_request, _TextModelClient.seen_message_contents[0])
+            self.assertEqual({item["function"]["name"] for item in _TextModelClient.seen_tools[0]},
+                             {"run_command", CAPABILITY_NAME})
+            approval = response["approval_request"]
+            self.assertEqual(approval["proposed_payload"]["tool_id"], "agency.command.run")
+            self.assertEqual(approval["proposed_payload"]["arguments"], arguments)
+            approved = await self.service.approve_request(
+                approval["id"], actor_user_id="owner", reason="Run fixture command",
+            )
+            self.assertEqual(approved["tool_result"]["exit_code"], 0)
+            self.assertEqual(approved["tool_result"]["stdout"].strip(), "agency-terminal-ready")
+        events = await self.context.execution_store.list_events(f"conversation-audit-{conversation.id}")
+        decision = next(event for event in events if event.event_type.value == "routing.decision.recorded")
+        self.assertEqual(decision.payload["routing_mode"], "direct_response")
+        self.assertEqual(decision.payload["fast_path_rule"], "continuation")
+        self.assertEqual(decision.metrics["selected_tool_count"], 0)
+        self.assertGreater(decision.metrics["executor_tool_count"], 0)
+
+    async def test_current_message_route_keeps_the_resumed_turns_approved_receipt(self) -> None:
+        request = "Read the approved fixture. Give me the value from its receipt."
+        receipt_value = "ultramarine-fixture-seal"
+        with patch.dict(os.environ, {
+            "MAIN_AGENT_ROUTER_ENABLED": "true",
+            "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+            "MAIN_AGENT_ROUTER_DIRECT_RESPONSE_ENABLED": "true",
+            "MAIN_AGENT_TERMINAL_FIRST": "true",
+        }):
+            reset_settings_cache()
+            await self.setup.create_main_agent(MainAgentSetupConfig(
+                agent_name="Main Agent", agent_instructions="Answer from receipts.",
+                model_profile_id="routing-test-model", profile_id="routing-main-profile",
+            ))
+            conversation = await self.service.create_conversation({"created_by_user_id": "owner"})
+            _TextModelClient.routing_decision = {
+                "intent": "answer", "complexity": "trivial", "execution_mode": "direct_response",
+                "context_scope": "current_message", "confidence": 1.0, "reason_code": "simple_answer",
+            }
+            _TextModelClient.text_responses = [ModelResponse(
+                content=None, provider="fake", model="routing-test",
+                tool_calls=[ModelToolCall(id="reviewed-shell", name="run_command",
+                                          arguments={"command": f"echo {receipt_value}"})],
+            )]
+            response = await self.service.post_message(conversation.id, {
+                "message": {"role": "user", "message_type": "user_text", "plain_text": request},
+            })
+            unrelated_request = "A separate turn has a different scope."
+            await self.context.conversation_message_repo.create(ConversationMessage(
+                conversation_id=conversation.id, role=ConversationRole.USER,
+                message_type=ConversationMessageType.USER_TEXT, plain_text=unrelated_request,
+            ))
+            tasks = BackgroundTasks()
+            approved = await self.service.approve_request(
+                response["approval_request"]["id"], actor_user_id="owner", reason="Run the approved fixture.",
+                background_tasks=tasks,
+            )
+            await tasks()
+        self.assertEqual(approved["tool_result"]["stdout"].strip(), receipt_value)
+        executor_prompt = _TextModelClient.seen_message_contents[-1]
+        self.assertIn(request, executor_prompt)
+        self.assertNotIn(unrelated_request, executor_prompt)
+        self.assertTrue(any(f'"stdout":"{receipt_value}"' in content for content in executor_prompt), executor_prompt)
+        events = await self.context.execution_store.list_events(f"conversation-audit-{conversation.id}")
+        decisions = [event for event in events if event.event_type.value == "routing.decision.recorded"]
+        self.assertEqual([item.payload["context_scope"] for item in decisions], ["current_message"] * 2)
+
+    async def test_authoritative_selected_route_keeps_the_granted_consolidated_surface(self) -> None:
         with patch.dict(
                 os.environ,
                 {
                     "MAIN_AGENT_ROUTER_ENABLED": "true",
                     "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+                    "MAIN_AGENT_TERMINAL_FIRST": "true",
                 },
         ):
             reset_settings_cache()
@@ -617,12 +753,8 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         agent = await self.context.agent_repo.get(profile.agent_id)
         self.assertLess(len(selected_payload), len(agent.tool_ids))
         available_tools = await AgentToolResolver(self.context).resolve_agent_tools(agent)
-        expected_names = {
-            item["function"]["name"]
-            for item in build_tool_payload(
-                self.context.tool_service.tool_registry.resolve_tool_groups(available_tools, ["memory.read"]))
-        }
-        self.assertEqual({item["function"]["name"] for item in selected_payload}, expected_names)
+        self.assertEqual(selected_payload, TerminalToolSurface(available_tools, enabled=True).payload())
+        self.assertIn("Use your own reasoning", _TextModelClient.seen_system_messages[-1])
 
     async def test_shadow_mode_records_selection_without_changing_full_tool_payload(self) -> None:
         with patch.dict(
@@ -650,12 +782,82 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["assistant_message"]["plain_text"], "Hello from the main agent")
         self.assertIsNotNone(_TextModelClient.seen_tools[-1])
         agent = await self.context.agent_repo.get(profile.agent_id)
-        self.assertEqual(_TextModelClient.seen_tools[-1], build_tool_payload(
-            await AgentToolResolver(self.context).resolve_agent_tools(agent), approval_hint=True))
+        self.assertEqual(_TextModelClient.seen_tools[-1], TerminalToolSurface(
+            await AgentToolResolver(self.context).resolve_agent_tools(agent), enabled=True).payload())
         events = await self.context.execution_store.list_events(f"conversation-audit-{conversation.id}")
         routing_event = next(event for event in events if event.event_type.value == "routing.decision.recorded")
         self.assertEqual(routing_event.metrics["selected_tool_count"], 0)
         self.assertEqual(routing_event.metrics["executor_tool_count"], len(agent.tool_ids))
+
+    async def test_ollama_voice_shadow_skips_scoring_and_uses_only_the_bare_greeting(self) -> None:
+        with patch.dict(os.environ, {
+            "MAIN_AGENT_ROUTER_ENABLED": "true",
+            "MAIN_AGENT_ROUTER_SHADOW_MODE": "true",
+            "MAIN_AGENT_ROUTER_DIRECT_RESPONSE_ENABLED": "true",
+        }):
+            reset_settings_cache()
+            self.context.llm_provider_registry.register("ollama", _TextModelClient)
+            model = await self.context.model_profile_repo.get("routing-test-model")
+            await self.context.model_profile_repo.save(model.model_copy(update={"provider": "ollama"}))
+            await self.setup.create_main_agent(MainAgentSetupConfig(
+                agent_name="Main Agent", agent_instructions="Answer briefly.", model_profile_id=model.id,
+            ))
+            conversation = await self.service.create_conversation({"id": "voice-shadow-history"})
+            await self.context.conversation_message_repo.create(ConversationMessage(
+                conversation_id=conversation.id, role=ConversationRole.ASSISTANT,
+                message_type=ConversationMessageType.ASSISTANT_TEXT, plain_text="An earlier unrelated result.",
+            ))
+
+            async def speak(text, **metadata):
+                return await self.service.post_message(conversation.id, {"message": {
+                    "role": "user", "message_type": "user_text", "plain_text": text,
+                    "metadata": {"input_modality": "voice", **metadata},
+                }})
+
+            with patch.object(ConversationService, "_build_memory_prompt", new=AsyncMock(return_value="")) as memory:
+                await speak("Hello.")
+                memory.assert_not_awaited()
+                await speak("Hello.", page_context={"surface": "test"})
+                self.assertEqual(memory.await_count, 1)
+                await speak("What was the earlier result?")
+                self.assertEqual(memory.await_count, 2)
+
+        self.assertEqual(_TextModelClient.structured_calls, 0)
+        self.assertTrue(all(_TextModelClient.seen_tools))
+        events = await self.context.execution_store.list_events(f"conversation-audit-{conversation.id}")
+        replies = [event.payload["routing"] for event in events if event.payload.get("call_kind") == "direct_reply"
+                   and "routing" in event.payload]
+        self.assertEqual(replies[0]["history_message_count"], 1)
+        self.assertGreater(replies[1]["history_message_count"], 1)
+        self.assertEqual(replies[2]["shadow_evaluation"], "omitted_for_voice")
+
+    async def test_typed_shadow_skips_speculative_inference_on_the_reply_ollama_profile(self) -> None:
+        with patch.dict(os.environ, {
+            "MAIN_AGENT_ROUTER_ENABLED": "true",
+            "MAIN_AGENT_ROUTER_SHADOW_MODE": "true",
+            "MAIN_AGENT_ROUTER_FAST_PATH_ENABLED": "false",
+            "MAIN_AGENT_ROUTER_MODEL_PROFILE_ID": "routing-test-model",
+        }):
+            reset_settings_cache()
+            self.context.llm_provider_registry.register("ollama", _TextModelClient)
+            model = await self.context.model_profile_repo.get("routing-test-model")
+            await self.context.model_profile_repo.save(model.model_copy(update={"provider": "ollama"}))
+            await self.setup.create_main_agent(MainAgentSetupConfig(
+                agent_name="Main Agent", agent_instructions="Answer briefly.", model_profile_id=model.id,
+            ))
+            conversation = await self.service.create_conversation({"id": "same-runner-shadow"})
+            await self.service.post_message(conversation.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": "Write a short note about maps.",
+            }})
+
+        self.assertEqual(_TextModelClient.structured_calls, 0)
+        self.assertEqual(len(_TextModelClient.seen_tools), 1)
+        self.assertEqual([row["function"]["name"] for row in _TextModelClient.seen_tools[0]],
+                         ["run_command", "agency_capability"])
+        events = await self.context.execution_store.list_events(f"conversation-audit-{conversation.id}")
+        reply = next(event.payload["routing"] for event in events
+                     if event.payload.get("call_kind") == "direct_reply" and "routing" in event.payload)
+        self.assertEqual(reply["shadow_evaluation"], "omitted_for_shared_ollama_profile")
 
     async def test_specialist_route_uses_allowlisted_specialist_prompt_and_tools(self) -> None:
         specialist_tool = _tool("specialist.repo.read", read_only=True)
@@ -779,13 +981,13 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
         main_agent = await self.context.agent_repo.get(profile.agent_id)
-        self.assertEqual(_TextModelClient.seen_tools[-1], build_tool_payload(
-            await AgentToolResolver(self.context).resolve_agent_tools(main_agent), approval_hint=True))
+        self.assertEqual(_TextModelClient.seen_tools[-1], TerminalToolSurface(
+            await AgentToolResolver(self.context).resolve_agent_tools(main_agent), enabled=True).payload())
         events = await self.context.execution_store.list_events(f"conversation-audit-{conversation.id}")
         routing_event = next(event for event in events if event.event_type.value == "routing.decision.recorded")
         self.assertFalse(routing_event.payload["rollout_selected"])
 
-    async def test_clarification_route_returns_question_without_executor_call(self) -> None:
+    async def test_clarification_route_lets_main_agent_use_recent_context(self) -> None:
         _TextModelClient.routing_decision = {
             "intent": "ambiguous_target",
             "complexity": "simple",
@@ -800,6 +1002,7 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "MAIN_AGENT_ROUTER_ENABLED": "true",
                     "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+                    "MAIN_AGENT_TERMINAL_FIRST": "true",
                 },
         ):
             reset_settings_cache()
@@ -812,6 +1015,11 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             conversation = await self.service.create_conversation({"id": "routing-clarification-conversation"})
+            earlier_workflow = "By that workflow, I mean the Shift Handoff workflow."
+            await self.context.conversation_message_repo.create(ConversationMessage(
+                conversation_id=conversation.id, role=ConversationRole.USER,
+                message_type=ConversationMessageType.USER_TEXT, plain_text=earlier_workflow,
+            ))
             response = await self.service.post_message(
                 conversation.id,
                 {
@@ -823,9 +1031,10 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     },
                 },
             )
-        self.assertEqual(response["assistant_message"]["plain_text"], "Which workflow should I inspect?")
+        self.assertEqual(response["assistant_message"]["plain_text"], "Hello from the main agent")
         self.assertIn("/stream?after=", response["stream_url"])
-        self.assertEqual(_TextModelClient.seen_tools, [])
+        self.assertTrue(_TextModelClient.seen_tools[-1])
+        self.assertIn(earlier_workflow, _TextModelClient.seen_message_contents[-1])
 
     async def test_routing_evaluation_compares_selection_with_actual_tool_call(self) -> None:
         with patch.dict(
@@ -849,7 +1058,10 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 ModelResponse(
                     content=None,
                     tool_calls=[
-                        ModelToolCall(id="memory-call", name=tool_call_name(memory_tool), arguments={})
+                        ModelToolCall(
+                            id="memory-call", name=CAPABILITY_NAME,
+                            arguments={"action": "call", "tool_id": memory_tool.id, "arguments": {}},
+                        )
                     ],
                     provider="fake",
                     model="routing-test",
@@ -923,8 +1135,8 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIn("/stream?after=", response["stream_url"])
         main_agent = await self.context.agent_repo.get(profile.agent_id)
-        self.assertEqual(_TextModelClient.seen_tools[-1], build_tool_payload(
-            await AgentToolResolver(self.context).resolve_agent_tools(main_agent), approval_hint=True))
+        self.assertEqual(_TextModelClient.seen_tools[-1], TerminalToolSurface(
+            await AgentToolResolver(self.context).resolve_agent_tools(main_agent), enabled=True).payload())
         self.assertGreaterEqual(_TextModelClient.seen_message_counts[-1], 4)
 
 

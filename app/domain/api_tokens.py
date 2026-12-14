@@ -10,6 +10,10 @@ from uuid import uuid4
 from .credentials import DomainModel
 
 
+VOICE_PAIRING_CODE_PREFIX = "avp_"
+VOICE_DEVICE_TOKEN_PREFIX = "avd_"
+
+
 class ApiTokenScopeDefinition(DomainModel):
     id: str
     label: str

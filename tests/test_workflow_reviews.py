@@ -1,4 +1,6 @@
 """Integration tests for review delivery, reasoning, lessons and safe improvements."""
+import asyncio
+import json
 import os
 import unittest
 from datetime import timedelta
@@ -11,13 +13,18 @@ from app.core.config import reset_settings_cache
 from app.core.time import utc_now
 from app.db.models.workflow_reviews import WorkflowReviewJobORM
 from app.db.repositories.workflow_reviews import SQLWorkflowReviewRepository, InMemoryWorkflowReviewRepository
-from app.domain import (AgentDefinition, Execution, ExecutionStatus, ExecutionEvent, ExecutionEventType,
-                        MainAgentProfile, ModelProfileDefinition, TaskDefinition, WorkflowDefinition,
+from app.domain import (AgentDefinition, ApprovalRequest, ApprovalStatus, ApprovalTargetType, ApprovalType, Conversation,
+                        Execution, ExecutionStatus, ExecutionEvent, ExecutionEventType,
+                        MainAgentProfile, MemoryRecord, ModelProfileDefinition, TaskDefinition, UserDefinition, WorkflowDefinition,
                         WorkflowNodeDefinition)
 from app.domain.workflow_reviews import WorkflowReviewJob, WorkflowReviewDecision
 from app.llm.base import ModelResponse
 from app.runtime.native.memory import SharedMemoryPromptBuilder
+from app.services.conversation_turn_control import run_stoppable
+from app.services.conversations.core import ConversationService
+from app.services.memory import MemoryPolicyError, MemoryService
 from app.services.workflow_reviews import WorkflowReviewService
+from app.tools.cli_discovery import list_builtin_tool_definitions
 
 
 class ReviewTests(unittest.IsolatedAsyncioTestCase):
@@ -70,11 +77,13 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
                              applicable_conditions="Source extraction", validation_plan="Compare values against source",
                              expected_benefit="Correct extraction")
         self.calls = []
+        self.schemas = []
         outer = self
 
         class Fake:
             def generate_structured(self, messages, **kwargs):
                 outer.calls.append(messages)
+                outer.schemas.append(kwargs["schema"])
                 return ModelResponse(content=outer.decision)
 
         self.context.llm_provider_registry.register("fake", lambda profile, env: Fake())
@@ -111,6 +120,89 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         await repo.enqueue(failure)
         self.assertEqual((await repo.claim()).execution_id, "failure")
 
+    async def test_review_reuses_only_the_scoped_launch_approval_for_a_legacy_execution(self):
+        await self.context.conversation_repo.save(Conversation(id="review-chat", created_by_user_id="review-owner"))
+        self.execution.trigger_type = "conversation"
+        self.execution.created_by = "review-owner"
+        self.execution.trigger_payload = {"conversation_id": "review-chat", "origin_message_id": "review-origin"}
+        await self.context.execution_store.save_execution(self.execution)
+        approval = await self.context.conversation_approval_repo.create(ApprovalRequest(
+            id="launch-review", approval_type=ApprovalType.WORKFLOW_EXECUTION, status=ApprovalStatus.APPROVED,
+            target_type=ApprovalTargetType.WORKFLOW, target_id=self.workflow.id, requested_by_agent_id="main",
+            conversation_id="review-chat", origin_message_id="review-origin", summary="Reviewed workflow launch",
+            approved_by_user_id="review-owner", decision_reason="private approval note",
+            proposed_payload={"workflow_id": self.workflow.id}, metadata={"execution_id": self.execution.id},
+        ))
+        for change in (
+            {"trigger_type": "workflow"},
+            {"created_by": "another-owner"},
+            {"trigger_payload": {**self.execution.trigger_payload, "origin_message_id": "different-origin"}},
+            {"metadata": {"conversation_launch_approval_id": "missing-approval"}},
+        ):
+            with self.subTest(change=change):
+                self.assertIsNone(await self.service._conversation_launch_approval(self.execution.model_copy(update=change)))
+        for change in ({"status": ApprovalStatus.REJECTED}, {"metadata": {"execution_id": "different-run"}}):
+            await self.context.conversation_approval_repo.save(approval.model_copy(update=change))
+            self.assertIsNone(await self.service._conversation_launch_approval(self.execution))
+        await self.context.conversation_approval_repo.save(approval)
+        await self.context.execution_store.save_execution(self.execution.model_copy(update={
+            "id": "earlier-run", "created_by": "another-owner", "metadata": {
+                "conversation_launch_approval_id": "unrelated-approval-receipt",
+            },
+        }))
+
+        await self.service.reconcile()
+        self.assertEqual((await self.service.process_once())[0]["status"], "reviewed")
+        evidence = json.loads(self.calls[0][1].content)
+        receipt = {"approval_request_id": approval.id, "scope": "workflow_launch", "decision": "approved"}
+        self.assertEqual(evidence["conversation_launch_approval"], receipt)
+        self.assertNotIn("private approval note", self.calls[0][1].content)
+        self.assertNotIn("unrelated-approval-receipt", self.calls[0][1].content)
+        events = await self.context.execution_store.list_events(self.execution.id)
+        recorded = next(event for event in events if event.event_type == ExecutionEventType.WORKFLOW_REVIEW_RECORDED)
+        self.assertEqual(recorded.payload["conversation_launch_approval"], receipt)
+
+    async def test_ollama_review_yields_to_a_conversation_and_can_be_reclaimed(self):
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="fake-profile", name="Local review", provider="ollama", model="fixture"))
+        review_started = asyncio.Event()
+        review_cancelled = asyncio.Event()
+        conversation_finished = asyncio.Event()
+        decision = self.decision
+
+        class LocalReview:
+            async def agenerate_structured(self, messages, **kwargs):
+                if not review_started.is_set():
+                    review_started.set()
+                    try:
+                        await asyncio.Future()
+                    finally:
+                        review_cancelled.set()
+                return ModelResponse(content=decision)
+
+        self.context.llm_provider_registry.register("ollama", lambda profile, env: LocalReview())
+        await self.service.reconcile()
+        review = asyncio.create_task(self.service.process_once())
+        foreground = None
+        try:
+            await asyncio.wait_for(review_started.wait(), timeout=5)
+            foreground = asyncio.create_task(run_stoppable(
+                self.context, "foreground-chat", "foreground-turn", conversation_finished.wait))
+            self.assertEqual(await asyncio.wait_for(review, timeout=5), [])
+            self.assertTrue(review_cancelled.is_set())
+            self.assertEqual(await self.service.process_once(), [])
+            jobs = await self.context.workflow_review_repo.list()
+            self.assertEqual([(job.status, job.attempts, job.error) for job in jobs], [("queued", 0, None)])
+        finally:
+            conversation_finished.set()
+            review.cancel()
+            await asyncio.gather(review, return_exceptions=True)
+            if foreground is not None:
+                await foreground
+        self.assertEqual((await self.service.process_once())[0]["outcome"], "failed")
+        jobs = await self.context.workflow_review_repo.list()
+        self.assertEqual([(job.status, job.attempts) for job in jobs], [("completed", 1)])
+
     async def test_native_terminal_hook_enqueues_without_a_monitor_scan(self):
         run = self.execution.model_copy(update={"id": "native-hook-run", "status": ExecutionStatus.CREATED,
                                                 "completed_at": None, "error": None})
@@ -124,6 +216,13 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(jobs), 1)
         self.assertIn(jobs[0].source_kind, {"execution.completed", "execution.failed"})
 
+    async def test_review_schema_for_a_graph_without_tasks_omits_task_edits(self):
+        self.decision["task_changes"] = []
+        workflow = self.workflow.model_copy(update={"task_definitions": []})
+        await self.service._generate(self.workflow.agent_definitions[0], "fake-profile", workflow, {})
+        self.assertNotIn("task_changes", self.schemas[0]["properties"])
+        self.assertNotIn("TaskImprovement", self.schemas[0]["$defs"])
+
     async def test_old_completion_recovered_and_model_review_is_idempotent(self):
         await self.service.reconcile();
         await self.service.reconcile()
@@ -131,7 +230,11 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         results = await self.service.process_once()
         self.assertEqual(results[0]["outcome"], "failed")
         self.assertEqual(len(self.calls), 1)
-        self.assertIn('"workflow_version_id": "review-workflow:v1"', self.calls[0][1].content)
+        evidence = json.loads(self.calls[0][1].content)
+        self.assertEqual(evidence["execution"]["workflow_version_id"], "review-workflow:v1")
+        self.assertEqual(evidence["events"][0]["id"], self.event.id)
+        self.assertEqual(self.schemas[0]["$defs"]["TaskImprovement"]["properties"]["task_id"]["enum"],
+                         ["task-1", "task-2"])
         self.assertEqual(await self.service.process_once(), [])
         lessons = await self.service.lessons(self.workflow.id)
         self.assertEqual(lessons[0].metadata["validation_status"], "observed")
@@ -224,7 +327,7 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         await self.context.workflow_repo.save(changed)
         result = await self.service.process_once()
         self.assertEqual(result[0]["improvement"]["status"], "superseded")
-        self.assertIn('"revision": 1', self.calls[0][1].content)
+        self.assertEqual(json.loads(self.calls[0][1].content)["workflow"]["versioning"]["revision"], 1)
 
     async def test_auto_apply_requires_both_policies_and_targets_responsible_task(self):
         config = self.workflow.metadata["main_agent_monitoring"]
@@ -299,6 +402,44 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         result = (await self.service.process_once())[0]
         self.assertTrue(result["validation"][0]["rollback_recommended"])
         self.assertEqual(await self.service.lessons(changed.id, validated_only=True), [])
+
+    async def test_lesson_recall_is_scoped_to_owner_workspace_and_active_validation(self):
+        owner = await self.context.user_repo.save(UserDefinition(id="owner", email="owner@example.test"))
+        other = await self.context.user_repo.save(UserDefinition(id="other", email="other@example.test"))
+        self.workflow.metadata.update({"workspace_id": "desk", "owner_ids": [owner.id]})
+        await self.context.workflow_repo.save(self.workflow)
+        lesson = await self.context.memory_repo.create(MemoryRecord(
+            scope="workflow", workflow_id=self.workflow.id, workspace_id="desk", memory_type="workflow_lesson",
+            source="main_agent_workflow_review", content="Silver Maple Six", source_execution_id=self.execution.id,
+            metadata={"validation_status": "validated", "evidence_event_ids": [self.event.id]},
+        ))
+        await self.context.memory_repo.create(lesson.model_copy(update={
+            "id": "observation", "metadata": {"validation_status": "observed"},
+        }))
+        await self.context.memory_repo.create(lesson.model_copy(update={"id": "moved", "workspace_id": "old-desk"}))
+
+        tool = next(item for item in list_builtin_tool_definitions() if item.id == "agency.memory.list")
+        profile = await self.context.main_agent_profile_repo.get("main-profile")
+        conversation_service = ConversationService(self.context)
+        for actor, workspace, expected in ((owner, "desk", [lesson.id]), (other, "desk", []),
+                                           (owner, "old-desk", [])):
+            with self.subTest(actor=actor.id, workspace=workspace):
+                conversation = await self.context.conversation_repo.create(Conversation(
+                    created_by_user_id=actor.id, workspace_id=workspace,
+                ))
+                result = await conversation_service._execute_conversation_memory_tool(
+                    profile=profile, conversation_id=conversation.id, tool=tool,
+                    arguments={"lesson_workflow_id": self.workflow.id},
+                )
+                self.assertEqual([row["id"] for row in result["result"]["validated_lessons"]], expected)
+
+        memory = MemoryService(self.context)
+        with self.assertRaises(MemoryPolicyError):
+            await memory.create_memory(lesson.model_dump(exclude={"id"}), current_user=owner)
+        with self.assertRaises(MemoryPolicyError):
+            await memory.update_memory(lesson.id, {"content": "Unreviewed content"}, current_user=owner)
+        await memory.update_memory(lesson.id, {"status": "archived"}, current_user=owner)
+        self.assertEqual(await self.service.recall_lessons(self.workflow.id, current_user=owner, workspace_id="desk"), [])
 
     async def test_exhausted_outgoing_webhook_enqueues_issue_review(self):
         from app.domain import WorkflowWebhookEndpoint, WorkflowWebhookDelivery

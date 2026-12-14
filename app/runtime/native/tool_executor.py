@@ -6,7 +6,7 @@ from jsonschema import validate
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
-from app.domain import ExecutionEventType, ToolDefinition, WorkflowDefinition
+from app.domain import ExecutionEventType, ToolDefinition, ToolType, WorkflowDefinition
 from app.integrations.connectors import normalize_connector_provider_key
 from app.runtime.native.approvals import ApprovalManager
 from app.runtime.native.errors import ApprovalRequiredError, ToolExecutionError, ExecutionPausedError, \
@@ -261,19 +261,35 @@ class ToolExecutor:
             "tool_id": tool.id,
             "tool_name": tool.name,
             "tool_type": tool.tool_type.value,
+            "read_only": tool.security.read_only and (
+                tool.tool_type != ToolType.SQL_QUERY or tool.security.read_only_sql
+            ),
             "agent_id": state.current_agent_id,
             "task_id": state.current_task_id,
             **connector_binding_payload,
             **risk_payload,
         }
-        from app.services.generated_tool_tools import generated_tool_approval_metadata, require_reviewed_generated_tool
+        from app.services.generated_tool_tools import (
+            WORKSPACE_APPROVAL_FINGERPRINT, WORKSPACE_REVIEW_TOOL_IDS, WORKSPACE_REVISION_CHANGED,
+            generated_tool_approval_metadata, generated_workspace_review_metadata, require_reviewed_generated_tool,
+        )
         approval_metadata.update(generated_tool_approval_metadata(tool))
+        workspace_review = tool.id in WORKSPACE_REVIEW_TOOL_IDS
+        if workspace_review:
+            api_context = getattr(self.tool_registry.api_tool_runtime_executor, "context", None)
+            if api_context is None:
+                raise ToolExecutionError("Generated workspace tools require an application context")
+            approval_metadata.update(await generated_workspace_review_metadata(api_context, tool.id, arguments))
         current_execution = await emitter.store.get_execution(state.execution_id)
         pending = (current_execution.metadata or {}).get("pending_approval") if current_execution else None
         if isinstance(pending, dict) and pending.get("tool_id") == tool.id:
             # Check even if a replacement definition removes approval_required.
             # An old review must not silently authorize a different tool body.
-            require_reviewed_generated_tool(tool, pending.get("approval_metadata"))
+            saved_metadata = pending.get("approval_metadata") or {}
+            require_reviewed_generated_tool(tool, saved_metadata)
+            if workspace_review and saved_metadata.get(WORKSPACE_APPROVAL_FINGERPRINT) != approval_metadata.get(
+                    WORKSPACE_APPROVAL_FINGERPRINT):
+                raise ToolExecutionError(WORKSPACE_REVISION_CHANGED)
         redacted_arguments = self._redact_value(tool, arguments)
 
         if tool.security.approval_required:
@@ -401,6 +417,8 @@ class ToolExecutor:
             node = next((item for item in workflow.nodes if item.id == state.current_node_id), None)
             recipient = task if task and task.tool_ids else agent or node
             grant_kwargs = {}
+            if workspace_review:
+                grant_kwargs["workspace_fingerprint"] = approval_metadata[WORKSPACE_APPROVAL_FINGERPRINT]
             if recipient is not None:
                 pins = (recipient.metadata or {}).get("generated_tool_grants") or {}
                 if tool.implementation.target.startswith(

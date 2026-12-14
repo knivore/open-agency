@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -54,6 +54,7 @@ class ConversationMessageORM(Base):
         Index("ix_conversation_messages_external_message", "conversation_id", "external_message_id"),
         Index("ix_conversation_messages_created_at", "created_at"),
         Index("ix_conversation_messages_message_type", "message_type"),
+        Index("ix_conversation_messages_observed", "conversation_id", "observed_at", "id"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -68,5 +69,8 @@ class ConversationMessageORM(Base):
     tool_call_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     metadata_json: Mapped[dict] = mapped_column(JSON_VARIANT, default=dict)
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    observed_at: Mapped[object] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow, server_default=func.now(),
+    )
 
     conversation = relationship("ConversationORM", back_populates="messages")

@@ -25,6 +25,7 @@ from app.llm.base import ModelResponse
 from app.llm.registry import LLMEnvironmentConfig
 from app.services.conversation_compact import ConversationCompactService, MODE_PROFILE_REGISTRY, SUPPORTED_COMPACT_MODES
 from app.services.conversations.audit import ConversationAuditService
+from app.services.memory import MemoryService
 
 
 class _FakeCompactModelClient:
@@ -445,6 +446,53 @@ class ConversationCompactApiTests(unittest.TestCase):
         assert memory is not None
         self.assertEqual(memory.metadata["custom_keep"], ["goals", "decisions", "next_actions", "artifacts"])
         self.assertEqual(memory.metadata["custom_drop"], ["artifacts"])
+
+    def test_handoff_preserves_recent_owner_corrections_before_model_paraphrases(self) -> None:
+        async def append_history():
+            for index in range(8):
+                statement = f"Decision {index}: use draft label {index}. We must keep the draft label."
+                await self.context.conversation_message_repo.create(ConversationMessage(
+                    conversation_id="conversation-compact", role=ConversationRole.USER,
+                    message_type=ConversationMessageType.USER_TEXT, plain_text=statement,
+                ))
+            await self.context.conversation_message_repo.create(ConversationMessage(
+                conversation_id="conversation-compact", role=ConversationRole.USER,
+                message_type=ConversationMessageType.USER_TEXT,
+                plain_text="Correction. Our final decision is Cedar Atlas. We must use the east gate.",
+            ))
+            await self.context.conversation_message_repo.create(ConversationMessage(
+                conversation_id="conversation-compact", role=ConversationRole.ASSISTANT,
+                message_type=ConversationMessageType.ASSISTANT_TEXT,
+                plain_text="The decision is a provisional draft. We must use the west gate.",
+            ))
+            for index in range(4):
+                await self.context.conversation_message_repo.create(ConversationMessage(
+                    id=f"large-receipt-{index}", conversation_id="conversation-compact", role=ConversationRole.TOOL,
+                    message_type=ConversationMessageType.TOOL_RESULT,
+                    content={"result": {"stdout": "long historical evidence " * 60, "exit_code": 0}},
+                ))
+
+        self._run(append_history())
+        response = self.client.post(
+            "/conversations/conversation-compact/compact",
+            json={"mode": "handoff"},
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        structured = payload["structured"]
+        self.assertIn("Cedar Atlas", structured["decisions"][0])
+        self.assertIn("east gate", structured["constraints"][0])
+        self.assertIn("draft label 7", structured["decisions"][1])
+        self.assertNotIn("draft label 0", " ".join(structured["decisions"]))
+        self.assertNotIn("west gate", " ".join(structured["constraints"]))
+        pack = self._run(self.context.memory_repo.get(payload["memory_id"]))
+        self.assertIsNotNone(pack)
+        prompt = MemoryService.format_context_packs_for_prompt([pack])
+        self.assertIn("Cedar Atlas", prompt)
+        self.assertIn("east gate", prompt)
+        self.assertIn("use an authorized tool to check it in this turn", prompt)
+        self.assertIn("large-receipt-3", prompt)
+        self.assertIn("long historical evidence", pack.content)
 
     def test_tool_result_inclusion_is_mode_specific(self) -> None:
         self._run(

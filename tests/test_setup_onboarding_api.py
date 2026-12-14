@@ -84,12 +84,16 @@ class SetupOnboardingApiTests(unittest.TestCase):
         )
         self.assertEqual(main_agent.status_code, 200)
         self.assertEqual(main_agent.json()["default_model_profile_id"], profile_body["id"])
+        policy = main_agent.json()["policy"]
+        for capability in ("can_create_workflows", "can_update_workflows", "can_manage_memory",
+                           "can_run_commands", "enable_computer_use", "require_approval_for_mutations"):
+            self.assertIs(policy[capability], True)
 
         status_after_agent = self.client.get("/setup/status")
         self.assertEqual(status_after_agent.status_code, 200)
         body = status_after_agent.json()
         self.assertTrue(body["ready"])
-        self.assertEqual(body["next_path"], "/workflows")
+        self.assertEqual(body["next_path"], "/assistant")
 
     def test_setup_can_create_recommended_supporting_agents(self) -> None:
         response = self.client.post(

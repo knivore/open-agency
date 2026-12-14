@@ -1,16 +1,39 @@
 from __future__ import annotations
 
+import asyncio
+import io
+import json
+import sys
+import time
 import unittest
+import wave
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+from uuid import uuid4
+
+import httpx
 from fastapi.testclient import TestClient
+from PIL import Image
+from starlette.websockets import WebSocketDisconnect
 
 from app.api.context import create_test_api_context
+from app.api.identity import hash_bearer_token
 from app.api.main import create_app
-from app.domain import ConversationMessage, ConversationMessageType, ConversationRole, MCPExposureSettings, \
-    ModelProfileDefinition, SecuritySettings, ToolDefinition, ToolImplementationReference, ToolType
+from app.domain import ApiTokenDefinition, ApprovalRequest, ApprovalTargetType, ApprovalType, ConversationMessage, \
+    ConversationMessageType, ConversationRole, Execution, ExecutionStatus, ExecutionWait, ExecutionWaitKind, \
+    MCPExposureSettings, ModelProfileDefinition, SecuritySettings, ToolDefinition, ToolImplementationReference, ToolType, \
+    UserDefinition, WorkflowDefinition
 from app.llm.base import ModelResponse, ModelToolCall
 from app.llm.registry import LLMEnvironmentConfig
+from app.runtime.registry import child_launch_identity
 from app.services.conversations.audit import ConversationAuditService
+from app.services.conversations.core import ConversationService
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
+from app.services.recorded_speech import NoSpeechDetected, RecordingTranscript, TranscriptionUnavailable, UnclearSpeech
 
 
 class _FakeModelClient:
@@ -44,6 +67,12 @@ class _FakeModelClient:
         return {"ok": True}
 
 
+_READ_SCORES = (
+    {"command": "Get-Content scores.csv", "mode": "powershell"}
+    if sys.platform == "win32" else {"command": "cat scores.csv"}
+)
+
+
 class ConversationsApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.context = create_test_api_context()
@@ -67,9 +96,1127 @@ class ConversationsApiTests(unittest.TestCase):
         self.client = TestClient(create_app(context=self.context))
 
     def _run(self, awaitable):
-        import asyncio
-
         return asyncio.run(awaitable)
+
+    def _voice_client_headers(self, user_id="voice-device-owner", scopes=None):
+        if not self._run(self.context.user_repo.get(user_id)):
+            self._run(self.context.user_repo.save(UserDefinition(id=user_id, email=f"{user_id}@example.test")))
+        token = uuid4().hex
+        definition = self._run(self.context.api_token_repo.create(ApiTokenDefinition(
+            owner_user_id=user_id, name="Voice device fixture", token_hash=hash_bearer_token(token),
+            prefix="fixture", last4=token[-4:], scopes=scopes or ["conversations:read", "conversations:write"],
+        )))
+        return {"authorization": f"Bearer {token}"}, definition.id
+
+    def test_voice_input_commits_pcm_to_one_replayable_conversation_turn(self):
+        headers, _ = self._voice_client_headers()
+        path = "/conversations/device-voice"
+        self.assertEqual(self.client.post("/conversations", json={"id": "device-voice"}, headers=headers).status_code, 200)
+        transcript = RecordingTranscript(text="What is on my list?", language="en", provider="faster-whisper")
+        commit = {"type": "commit", "recording_id": str(uuid4()), "language": "en"}
+        original_audio = b"\x03\x07\x04\x02"
+        with patch("app.api.routes.conversations.core.transcribe_recording", return_value=transcript) as transcribe:
+            with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                ready = socket.receive_json()
+                self.assertEqual((ready["type"], ready["encoding"], ready["sample_rate_hz"], ready["channels"]),
+                                 ("ready", "pcm_s16le", 16000, 1))
+                socket.send_bytes(b"\x01\x01")
+                socket.send_json({"type": "discard"})
+                self.assertEqual(socket.receive_json(), {"type": "discarded"})
+                socket.send_json(commit)
+                self.assertEqual(socket.receive_json()["code"], "VOICE_NO_AUDIO")
+                socket.send_bytes(original_audio[:2])
+                socket.send_bytes(original_audio[2:])
+                socket.send_json(commit)
+                accepted = socket.receive_json()
+                self.assertEqual(accepted["type"], "accepted")
+                result = accepted["result"]
+                origin = result["message"]["id"]
+                self.assertEqual(result["message"]["plain_text"], transcript.text)
+                self.assertEqual(result["message"]["metadata"]["input_modality"], "voice")
+                self.assertEqual(result["stream_url"], f"{path}/stream?after={origin}")
+                recording = transcribe.call_args.args[0]
+                with wave.open(io.BytesIO(recording)) as wav:
+                    self.assertEqual(wav.getframerate(), ready["sample_rate_hz"])
+                    self.assertEqual(wav.readframes(wav.getnframes()), original_audio)
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    messages = self.client.get(path + "/messages", headers=headers).json()["items"]
+                    if any(row["message_type"] == "assistant_text" for row in messages):
+                        break
+                    time.sleep(0.02)
+
+            with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                self.assertEqual(socket.receive_json()["type"], "ready")
+                socket.send_bytes(original_audio)
+                socket.send_json(commit)
+                self.assertEqual(socket.receive_json()["result"]["message"]["id"], origin)
+                socket.send_bytes(b"\x04\x01")
+                socket.send_json(commit)
+                self.assertEqual(socket.receive_json()["status"], 409)
+            replay = self.client.post(path + "/messages/audio", headers=headers,
+                                      files={"audio": ("same.wav", recording, "audio/wav")},
+                                      data={"recording_id": commit["recording_id"], "language": "en"})
+            self.assertEqual(replay.json()["message"]["id"], origin)
+
+        transcribe.assert_called_once_with(recording, language="en")
+        self.assertEqual([row["id"] for row in messages if row["role"] == "user"], [origin])
+        answers = [row for row in messages if row["message_type"] == "assistant_text"]
+        self.assertEqual([row["plain_text"] for row in answers], [f"Assistant reply: {transcript.text}"])
+        self.assertEqual(answers[0]["metadata"]["turn_id"], f"turn:{origin}")
+
+    def test_voice_photo_replays_with_the_same_audio_and_never_enters_pcm(self):
+        headers, _ = self._voice_client_headers()
+        path = "/conversations/photo-voice"
+        self.assertEqual(self.client.post("/conversations", json={"id": "photo-voice"}, headers=headers).status_code, 200)
+        transcript = RecordingTranscript(text="Read the sign.", language="en", provider="faster-whisper")
+        evidence = {"photo_sha256": "fixture", "model_profile_id": "local-vision", "observation": "AMBER 27"}
+        commit = {"type": "commit", "recording_id": str(uuid4()), "language": "en"}
+        photo = b"photo fixture"
+        audio = b"\x05\x03\x01\x04"
+
+        with patch("app.api.routes.conversations.core.transcribe_recording", return_value=transcript) as transcribe, \
+                patch("app.api.routes.conversations.core.observe_voice_photo", return_value=evidence) as observe:
+            for payload in (photo, photo, b"another photo"):
+                with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                    self.assertGreater(socket.receive_json()["max_photo_bytes"], len(photo))
+                    socket.send_bytes(audio)
+                    socket.send_json({"type": "photo", "size": len(payload)})
+                    socket.send_bytes(payload)
+                    socket.send_json(commit)
+                    receipt = socket.receive_json()
+                    if payload != photo:
+                        self.assertEqual(receipt["status"], 409)
+                        continue
+                    self.assertEqual(receipt["type"], "accepted")
+                    self.assertEqual(receipt["result"]["message"]["metadata"]["voice_photo_evidence"], evidence)
+
+            with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                socket.receive_json()
+                socket.send_json({"type": "photo", "size": len(photo)})
+                socket.send_bytes(photo[:-1])
+                with self.assertRaises(WebSocketDisconnect) as closed:
+                    socket.receive_json()
+                self.assertEqual(closed.exception.code, 1003)
+
+        transcribe.assert_called_once()
+        observe.assert_awaited_once_with(self.context, "photo-voice", photo, transcript.text)
+        with wave.open(io.BytesIO(transcribe.call_args.args[0])) as wav:
+            self.assertEqual(wav.readframes(wav.getnframes()), audio)
+        messages = self.client.get(path + "/messages", headers=headers).json()["items"]
+        self.assertEqual(sum(row["role"] == "user" for row in messages), 1)
+
+    def test_voice_photo_requires_a_local_vision_profile(self):
+        headers, _ = self._voice_client_headers()
+        path = "/conversations/photo-without-local-vision"
+        self.assertEqual(self.client.post(
+            "/conversations", json={"id": "photo-without-local-vision"}, headers=headers,
+        ).status_code, 200)
+        transcript = RecordingTranscript(text="Read this.", language="en", provider="faster-whisper")
+        with patch("app.api.routes.conversations.core.transcribe_recording", return_value=transcript):
+            for image_format in ("JPEG", "PNG"):
+                image = io.BytesIO()
+                Image.new("RGB", (16, 16)).save(image, image_format)
+                photo = image.getvalue()
+                with self.subTest(image_format=image_format):
+                    with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                        socket.receive_json()
+                        socket.send_bytes(b"\x01\x02")
+                        socket.send_json({"type": "photo", "size": len(photo)})
+                        socket.send_bytes(photo)
+                        socket.send_json({"type": "commit", "recording_id": str(uuid4())})
+                        self.assertEqual(socket.receive_json()["status"], 503)
+        self.assertEqual(_FakeModelClient.seen_profile_ids, [])
+        self.assertEqual(self.client.get(path + "/messages", headers=headers).json()["items"], [])
+
+    def test_voice_input_enforces_scope_and_revocation_on_commit(self):
+        headers, token_id = self._voice_client_headers()
+        read_only, _ = self._voice_client_headers(scopes=["conversations:read"])
+        other_owner, _ = self._voice_client_headers(user_id="other-device-owner")
+        path = "/conversations/revoked-device"
+        self.assertEqual(self.client.post("/conversations", json={"id": "revoked-device"}, headers=headers).status_code, 200)
+        for unauthorized in ({}, read_only, other_owner):
+            with self.assertRaises(WebSocketDisconnect) as failure:
+                with self.client.websocket_connect(path + "/voice/input", headers=unauthorized):
+                    self.fail("The unauthorized voice socket was accepted")
+            self.assertEqual(failure.exception.code, 1008)
+
+        with patch("app.api.routes.conversations.core.transcribe_recording") as transcribe:
+            with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                ready = socket.receive_json()
+                socket.send_bytes(b"\x04" * (ready["max_frame_bytes"] + 2))
+                with self.assertRaises(WebSocketDisconnect) as failure:
+                    socket.receive_json()
+                self.assertEqual(failure.exception.code, 1009)
+
+            with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                self.assertEqual(socket.receive_json()["type"], "ready")
+                socket.send_bytes(b"\x03\x07")
+                self._run(self.context.api_token_repo.update(token_id, {"revoked_at": datetime.now(timezone.utc)}))
+                socket.send_json({"type": "commit", "recording_id": str(uuid4())})
+                with self.assertRaises(WebSocketDisconnect) as failure:
+                    socket.receive_json()
+                self.assertEqual(failure.exception.code, 1008)
+        transcribe.assert_not_called()
+        self.assertEqual(self.client.get(path + "/messages", headers=read_only).json()["items"], [])
+
+    def test_voice_pairing_is_one_use_and_the_device_can_only_use_its_conversation(self):
+        owner, _ = self._voice_client_headers()
+        stranger, _ = self._voice_client_headers(user_id="other-device-owner")
+        read_only, _ = self._voice_client_headers(scopes=["conversations:read"])
+        path = "/conversations/paired-phone"
+        for chat in ("paired-phone", "another-chat"):
+            self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        data = {"name": "Test phone"}
+        self.assertEqual(self.client.post(path + "/voice/pairing", json=data, headers=stranger).status_code, 404)
+        self.assertEqual(self.client.post(path + "/voice/pairing", json=data, headers=read_only).status_code, 403)
+
+        invite = self.client.post(path + "/voice/pairing", json=data, headers=owner)
+        self.assertEqual(invite.status_code, 200, invite.text)
+        self.assertEqual(invite.headers["cache-control"], "no-store")
+        device_id, code = invite.json()["device_id"], invite.json()["code"]
+        self.assertEqual(self.client.get("/api-tokens", headers={"authorization": f"Bearer {code}"}).status_code, 401)
+        exchanged = self.client.post("/conversations/voice/pair", json={"code": code})
+        self.assertEqual(exchanged.status_code, 200, exchanged.text)
+        self.assertEqual(exchanged.json()["device_id"], device_id)
+        self.assertEqual(exchanged.json()["conversation_id"], "paired-phone")
+        profile = self._run(self.context.main_agent_profile_repo.get("main-agent-profile"))
+        self.assertEqual(exchanged.json()["wake_name"], profile.name)
+        self.assertEqual(self.client.post("/conversations/voice/pair", json={"code": code}).status_code, 404)
+        device = {"authorization": f"Bearer {exchanged.json()['token']}"}
+        self.assertEqual(self.client.get("/api-tokens", headers=device).status_code, 403)
+        self.assertEqual(self.client.post(path + "/messages", json={}, headers=device).status_code, 403)
+        self.assertEqual(self.client.get("/conversations/another-chat/messages/known/speech", headers=device).status_code, 403)
+        self.assertEqual(self.client.get(path + "/approval-requests", headers=device).status_code, 403)
+
+        spoken = RecordingTranscript("List today's priorities.", "en", "fixture")
+        with patch("app.api.routes.conversations.core.transcribe_recording", return_value=spoken):
+            with self.client.websocket_connect(path + "/voice/input", headers=device) as phone:
+                self.assertEqual(phone.receive_json()["type"], "ready")
+                phone.send_bytes(b"\x01\x01")
+                phone.send_json({"type": "commit", "recording_id": str(uuid4())})
+                answer = phone.receive_json()
+                self.assertEqual(answer["type"], "accepted", answer)
+                origin = answer["result"]["message"]["id"]
+        with patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFF", "audio/wav")):
+            speech_path = f"{path}/messages/{origin}/speech?progress=received"
+            self.assertEqual(self.client.get(speech_path, headers=device).content, b"RIFF")
+
+        async def revocation_between_events(*_args, **_kwargs):
+            yield "data: first\n\n"
+            await self.context.api_token_repo.update(device_id, {"revoked_at": datetime.now(timezone.utc)})
+            yield "data: do not deliver after revocation\n\n"
+
+        with patch.object(ConversationService, "stream_conversation_events", new=revocation_between_events):
+            stream = self.client.get(answer["result"]["stream_url"], headers=device)
+        self.assertEqual(stream.status_code, 200, stream.text)
+        self.assertEqual(stream.text, "data: first\n\n")
+        self.assertEqual(self.client.get(speech_path, headers=device).status_code, 401)
+
+    def test_voice_pairing_accepts_owner_revocation_before_and_after_exchange(self):
+        owner, _ = self._voice_client_headers()
+        chat = "voice-device-revocation"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        for redeem_first in (False, True):
+            invite = self.client.post(path + "/voice/pairing", json={"name": "Temporary phone"}, headers=owner).json()
+            if redeem_first:
+                exchanged = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+                device = {"authorization": f"Bearer {exchanged['token']}"}
+            revoked = self.client.post(f"/api-tokens/{invite['device_id']}/revoke", headers=owner)
+            self.assertEqual(revoked.status_code, 200, revoked.text)
+            self.assertEqual(self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).status_code, 404)
+            if redeem_first:
+                with self.assertRaises(WebSocketDisconnect) as failure:
+                    with self.client.websocket_connect(path + "/voice/input", headers=device):
+                        self.fail("A revoked companion connected")
+                self.assertEqual(failure.exception.code, 1008)
+
+    def test_owner_revocation_closes_open_microphone_connections_before_commit(self):
+        owner, _ = self._voice_client_headers()
+        chat = "open-microphone-revocation"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        protocol = "agency.voice.browser.v1"
+
+        with (
+            patch("app.api.routes.conversations.live_voice.IDLE_SECONDS", 0.75),
+            patch("app.api.routes.conversations.live_voice.VOICE_AUTHORIZATION_INTERVAL", 0.05),
+            patch("app.api.routes.conversations.core.transcribe_recording") as transcribe,
+        ):
+            for browser in (False, True):
+                with self.subTest(browser=browser):
+                    invite = self.client.post(path + "/voice/pairing", json={"name": "Phone"}, headers=owner).json()
+                    paired = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+                    headers = {"origin": "http://testserver"} if browser else {
+                        "authorization": f"Bearer {paired['token']}",
+                    }
+                    with self.client.websocket_connect(
+                            path + "/voice/input", headers=headers, subprotocols=[protocol] if browser else None,
+                    ) as socket:
+                        if browser:
+                            socket.send_json({"type": "authenticate", "token": paired["token"]})
+                        self.assertEqual(socket.receive_json()["type"], "ready")
+                        socket.send_bytes(b"\x01\x01")
+                        self.assertEqual(self.client.post(
+                            f"/api-tokens/{invite['device_id']}/revoke", headers=owner,
+                        ).status_code, 200)
+                        with self.assertRaises(WebSocketDisconnect) as failure:
+                            socket.receive_json()
+                        self.assertEqual(failure.exception.code, 1008)
+
+        transcribe.assert_not_called()
+        self.assertEqual(self.client.get(path + "/messages", headers=owner).json()["items"], [])
+
+    def test_revocation_before_voice_acknowledgment_preserves_the_already_accepted_turn(self):
+        owner, _ = self._voice_client_headers()
+        chat = "revoked-voice-acknowledgment"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        invite = self.client.post(path + "/voice/pairing", json={"name": "Phone"}, headers=owner).json()
+        paired = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+        device = {"authorization": f"Bearer {paired['token']}"}
+        saved_message = ConversationService.post_message
+        transcript = RecordingTranscript("What is on my list?", "en", "fixture")
+
+        async def revoke_after_save(service, *args, **kwargs):
+            result = await saved_message(service, *args, **kwargs)
+            await self.context.api_token_repo.update(invite["device_id"], {"revoked_at": datetime.now(timezone.utc)})
+            return result
+
+        with (
+            patch("app.api.routes.conversations.core.transcribe_recording", return_value=transcript),
+            patch.object(ConversationService, "post_message", new=revoke_after_save),
+            self.client.websocket_connect(path + "/voice/input", headers=device) as socket,
+        ):
+            self.assertEqual(socket.receive_json()["type"], "ready")
+            socket.send_bytes(b"\x01\x01")
+            socket.send_json({"type": "commit", "recording_id": str(uuid4())})
+            with self.assertRaises(WebSocketDisconnect) as failure:
+                socket.receive_json()
+            self.assertEqual(failure.exception.code, 1008)
+
+        messages = self.client.get(path + "/messages", headers=owner).json()["items"]
+        self.assertEqual([row["plain_text"] for row in messages if row["role"] == "user"], [transcript.text])
+
+    def test_browser_voice_uses_same_origin_and_authenticates_before_accepting_audio(self):
+        owner, _ = self._voice_client_headers()
+        chat = "browser-voice-device"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        invite = self.client.post(path + "/voice/pairing", json={"name": "Browser fixture"}, headers=owner).json()
+        device = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+        protocol = "agency.voice.browser.v1"
+        browser = {"origin": "http://testserver"}
+        with self.assertRaises(WebSocketDisconnect) as failure:
+            with self.client.websocket_connect(path + "/voice/input", headers={"origin": "https://other.example"},
+                                               subprotocols=[protocol]):
+                self.fail("A cross-origin browser voice socket was accepted")
+        self.assertEqual(failure.exception.code, 1008)
+        with patch("app.api.routes.conversations.core.transcribe_recording", return_value=RecordingTranscript(
+                "What is on my list?", "en", "fixture")) as transcribe:
+            with self.client.websocket_connect(path + "/voice/input", headers=browser, subprotocols=[protocol]) as ws:
+                ws.send_bytes(b"\x00\x01")
+                with self.assertRaises(WebSocketDisconnect) as failure:
+                    ws.receive_json()
+                self.assertEqual(failure.exception.code, 1008)
+            transcribe.assert_not_called()
+            with self.client.websocket_connect(path + "/voice/input", headers=browser, subprotocols=[protocol]) as ws:
+                self.assertEqual(ws.accepted_subprotocol, protocol)
+                ws.send_json({"type": "authenticate", "token": device["token"]})
+                self.assertEqual(ws.receive_json()["type"], "ready")
+                ws.send_bytes(b"\x00\x01")
+                ws.send_json({"type": "commit", "recording_id": str(uuid4())})
+                self.assertEqual(ws.receive_json()["type"], "accepted")
+            transcribe.assert_called_once()
+
+    def test_desktop_preview_is_authenticated_and_creates_no_conversation_or_turn(self):
+        headers, _ = self._voice_client_headers()
+        readonly, _ = self._voice_client_headers(user_id="viewer", scopes=["conversations:read"])
+        media = {"content-type": "application/octet-stream"}
+        path = "/conversations/voice/preview"
+        pcm = b"\x01\x00" * 48000
+        with (
+            patch("app.api.routes.conversations.core.local_transcript_preview_available", return_value=True),
+            patch("app.api.routes.conversations.core.preview_recording", return_value=RecordingTranscript(
+                "Partial desktop speech", "en", "faster-whisper")) as preview,
+        ):
+            self.assertEqual(self.client.post(path, headers=media, content=pcm).status_code, 401)
+            self.assertEqual(self.client.post(path, headers={**readonly, **media}, content=pcm).status_code, 403)
+            self.assertEqual(self.client.post(path, headers=headers, content=pcm).status_code, 415)
+            self.assertEqual(self.client.post(path, headers={**headers, **media}, content=b"x").status_code, 422)
+            response = self.client.post(path, headers={**headers, **media}, content=pcm)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {"text": "Partial desktop speech"})
+            self.assertEqual(response.headers.get("cache-control"), "no-store")
+        preview.assert_called_once()
+        with wave.open(io.BytesIO(preview.call_args.args[0]), "rb") as recording:
+            self.assertEqual((recording.getnchannels(), recording.getsampwidth(), recording.getframerate()),
+                             (1, 2, 16000))
+            self.assertEqual(recording.readframes(48000), pcm)
+        self.assertEqual(self.client.get("/conversations", headers=headers).json()["items"], [])
+        self.assertEqual(_FakeModelClient.seen_message_contents, [])
+
+    def test_desktop_voice_previews_prepare_only_the_owner_conversation_model(self):
+        owner, _ = self._voice_client_headers()
+        other, _ = self._voice_client_headers(user_id="another-owner")
+        conversation_id = "voice-preload-scope"
+        self.assertEqual(self.client.post("/conversations", json={"id": conversation_id}, headers=owner).status_code, 200)
+        media = {"content-type": "application/octet-stream"}
+        preload = Mock()
+        with (
+            patch.object(self.context.llm_provider_registry, "resolve_provider_key", return_value="ollama"),
+            patch.object(self.context.llm_provider_registry, "resolve",
+                         return_value=SimpleNamespace(start_voice_preload=preload)) as resolve,
+            patch("app.api.routes.conversations.core.local_transcript_preview_available", return_value=True),
+            patch("app.api.routes.conversations.core.preview_recording",
+                  return_value=RecordingTranscript("Hello Agency", "en", "faster-whisper")),
+        ):
+            path = f"/conversations/voice/preview?conversation_id={conversation_id}"
+            self.assertEqual(self.client.post(path, headers={**other, **media}, content=b"\x00\x01").status_code, 200)
+            preload.assert_not_called()
+            self.assertEqual(self.client.post(path, headers={**owner, **media}, content=b"\x00\x01").status_code, 200)
+            preload.assert_called_once_with(standby=False)
+            self.assertEqual(resolve.call_args.args[0].id, "profile-fake")
+
+    def test_voice_standby_prepares_owner_model_without_submitting_a_turn(self):
+        owner, _ = self._voice_client_headers()
+        other, _ = self._voice_client_headers(user_id="other-standby-owner")
+        chat = "voice-standby-scope"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        preload = Mock()
+        with (
+            patch.object(self.context.llm_provider_registry, "resolve_provider_key", return_value="ollama"),
+            patch.object(self.context.llm_provider_registry, "resolve",
+                         return_value=SimpleNamespace(start_voice_preload=preload)),
+        ):
+            path = f"/conversations/voice/prepare?conversation_id={chat}"
+            self.assertEqual(self.client.post(path).status_code, 401)
+            self.assertEqual(self.client.post(path, headers=other).status_code, 204)
+            preload.assert_not_called()
+            self.assertEqual(self.client.post(path, headers=owner).status_code, 204)
+            preload.assert_called_once_with(standby=True)
+
+        self.assertEqual(self.client.get(f"/conversations/{chat}/messages", headers=owner).json()["items"], [])
+        self.assertEqual(_FakeModelClient.seen_message_contents, [])
+
+    def test_paired_voice_standby_is_limited_to_the_bound_conversation(self):
+        owner, _ = self._voice_client_headers()
+        chat = "paired-standby-scope"
+        for conversation_id in (chat, "separate-standby-chat"):
+            response = self.client.post("/conversations", json={"id": conversation_id}, headers=owner)
+            self.assertEqual(response.status_code, 200)
+        invite = self.client.post(f"/conversations/{chat}/voice/pairing", json={"name": "Fixture phone"}, headers=owner).json()
+        paired = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+        device = {"authorization": f"Bearer {paired['token']}"}
+        path = "/conversations/voice/prepare"
+        query = {"conversation_id": chat}
+        preload = Mock()
+        with (
+            patch.object(self.context.llm_provider_registry, "resolve_provider_key", return_value="ollama"),
+            patch.object(self.context.llm_provider_registry, "resolve",
+                         return_value=SimpleNamespace(start_voice_preload=preload)),
+        ):
+            self.assertEqual(self.client.post(path, headers=device).status_code, 403)
+            self.assertEqual(self.client.post(path, params={"conversation_id": "separate-standby-chat"},
+                                              headers=device).status_code, 403)
+            self.assertEqual(self.client.post(path, params={"conversation_id": [chat, "separate-standby-chat"]},
+                                              headers=device).status_code, 403)
+            preload.assert_not_called()
+            result = self.client.post(path, params=query, headers=device)
+            self.assertEqual(result.status_code, 204)
+            self.assertEqual(result.content, b"")
+            self.assertEqual(self.client.post(f"/api-tokens/{paired['device_id']}/revoke", headers=owner).status_code, 200)
+            self.assertEqual(self.client.post(path, params=query, headers=device).status_code, 401)
+            preload.assert_called_once_with(standby=True)
+
+        self.assertEqual(self.client.get(f"/conversations/{chat}/messages", headers=owner).json()["items"], [])
+
+    def test_voice_preview_stays_out_of_the_conversation_until_the_final_transcript(self):
+        headers, _ = self._voice_client_headers()
+        chat = "companion-live-preview"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=headers).status_code, 200)
+        with (
+            patch("app.api.routes.conversations.live_voice.local_transcript_preview_available", return_value=True),
+            patch("app.api.routes.conversations.live_voice.preview_recording", return_value=RecordingTranscript(
+                "Partial listening text", "en", "faster-whisper")) as preview,
+            patch("app.api.routes.conversations.core.transcribe_recording", return_value=RecordingTranscript(
+                "What is on my list?", "en", "faster-whisper")),
+        ):
+            with self.client.websocket_connect(path + "/voice/input", headers=headers) as ws:
+                self.assertTrue(ws.receive_json()["transcript_preview"])
+                ws.send_json({"type": "preview", "language": "en"})
+                for size in (48000, 48000):
+                    ws.send_bytes(b"\x01" * size)
+                self.assertEqual(ws.receive_json(), {
+                    "type": "transcript_preview", "text": "Partial listening text", "language": "en",
+                    "provider": "faster-whisper", "audio_ms": 3000,
+                })
+                self.assertEqual(self.client.get(path + "/messages", headers=headers).json()["items"], [])
+                ws.send_json({"type": "discard"})
+                self.assertEqual(ws.receive_json(), {"type": "discarded"})
+                ws.send_bytes(b"\x04\x00")
+                ws.send_json({"type": "commit", "recording_id": str(uuid4()), "language": "en"})
+                reply = ws.receive_json()
+                self.assertEqual(reply["type"], "accepted")
+                self.assertEqual(reply["result"]["message"]["plain_text"], "What is on my list?")
+        preview.assert_called_once()
+
+    def test_pcm_reply_checks_pairing_when_sending_each_audio_chunk(self):
+        owner, _ = self._voice_client_headers()
+        chat = "streamed-reply-audio"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        invite = self.client.post(path + "/voice/pairing", json={"name": "Phone"}, headers=owner).json()
+        paired = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+        device = {"authorization": f"Bearer {paired['token']}"}
+        message = self._run(self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=chat, role=ConversationRole.ASSISTANT, message_type=ConversationMessageType.ASSISTANT_TEXT,
+            plain_text="Speak this answer.",
+        )))
+
+        revoke_during_playback = False
+
+        async def chunks():
+            yield b"\x02\x01"
+            if revoke_during_playback:
+                await self.context.api_token_repo.update(paired["device_id"], {"revoked_at": datetime.now(timezone.utc)})
+            yield b"\x03\x04"
+
+        stream = SimpleNamespace(sample_rate=22050, chunks=chunks, close=AsyncMock())
+        with patch("app.api.routes.conversations.core.start_pcm_reply", return_value=stream) as start:
+            endpoint = f"{path}/messages/{message.id}/speech?format=pcm"
+            raw = self.client.get(endpoint, headers=device)
+            self.assertEqual(raw.content, b"\x02\x01\x03\x04")
+            self.assertNotIn("x-agency-audio-completion", raw.headers)
+            endpoint += "&verify_completion=true"
+            verified = self.client.get(endpoint, headers=device)
+            self.assertEqual(verified.headers["x-agency-audio-completion"], "sentinel-v1")
+            self.assertEqual(verified.content, b"\x02\x01\x03\x04\x00AGENCY_PCM_END\xff")
+            revoke_during_playback = True
+            audio = self.client.get(endpoint, headers=device)
+        self.assertEqual(audio.status_code, 200, audio.content)
+        self.assertEqual(audio.headers["content-type"], "audio/pcm")
+        self.assertEqual(audio.headers["x-agency-audio-sample-rate"], "22050")
+        self.assertEqual(audio.content, b"\x02\x01")
+        start.assert_awaited_with("Speak this answer.", pace_reply=True)
+        self.assertEqual(stream.close.await_count, 3)
+
+    def test_pcm_request_falls_back_to_the_existing_reply_file(self):
+        chat = "fallback-reply-audio"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}).status_code, 200)
+        message = self._run(self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=chat, role=ConversationRole.ASSISTANT, message_type=ConversationMessageType.ASSISTANT_TEXT,
+            plain_text="Speak the saved reply.",
+        )))
+        with (
+            patch("app.api.routes.conversations.core.start_pcm_reply", return_value=None),
+            patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFF", "audio/wav")) as file,
+        ):
+            audio = self.client.get(f"/conversations/{chat}/messages/{message.id}/speech?format=pcm")
+        self.assertEqual(audio.status_code, 200)
+        self.assertEqual(audio.headers["content-type"], "audio/wav")
+        self.assertEqual(audio.content, b"RIFF")
+        file.assert_called_once_with("Speak the saved reply.", pace_reply=True)
+
+    def test_pending_approval_speech_stops_when_its_own_review_is_resolved(self):
+        owner, _ = self._voice_client_headers()
+        chat = "streamed-pending-review"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        invite = self.client.post(path + "/voice/pairing", json={"name": "Phone"}, headers=owner).json()
+        paired = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+        device = {"authorization": f"Bearer {paired['token']}"}
+        origin = self._run(self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=chat, role=ConversationRole.USER, message_type=ConversationMessageType.USER_TEXT,
+            plain_text="Read the work schedule.",
+        )))
+        profile = self._run(self.context.main_agent_profile_repo.get("main-agent-profile"))
+        review = self._run(self.context.conversation_approval_repo.create(ApprovalRequest(
+            conversation_id=chat, origin_message_id=origin.id, requested_by_agent_id=profile.agent_id,
+            approval_type=ApprovalType.TOOL_EXECUTE, target_type=ApprovalTargetType.TOOL, summary="Read the schedule.",
+        )))
+        message = self._run(ConversationService(self.context)._append_approval_request_message(
+            conversation_id=chat, profile_id=profile.id, approval=review, target={"type": "tool"},
+        ))
+        self.assertEqual(message.metadata["turn_id"], f"turn:{origin.id}")
+        speech_path = f"{path}/messages/{message.id}/speech"
+        self.assertEqual(self.client.get(f"{path}/messages/{origin.id}/speech?pending_approval=true",
+                                         headers=device).status_code, 404)
+
+        workflow = WorkflowDefinition(id="pending-voice-draft", name="Draft schedule", description="Fixture draft",
+                                      entrypoint="draft")
+        draft_review = self._run(self.context.conversation_approval_repo.create(ApprovalRequest(
+            conversation_id=chat, origin_message_id=origin.id, requested_by_agent_id=profile.agent_id,
+            approval_type=ApprovalType.WORKFLOW_CREATE, target_type=ApprovalTargetType.WORKFLOW,
+            target_id=workflow.id, summary="Review the schedule workflow draft.",
+        )))
+        draft = self._run(ConversationService(self.context)._append_workflow_proposal_message(
+            conversation_id=chat, profile_id=profile.id, approval=draft_review, workflow=workflow,
+            message_type=ConversationMessageType.WORKFLOW_PROPOSAL,
+        ))
+        self.assertEqual(draft.metadata["turn_id"], f"turn:{origin.id}")
+
+        async def chunks():
+            yield b"\x02\x01"
+            await self.context.conversation_approval_repo.resolve_pending(review.id, {"status": "approved"})
+            yield b"\x03\x04"
+
+        stream = SimpleNamespace(sample_rate=22050, chunks=chunks, close=AsyncMock())
+        with patch("app.api.routes.conversations.core.start_pcm_reply", return_value=stream) as speak:
+            audio = self.client.get(speech_path + "?format=pcm&pending_approval=true", headers=device)
+            self.assertEqual(audio.status_code, 200)
+            self.assertEqual(audio.content, b"\x02\x01")
+            self.assertEqual(self.client.get(speech_path + "?format=pcm&pending_approval=true",
+                                             headers=device).status_code, 409)
+        speak.assert_awaited_once_with("Approval requested. Read the schedule.\nReview the request in chat.", pace_reply=False)
+        stream.close.assert_awaited_once()
+
+        with patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFFreview", "audio/wav")) as file:
+            response = self.client.get(f"{path}/messages/{draft.id}/speech?pending_approval=true", headers=device)
+            self.assertEqual(response.status_code, 200)
+            file.assert_called_once_with("Approval requested. Review the schedule workflow draft.\nReview the request in chat.",
+                                         pace_reply=False)
+            self.assertEqual(self.client.get(speech_path, headers=owner).content, b"RIFFreview")
+
+    def test_paired_voice_only_speaks_the_verified_child_review_of_its_turn(self):
+        owner, _ = self._voice_client_headers()
+        chat = "voice-child-review"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        invite = self.client.post(path + "/voice/pairing", json={"name": "Phone"}, headers=owner).json()
+        paired = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+        device = {"authorization": f"Bearer {paired['token']}"}
+        store = self.context.execution_store
+
+        async def prepare():
+            voice, other = [await self.context.conversation_message_repo.create(ConversationMessage(
+                conversation_id=chat, role=ConversationRole.USER, message_type=ConversationMessageType.USER_TEXT,
+                plain_text="Check the supply list.", metadata={"input_modality": "voice"},
+            )) for _ in range(2)]
+            parent = Execution(workflow_id="stock-parent", runtime_adapter_id="native", created_by="voice-device-owner",
+                               status=ExecutionStatus.WAITING_FOR_EVENT, trigger_type="conversation",
+                               trigger_payload={"conversation_id": chat, "origin_message_id": voice.id},
+                               metadata={"workflow_snapshot": {"name": "Inventory Check"}})
+            trigger = {"created_by": parent.created_by, "parent_execution_id": parent.id}
+            identity = child_launch_identity("stock-child", {}, trigger, None, "native", "fixture-task")
+            child = Execution(workflow_id="stock-child", runtime_adapter_id="native", created_by=parent.created_by,
+                              status=ExecutionStatus.WAITING_FOR_APPROVAL, trigger_payload=trigger,
+                              metadata={"child_launch": identity, "workflow_snapshot": {"name": "Read Supply List"}})
+            await store.save_execution(parent)
+            await store.save_execution(child)
+            request_id = await store.create_approval_request(execution_id=child.id, event_id=None,
+                tool_id="agency.command.run", status="pending", payload={"arguments": {"command": "private fixture"}})
+            child.metadata["pending_approval"] = {"request_id": request_id, "tool_id": "agency.command.run"}
+            await store.update_execution(child)
+            wait = await store.create_execution_wait(ExecutionWait(execution_id=parent.id, kind=ExecutionWaitKind.EVENT,
+                idempotency_key="child-wait", correlation_key="child-result:" + child.id,
+                metadata={"source": "child_workflow", "child_execution_id": child.id, "launch_identity": identity,
+                          "parent_identity": [parent.created_by, parent.goal_id, parent.workflow_id]}))
+            parent.metadata["active_wait"] = {"source": "child_workflow", "wait_id": wait.id}
+            await store.update_execution(parent)
+            return voice, other, request_id, child
+
+        voice, other, request_id, child = self._run(prepare())
+
+        async def one_event(*_args, **_kwargs):
+            yield 'event: idle\ndata: {"event_type":"idle"}\n\n'
+
+        def snapshot(origin):
+            with patch.object(ConversationService, "stream_conversation_events", new=one_event):
+                response = self.client.get(path + f"/stream?voice_origin={origin.id}", headers=device)
+            self.assertEqual(response.status_code, 200)
+            payload = json.loads(response.text.split("data: ")[-1].strip())
+            self.assertEqual(payload["origin_message_id"], origin.id)
+            self.assertNotIn("private fixture", response.text)
+            self.assertNotIn("Read Supply List", response.text)
+            return payload["approval_ids"]
+
+        self.assertEqual(snapshot(voice), [request_id])
+        self.assertEqual(snapshot(other), [])
+        speech = f"{path}/messages/{voice.id}/speech?format=pcm&workflow_approval_id={request_id}"
+        self.assertEqual(self.client.get(speech.replace(voice.id, other.id), headers=device).status_code, 409)
+
+        async def chunks():
+            yield b"\x02\x01"
+            await store.resolve_pending_approval_request(execution_id=child.id, tool_id="agency.command.run",
+                status="approved", response_payload={"decision": "approve"})
+            yield b"\x03\x04"
+
+        stream = SimpleNamespace(sample_rate=22050, chunks=chunks, close=AsyncMock())
+        with patch("app.api.routes.conversations.core.start_pcm_reply", return_value=stream) as speak:
+            response = self.client.get(speech, headers=device)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.content, b"\x02\x01")
+            self.assertEqual(self.client.get(speech, headers=device).status_code, 409)
+        speak.assert_awaited_once_with(
+            "Approval requested. Inventory Check is waiting for a terminal command in Read Supply List. "
+            "Open Workflow Runs to review it.", pace_reply=False,
+        )
+        stream.close.assert_awaited_once()
+        self.assertEqual(snapshot(voice), [])
+
+    def test_companion_page_allows_its_microphone_and_serves_only_known_assets(self):
+        response = self.client.get("/voice-companion")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("microphone=(self)", response.headers["permissions-policy"])
+        self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])
+        self.assertNotIn("wasm-unsafe-eval", response.headers["content-security-policy"])
+        self.assertIn("Pair this device", response.text)
+        self.assertIn("Enable hands-free", response.text)
+        self.assertEqual(self.client.get("/voice-companion/capture.js").status_code, 200)
+        self.assertEqual(self.client.get("/voice-companion/extra.js").status_code, 404)
+        worker = self.client.get("/voice-companion/wake-worker.js")
+        self.assertEqual(worker.status_code, 200)
+        self.assertIn("'wasm-unsafe-eval'", worker.headers["content-security-policy"])
+        with TemporaryDirectory() as directory, patch(
+            "app.api.routes.voice_companion.get_settings",
+            return_value=SimpleNamespace(agency_voice_wake_assets_dir=directory),
+        ):
+            asset = "hey_jarvis_v0.1.onnx"
+            self.assertEqual(self.client.get(f"/voice-companion/wake/{asset}").status_code, 404)
+            (Path(directory) / asset).write_bytes(b"wake fixture")
+            (Path(directory) / "extra.onnx").write_bytes(b"outside the public allowlist")
+            model = self.client.get(f"/voice-companion/wake/{asset}")
+            self.assertEqual(model.status_code, 200)
+            self.assertEqual(model.headers["content-type"], "application/octet-stream")
+            self.assertEqual(model.content, b"wake fixture")
+            self.assertEqual(self.client.get("/voice-companion/wake/extra.onnx").status_code, 404)
+            (Path(directory) / "agent-worker.js").write_text("/* local worker */")
+            worker = self.client.get("/voice-companion/wake/agent-worker.js")
+            self.assertEqual(worker.status_code, 200)
+            self.assertIn("'wasm-unsafe-eval'", worker.headers["content-security-policy"])
+
+    def test_conversation_stream_covers_events_during_history_load_without_duplicates(self):
+        async def run():
+            self.client.post("/conversations", json={"id": "stream-rejoin"})
+            service = ConversationService(self.context)
+            stored = ConversationMessage(id="history-reply", conversation_id="stream-rejoin",
+                                         role="assistant", message_type="assistant_text", plain_text="Stored reply")
+            later = stored.model_copy(update={"id": "new-reply", "plain_text": "New reply"})
+
+            async def history(conversation_id):
+                broker = self.context.conversation_event_broker
+                await broker.publish(conversation_id, service.serialize_message_event(stored))
+                await broker.publish(conversation_id, service.serialize_message_event(later))
+                return [stored]
+
+            request = AsyncMock()
+            request.is_disconnected.return_value = False
+            with patch.object(self.context.conversation_message_repo, "list_by_conversation", new=history):
+                stream = service.stream_conversation_events("stream-rejoin", request, idle_timeout_seconds=.05)
+                try:
+                    async with asyncio.timeout(2):
+                        self.assertIn("Stored reply", await anext(stream))
+                        self.assertIn("New reply", await anext(stream))
+                finally:
+                    await stream.aclose()
+
+        self._run(run())
+
+    def test_voice_input_stop_closes_only_the_target_review(self):
+        headers, _ = self._voice_client_headers()
+        path = "/conversations/device-voice-stop"
+        created = self.client.post("/conversations", json={"id": "device-voice-stop", "channel_type": "web"},
+                                   headers=headers)
+        self.assertEqual(created.status_code, 200, created.text)
+        _FakeModelClient.responses = [ModelResponse(content=None, provider="fake", model="fake-model", tool_calls=[
+            ModelToolCall(id=origin, name="run_command", arguments=_READ_SCORES),
+        ]) for origin in ("first", "second")]
+        reviews = []
+        for origin in ("first", "second"):
+            result = self.client.post(path + "/messages", headers=headers, json={"message": {
+                "id": origin, "role": "user", "message_type": "user_text", "plain_text": "Read scores.csv",
+            }})
+            self.assertEqual(result.status_code, 200, result.text)
+            reviews.append(result.json()["approval_request"]["id"])
+
+        commit = {"type": "commit", "recording_id": str(uuid4()), "stop_target": "first", "allow_followup": True}
+        with patch("app.api.routes.conversations.core.transcribe_recording",
+                   return_value=RecordingTranscript("Stop.", "en", "fixture")) as transcribe:
+            with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                self.assertEqual(socket.receive_json()["type"], "ready")
+                socket.send_bytes(b"\x02\x09")
+                socket.send_json(commit)
+                stopped = socket.receive_json()
+                self.assertEqual(stopped["type"], "accepted")
+                self.assertEqual(stopped["result"]["stopped_turn_id"], "turn:first")
+                socket.send_bytes(b"\x02\x09")
+                socket.send_json(commit)
+                self.assertEqual(socket.receive_json(), stopped)
+        transcribe.assert_called_once()
+        updated = self.client.get(path + "/approval-requests", headers=headers).json()["items"]
+        self.assertEqual({row["id"]: row["status"] for row in updated},
+                         {reviews[0]: "cancelled", reviews[1]: "pending"})
+
+    def test_recorded_speech_enters_main_agent_and_plays_only_in_its_conversation(self):
+        for conversation_id in ("voice-chat", "other-chat"):
+            response = self.client.post("/conversations", json={"id": conversation_id})
+            self.assertEqual(response.status_code, 200, response.text)
+
+        transcript = RecordingTranscript(text="What is on my list?", language="en", provider="windows-speech")
+        with patch("app.api.routes.conversations.core.transcribe_recording", return_value=transcript) as transcribe:
+            response = self.client.post(
+                "/conversations/voice-chat/messages/audio",
+                files={"audio": ("note.wav", b"wave fixture", "audio/wav")},
+                data={"response_mode": "sync", "language": "en"},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        transcribe.assert_called_once_with(b"wave fixture", language="en")
+        result = response.json()
+        self.assertEqual(result["message"]["plain_text"], transcript.text)
+        self.assertEqual(result["message"]["metadata"]["input_modality"], "voice")
+        self.assertEqual(result["message"]["metadata"]["transcription_provider"], "windows-speech")
+        assistant = result["assistant_message"]
+        self.assertEqual(assistant["plain_text"], "Assistant reply: What is on my list?")
+        self.assertIn(transcript.text, _FakeModelClient.seen_message_contents[-1])
+
+        with patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFFaudio", "audio/wav")) as synthesize:
+            playback = self.client.get(f"/conversations/voice-chat/messages/{assistant['id']}/speech")
+            other_chat = self.client.get(f"/conversations/other-chat/messages/{assistant['id']}/speech")
+        synthesize.assert_called_once_with(assistant["plain_text"], pace_reply=True)
+        self.assertEqual(playback.status_code, 200)
+        self.assertEqual(playback.headers["content-type"], "audio/wav")
+        self.assertEqual(playback.content, b"RIFFaudio")
+        self.assertEqual(other_chat.status_code, 404)
+
+        origin_url = f"/conversations/voice-chat/messages/{result['message']['id']}/speech"
+        with patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFF", "audio/wav")) as speech:
+            self.assertEqual(self.client.get(origin_url, params={"progress": "received"}).status_code, 200)
+            self.assertEqual(self.client.get(origin_url, params={"progress": "custom text"}).status_code, 422)
+            self.assertEqual(self.client.get(origin_url.replace("voice-chat", "other-chat"),
+                                             params={"progress": "received"}).status_code, 404)
+            self.assertEqual(self.client.get(f"/conversations/voice-chat/messages/{assistant['id']}/speech",
+                                             params={"progress": "received"}).status_code, 404)
+        speech.assert_called_once_with("I got your request. I'll let you know when I have an update.", pace_reply=False)
+
+    def test_workflow_speech_uses_the_queued_receipt_then_the_saved_outcome(self):
+        workflow = WorkflowDefinition(id="voice-report", name="Daily report", entrypoint="manual",
+                                      metadata={"visible_to_main_agent": True, "protected_execution": False,
+                                                "conversation_result_path": ["briefing"]})
+        self._run(self.context.workflow_repo.save(workflow))
+        self.assertEqual(self.client.post("/conversations", json={"id": "report-chat", "created_by_user_id": "user-1",
+                                                                  "channel_type": "api"}).status_code, 200)
+
+        async def hold_worker(_execution_id):
+            # Let the real queue claim persist without starting disposable work in this test.
+            return None
+
+        with patch.object(self.context.control_plane, "_run_execution", new=hold_worker):
+            response = self.client.post("/conversations/report-chat/messages", json={"message": {
+                "id": "report-request", "role": "user", "message_type": "user_text", "plain_text": "Run daily report",
+                "content": {"execution_request": {"workflow_id": workflow.id}},
+            }})
+        self.assertEqual(response.status_code, 200, response.text)
+        launched = response.json()
+        self.assertEqual(launched["execution"]["status"], "queued")
+        queued = launched["assistant_message"]
+        self.assertEqual(queued["content"]["status"], "queued")
+        self.assertEqual(queued["metadata"]["turn_id"], "turn:report-request")
+        self.assertTrue(queued["metadata"]["turn_handoff"])
+
+        async def complete():
+            execution = await self.context.execution_store.get_execution(launched["execution"]["id"])
+            self.assertEqual(execution.status, ExecutionStatus.QUEUED)
+            execution.status = ExecutionStatus.COMPLETED
+            execution.output_payload = {"rows_checked": 6, "briefing": "Six rows checked."}
+            await self.context.execution_store.update_execution(execution)
+            return await ConversationService(self.context)._sync_execution_completion_message(
+                conversation_id="report-chat", workflow=workflow, execution_id=execution.id,
+            )
+
+        with patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFF", "audio/wav")) as speech:
+            self.assertEqual(self.client.get(f"/conversations/report-chat/messages/{queued['id']}/speech").status_code, 200)
+            completion = self._run(complete())
+            self.assertEqual(completion.metadata["turn_id"], queued["metadata"]["turn_id"])
+            self.assertEqual(completion.content["final_output"], {"rows_checked": 6, "briefing": "Six rows checked."})
+            self.assertEqual(self.client.get(f"/conversations/report-chat/messages/{completion.id}/speech").status_code, 200)
+        self.assertEqual([call.args[0] for call in speech.call_args_list],
+                         ["Queued workflow 'Daily report'.", "Workflow 'Daily report' completed. Six rows checked."])
+
+        # Only labels from the preceding owned workflow are sent to the local recognizer.
+        path = "/conversations/report-chat/messages/audio"
+        files = {"audio": ("question.wav", b"recording", "audio/wav")}
+        with (patch("app.api.routes.conversations.core.local_transcript_preview_available", return_value=True),
+              patch("app.api.routes.conversations.core.transcribe_recording",
+                    return_value=RecordingTranscript("What was checked?", "en", "faster-whisper")) as transcribe):
+            self.assertEqual(self.client.post(path, files=files).status_code, 200)
+            self.assertEqual(transcribe.call_args.kwargs["hotwords"], "Daily report, rows checked, briefing")
+            self.assertEqual(self.client.post(path, files=files).status_code, 200)
+            self.assertNotIn("hotwords", transcribe.call_args.kwargs)
+
+    def test_empty_audio_does_not_create_a_conversation_turn(self):
+        response = self.client.post("/conversations", json={"id": "empty-audio-chat"})
+        self.assertEqual(response.status_code, 200, response.text)
+        response = self.client.post("/conversations/empty-audio-chat/messages/audio",
+                                    files={"audio": ("empty.wav", b"", "audio/wav")})
+        self.assertEqual(response.status_code, 422)
+        messages = self.client.get("/conversations/empty-audio-chat/messages").json()["items"]
+        self.assertEqual(messages, [])
+
+    def test_recognition_failures_leave_the_turn_free_for_input_or_retry(self):
+        path = "/conversations/recognition-recovery"
+        self.assertEqual(self.client.post("/conversations", json={"id": "recognition-recovery"}).status_code, 200)
+        data = {"recording_id": str(uuid4()), "response_mode": "sync"}
+        files = {"audio": ("note.wav", b"recording", "audio/wav")}
+        transcriber = "app.api.routes.conversations.core.transcribe_recording"
+        for error, status_code in ((NoSpeechDetected("No speech."), 422), (UnclearSpeech("Unclear speech."), 422),
+                                   (TranscriptionUnavailable("Recognizer unavailable."), 503)):
+            with self.subTest(code=error.code), patch(transcriber, side_effect=error):
+                res = self.client.post(path + "/messages/audio", data=data, files=files)
+                self.assertEqual(res.status_code, status_code)
+                self.assertEqual(res.json(), {"code": error.code, "detail": str(error)})
+                self.assertEqual(self.client.get(path + "/messages").json()["items"], [])
+                self.assertEqual(_FakeModelClient.seen_profile_ids, [])
+        with patch(transcriber, return_value=RecordingTranscript("Retry accepted.", "en", "fixture")):
+            retry = self.client.post(path + "/messages/audio", data=data, files=files)
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(retry.json()["message"]["plain_text"], "Retry accepted.")
+        self.assertEqual(len(_FakeModelClient.seen_profile_ids), 1)
+
+    def test_spoken_request_keeps_the_workspace_page_at_recording_time(self):
+        path = "/conversations/page-voice/messages/audio"
+        self.client.post("/conversations", json={"id": "page-voice"})
+        page = {"pathname": "/workflows/demo", "surface": "workflow", "selection": {"workflowId": "demo"}}
+        fields = {"recording_id": str(uuid4()), "page_context": json.dumps(page)}
+        files = {"audio": ("voice.wav", b"audio fixture", "audio/wav")}
+        with patch("app.api.routes.conversations.core.transcribe_recording",
+                   return_value=RecordingTranscript("Explain this workflow", "en", "fixture")) as speech:
+            result = self.client.post(path, files=files, data=fields)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["message"]["metadata"]["page_context"], page)
+            fields["page_context"] = json.dumps({"pathname": "/runs"})
+            self.assertEqual(self.client.post(path, files=files, data=fields).status_code, 409)
+            fields["page_context"] = "[]"
+            self.assertEqual(self.client.post(path, files=files, data=fields).status_code, 422)
+            self.assertEqual(speech.call_count, 1)
+
+    def test_concurrent_recording_retries_share_one_turn_and_reuse_the_transcript(self):
+        async def run():
+            transport = httpx.ASGITransport(app=self.client.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                path = "/conversations/retry-voice"
+                created = await client.post("/conversations", json={"id": "retry-voice"})
+                self.assertEqual(created.status_code, 200, created.text)
+                fields = {"recording_id": str(uuid4()), "language": "en"}
+                audio = {"audio": ("voice.wav", b"audio fixture", "audio/wav")}
+                rendezvous = Barrier(2)
+
+                def transcribe(_recording, *, language):
+                    self.assertEqual(language, "en")
+                    rendezvous.wait(timeout=4)
+                    return RecordingTranscript("Verify the report", "en", "fixture")
+
+                with patch("app.api.routes.conversations.core.transcribe_recording", side_effect=transcribe) as speech:
+                    first, retry = await asyncio.gather(*(
+                        client.post(path + "/messages/audio", files=audio, data=fields) for _ in range(2)
+                    ))
+                    self.assertEqual(first.status_code, 200, first.text)
+                    self.assertEqual(retry.json(), first.json())
+                    origin = first.json()["message"]["id"]
+                    replay = await client.post(path + "/messages/audio", files=audio, data=fields)
+                    self.assertEqual(replay.json(), first.json())
+                    changed_input = await client.post(
+                        path + "/messages/audio", files=audio, data={**fields, "stop_target": "different-target"},
+                    )
+                    self.assertEqual(changed_input.status_code, 409)
+                    self.assertEqual(speech.call_count, 2)
+                async with asyncio.timeout(5):
+                    while True:
+                        history = (await client.get(path + "/messages")).json()["items"]
+                        if any(item["role"] == "assistant" for item in history):
+                            break
+                        await asyncio.sleep(0.01)
+                self.assertEqual([item["id"] for item in history if item["role"] == "user"], [origin])
+                self.assertEqual(len(_FakeModelClient.seen_profile_ids), 1)
+
+        self._run(run())
+
+    def test_retry_dispatches_a_transcript_saved_before_the_worker_started(self):
+        async def run():
+            transport = httpx.ASGITransport(app=self.client.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                path = "/conversations/stranded-voice"
+                await client.post("/conversations", json={"id": "stranded-voice"})
+                fields = {"recording_id": str(uuid4()), "language": "en"}
+                audio = {"audio": ("voice.wav", b"audio fixture", "audio/wav")}
+                with patch("app.api.routes.conversations.core.transcribe_recording",
+                           return_value=RecordingTranscript("Verify the report", "en", "fixture")) as speech:
+                    with patch.object(ConversationService, "_schedule_async_user_text_response"):
+                        accepted = await client.post(path + "/messages/audio", files=audio, data=fields)
+                    self.assertEqual(accepted.status_code, 200, accepted.text)
+                    self.assertEqual(_FakeModelClient.seen_profile_ids, [])
+                    retries = await asyncio.gather(*(
+                        client.post(path + "/messages/audio", files=audio, data=fields) for _ in range(4)
+                    ))
+                    self.assertEqual(speech.call_count, 1)
+                self.assertTrue(all(reply.json() == accepted.json() for reply in retries))
+                origin = accepted.json()["message"]["id"]
+                async with asyncio.timeout(5):
+                    while True:
+                        history = (await client.get(path + "/messages")).json()["items"]
+                        if any(item["role"] == "assistant" for item in history):
+                            break
+                        await asyncio.sleep(0.01)
+                self.assertEqual([item["id"] for item in history if item["role"] == "user"], [origin])
+                self.assertEqual(len(_FakeModelClient.seen_profile_ids), 1)
+
+        self._run(run())
+
+    def test_spoken_stop_uses_the_scoped_assistant_turn_control(self):
+        for conversation_id in ("live-chat", "other-chat"):
+            created = self.client.post("/conversations", json={"id": conversation_id})
+            self.assertEqual(created.status_code, 200, created.text)
+        origin = self.client.post("/conversations/live-chat/messages", json={
+            "id": "live-origin", "role": "user", "message_type": "user_text", "plain_text": "Check the mailbox",
+        })
+        self.assertEqual(origin.status_code, 200, origin.text)
+        invocation_count = len(_FakeModelClient.seen_profile_ids)
+        data = {"stop_target": "live-origin", "recording_id": str(uuid4())}
+        audio = {"audio": ("stop.wav", b"fixture", "audio/wav")}
+        transcriber = "app.api.routes.conversations.core.transcribe_recording"
+        with patch(transcriber, return_value=RecordingTranscript("Stop by the mailbox", "en", "fixture")):
+            unrelated = self.client.post("/conversations/live-chat/messages/audio", files=audio, data=data)
+        self.assertEqual(unrelated.status_code, 409, unrelated.text)
+        with patch(transcriber, return_value=RecordingTranscript("Please stop.", "en", "fixture")) as speech:
+            wrong_conversation = self.client.post("/conversations/other-chat/messages/audio", files=audio, data=data)
+            stopped = self.client.post("/conversations/live-chat/messages/audio", files=audio, data=data)
+            resent = self.client.post("/conversations/live-chat/messages/audio", files=audio, data=data)
+        self.assertEqual(speech.call_count, 2)
+        self.assertEqual(wrong_conversation.status_code, 404, wrong_conversation.text)
+        self.assertEqual(stopped.status_code, 200, stopped.text)
+        self.assertEqual(resent.json(), stopped.json())
+        result = stopped.json()
+        self.assertEqual(result["stopped_turn_id"], "turn:live-origin")
+        self.assertEqual(result["message"]["plain_text"], "Please stop.")
+        self.assertEqual(result["assistant_message"]["metadata"]["turn_id"], f"turn:{result['message']['id']}")
+        self.assertIn("Stop requested", result["assistant_message"]["plain_text"])
+        self.assertEqual(len(_FakeModelClient.seen_profile_ids), invocation_count)
+        history = self.client.get("/conversations/live-chat/messages").json()["items"]
+        self.assertEqual(len(history), 5)
+        self.assertEqual(sum(item["id"].startswith("turn-stop:") for item in history), 1)
+
+    def test_spoken_stop_closes_only_the_stopped_turns_pending_review(self):
+        path = "/conversations/voice-stop-review"
+        created = self.client.post("/conversations", json={"id": "voice-stop-review", "channel_type": "web"})
+        self.assertEqual(created.status_code, 200, created.text)
+        _FakeModelClient.responses = [ModelResponse(content=None, provider="fake", model="fake-model", tool_calls=[
+            ModelToolCall(id=call_id, name="run_command", arguments=_READ_SCORES),
+        ]) for call_id in ("old-read", "other-read")]
+        reviews = []
+        for origin in ("old-voice-origin", "other-voice-origin"):
+            reply = self.client.post(path + "/messages", json={"message": {
+                "id": origin, "role": "user", "message_type": "user_text", "plain_text": "Read scores.csv",
+            }})
+            self.assertEqual(reply.status_code, 200, reply.text)
+            reviews.append(reply.json()["approval_request"]["id"])
+
+        transcriber = "app.api.routes.conversations.core.transcribe_recording"
+        audio = {"audio": ("voice.wav", b"fixture", "audio/wav")}
+        stop = {"stop_target": "old-voice-origin", "recording_id": str(uuid4()), "allow_followup": "true"}
+        new_request = {**stop, "recording_id": str(uuid4()), "response_mode": "sync"}
+        invocation_count = len(_FakeModelClient.seen_profile_ids)
+        with patch(transcriber, return_value=RecordingTranscript("What day is the workshop?", "en", "fixture")) as speech:
+            separate = self.client.post(path + "/messages/audio", files=audio, data=new_request)
+            repeated = self.client.post(path + "/messages/audio", files=audio, data=new_request)
+            stop_only = self.client.post(path + "/messages/audio", files=audio,
+                                         data={**new_request, "allow_followup": "false"})
+        self.assertEqual(separate.status_code, 200, separate.text)
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        fresh = separate.json()
+        self.assertEqual(repeated.json()["message"]["id"], fresh["message"]["id"])
+        self.assertEqual(repeated.json()["stream_url"], f"{path}/stream?after={fresh['message']['id']}")
+        self.assertNotIn("stopped_turn_id", repeated.json())
+        self.assertEqual(len(_FakeModelClient.seen_profile_ids), invocation_count + 1)
+        self.assertEqual(speech.call_count, 1)
+        self.assertEqual(stop_only.status_code, 409, stop_only.text)
+        self.assertNotIn("stopped_turn_id", fresh)
+        self.assertEqual(fresh["assistant_message"]["metadata"]["turn_id"], f"turn:{fresh['message']['id']}")
+        current = {item["id"]: item["status"] for item in self.client.get(path + "/approval-requests").json()["items"]}
+        self.assertEqual(current, {reviews[0]: "pending", reviews[1]: "pending"})
+        with patch(transcriber, return_value=RecordingTranscript("Stop.", "en", "fixture")):
+            stopped = self.client.post(path + "/messages/audio", files=audio, data=stop)
+            self.assertEqual(stopped.status_code, 200, stopped.text)
+            replay = self.client.post(path + "/messages/audio", files=audio, data=stop)
+        self.assertEqual(stopped.json(), replay.json())
+        current = {item["id"]: item["status"] for item in self.client.get(path + "/approval-requests").json()["items"]}
+        self.assertEqual(current, {reviews[0]: "cancelled", reviews[1]: "pending"})
+
+        rejected = self.client.post(f"/conversations/approval-requests/{reviews[0]}/approve",
+                                    json={"user_id": "user-1"})
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        with patch(transcriber, return_value=RecordingTranscript("Only summarize the Pine scores.", "en", "fixture")):
+            follow_up = self.client.post(path + "/messages/audio", files=audio,
+                                         data={"recording_id": str(uuid4()), "response_mode": "sync"})
+        self.assertEqual(follow_up.status_code, 200, follow_up.text)
+        self.assertIn("Only summarize the Pine scores.", follow_up.json()["assistant_message"]["plain_text"])
+        history = self.client.get(path + "/messages").json()["items"]
+        self.assertEqual(sum(item["id"].startswith("turn-stop:") for item in history), 1)
+        cancelled = [item for item in history if item["message_type"] == "approval_result"]
+        self.assertEqual([item["content"]["status"] for item in cancelled], ["cancelled"])
+
+    def test_spoken_stop_and_followup_start_one_fresh_turn_on_retry(self):
+        async def run():
+            transport = httpx.ASGITransport(app=self.client.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                path = "/conversations/voice-stop-followup"
+                created = await client.post("/conversations", json={"id": "voice-stop-followup"})
+                self.assertEqual(created.status_code, 200, created.text)
+                _FakeModelClient.responses = [ModelResponse(content=None, provider="fake", model="fake-model", tool_calls=[
+                    ModelToolCall(id="initial-read", name="run_command", arguments=_READ_SCORES),
+                ])]
+                initial = await client.post(path + "/messages", json={"message": {
+                    "id": "old-voice-origin", "role": "user", "message_type": "user_text",
+                    "plain_text": "Read all the scores.",
+                }})
+                self.assertEqual(initial.status_code, 200, initial.text)
+                review_id = initial.json()["approval_request"]["id"]
+                model_calls_before = len(_FakeModelClient.seen_profile_ids)
+                data = {"stop_target": "old-voice-origin", "recording_id": str(uuid4())}
+                audio = {"audio": ("correction.wav", b"test fixture", "audio/wav")}
+                rendezvous = Barrier(2)
+
+                def transcribe_recording(*_args, **_kwargs):
+                    rendezvous.wait(timeout=4)
+                    return RecordingTranscript("Stop. Then summarize only the Pine scores.", "en", "fixture")
+
+                with patch("app.api.routes.conversations.core.transcribe_recording",
+                           side_effect=transcribe_recording) as transcribe:
+                    first, retry = await asyncio.gather(*(
+                        client.post(path + "/messages/audio", files=audio, data=data) for _ in range(2)
+                    ))
+                    replay = await client.post(path + "/messages/audio", files=audio, data=data)
+                self.assertEqual(first.status_code, 200, first.text)
+                self.assertEqual(first.json(), retry.json())
+                self.assertEqual(first.json(), replay.json())
+                self.assertEqual(transcribe.call_count, 2)
+                result = first.json()
+                fresh = result["message"]
+                self.assertEqual(result["stopped_turn_id"], "turn:old-voice-origin")
+                self.assertEqual(fresh["plain_text"], "summarize only the Pine scores.")
+                self.assertEqual(fresh["metadata"]["input_modality"], "voice")
+                self.assertIn(f"after={fresh['id']}", result["stream_url"])
+                reject_late = await client.post(f"/conversations/approval-requests/{review_id}/approve",
+                                                json={"user_id": "user-1"})
+                self.assertEqual(reject_late.status_code, 409, reject_late.text)
+
+                async with asyncio.timeout(5):
+                    while True:
+                        history = (await client.get(path + "/messages")).json()["items"]
+                        replies = [item for item in history if item["role"] == "assistant"
+                                   and item["metadata"].get("turn_id") == f"turn:{fresh['id']}"]
+                        if replies:
+                            break
+                        await asyncio.sleep(0.01)
+                self.assertEqual(len(replies), 1)
+                self.assertIn("summarize only the Pine scores.", replies[0]["plain_text"])
+                self.assertEqual([item["plain_text"] for item in history if item["role"] == "user"],
+                                 ["Read all the scores.", "Stop.", "summarize only the Pine scores."])
+                self.assertEqual(sum(item["id"].startswith("turn-stop:") for item in history), 1)
+                self.assertEqual(len(_FakeModelClient.seen_profile_ids), model_calls_before + 1)
+
+        self._run(run())
 
     def test_create_get_list_patch_and_message_round_trip(self) -> None:
         profile_response = self.client.get("/conversations/main-agent-profile")
@@ -475,6 +1622,13 @@ class ConversationsApiTests(unittest.TestCase):
         self.assertEqual(requested.status_code, 200)
         self.assertEqual(requested.json()["assistant_message"]["message_type"], "approval_request")
         self.assertEqual(requested.json()["approval_request"]["approval_type"], "tool_execute")
+
+        review_message = requested.json()["assistant_message"]
+        with patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFFreview", "audio/wav")) as speak:
+            spoken = self.client.get(f"/conversations/conversation-tool-approval-1/messages/{review_message['id']}/speech")
+        self.assertEqual(spoken.status_code, 200, spoken.text)
+        speak.assert_called_once_with(f"Approval requested. {review_message['plain_text']}\nReview the request in chat.",
+                                      pace_reply=False)
 
         approved = self.client.post(
             f"/conversations/approval-requests/{requested.json()['approval_request']['id']}/approve",

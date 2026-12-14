@@ -2,22 +2,31 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from app.api.context import create_test_api_context
+from app.api.identity import hash_bearer_token
 from app.api.main import create_app
 from app.core.config import reset_settings_cache
 from app.domain import (
+    AgentDefinition,
+    ApiTokenDefinition,
+    MainAgentProfile,
     Conversation,
     ConversationMessage,
     ConversationMessageType,
     ConversationRole,
     ModelProfileDefinition,
+    MemoryRecord,
+    WorkflowDefinition,
 )
-from app.llm.base import ModelResponse
+from app.llm.base import ModelResponse, ModelToolCall
+from app.llm.ollama import OllamaModelClient
+from app.services.reviewed_procedures import ProcedureChange, ReviewedProcedures
 
 
 class _FakeEmbeddingClient:
@@ -665,7 +674,11 @@ class MemoryApiTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in filtered.json()["items"]], ["memory-summary-1"])
 
     def test_daily_summary_admin_run_endpoint_creates_memory(self) -> None:
-        os.environ["MEMORY_DAILY_SUMMARY_ENABLED"] = "true"
+        self.addCleanup(reset_settings_cache)
+        self.enterContext(patch.dict(os.environ, {
+            "MEMORY_DAILY_SUMMARY_ENABLED": "true",
+            "MEMORY_DAILY_LEARNING_ENABLED": "false",
+        }))
         reset_settings_cache()
         asyncio.run(
             self.context.conversation_repo.create(
@@ -1520,6 +1533,347 @@ class MemoryApiTests(unittest.TestCase):
         fetched = self.client.get("/memories/memory-needs-embedding", headers=self.user_1_headers)
         self.assertEqual(fetched.status_code, 200)
         self.assertEqual(fetched.json()["embedding_model_profile_id"], "profile-embedding")
+
+    def test_standalone_workflow_learning_grant_requires_owner_and_protected_write(self):
+        from app.domain.conversations import DAILY_WORKFLOW_GRANT_KEY
+
+        supplied = {DAILY_WORKFLOW_GRANT_KEY: {"id": "forged", "workflow_id": "learning-owned"}}
+        created = self.client.post("/conversations", headers=self.user_1_headers, json={
+            "id": "learning-grant-chat", "workspace_id": "local-ops", "main_agent_profile_id": "fixture-profile",
+            "metadata": supplied,
+        })
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertNotIn(DAILY_WORKFLOW_GRANT_KEY, created.json()["metadata"])
+
+        async def setup():
+            for name, owner, workspace in (
+                ("learning-owned", "user-1", "local-ops"),
+                ("learning-foreign", "user-2", "local-ops"),
+                ("learning-other-workspace", "user-1", "other-ops"),
+            ):
+                await self.context.workflow_repo.create(WorkflowDefinition(
+                    id=name, name=name, entrypoint="run", metadata={"created_by": owner, "workspace_id": workspace},
+                ))
+            token = "fixture-automation-token"
+            await self.context.api_token_repo.create(ApiTokenDefinition(
+                name="Automated client", owner_user_id="user-1", prefix="fixture", last4=token[-4:],
+                token_hash=hash_bearer_token(token), scopes=["memory:write"],
+            ))
+
+        asyncio.run(setup())
+        url = "/memories/learning-workflow-grants/learning-grant-chat"
+        for headers, workflow_id in (
+            (self.user_2_headers, "learning-owned"), (self.admin_headers, "learning-owned"),
+            (self.user_1_headers, "learning-foreign"), (self.user_1_headers, "learning-other-workspace"),
+            ({"Authorization": "Bearer fixture-automation-token"}, "learning-owned"),
+        ):
+            response = self.client.put(url, headers=headers, json={"workflow_id": workflow_id})
+            self.assertEqual(response.status_code, 403, response.text)
+        response = self.client.put(url, headers=self.user_1_headers, json={"workflow_id": "learning-owned"})
+        self.assertEqual(response.status_code, 200, response.text)
+        grant = response.json()["grant"]
+        self.assertEqual(grant["workflow_id"], "learning-owned")
+        self.assertEqual(self.client.put(url, headers=self.user_1_headers, json={"workflow_id": "learning-owned"}).json(),
+                         {"grant": grant})
+        patched = self.client.patch("/conversations/learning-grant-chat", headers=self.user_1_headers,
+                                    json={"metadata": supplied})
+        self.assertEqual(patched.json()["metadata"][DAILY_WORKFLOW_GRANT_KEY], grant)
+        self.assertEqual(self.client.get(url, headers=self.user_1_headers).json(), {"grant": grant})
+        self.assertEqual(self.client.put(url, headers=self.user_1_headers, json={"workflow_id": None}).json(),
+                         {"grant": None})
+        self.assertEqual(self.client.get(url, headers=self.user_1_headers).json(), {"grant": None})
+
+    def _seed_learning_suggestion(self, kind="memory"):
+        archived_message_at = datetime(2026, 12, 12, 10, tzinfo=timezone.utc)
+
+        async def seed():
+            await self.context.conversation_repo.create(Conversation(id="daily-source", created_by_user_id="user-1"))
+            await self.context.conversation_message_repo.create(ConversationMessage(
+                id="daily-owner-message", conversation_id="daily-source", role="user", message_type="user_text",
+                plain_text="For future rollout checklists, use Launch Beacon as the heading.",
+                created_at=archived_message_at,
+            ))
+            await self.context.memory_repo.create(MemoryRecord(
+                id="daily-summary", scope="conversation", conversation_id="daily-source",
+                source_conversation_id="daily-source", summary_date=archived_message_at.date(),
+                archived_window_start=datetime(2026, 12, 12, tzinfo=timezone.utc),
+                archived_window_end=datetime(2026, 12, 13, tzinfo=timezone.utc),
+                created_by_user_id="user-1", source="daily_summary_job", memory_type="daily_summary",
+                content="Daily learning reviewed one item.",
+                metadata={"learning_review": {"candidates": [{
+                    "id": "pending-preference", "kind": kind, "status": "pending_review",
+                    "proposed_change": "Use Launch Beacon as the heading for rollout checklists.",
+                    "observation": "The owner named a standing preference.",
+                    "validation": "Ask for a rollout checklist in a fresh conversation.",
+                    "evidence_ids": ["daily-owner-message"],
+                }]}},
+            ))
+        asyncio.run(seed())
+        path = "/memories/daily-summary/learning-candidates"
+        candidate = self.client.get(path, headers=self.user_1_headers).json()["items"][0]
+        return path, candidate
+
+    def test_learning_decisions_require_owner_and_preserve_the_exact_review(self):
+        path, candidate = self._seed_learning_suggestion()
+        decide = f"{path}/{candidate['id']}/decision"
+        payload = {"decision": "save", "version": candidate["version"]}
+        self.assertTrue(candidate["can_save"])
+        self.assertIn("Launch Beacon", candidate["evidence"][0]["text"])
+        self.assertEqual(self.client.get(path, headers=self.user_2_headers).status_code, 403)
+        self.assertEqual(self.client.post(decide, headers=self.admin_headers, json=payload).status_code, 403)
+        raw_token = "fixture-automation-token"
+        asyncio.run(self.context.api_token_repo.create(ApiTokenDefinition(
+            name="Fixture automation", owner_user_id="user-1", prefix="fixture", last4=raw_token[-4:],
+            token_hash=hash_bearer_token(raw_token), scopes=["memory:read", "memory:write"],
+        )))
+        self.assertEqual(self.client.post(decide, headers={"Authorization": f"Bearer {raw_token}"},
+                                          json=payload).status_code, 403)
+
+        stale = self.client.post(decide, headers=self.user_1_headers, json={**payload, "version": "0"*64})
+        self.assertEqual(stale.status_code, 409)
+        saved = self.client.post(decide, headers=self.user_1_headers, json=payload)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["status"], "saved")
+        replay = self.client.post(decide, headers=self.user_1_headers, json=payload)
+        self.assertEqual(replay.json()["saved_memory_id"], saved.json()["saved_memory_id"])
+        self.assertEqual(self.client.post(decide, headers=self.user_1_headers,
+                                          json={**payload,"decision":"dismiss"}).status_code, 409)
+        remembered = self.client.get("/memories", headers=self.user_1_headers,
+                                     params={"memory_type":"preference"}).json()["items"]
+        self.assertEqual(len(remembered), 1)
+        self.assertEqual(remembered[0]["content"], candidate["proposed_change"])
+        self.assertEqual(remembered[0]["metadata"]["learning_candidate_origin"]["version"], candidate["version"])
+
+    def test_edited_evidence_requires_a_fresh_review_and_draft_cannot_be_forged(self):
+        path, candidate = self._seed_learning_suggestion()
+        decide = f"{path}/{candidate['id']}/decision"
+        async def revise():
+            original = await self.context.conversation_message_repo.get("daily-owner-message")
+            await self.context.conversation_message_repo.save(
+                original.model_copy(update={"plain_text": "Use a different heading for rollout checklists."})
+            )
+        asyncio.run(revise())
+        saved = self.client.post(decide, headers=self.user_1_headers,
+                                 json={"decision":"save","version":candidate["version"]})
+        self.assertEqual(saved.status_code, 409)
+        forged = self.client.patch("/memories/daily-summary", headers=self.user_1_headers,
+                                   json={"patch":{"metadata":{"learning_review":{"candidates":[]}}}})
+        self.assertEqual(forged.status_code, 409)
+        fresh = self.client.get(path, headers=self.user_1_headers).json()["items"][0]
+        result = self.client.post(decide, headers=self.user_1_headers,
+                                  json={"decision":"dismiss","version":fresh["version"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["status"], "dismissed")
+        self.assertEqual(self.client.get("/memories", headers=self.user_1_headers,
+                                         params={"memory_type":"preference"}).json()["items"], [])
+
+    def test_daily_skill_drafts_are_private_idempotent_and_require_current_source_for_approval(self):
+        path, candidate = self._seed_learning_suggestion(kind="skill")
+        decide = f"{path}/{candidate['id']}/decision"
+        payload = {"decision": "draft_skill", "version": candidate["version"]}
+        self.assertTrue(candidate["can_draft_skill"])
+        self.assertEqual(self.client.post(decide, headers=self.user_1_headers,
+                                          json={**payload, "version": "0"*64}).status_code, 409)
+        self.assertEqual(self.client.post(decide, headers=self.user_2_headers, json=payload).status_code, 403)
+        drafted = self.client.post(decide, headers=self.user_1_headers, json=payload)
+        self.assertEqual(drafted.status_code, 200, drafted.text)
+        draft = drafted.json()
+        replay = self.client.post(decide, headers=self.user_1_headers, json=payload)
+        self.assertEqual(replay.json(), draft)
+        self.assertEqual(draft["status"], "drafted")
+        self.assertFalse(draft["can_dismiss"])
+        self.assertFalse(draft["can_draft_skill"])
+        persona_path = f"/persona/{draft['persona_id']}"
+        run_path = f"/persona-factory/runs/{draft['persona_run_id']}"
+        for path in (persona_path, persona_path+"/versions", run_path, run_path+"/review-summary"):
+            self.assertEqual(self.client.get(path, headers=self.user_2_headers).status_code, 404)
+        for path in ("/persona", "/persona-factory/runs"):
+            own = self.client.get(path, headers=self.user_1_headers).json()["items"]
+            other = self.client.get(path, headers=self.user_2_headers).json()["items"]
+            self.assertEqual(len(own), 1)
+            self.assertEqual(other, [])
+        self.assertEqual(self.client.post(run_path+"/approve", headers=self.user_2_headers, json={}).status_code, 404)
+        self.assertEqual(self.client.get(persona_path+"/versions", headers=self.user_1_headers).json()["items"], [])
+        run = self.client.get(run_path, headers=self.user_1_headers).json()["run"]
+        self.assertEqual(run["output_package"]["workflows"][0]["description"], candidate["proposed_change"])
+        self.assertEqual(run["output_package"]["provenance"]["daily_learning_origin"]["version"], candidate["version"])
+        self.assertEqual(self.client.post(run_path+"/publish", headers=self.user_1_headers).status_code, 422)
+
+        async def edit_source():
+            row = await self.context.conversation_message_repo.get("daily-owner-message")
+            await self.context.conversation_message_repo.save(row.model_copy(update={"plain_text": "Use a different procedure."}))
+        asyncio.run(edit_source())
+        response = self.client.post(run_path+"/approve", headers=self.user_1_headers, json={})
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn("source suggestion or its evidence changed", response.text)
+
+    def test_daily_skill_approval_requires_a_passing_current_comparison(self):
+        path, candidate = self._seed_learning_suggestion(kind="skill")
+        headers = self.user_1_headers
+        draft = self.client.post(f"{path}/{candidate['id']}/decision", headers=headers, json={
+            "decision": "draft_skill", "version": candidate["version"],
+        }).json()
+        run = f"/persona-factory/runs/{draft['persona_run_id']}"
+
+        async def setup_baseline():
+            await self.context.agent_repo.create(AgentDefinition(id="main-agent", name="JARVIS", instructions="Baseline"))
+            await self.context.model_profile_repo.create(ModelProfileDefinition(
+                id="local", name="Local", provider="ollama", model="test-model", base_url="http://127.0.0.1:11434",
+            ))
+            await self.context.main_agent_profile_repo.create(MainAgentProfile(
+                id="main", name="Main", agent_id="main-agent", default_workflow_id="workflow",
+                default_model_profile_id="local",
+            ))
+            await self.context.conversation_repo.update("daily-source", {"main_agent_profile_id": "main"})
+
+        asyncio.run(setup_baseline())
+        self.context.llm_provider_registry.register("ollama", OllamaModelClient)
+        task = {"title": "Learned procedure", "triggers": ["rollout checklist"],
+                "task": {"request": "Draft a rollout checklist. Return a JSON title.", "expected": {"title": "Launch Beacon"}},
+                "holdout": {"request": "Add two and three. Return a JSON count.", "expected": {"count": 5}}}
+        self.assertEqual(self.client.post(run + "/evaluate-skill", headers=self.user_2_headers, json=task).status_code, 404)
+        self.assertEqual(self.client.post(run + "/approve", headers=headers, json={}).status_code, 422)
+
+        def compare(last_count):
+            answers = [{"title": "Plan"}, {"title": "Launch Beacon"}, {"count": 5}, {"count": last_count}]
+            responses = [ModelResponse(content=answer, provider="ollama", model="test-model") for answer in answers]
+            with patch.object(OllamaModelClient, "require_installed_model"), patch.object(
+                OllamaModelClient, "agenerate_structured", new=AsyncMock(side_effect=responses),
+            ) as generate:
+                res = self.client.post(run + "/evaluate-skill", headers=headers, json=task)
+            self.assertEqual(res.status_code, 200, res.text)
+            prompts = [call.args[0][-1].content for call in generate.await_args_list]
+            self.assertEqual([("owner-reviewed procedure" in message) for message in prompts],
+                             [False, True, False, False])
+            self.assertNotIn("Launch Beacon", prompts[0])
+            return res.json()
+
+        failure = compare(6)
+        self.assertEqual(failure["status"], "failed")
+        self.assertEqual(self.client.post(run+"/approve", headers=headers,
+                                          json={"evaluation_id": failure["id"]}).status_code, 422)
+        passed = compare(5)
+        self.assertEqual(passed["status"], "passed")
+        self.assertEqual(passed["task_outcome"], "improved")
+        self.assertEqual(self.client.get(run, headers=headers).json()["run"]["distillation_metrics"]["skill_evaluation"],
+                         passed)
+
+        async def change_agent(instructions):
+            await self.context.agent_repo.update("main-agent", {"instructions": instructions})
+        asyncio.run(change_agent("Edited baseline"))
+        self.assertEqual(self.client.post(run+"/approve", headers=headers,
+                                          json={"evaluation_id": passed["id"]}).status_code, 422)
+        asyncio.run(change_agent("Baseline"))
+        package = self.client.get(run, headers=headers).json()["run"]["output_package"]
+        package["workflows"][0]["description"] += " Check the resulting title."
+        edited = self.client.patch(run+"/package", headers=headers, json={"package": package})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertNotIn("skill_evaluation", edited.json()["distillation_metrics"])
+        self.assertEqual(self.client.post(run+"/approve", headers=headers,
+                                          json={"evaluation_id": passed["id"]}).status_code, 422)
+        tool_request = {
+            **task,
+            "task": {
+                "request": "Read planning.txt for a rollout checklist. Return a JSON title.",
+                "expected": {"title": "Launch Beacon"},
+                "fixture": {"required_file": "planning.txt", "files": {
+                    "planning.txt": "previous title: Launch Bulletin\n",
+                    "decoy.txt": "unrelated meeting\n",
+                }},
+            },
+        }
+        source = tool_request["task"]["fixture"]
+        forbidden = {**tool_request, "task": {**tool_request["task"], "fixture": {
+            "required_file": "../planning.txt", "files": {"../planning.txt": "Restricted"},
+        }}}
+        self.assertEqual(self.client.post(run + "/evaluate-skill", headers=headers, json=forbidden).status_code, 422)
+        prefix = "type " if os.name == "nt" else "cat -- "
+
+        def terminal_comparison(command, *, arguments=None):
+            def proposed_read(call_id, raw_command, extra=None):
+                return ModelResponse(content=None, tool_calls=[ModelToolCall(
+                    id=call_id, name="run_command", arguments={"command": raw_command, **(extra or {})},
+                )])
+            with (
+                patch.object(OllamaModelClient, "require_installed_model"),
+                patch.object(OllamaModelClient, "agenerate_structured", new=AsyncMock(
+                    side_effect=[ModelResponse(content={"count": 5}) for _ in range(2)],
+                )),
+                patch.object(OllamaModelClient, "agenerate_text", new=AsyncMock(side_effect=[
+                    proposed_read("baseline", prefix + "planning.txt"),
+                    ModelResponse(content='{"title":"Launch Bulletin"}'),
+                    proposed_read("candidate", command, arguments),
+                    ModelResponse(content='{"title":"Launch Beacon"}'),
+                ])) as generate,
+            ):
+                response = self.client.post(run + "/evaluate-skill", headers=headers, json=tool_request)
+            self.assertEqual(response.status_code, 200, response.text)
+            first_call = generate.await_args_list[0]
+            request = first_call.args[0][1].content
+            self.assertNotIn("Launch Beacon", request)
+            self.assertNotIn(source["files"]["planning.txt"].strip(), request)
+            self.assertEqual(first_call.kwargs["tools"][0]["function"]["name"], "run_command")
+            return response.json()
+
+        wrong_file = terminal_comparison(prefix + "decoy.txt")
+        self.assertEqual(wrong_file["status"], "failed")
+        self.assertEqual(wrong_file["cases"][0]["candidate"]["actual"], {"title": "Launch Beacon"})
+        self.assertFalse(wrong_file["cases"][0]["candidate"]["required_read_verified"])
+        denied = terminal_comparison(prefix + "planning.txt", arguments={"cwd": ".."})
+        self.assertEqual(denied["cases"][0]["candidate"]["tool_receipts"][0]["status"], "denied")
+        self.assertEqual(self.client.post(run + "/approve", headers=headers,
+                                         json={"evaluation_id": denied["id"]}).status_code, 422)
+        passed = terminal_comparison(prefix + "planning.txt")
+        self.assertEqual(passed["status"], "passed")
+        self.assertEqual(passed["mode"], "terminal_fixture")
+        self.assertEqual(passed["task_outcome"], "improved")
+        self.assertNotIn(source["files"]["planning.txt"].strip(), json.dumps(passed))
+        for arm in ("baseline", "candidate"):
+            actual_receipt = passed["cases"][0][arm]["tool_receipts"][0]
+            self.assertEqual(actual_receipt["exit_code"], 0)
+            self.assertEqual(actual_receipt["status"], "ok")
+            self.assertEqual(actual_receipt["filename"], "planning.txt")
+            self.assertTrue(passed["cases"][0][arm]["required_read_verified"])
+        self.assertEqual(self.client.get(run, headers=headers).json()["run"]["distillation_metrics"]["skill_evaluation"],
+                         passed)
+
+        async def add_other_owner_binding():
+            await self.context.agent_repo.update("main-agent", {"metadata": {"reviewed_procedure_bindings": [
+                {"owner_id": "user-2", "workspace_id": None, "approval_id": "another-approval"},
+            ]}})
+        asyncio.run(add_other_owner_binding())
+        result = self.client.post(run+"/approve", headers=headers, json={"evaluation_id": passed["id"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["persona_version"]["package"]["provenance"]["skill_evaluation"]["id"], passed["id"])
+        self.assertNotIn("cases", result.json()["persona_version"]["package"]["provenance"]["skill_evaluation"])
+        selection = ProcedureChange(
+            persona_id=draft["persona_id"], version_id=result.json()["persona_version"]["id"],
+            title=task["title"], triggers=task["triggers"],
+        )
+
+        async def reviewed_section():
+            conversation = await self.context.conversation_repo.get("daily-source")
+            return await ReviewedProcedures(self.context).section(conversation, selection)
+
+        self.assertIn("Launch Beacon", asyncio.run(reviewed_section()))
+        archived = self.client.patch("/memories/daily-summary", headers=headers, json={"patch": {"status": "archived"}})
+        self.assertEqual(archived.status_code, 200, archived.text)
+        with self.assertRaisesRegex(ValueError, "source suggestion or its evidence changed"):
+            asyncio.run(reviewed_section())
+        restored = self.client.patch("/memories/daily-summary", headers=headers, json={"patch": {"status": "active"}})
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertIn("Launch Beacon", asyncio.run(reviewed_section()))
+        self.assertEqual(self.client.delete("/memories/daily-summary", headers=headers).status_code, 200)
+        with self.assertRaisesRegex(ValueError, "source suggestion or its evidence changed"):
+            asyncio.run(reviewed_section())
+
+    def test_workflow_suggestion_can_be_dismissed_but_cannot_be_saved_as_a_preference(self):
+        path, candidate = self._seed_learning_suggestion(kind="instruction")
+        self.assertFalse(candidate["can_save"])
+        self.assertTrue(candidate["can_dismiss"])
+        result = self.client.post(f"{path}/{candidate['id']}/decision", headers=self.user_1_headers,
+                                  json={"decision":"save","version":candidate["version"]})
+        self.assertEqual(result.status_code, 409)
 
 
 if __name__ == "__main__":

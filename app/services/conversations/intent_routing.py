@@ -246,6 +246,8 @@ class LightweightIntentRouter:
             recent_context: list[dict[str, str]] | None = None,
     ) -> RouterAttempt:
         started_at = time.perf_counter()
+        if getattr(client, "system_one_routing_enabled", False) is True:
+            return await self._route_system_one(client, message, recent_context or [], started_at)
         prompt = {
             "message": message,
             "recent_context": recent_context or [],
@@ -289,6 +291,61 @@ class LightweightIntentRouter:
             failure_code=last_failure_code,
             repaired=True,
             latency_ms=(time.perf_counter() - started_at) * 1000,
+        )
+
+    async def _route_system_one(
+            self, client: Any, message: str, recent_context: list[dict[str, str]], started_at: float,
+    ) -> RouterAttempt:
+        """Identify self-contained text requests while preserving the full path for other requests."""
+        provider = str(client.provider_key)
+        model = str(client.profile.model)
+        try:
+            result = await asyncio.wait_for(
+                client.ascore_system_one(
+                    state={"message": message, "recent_context": recent_context},
+                    questions={"direct_reply": {
+                        "type": "noul",
+                        "instructions": "Can the assistant answer this request using only the conversation text?",
+                        "criteria": {
+                            "true": "Self-contained general question, explanation, or supplied-text edit.",
+                            "false": "Needs tools, files, current facts, remembered user information, or an action.",
+                        },
+                    }},
+                ),
+                timeout=self.settings.main_agent_router_timeout_ms / 1000,
+            )
+            answers = result.get("answers")
+            answer = answers.get("direct_reply") if isinstance(answers, dict) else None
+            probability = answer.get("noul") if isinstance(answer, dict) and answer.get("type") == "noul" else None
+            if type(probability) not in (float, int) or not 0 <= probability <= 1:
+                raise ValueError("Invalid System One decision probability.")
+        except Exception as exc:
+            return RouterAttempt(
+                decision=None,
+                failure_code=_router_failure_code(exc),
+                latency_ms=(time.perf_counter() - started_at) * 1000,
+                provider=provider,
+                model=model,
+            )
+
+        direct_reply = probability >= 0.5
+        decision = RoutingDecision(
+            intent="self_contained_reply" if direct_reply else "full_agent",
+            complexity=RequestComplexity.SIMPLE if direct_reply else RequestComplexity.COMPLEX,
+            execution_mode=ExecutionMode.DIRECT_RESPONSE if direct_reply else ExecutionMode.FULL_AGENT,
+            context_scope=(ContextScope.RECENT_TURNS if recent_context else ContextScope.CURRENT_MESSAGE)
+            if direct_reply else ContextScope.FULL_THREAD,
+            needs_memory=not direct_reply,
+            confidence=probability if direct_reply else 1 - probability,
+            reason_code="system_one_direct_reply" if direct_reply else "system_one_full_agent",
+        )
+        usage = result.get("usage")
+        return RouterAttempt(
+            decision=decision,
+            usage=usage if isinstance(usage, dict) else None,
+            latency_ms=(time.perf_counter() - started_at) * 1000,
+            provider=provider,
+            model=model,
         )
 
     async def _generate_structured(self, *, client: Any, messages: list[ModelMessage]) -> Any:
@@ -397,7 +454,7 @@ def routing_cache_key(
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-ROUTER_PROMPT_VERSION = "main-agent-router-v1"
+ROUTER_PROMPT_VERSION = "main-agent-router-v2"
 ROUTING_PATTERN_CACHE = RoutingPatternCache()
 
 

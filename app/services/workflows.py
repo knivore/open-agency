@@ -493,6 +493,7 @@ class WorkflowService:
             main_agent_default_workflow_id: str | None = None,
     ) -> dict[str, Any]:
         from app.services.conversations.policy import MainAgentPolicyService
+        from app.services.main_agent_approvals import delegated_read_approvals_enabled
 
         policy = MainAgentPolicyService(self.context)
         summary = policy.workflow_monitoring_summary(workflow)
@@ -515,7 +516,7 @@ class WorkflowService:
             # stale, strict, sensitive, or recently changed workflows unless disabled.
             "allow_evaluation_agent_review": True,
             "allow_self_monitoring": False,
-            "delegate_hitl_to_main_agent": False,
+            "delegate_hitl_to_main_agent": delegated_read_approvals_enabled(workflow),
             "safe_to_summarize": False,
             "route_improvement_proposals_to_approval": False,
             "route_steering_requests_to_approval": False,
@@ -537,7 +538,7 @@ class WorkflowService:
             "allow_improvement_proposals": effective_bool("allow_improvement_proposals"),
             "allow_evaluation_agent_review": effective_bool("allow_evaluation_agent_review"),
             "allow_self_monitoring": effective_bool("allow_self_monitoring"),
-            "delegate_hitl_to_main_agent": effective_bool("delegate_hitl_to_main_agent"),
+            "delegate_hitl_to_main_agent": delegated_read_approvals_enabled(workflow),
             "safe_to_summarize": effective_bool("safe_to_summarize"),
             "route_improvement_proposals_to_approval": effective_bool("route_improvement_proposals_to_approval"),
             "route_steering_requests_to_approval": effective_bool("route_steering_requests_to_approval"),
@@ -797,7 +798,7 @@ class WorkflowService:
             return min(max(parsed, 1200), 20000)
         return parsed
 
-    async def workflow_monitoring_events(self, workflow_id: str) -> dict[str, Any]:
+    async def workflow_monitoring_events(self, workflow_id: str, *, findings_limit: int | None = None) -> dict[str, Any]:
         workflow = await self.context.workflow_repo.get(workflow_id)
         if workflow is None:
             raise WorkflowNotFoundError(f"Workflow '{workflow_id}' not found")
@@ -808,6 +809,15 @@ class WorkflowService:
                 if event.event_type in MONITOR_EVENT_TYPES:
                     events.append(event)
         events.sort(key=lambda item: (item.timestamp, item.sequence, item.id))
+        findings = [event for event in events if event.event_type == ExecutionEventType.MONITOR_FINDING_CREATED]
+        if findings_limit is not None:
+            recent = findings[-findings_limit:]
+            return {
+                "workflow_id": workflow_id,
+                "findings": [event.model_dump(mode="json") for event in reversed(recent)],
+                "count": len(recent),
+                "total_count": len(findings),
+            }
         approvals = [
             item
             for item in await self.context.conversation_approval_repo.list()
@@ -822,11 +832,7 @@ class WorkflowService:
                 workflow,
                 main_agent_default_workflow_id=await self.main_agent_default_workflow_id(),
             ),
-            "findings": [
-                event.model_dump(mode="json")
-                for event in events
-                if event.event_type == ExecutionEventType.MONITOR_FINDING_CREATED
-            ],
+            "findings": [event.model_dump(mode="json") for event in findings],
             "proposals": [
                 {
                     **event.model_dump(mode="json"),

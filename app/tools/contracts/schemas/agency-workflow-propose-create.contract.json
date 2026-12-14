@@ -2,7 +2,7 @@
   "@context": "https://agency.local/tool-contracts/v1",
   "@type": "ToolContract",
   "name": "agency.workflow.propose-create",
-  "version": "1.0",
+  "version": "1.1",
   "description": "Propose creating a workflow. Direct contract runs are context-bound and require conversation approval context.",
   "inputs": {
     "type": "object",
@@ -34,6 +34,15 @@
       "workflow": {
         "type": "object",
         "additionalProperties": true
+      },
+      "sample_trial": {
+        "type": "object",
+        "properties": {
+          "input_payload": {"type": "object", "additionalProperties": true},
+          "expected_output": {"type": "object", "additionalProperties": true}
+        },
+        "required": ["input_payload", "expected_output"],
+        "additionalProperties": false
       },
       "conversation_id": {
         "type": [

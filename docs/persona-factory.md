@@ -476,3 +476,48 @@ Keep backend Persona developer guidance in this file. Keep stable operator steps
 `docs/persona-factory-cli.md` only as the temporary curl appendix until its useful steps are folded into the platform
 runbook. Keep API overview in `docs/frontend-api.md` as the consolidated frontend/backend contract document, with
 Persona as one section rather than a separate API guide.
+
+## Using a reviewed procedure with JARVIS
+
+From **Memory Ops → Summaries**, select **Create skill draft** on a skill suggestion with current reusable
+evidence. **Review skill draft** opens its private Persona. The draft carries the proposed steps and the
+validation plan from the suggestion.
+
+Open **4. Publish** and run the skill evaluation with a synthetic request that matches a trigger phrase and
+a separate holdout that omits the trigger. Ask for named JSON fields and enter the expected JSON for each
+case. The local Ollama evaluator compares the current Main Agent instructions with the candidate procedure
+using the same model settings. The candidate must return the expected task result. Both arms must return
+the expected holdout result. The receipt shows whether the baseline already passed the task.
+
+For a tool-backed case, open **Terminal fixtures** and enter a small synthetic files object, for example
+`{"required_file":"counts.csv","files":{"counts.csv":"name,count\nA,3"}}`. Ask the model in that case to
+use the file. Each arm gets a fresh copy in a temporary directory and can read it through `run_command`.
+A passing arm must read the required file successfully and return the expected JSON. The receipt keeps the
+filename, verified output hash, and exit status. Enter the file contents again to rerun after reload.
+
+Approval rechecks the source and binds to the passing receipt for the current draft and Main Agent settings.
+Editing the draft requires another comparison. Use the existing Main Agent procedure review with the evaluated
+title and trigger phrases to activate the approved version.
+
+Keep the steps in one uniquely titled workflow section of a Persona package. A skill-style import can put that
+section in `workflow.md` under an H2 heading. The owner reviews and approves the Persona version through the
+usual Persona Factory flow. For Main Agent use, choose standard-sensitivity steps of up to 1,600 characters.
+
+Use the existing **Propose Agent Update** operation on the current Main Agent with the following fields. The
+same payload can be supplied as `content.agent_update_proposal` through the existing conversation message API.
+
+```json
+{
+  "agent_id": "main-agent-id",
+  "procedure_binding": {
+    "persona_id": "persona-id",
+    "version_id": "owner-approved-version-id",
+    "title": "Inventory handoff steps",
+    "triggers": ["inventory handoff"]
+  }
+}
+```
+
+Verify the steps, version, and trigger phrases in the approval. Approval enables that section for the conversation
+owner in the same workspace. To roll back, propose the binding with the earlier approved version. To disable the
+binding, submit only `persona_id` in `procedure_binding`. Both changes use the normal review.

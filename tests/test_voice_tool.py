@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ from pydantic import ValidationError
 
 from app.core import storage
 from app.tools.cli_discovery import list_builtin_tool_definitions
-from app.tools.implementations.voice import VoiceGenerateInput, _openvoice_args, generate_voice
+from app.tools.implementations.voice import VoiceGenerateInput, _openvoice_args, generate_voice, render_system_speech
 from app.tools.implementations.voice import _resolve_reference_voice_path
 from app.services.openvoice_setup import OpenVoiceSetupService
 from app.tools.runtime.executor import ToolRuntimeExecutor
@@ -141,6 +142,43 @@ class VoiceToolBehaviorTests(unittest.TestCase):
             self.assertEqual(result["storage_uri"], "local-storage://voice/lesson.wav")
             self.assertEqual(stored_bytes, b"RIFFfake-wav")
             self.assertIn("api/local-storage/download", result["media_url"])
+
+    def test_windows_speech_passes_reply_text_as_data(self) -> None:
+        reply = 'Use $item with "quotes".'
+
+        def fake_run(args, *, input, **kwargs):
+            self.assertEqual(args[:4], ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"])
+            self.assertNotIn(reply, args[-1])
+            payload = json.loads(input)
+            self.assertEqual(payload["text"], reply)
+            Path(payload["path"]).write_bytes(b"RIFFfake-wav")
+            return type("Completed", (), {"returncode": 0, "stderr": ""})()
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+                "app.tools.implementations.voice._system_tts_command", return_value=("powershell.exe", ".wav")
+        ), patch("app.tools.implementations.voice.subprocess.run", side_effect=fake_run):
+            path, media_type = render_system_speech(reply, Path(directory))
+            self.assertEqual(path.read_bytes(), b"RIFFfake-wav")
+            self.assertIn(media_type, {"audio/wav", "audio/x-wav"})
+
+    def test_espeak_reply_pacing_preserves_the_text_and_standalone_defaults(self) -> None:
+        reply = 'The heading is "Spring Garden Events".'
+
+        def fake_run(args, **kwargs):
+            Path(args[args.index("-w") + 1]).write_bytes(b"RIFFfake-wav")
+            return type("Completed", (), {"returncode": 0, "stderr": ""})()
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+                "app.tools.implementations.voice._system_tts_command", return_value=("espeak-ng", ".wav")
+        ), patch("app.tools.implementations.voice.subprocess.run", side_effect=fake_run) as run:
+            render_system_speech(reply, Path(directory), espeak_pacing=(150, 4))
+            render_system_speech(reply, Path(directory))
+
+        paced, standalone = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(paced[1:5], ["-s", "150", "-g", "4"])
+        self.assertNotIn("-s", standalone)
+        self.assertEqual(paced[-1], reply)
+        self.assertEqual(standalone[-1], reply)
 
     def test_generate_voice_with_openvoice_local_publishes_media(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

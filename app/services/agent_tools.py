@@ -34,13 +34,20 @@ def optional_module_tool_profile_ids(module_key: str, profile: str) -> list[str]
     return builder(profile)
 
 
-def upgrade_workflow_history_contract(existing: ToolDefinition, canonical: ToolDefinition) -> ToolDefinition | None:
+BUILTIN_OPTIONAL_INPUT_UPGRADES = {
+    "agency.workflow.get": "revision",
+    "agency.agent.propose-update": "procedure_binding",
+}
+
+
+def upgrade_builtin_input_contract(existing: ToolDefinition, canonical: ToolDefinition) -> ToolDefinition | None:
     """Add the optional input only to the recognized previous builtin schema."""
     from copy import deepcopy
-    if existing.id != "agency.workflow.get" or existing.implementation != canonical.implementation:
+    optional_field = BUILTIN_OPTIONAL_INPUT_UPGRADES.get(existing.id)
+    if optional_field is None or existing.implementation != canonical.implementation:
         return None
     legacy_schema = deepcopy(canonical.input_schema)
-    legacy_schema.get("properties", {}).pop("revision", None)
+    legacy_schema.get("properties", {}).pop(optional_field, None)
     if existing.input_schema != legacy_schema:
         return None  # Custom or already-upgraded contracts need no silent rewrite.
     # Security, ownership metadata, names and custom descriptions remain saved.
@@ -230,6 +237,9 @@ COMMAND_OUTPUT_SCHEMA = {
     "type": "object",
     "properties": {
         "status": {"type": "string", "description": "ok for exit code 0, error for non-zero exit."},
+        "host_os": {"type": "string", "description": "Operating system of the Agency runtime that started the command."},
+        "shell": {"type": "string", "description": "Shell selected by Agency for the command."},
+        "cwd": {"type": "string", "description": "Resolved starting directory of the command in that runtime."},
         "stdout": {"type": "string", "description": "Captured standard output, possibly truncated."},
         "stderr": {"type": "string", "description": "Captured standard error, possibly truncated."},
         "exit_code": {"type": "integer", "description": "Process exit code."},
@@ -438,6 +448,7 @@ SYSTEM_TOOL_INPUT_CONTRACTS: dict[str, dict[str, dict[str, Any]]] = {
     },
     SYSTEM_WORKFLOW_MONITORING_EVENTS_TOOL_ID: {
         "workflow_id": {"filled_by": "user_or_agent"},
+        "findings_limit": {"filled_by": "agent"},
     },
     SYSTEM_WORKFLOW_MONITOR_PROPOSAL_DISPATCH_TOOL_ID: {
         "workflow_id": {"filled_by": "user_or_agent"},

@@ -14,6 +14,14 @@ from urllib.parse import urlsplit
 
 
 class DesktopBrowserBroker:
+    setup_path = "/integrations/local-access"
+    connection_guidance = {
+        "not_paired": "Open Local Access in Agency, choose Connect Chrome, and approve only the site origins needed for this task. Open Chrome first and install the Agency extension if needed.",
+        "offline": "Open the paired Chrome profile and its Agency extension, then check status again. If the connection stays offline, reconnect through Connect Chrome in Local Access.",
+        "stopped": "Chrome control is stopped. Only the human can reconnect it. Open Local Access, choose Connect Chrome, and approve the allowed site origins again.",
+        "connected": "Use action tabs to list allowed tabs, then action read with the numeric tab_id from that result. Reuse that ID for permitted navigation. Request local review if a screenshot or change is needed.",
+    }
+
     def __init__(self):
         self.sessions = {}
         self.codes = {}
@@ -60,10 +68,11 @@ class DesktopBrowserBroker:
     def status(self, owner):
         self._prune()
         s = self.sessions.get(owner)
-        return {"status": "not_paired" if not s else "stopped" if s["stopped"] else "connected" if time.monotonic() - s[
-            "seen"] < 10 else "offline",
-                "browser": "desktop_chrome", "requires_extension": True,
-                "pending_action": s["command"]["action"] if s and s["command"] else None}
+        state = ("not_paired" if not s else "stopped" if s["stopped"]
+                 else "connected" if time.monotonic() - s["seen"] < 10 else "offline")
+        return {"status": state, "browser": "desktop_chrome", "requires_extension": True,
+                "pending_action": s["command"]["action"] if s and s["command"] else None,
+                "setup_path": self.setup_path, "next_action": self.connection_guidance[state]}
 
     def stop(self, owner):
         # Stop also revokes unused pairing codes so they cannot reconnect later.
@@ -178,9 +187,10 @@ class DesktopBrowserBroker:
         return await self._dispatch(owner, arguments)
 
     async def _dispatch(self, owner, arguments):
-        if self.status(owner)["status"] != "connected":
-            return {"status": "blocked",
-                    "message": "The local connection is offline or stopped. Pair again from the extension or companion; the agent cannot resume stopped control."}
+        connection = self.status(owner)
+        if connection["status"] != "connected":
+            return {"status": "blocked", "connection_status": connection["status"],
+                    "setup_path": connection["setup_path"], "message": connection["next_action"]}
         s = self.sessions[owner]
         if s["command"]:
             return {"status": "busy", "message": "A browser command is already pending."}

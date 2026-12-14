@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from uuid import NAMESPACE_URL, uuid5
 
 from app.core.config import Settings, get_settings
 from app.core.time import ensure_utc, utc_now
@@ -27,6 +29,7 @@ from app.domain import (
     WorkflowDefinition,
 )
 from app.observability.redaction import Redactor
+from app.domain.goals import GoalMonitorObservation
 from app.runtime.execution_lifecycle import ResolvedExecutionRuntimePolicy, resolve_execution_runtime_policy
 from app.services.agent_tools import (
     SYSTEM_EXECUTION_ARTIFACTS_TOOL_ID,
@@ -178,6 +181,7 @@ class MainAgentWorkflowMonitorService:
     context: ApiContext
     settings: Settings | None = None
     _seen_finding_keys: set[str] = field(default_factory=set, init=False, repr=False)
+    _projected_goal_observations: set[str] = field(default_factory=set, init=False, repr=False)
 
     def workflow_monitoring_level(self, workflow: WorkflowDefinition) -> str:
         return MainAgentPolicyService(self.context, settings=self._settings()).workflow_monitoring_level(workflow)
@@ -199,7 +203,7 @@ class MainAgentWorkflowMonitorService:
         scheduled_workflow_ids = await self._scheduled_workflow_ids()
         self_monitor_workflow_id = await self._self_monitor_workflow_id()
         all_executions = await self.context.execution_store.list_executions()
-        retention_result = await self._purge_expired_unlinked_findings(settings, all_executions)
+        retention_result = await self._purge_expired_unlinked_findings(settings, all_executions, workflows)
         active_executions = await self.context.execution_store.list_active_executions()
         executions_by_id = {execution.id: execution for execution in all_executions}
         active_execution_ids = {execution.id for execution in active_executions}
@@ -254,7 +258,19 @@ class MainAgentWorkflowMonitorService:
         self._seen_finding_keys.update(await self._persisted_finding_keys(all_executions))
         self._seen_finding_keys.update(self._persisted_goal_finding_keys(active_goals))
         emitted_findings = [finding for finding in findings if self._mark_seen(finding)]
-        emitted_goal_findings = [finding for finding in goal_findings if self._mark_seen(finding)]
+        emitted_goal_findings = []
+        goals_by_id = {goal.id: goal for goal in active_goals}
+        for finding in goal_findings:
+            if self._mark_seen(finding):
+                emitted_goal_findings.append(finding)
+            else:
+                goal = goals_by_id.get(finding.evidence.get("goal_id"))
+                if goal is not None:
+                    observation = self._goal_observation(goal, finding, self._goal_finding_record_key(finding, {}), utc_now())
+                    if observation is not None and observation.id not in self._projected_goal_observations:
+                        # Re-observe a current condition from the monitor's pass, without importing metadata or replaying actions.
+                        await self.context.goal_repo.record_monitor_observation(observation, None)
+                        self._projected_goal_observations.add(observation.id)
         recorded_findings: list[MainAgentMonitorFinding] = []
         recorded_goal_findings: list[MainAgentMonitorFinding] = []
         proposals: list[MainAgentWorkflowImprovementProposal] = []
@@ -839,6 +855,7 @@ class MainAgentWorkflowMonitorService:
             self,
             settings: Settings,
             executions: list[Execution],
+            workflows: dict[str, WorkflowDefinition],
     ) -> dict[str, Any]:
         retention_days = int(settings.main_agent_workflow_monitor_finding_retention_days)
         cutoff = utc_now() - timedelta(days=retention_days)
@@ -850,12 +867,23 @@ class MainAgentWorkflowMonitorService:
             referenced_event_ids.update(self._event_ids_in_value(approval.metadata))
             referenced_event_ids.update(self._event_ids_in_value(approval.proposed_payload))
 
+        # Operator-created drafts live in workflow metadata and may not have an execution event yet.
+        workflow_finding_links: set[tuple[str, str]] = set()
+        for workflow in workflows.values():
+            monitoring = workflow.metadata.get("main_agent_monitoring")
+            proposals = monitoring.get("improvement_proposals") if isinstance(monitoring, dict) else None
+            if isinstance(proposals, list):
+                workflow_finding_links.update(
+                    (workflow.id, item["finding_event_id"]) for item in proposals
+                    if isinstance(item, dict) and isinstance(item.get("finding_event_id"), str)
+                )
         expired_findings = [
             event
             for event in events
             if event.event_type == ExecutionEventType.MONITOR_FINDING_CREATED
                and ensure_utc(event.timestamp) < cutoff
                and event.id not in referenced_event_ids
+               and (event.workflow_id, event.id) not in workflow_finding_links
         ]
         purged_count = 0
         for event in expired_findings:
@@ -878,6 +906,7 @@ class MainAgentWorkflowMonitorService:
         }
 
     async def _purge_expired_goal_monitoring_records(self, cutoff: Any) -> dict[str, Any]:
+        await self.context.goal_repo.purge_monitor_observations(cutoff)
         pending_approval_ids = {
             approval.id
             for approval in await self.context.conversation_approval_repo.list()
@@ -1199,6 +1228,7 @@ class MainAgentWorkflowMonitorService:
                 "objective": goal.objective,
                 "priority": goal.priority,
                 "owner_actor": goal.owner_actor,
+                "workspace_id": goal.metadata.get("workspace_id"),
                 "goal_status": goal.status.value,
                 "execution_ids": list(goal.execution_ids),
                 "active_execution_count": 0,
@@ -1440,6 +1470,7 @@ class MainAgentWorkflowMonitorService:
                 "objective": goal.objective,
                 "priority": goal.priority,
                 "owner_actor": goal.owner_actor,
+                "workspace_id": goal.metadata.get("workspace_id"),
                 "goal_status": goal.status.value,
                 "failed_execution_count": len(failed_executions),
                 "failed_execution_ids": [execution.id for execution in failed_executions],
@@ -2628,16 +2659,40 @@ class MainAgentWorkflowMonitorService:
             "recorded_at": utc_now().isoformat(),
             "finding": payload,
         }
-        monitoring["findings"] = [*existing_findings, record]
-        metadata = dict(goal.metadata)
-        metadata["main_agent_monitoring"] = monitoring
-        await self.context.goal_repo.save(goal.model_copy(update={"metadata": metadata, "updated_at": utc_now()}))
+        observation = self._goal_observation(goal, finding, dedupe_key, datetime.fromisoformat(record["recorded_at"]))
+        if observation is not None:
+            if not await self.context.goal_repo.record_monitor_observation(observation, record):
+                return None
+            self._projected_goal_observations.add(observation.id)
+        else:
+            monitoring["findings"] = [*existing_findings, record]
+            metadata = dict(goal.metadata)
+            metadata["main_agent_monitoring"] = monitoring
+            await self.context.goal_repo.save(goal.model_copy(update={"metadata": metadata, "updated_at": utc_now()}))
         self.context.runtime_operations.increment("main_agent_monitor.findings")
         self.context.runtime_operations.increment(f"main_agent_monitor.findings.{finding.category}")
         self.context.runtime_operations.increment("main_agent_monitor.goal_findings")
         self.context.runtime_operations.record_action("main_agent_monitor.goal_finding", **payload)
         logger.info("Main-agent goal monitor finding: %s", payload)
         return record
+
+    def _goal_observation(
+            self, goal: GoalDefinition, finding: MainAgentMonitorFinding, dedupe_key: str, recorded_at: datetime,
+    ) -> GoalMonitorObservation | None:
+        workspace = goal.metadata.get("workspace_id")
+        if (finding.execution_id != self._goal_monitor_anchor_id(goal.id) or not goal.owner_actor
+                or finding.evidence.get("owner_actor") != goal.owner_actor
+                or finding.evidence.get("workspace_id") != workspace
+                or (workspace is not None and (not isinstance(workspace, str) or len(workspace) > 255))
+                or not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", finding.category)
+                or finding.severity not in {"info", "low", "medium", "high", "critical"}):
+            return None
+        identity = json.dumps([goal.id, goal.owner_actor, workspace, dedupe_key])
+        return GoalMonitorObservation(
+            id=str(uuid5(NAMESPACE_URL, f"open-agency:goal-monitor-observation:{identity}")),
+            goal_id=goal.id, owner_id=goal.owner_actor, workspace_id=workspace, recorded_at=recorded_at,
+            category=finding.category, severity=finding.severity, status=goal.status.value,
+        )
 
     async def _append_goal_finding_record(
             self,

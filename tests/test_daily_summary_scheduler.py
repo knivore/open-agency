@@ -52,6 +52,7 @@ class DailySummaryLifespanTests(unittest.TestCase):
     def tearDown(self) -> None:
         for key in [
             "MEMORY_DAILY_SUMMARY_ENABLED",
+            "MEMORY_DAILY_LEARNING_ENABLED",
             "MEMORY_DAILY_SUMMARY_TIMEZONE",
             "MEMORY_DAILY_SUMMARY_TARGET_HOUR",
             "MEMORY_DAILY_SUMMARY_TARGET_MINUTE",
@@ -70,6 +71,19 @@ class DailySummaryLifespanTests(unittest.TestCase):
                 time.sleep(0.1)
         self.assertGreaterEqual(summary_mock.await_count, 1)
         self.assertEqual(summary_mock.await_args.kwargs["timezone_name"], "UTC")
+
+
+    def test_learning_scheduler_revisits_a_successful_day(self) -> None:
+        os.environ["MEMORY_DAILY_LEARNING_ENABLED"] = "true"
+        reset_settings_cache()
+        summary_mock = AsyncMock(return_value={"status": "ok"})
+        with patch("app.services.conversation_daily_summary.ConversationDailySummaryService.summarize_day",
+                   summary_mock):
+            with TestClient(create_app(context=self.context)):
+                time.sleep(1.2)
+        days = [call.kwargs["target_date"] for call in summary_mock.await_args_list]
+        self.assertTrue(days)
+        self.assertGreaterEqual(days.count(days[0]), 2)
 
 
 if __name__ == "__main__":

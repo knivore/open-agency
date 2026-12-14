@@ -6,11 +6,15 @@ from unittest.mock import patch
 
 from app.api.context import create_test_api_context
 from app.core.config import reset_settings_cache
-from app.domain import ExecutionStatus, ModelProfileDefinition, WorkflowDefinition
+from app.core.time import utc_now
+from app.domain import ConversationMessage, ConversationMessageType, ConversationRole, ExecutionStatus, ModelProfileDefinition, WorkflowDefinition
 from app.llm.base import ModelResponse
 from app.llm.registry import LLMEnvironmentConfig
 from app.services.conversations.core import ConversationService
+from app.services.conversations.transcript import history_for_active_turn
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
+from app.services.workflow_result_delivery import workflow_conversation_result
+from app.services.workflow_reviews import WorkflowReviewService
 
 
 class _FakeModelClient:
@@ -74,6 +78,18 @@ class ConversationWorkflowExecutionServiceTests(unittest.IsolatedAsyncioTestCase
     async def asyncTearDown(self) -> None:
         reset_settings_cache()
 
+    def test_announcement_requires_a_selected_short_text_result(self) -> None:
+        for metadata, result in (
+            ({}, {"summary": "The total is six."}),
+            ({"conversation_result_path": ["access_token"]}, {"access_token": "unlabelled-value"}),
+            ({"conversation_result_path": ["missing"]}, {"summary": "The total is six."}),
+            ({"conversation_result_path": ["summary"]}, {"summary": {"result": "The total is six."}}),
+            ({"conversation_result_path": ["summary"]}, {"summary": "a" * 481}),
+            ({"conversation_result_path": ["summary"]}, {"summary": "Password is fixture-credential."}),
+        ):
+            with self.subTest(metadata=metadata):
+                self.assertIsNone(workflow_conversation_result({"metadata": metadata}, {"final_output": result}))
+
     async def test_hidden_workflow_is_not_accessible(self) -> None:
         await self.context.workflow_repo.save(
             WorkflowDefinition(
@@ -131,6 +147,62 @@ class ConversationWorkflowExecutionServiceTests(unittest.IsolatedAsyncioTestCase
         messages = await self.service.list_messages("conversation-1")
         self.assertIn("execution_started", [item["message_type"] for item in messages["items"]])
         self.assertIn("execution_completed", [item["message_type"] for item in messages["items"]])
+
+    async def test_reconnect_restores_a_workflow_completion_once_on_the_original_turn(self) -> None:
+        workflow = WorkflowDefinition(
+            id="restart-workflow", name="Restart Workflow", entrypoint="manual",
+            metadata={"visible_to_main_agent": True, "protected_execution": False,
+                      "conversation_result_path": ["public", "forecast"]},
+        )
+        await self.context.workflow_repo.save(workflow)
+
+        async def queue_before_restart(execution_id):
+            execution = await self.context.execution_store.get_execution(execution_id)
+            execution.status = ExecutionStatus.RUNNING
+            await self.context.execution_store.update_execution(execution)
+            return execution
+
+        self.context.control_plane.queue_start = queue_before_restart
+        with patch.object(ConversationService, "_ensure_execution_completion_watch"):
+            launched = await self.service.post_message("conversation-1", {"message": {
+                "id": "restart-origin", "role": "user", "message_type": "user_text",
+                "plain_text": "Run the restart workflow.",
+                "content": {"execution_request": {"workflow_id": "restart-workflow"}},
+            }})
+
+        execution = await self.context.execution_store.get_execution(launched["execution"]["id"])
+        execution.status = ExecutionStatus.COMPLETED
+        execution.completed_at = utc_now()
+        output = {"public": {"forecast": "Van arrives at five."}, "warehouse": "Private notes"}
+        execution.output_payload = {"final_output": output}
+        await self.context.execution_store.update_execution(execution)
+        await self.context.workflow_repo.save(workflow.model_copy(update={"metadata": {
+            **workflow.metadata, "conversation_result_path": ["warehouse"],
+        }}))
+        followup = await self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id="conversation-1", role=ConversationRole.USER,
+            message_type=ConversationMessageType.USER_TEXT, plain_text="What did the workflow return?",
+        ))
+        conversation = await self.context.conversation_repo.get("conversation-1")
+        messages = await self.context.conversation_message_repo.list_by_conversation(conversation.id)
+        restarted = ConversationService(self.context)
+        _, outcomes = await asyncio.gather(
+            ConversationService(self.context).list_messages(conversation.id),
+            restarted._restore_workflow_completion_messages(conversation, messages, for_model=True),
+        )
+
+        model_history = history_for_active_turn(outcomes, followup, f"turn:{followup.id}")
+        saved_outcomes = await restarted._verified_workflow_outcomes(
+            model_history, conversation_id=conversation.id, owner=conversation.created_by_user_id,
+        )
+        self.assertEqual(len(saved_outcomes), 1)
+        self.assertEqual(next(iter(saved_outcomes.values()))["final_output"], output)
+        stored = (await restarted.list_messages(conversation.id))["items"]
+        completions = [item for item in stored if item["message_type"] == "execution_completed"]
+        self.assertEqual(len(completions), 1)
+        self.assertEqual(completions[0]["execution_id"], execution.id)
+        self.assertEqual(completions[0]["metadata"]["turn_id"], "turn:restart-origin")
+        self.assertEqual(completions[0]["plain_text"], "Workflow 'Restart Workflow' completed. Van arrives at five.")
 
     async def test_delayed_execution_completion_is_appended_to_conversation(self) -> None:
         await self.context.workflow_repo.save(
@@ -204,8 +276,21 @@ class ConversationWorkflowExecutionServiceTests(unittest.IsolatedAsyncioTestCase
         )
         self.assertEqual(requested["approval_request"]["status"], "pending")
 
+        approval_id = requested["approval_request"]["id"]
+        queue_start = self.context.control_plane.queue_start
+
+        async def verify_approval_before_dispatch(execution_id):
+            execution = await self.context.execution_store.get_execution(execution_id)
+            approval = await self.context.conversation_approval_repo.get(approval_id)
+            self.assertIsNone(approval.metadata.get("execution_id"))
+            self.assertEqual(await WorkflowReviewService(self.context)._conversation_launch_approval(execution), {
+                "approval_request_id": approval_id, "scope": "workflow_launch", "decision": "approved",
+            })
+            return await queue_start(execution_id)
+
+        self.context.control_plane.queue_start = verify_approval_before_dispatch
         approved = await self.service.approve_request(
-            requested["approval_request"]["id"],
+            approval_id,
             actor_user_id="user-1",
             reason="Proceed",
         )

@@ -4,7 +4,7 @@ import unittest
 
 from app.api.context import create_test_api_context
 from app.domain import (AgentDefinition, ExecutionStatus, ModelProfileDefinition,
-                        UserDefinition, WorkflowDefinition, WorkflowNodeDefinition)
+                        TaskDefinition, UserDefinition, WorkflowDefinition, WorkflowNodeDefinition)
 from app.llm.base import ModelResponse
 from app.services.execution_waits import ExecutionWaitService
 
@@ -82,6 +82,7 @@ class ChildWorkflowWaitTests(unittest.IsolatedAsyncioTestCase):
         children = [run for run in await self.context.execution_store.list_executions()
                     if run.trigger_payload.get("parent_execution_id") == parent.id]
         self.assertEqual(len(children), 1)
+        self.assertNotIn("conversation_voice_origin", children[0].metadata)
 
     async def suspend_parent(self):
         await self.context.control_plane.queue_start(self.run.id)
@@ -95,6 +96,14 @@ class ChildWorkflowWaitTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(asyncio.shield(worker), 2)
         waits = await self.context.execution_store.list_execution_waits(self.run.id)
         return waits[0]
+
+    async def test_child_inherits_voice_origin_from_its_persisted_parent(self):
+        self.run = await self.context.runtime_registry.create_execution(
+            "wait-parent", {}, {"created_by": "owner", "type": "conversation"}, conversation_voice_origin=True,
+        )
+        wait = await self.suspend_parent()
+        child = await self.context.execution_store.get_execution(wait.metadata["child_execution_id"])
+        self.assertIs(child.metadata.get("conversation_voice_origin"), True)
 
     async def test_external_event_and_direct_resolution_cannot_invent_child_completion(self):
         from app.services.execution_waits import ExecutionWaitConflictError
@@ -122,6 +131,34 @@ class ChildWorkflowWaitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.context.execution_store.get_execution_wait(wait.id)).status,
                          ExecutionWaitStatus.CANCELLED)
         self.assertNotIn(self.run.id, self.context.control_plane._tasks)
+
+    async def test_parent_stop_closes_child_approval_and_refuses_a_late_decision(self):
+        child = await self.context.workflow_repo.get("wait-child")
+        task = TaskDefinition(id="child-review", name="Review first", description="Require approval before work.",
+                              agent_id="child-agent", human_approval_required=True)
+        child.task_definitions = [task]
+        child.nodes[0].task_id = task.id
+        await self.context.runtime_registry.register_workflow(child)
+        controls = self.context.control_plane
+        await controls.queue_start(self.run.id)
+        parent_worker = controls._tasks[self.run.id]
+        await self.wait_status(self.run.id, ExecutionStatus.WAITING_FOR_EVENT)
+        parent_wait = (await self.context.execution_store.list_execution_waits(self.run.id))[0]
+        child_id = parent_wait.metadata["child_execution_id"]
+        awaiting = await self.wait_status(child_id, ExecutionStatus.WAITING_FOR_APPROVAL)
+        pending = awaiting.metadata["pending_approval"]
+        await controls.cancel(self.run.id)
+
+        stopped = await self.wait_status(child_id, ExecutionStatus.CANCELLED)
+        self.assertNotIn("pending_approval", stopped.metadata)
+        receipt = await self.context.execution_store.get_approval_request(pending["request_id"])
+        self.assertEqual(receipt["status"], "cancelled")
+        self.assertFalse(await controls.approve(child_id, pending["tool_id"]))
+        self.assertFalse(await controls.reject(child_id, pending["tool_id"]))
+        await ExecutionWaitService(self.context).wake_due_waits()
+        self.assertFalse(self.child_entered.is_set())
+        await asyncio.wait_for(asyncio.shield(parent_worker), 2)
+        self.assertNotIn(self.run.id, controls._tasks)
 
     async def test_pause_closes_wait_cancels_child_and_prevents_automatic_resume(self):
         wait = await self.suspend_parent()

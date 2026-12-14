@@ -4,6 +4,31 @@ on:
   pull_request:
 
 jobs:
+  terminal-host-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run host terminal smoke tests
+        run: >-
+          python -m unittest
+          tests.test_shell_command_cancellation.ShellModeTests
+          tests.test_shell_command_cancellation.TerminalHostTests
+
   browser-runtime-smoke:
     runs-on: ubuntu-latest
     steps:
@@ -47,7 +72,21 @@ jobs:
         run: python -m pip install -r requirements.txt
 
       - name: Run runtime smoke tests
-        run: python -m unittest tests.test_api_main tests.test_tool_contract_runtime tests.test_runtime_container_manager
+        run: >-
+          python -m unittest
+          tests.test_api_main
+          tests.test_tool_contract_runtime
+          tests.test_runtime_container_manager
+
+      - name: Run consolidated capability smoke tests
+        env:
+          APP_ENV: test
+        run: >-
+          python -m unittest
+          tests.test_tool_consolidation
+          tests.test_mcp_integration
+          tests.test_desktop_shared_tools
+          tests.test_operator_runtime_journey
 
       - name: Validate optional module separation
         run: make check-module-separation PYTHON=python

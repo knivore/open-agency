@@ -1,11 +1,67 @@
 # Open Agency
 
-Open-source control plane for operating real agent systems.
+Open Agency is building JARVIS, a self-hosted, voice-first assistant for everyday work. Speak to the Main Agent,
+ask it to handle a task, and keep the conversation going while it works. Workflows, memory, tools, approvals,
+and observability support that assistant.
 
-Open Agency gives teams the backend layer agents need after the prototype: workflows, memory, tools, approvals,
-observability, channels, and local-first setup in one system.
+## How JARVIS works
 
-`Multi-agent orchestration · Memory · Tools · Approvals · Local + Cloud Models · MCP + A2A · Open Source`
+The Main Agent uses local Ollama to choose how to carry out a request. It uses `run_command` for terminal work and
+`agency_capability` to discover and call authorized browser, desktop, media, MCP, and workflow operations. A workflow
+can also hand the Main Agent a scoped assignment and use its result. Agency handles approvals, Stop, and execution
+receipts across both paths.
+
+The model can answer, write, reason, and code directly. For unfamiliar tasks it can choose a shell, write a
+script, and combine the commands and managed operations available to it. The capability entry point can browse
+every granted operation, including custom and MCP tools, when the model needs access such as a paired Chrome
+session or a saved workflow. The runtime governs access and actions. The model chooses the method and can finish
+work that needs no tools directly in the conversation. Agency compares prompt and tool changes with direct Ollama
+on the same tasks and local models, measuring task results, tool calls, input tokens, and latency.
+[Microsoft FreeHand](https://microsoft.github.io/FreeHand/) · [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/)
+
+On first start, `./agency start` downloads and verifies [Jarvis medium](https://huggingface.co/jgkawell/jarvis)
+for Piper replies and Faster Whisper small.en for transcription. Allow about 550 MB for these two models.
+Open **Assistant**, enable voice and grant microphone access. Say “Hey” and your Main Agent's name, wait
+for **Listening**, then ask a question. [First start and voice settings](docs/runbook.md#enable-local-voice-in-assistant)
+
+Assistant accepts recorded voice and live browser microphone input. Paired companions can stream microphone audio to
+the self-hosted backend, receive local transcription previews, and stream reply audio using the same conversation and
+Stop controls. The paired browser detects “Hey” followed by the Main Agent name locally. The page must stay
+visible, and the native Android app listens for “Hey JARVIS” with a foreground microphone notification. Follow-up
+turns can start without the wake phrase for a short time after a reply. The Android emulator trials cover screen-off
+requests, spoken interruption, reconnection, and asking about one attached photo with a local vision model.
+The acceptance checklist tracks physical phones and glasses.
+Codex helps develop the harness, create evaluations, and review proposed improvements. Open Agency runs the
+assistant on the user's host with its own models and permissions.
+
+[Set up local voice and hands-free mode](docs/runbook.md#enable-hands-free-voice-on-the-paired-companion) ·
+[Android voice companion](mobile/android/README.md)
+
+Agency should learn from the results of its work. Its existing monitoring and proposal features are the foundation for
+an explicit cycle of observing an outcome, evaluating a candidate tool, instruction, skill, or workflow, and adopting a
+version after review. The goal document tracks shipped behavior, unverified capabilities, and how to test each milestone.
+[Main Agent goal and acceptance checklist](docs/ollama-voice-assistant-uat.md)
+
+The assistant opens in **Basic** mode with voice, typing, and phone pairing. **Intermediate** adds
+quick links to Workflows, Activity, and Approvals. **Advanced** opens the full Open Agency workspace.
+Switch modes from the interface menu. The same conversation can continue across modes.
+**Approval receipts** shows what the Main Agent approved, its reason, and the linked run when available.
+Open it from the Basic or Intermediate Assistant or from the Main-agent Monitor. The **Approvals** shortcut
+opens that monitor's human review queue.
+
+Terminal-first capability discovery, layered memory, daily learning, workflow schedules and monitoring,
+and scoped delegated approvals are enabled by default. Browser, terminal, and headless setup give the
+Main Agent the same starting capabilities, including workflow creation and editing through review.
+Local inference and speech use the model and speech assets you configure. Live capture uses the device's
+microphone permission, and connected apps use the credentials and grants you provide.
+
+JARVIS can use a correction in the current task and recall a saved preference in a later session. The local
+daily review reads bounded conversation evidence and stages suggestions the owner can inspect. In Memory Ops, the owner can
+also grant that reviewer access to future runs of a workflow they own. A workspace can review its goal-monitor observations
+before anyone opens an Assistant conversation there. A reviewed skill can change how JARVIS handles
+a recurring request in a fresh session. The learning design tracks how to evaluate real tool use and retire task-specific
+code when the local model can handle the work.
+[JARVIS learning design](docs/jarvis-learning.md)
 
 ## Opening Hook
 
@@ -213,6 +269,10 @@ The Windows launcher streams startup progress and automatically chooses how to r
 native Node.js checkout when writable; in restricted workspaces it mounts the frontend source read-only in Docker and
 keeps `node_modules` and `.next` in managed volumes. No ACL change or elevation is required. Set
 `AGENCY_FRONTEND_RUNTIME=native` or `container` only when you need to override the default `auto` selection.
+
+After [pairing the Android Workspace app](../open-agency-fe/mobile/README.md) over USB, the Windows launcher
+starts the local Wi-Fi gateway alongside the frontend on port 3000. The launcher reports its address with
+`status` and closes it with `stop`. Set `AGENCY_WORKSPACE_WIFI_AUTO_START=false` to skip automatic startup.
 
 Useful commands:
 

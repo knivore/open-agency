@@ -95,3 +95,31 @@ class LocalAccessReadinessTests(unittest.IsolatedAsyncioTestCase):
             command.assert_not_awaited()
         self.assertFalse(self.chrome.sessions)
         self.assertFalse(self.chrome.codes)
+
+    async def test_missing_connection_explains_the_matching_consent_step_without_dispatch(self):
+        result = await local_access_readiness(self.context, "owner")
+        for broker, action, option, guidance_key in (
+                (self.chrome, "tabs", "Connect Chrome", "next_action"),
+                (self.windows, "windows", "Connect apps", "windows_next_action"),
+        ):
+            with self.subTest(action=action):
+                status = await broker.command("owner", {"action": "status"})
+                blocked = await broker.command("owner", {"action": action})
+                self.assertEqual(status["setup_path"], "/integrations/local-access")
+                self.assertIn(option, status["next_action"])
+                self.assertEqual(result[guidance_key], status["next_action"])
+                self.assertEqual(blocked["connection_status"], "not_paired")
+                self.assertEqual(blocked["message"], status["next_action"])
+                self.assertFalse(broker.sessions)
+                self.assertFalse(broker.codes)
+
+    async def test_offline_and_stopped_chrome_have_distinct_recovery_steps(self):
+        self.chrome.pair(self.chrome.begin_pairing("owner")["pairing_code"])
+        offline = await self.chrome.command("owner", {"action": "tabs"})
+        self.assertEqual(offline["connection_status"], "offline")
+        self.assertIn("check status again", offline["message"])
+        self.chrome.stop("owner")
+        stopped = await self.chrome.command("owner", {"action": "tabs"})
+        self.assertEqual(stopped["connection_status"], "stopped")
+        self.assertIn("Only the human", stopped["message"])
+        self.assertFalse(self.chrome.codes)

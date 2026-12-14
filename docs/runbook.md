@@ -28,11 +28,12 @@ exists, starts the frontend and writes `../open-agency-fe/.env.local`. Set `AGEN
 startup. On first launch it generates `BROWSER_RUNTIME_SIGNING_SECRET` in `.env`; this is an internal capability-signing
 key, not a credential an operator needs to obtain or rotate for routine local use.
 
-For local development and the Codex-first chat path, this launcher is the preferred entrypoint. It starts Postgres,
-Redis, OneCLI, and Langfuse with Docker Compose, creates the local Python environment when needed, builds the backend
-image for isolated worker containers, syncs host Codex OAuth into the Docker Codex volume for worker use, applies
-Alembic migrations from the host, runs headless bootstrap checks for the default main agent, and starts `uvicorn` on the
-host.
+For local development and the Codex-first chat path, this launcher is the preferred entrypoint. It starts the
+FastAPI backend, Postgres, Redis, OneCLI, and Langfuse with Docker Compose. The backend entrypoint applies
+Alembic migrations inside the container. Startup also runs the headless checks for the default main agent.
+In this setup, `run_command` executes inside the Linux backend container. The
+[native terminal acceptance test](testing.md#verify-the-main-agents-native-terminal-with-local-ollama) runs Agency and
+its shell directly on Windows or macOS.
 
 When the frontend is present, first-run local onboarding should normally happen in the browser at `/setup`: create the
 local admin, connect a model profile, and finish the main-agent bootstrap there. Keep `scripts/setup.py` for
@@ -45,6 +46,204 @@ python scripts/setup.py local-onboarding
 ```
 
 That terminal command replicates the same first-run setup sequence without requiring `open-agency-fe`.
+
+### Keep the local assistant available
+
+Docker restarts a running backend, PostgreSQL, Redis, browser runtime, and containerized frontend when
+its engine comes back. An explicit stop keeps those containers stopped. On a desktop host, Docker
+and local Ollama also need to be running. A phone connection additionally needs its private HTTPS
+listener. Use the health check above after a host restart. [Docker restart policy](https://docs.docker.com/engine/containers/start-containers-automatically/)
+
+### Enable local voice in Assistant
+
+1. Run `./agency start` with internet access. The Compose voice setup service downloads
+   [Jarvis medium](https://huggingface.co/jgkawell/jarvis/tree/main/en/en_GB/jarvis/medium) for Piper
+   (64 MB) and [Faster Whisper small.en](https://huggingface.co/Systran/faster-whisper-small.en)
+   (486 MB). It checks file sizes and SHA-256 hashes before publishing each model in the
+   `local_speech_models` volume. Later starts reuse verified files offline.
+2. Complete main agent and language model setup. Open **Assistant** on localhost or the paired phone,
+   enable voice and grant microphone access. Say “Hey” followed by the configured Main Agent name.
+   Once **Listening** appears, ask “What is two plus three?” and listen for the reply.
+3. If voice is unavailable, check `docker compose logs voice-setup`. A failed download leaves text chat
+   available and system speech can cover missing Piper output. Retry with `./agency voice-setup` in Bash
+   or `docker compose run --rm --no-deps voice-setup python /install/setup_local_speech.py /models`
+   in PowerShell. Move aside any damaged model directory identified in the logs before retrying.
+   Select **Retry recording** for a waiting recording.
+
+For upgrades, set `AGENCY_INSTALL_LOCAL_SPEECH=true` and `AGENCY_INSTALL_LOCAL_PIPER=true` in `.env`
+and rebuild with `docker compose up -d --build backend`. An existing custom
+`AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR` or `AGENCY_LOCAL_PIPER_MODEL` skips that model's download.
+Leave the paths blank for Compose defaults.
+
+If a name is hard to make out, say “Spell the name you just said.” The reply uses the spelling from the
+conversation when available. Playback uses letter cues such as “D as in Delta.”
+
+### Choose a local Piper reply voice
+
+The Compose default for streaming audio and WAV is Jarvis medium at
+`/app/data/local-speech/jarvis-medium/jarvis-medium.onnx`. The voice is independent of the wake name.
+To switch voices, mount an ONNX model and its adjacent `.onnx.json` file and set
+`AGENCY_LOCAL_PIPER_MODEL` to the model path inside the backend. To use system speech, set
+`AGENCY_INSTALL_LOCAL_PIPER=false` and rebuild the backend. On native hosts, install Piper in a separate
+virtual environment and set `AGENCY_LOCAL_PIPER_EXECUTABLE` to its executable and
+`AGENCY_LOCAL_PIPER_MODEL` to the local model path.
+[Piper CLI](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/CLI.md)
+
+### Warm the local Ollama model before a voice session
+
+Agency starts a best-effort load of the installed local Ollama model during authenticated voice capture or
+transcription. It sends an empty chat request using the profile's runner settings. A matching voice turn can
+share the load. When background inference is active in the same backend process, capture leaves that request
+in place. The existing foreground priority applies once a voice turn is accepted. Ollama controls how long the
+runner stays resident. Set `voice_preload` to `false` in a model profile's parameters to skip automatic preparation.
+
+When hands-free capture opens in Assistant, the browser also requests preparation before the first utterance.
+Ollama evaluates one token from a fixed local prompt. The standby microphone remains on the device while the
+runner prepares. Ollama gets up to three minutes for preparation, or the profile's request timeout if it is
+longer. An accepted voice turn still has its configured reply deadline and backup policy.
+
+To load a runner in advance, start Ollama on the host and send an empty chat request. Match the model name,
+`num_gpu`, and `num_ctx` to the active profile. The example uses the Windows 9B CPU acceptance profile.
+[Ollama local FAQ](https://docs.ollama.com/faq#how-can-i-preload-a-model-into-ollama-to-get-faster-response-times)
+
+```bash
+curl --fail --silent --show-error http://127.0.0.1:11434/api/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.5:9b","messages":[],"stream":false,"options":{"num_gpu":0,"num_ctx":12288}}'
+```
+
+```powershell
+$voiceWarmup = @{model='qwen3.5:9b'; messages=@(); stream=$false; options=@{num_gpu=0; num_ctx=12288}}
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:11434/api/chat -ContentType application/json -Body ($voiceWarmup | ConvertTo-Json -Depth 4)
+```
+
+A successful preload returns `done_reason: "load"`. Run `ollama ps` to confirm that the model is resident.
+
+An Ollama model profile can set `parameters.keep_alive` to a duration such as `"20m"`, a number of seconds,
+or `0` to release the runner after inference. Agency sends the setting on chat requests with conversation
+content. The empty speculative load uses the server's retention default. The `parameters.think` setting
+accepts a boolean or a thinking level supported by the selected model. Ollama reports the supported levels
+through its model inspection endpoint. [Ollama chat options](https://docs.ollama.com/api/chat) ·
+[Runner retention](https://docs.ollama.com/faq#how-do-i-keep-a-model-loaded-in-memory-or-make-it-unload-immediately)
+
+For a spoken request, `voice_primary_timeout_seconds` in the primary Ollama profile's parameters can set
+an earlier deadline that includes any remaining wait for its shared preload. The deadline applies when the
+configured chain retries timeouts and serves the backup models from the same local Ollama endpoint. After a
+timeout, a preload with no attached turn is released. Each backup has its own request timeout.
+While the primary is preparing, a configured backup already resident on the GPU can answer immediately.
+A CPU backup stays available through the ordinary retry path. When a backup answers, the Assistant prefers
+it for the rest of that voice turn, including after a tool approval. A new turn selects its model independently.
+On the tested Windows workstation, the daily Qwen3.8 27B profile requests a 20-minute retention after inference.
+Its Qwen3.5 9B backup uses Ollama's automatic placement and has `cpu_fallback_on_cuda_error` enabled. Set
+`num_gpu: 0` on the backup to reproduce the CPU control. Confirm placement and context with `ollama ps`.
+If the primary reports a CUDA error and the profile retries service failures, voice uses the configured backup
+for up to 60 seconds for that model, endpoint, and runner placement. Successful inference on that primary GPU
+clears the cooldown. Assistant records which backup responded and why it was selected. Tool review
+still applies to the original turn. Native workflow steps inherit the voice deadline when their run originated
+from a confirmed voice turn and they use a compatible local backup. Native workflow steps on the same profile
+prefer the backup that most recently answered for that execution. An approval pause can restore the choice from
+the execution's model response events. Each new execution selects independently.
+
+For the next recorded request about a just-completed workflow, Faster Whisper can use the workflow name and
+result field labels as transcription hints. Agency takes them from the saved run in the same conversation.
+The pending Stop path uses the ordinary recognizer. [Faster Whisper transcription options](https://github.com/SYSTRAN/faster-whisper/blob/v1.2.1/faster_whisper/transcribe.py)
+
+If a model becomes unavailable after an approved tool returns, JARVIS tells you when the result is saved.
+Say **Read the saved result** in the same conversation. The paired companion reads a short excerpt from the
+original receipt using local speech. This command works during a model outage and leaves the original action
+alone. Open the existing tool receipt in the conversation to inspect longer results or sensitive fields.
+
+To try automatic GPU allocation on the Windows voice profile, use a copy of the local Ollama profile, keep
+`num_ctx` at `12288`, and omit `num_gpu` from both the profile and its preload request. Confirm nonzero GPU
+memory in `ollama ps` and run a reviewed voice task before selecting that profile for daily use. The Windows
+RTX 5090 Laptop GPU trial verified `qwen3.5:9b` this way. The 35B candidate encountered CUDA errors during
+actual inference after a successful preload. When a local CUDA failure recovers on CPU, Agency reuses that
+runner while Ollama confirms the same model and context are still loaded on CPU.
+[Windows GPU voice trials](main-agent-capability-trials.md#windows-gpu-voice-response-and-runner-recovery-2026-12-12)
+
+The Main Agent and native workflow logs record provider timing on each completed Ollama chat call. In the
+`llm.response.created` event, compare `latency_ms` with `provider_total_ms`, `provider_load_ms`,
+`provider_prompt_eval_ms`, and `provider_eval_ms`. When all four phases are available and the difference is
+nonnegative, `provider_unattributed_ms` records the time Ollama leaves unclassified. Use the utterance, approval,
+and speech events to measure parts of a voice turn outside the model call.
+
+### Announce a workflow result in the originating conversation
+
+When a workflow should announce its result, give the final task a short user-facing text field in its
+output schema. In the workflow definition, set `metadata.conversation_result_path` to the keys from the final
+output to that field. For a final task that returns a `briefing` field, use `["briefing"]`. If the final node
+delegates to a child workflow that returns the field, use `["output", "final_output", "briefing"]`.
+Use the normal workflow proposal or editing path to review and save the definition.
+
+Agency takes the value from the completed run and uses the workflow revision saved at launch. The result
+appears with the completion in the original conversation and plays through its existing voice reply controls.
+The selected value must be text of at most 480 characters. Missing fields, invalid text, and recognized
+credentials leave the standard completion message. The structured execution result remains available for
+downstream work and follow-up questions.
+
+### Connect a phone to the companion over private HTTPS
+
+Android users can also build the native voice companion and pair it through this listener.
+[Android build and pairing instructions](../mobile/android/README.md)
+
+Keep the Agency backend on loopback. Use a private HTTPS listener that forwards the companion page, pairing
+exchange, microphone WebSocket, event stream, speech playback, and Stop. The [Caddy companion snippet](../docker/voice-companion.Caddyfile)
+sets these routes on a dedicated origin. Create pairing codes, approve actions, and revoke devices in the owner’s
+normal Assistant session.
+
+The Docker launcher starts the companion relay at `http://127.0.0.1:8092`. It listens only on host loopback and
+passes the companion routes to the backend. To start it on an existing Docker deployment, run
+`docker compose up -d --no-deps voice-companion-relay` once the backend is healthy. Use
+`AGENCY_VOICE_COMPANION_RELAY_PORT` to change the loopback port.
+A GET of `/voice-companion` should return HTTP 200 and `/workflows` should return HTTP 404 from the relay.
+
+For a backend running directly on the host, save the following Caddyfile at the repository root or adjust the import
+path. Set the upstream to the host backend's actual address.
+
+```caddyfile
+{
+    admin off
+}
+
+import docker/voice-companion.Caddyfile
+
+http://127.0.0.1:8092 {
+    bind 127.0.0.1
+    import agency_voice_companion 127.0.0.1:8000
+}
+```
+
+For that host setup, run `caddy run --config <path-to-Caddyfile>` from the directory containing the config.
+In production, add the private DNS name to `AGENCY_ALLOWED_HOSTS`, keeping the existing names. The proxy must
+pass the client-facing `Host` and `Origin` to Agency for browser microphone authentication. Caddy preserves those
+headers when proxying to HTTP. [Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#headers)
+
+From the host’s authorized Tailscale account, check existing listeners with `tailscale serve status`. If port
+8443 is available on the tailnet, run `tailscale serve --bg --https=8443 http://127.0.0.1:8092`.
+On Windows, run Tailscale Serve in an Administrator terminal. On the phone,
+open the resulting HTTPS URL with `/voice-companion` appended, create a fresh code in Assistant, and pair the
+device. To remove this listener, run `tailscale serve --https=8443 off` from the same account. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+
+### Enable hands-free voice on the paired companion
+
+For custom Main Agent names, run `npm ci` and then
+`npm run voice:assets -- ../open-agency/.agency/voice-wake` in the sibling `open-agency-fe` checkout.
+If you set `AGENCY_VOICE_WAKE_ASSETS_DIR`, use that directory as the output instead. The paired browser
+uses the name returned during pairing. Pair again after a rename. The model uses English pronunciation
+and may approximate uncommon names.
+
+For JARVIS and older pairings, run `python scripts/setup_local_wake.py` with Python 3.11 or later in Bash or
+PowerShell. It downloads and verifies about 15 MB of wake model and browser runtime files once. The backend
+serves them from `.agency/voice-wake` under its checkout, or from `AGENCY_VOICE_WAKE_ASSETS_DIR` if configured.
+For Docker, the directory must be visible inside the backend container. The pretrained wake model comes with a
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 license. [openWakeWord license](https://github.com/dscripka/openWakeWord#license)
+
+Pair the companion from Assistant and open the companion page over HTTPS on the device. Select **Enable
+hands-free** and grant microphone access. Say “Hey” followed by the displayed name, wait for **Listening for your request**, then speak.
+After the reply finishes playing, ask a follow-up within ten seconds. Repeat the wake phrase during playback to cut
+the audio, then say “Stop” to stop the originating turn. **Mute microphone** or leaving the page releases
+the microphone. The browser disarms when the page goes into the background, so return to the page and re-enable
+hands-free mode. [Companion voice API](frontend-api.md#companion-microphone-stream)
 
 Launcher shortcuts:
 

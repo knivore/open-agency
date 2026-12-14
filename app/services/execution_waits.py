@@ -11,6 +11,7 @@ from typing import Any
 from app.api.context import ApiContext
 from app.core.time import ensure_utc, utc_now
 from app.domain import (
+    Execution,
     ExecutionEventType,
     ExecutionStatus,
     ExecutionWait,
@@ -284,6 +285,22 @@ class ExecutionWaitService:
             "resumed": resumed_execution is not None,
             "execution": resumed_execution,
         }
+
+    async def pending_child_execution(self, parent: Execution) -> Execution | None:
+        active = parent.metadata.get("active_wait")
+        if (parent.status != ExecutionStatus.WAITING_FOR_EVENT or not isinstance(active, dict)
+                or active.get("source") != "child_workflow" or not isinstance(active.get("wait_id"), str)):
+            return None
+        wait = await self.context.execution_store.get_execution_wait(active["wait_id"])
+        if (wait is None or wait.execution_id != parent.id or wait.kind != ExecutionWaitKind.EVENT
+                or wait.status != ExecutionWaitStatus.PENDING or wait.metadata.get("source") != "child_workflow"
+                or (wait.deadline_at and wait.deadline_at <= utc_now())):
+            return None
+        try:
+            return await self._validate_child_wait(wait, parent, require_result=False)
+        except (KeyError, ValueError):
+            # Stale or incomplete launch identity must not expose a different run's state.
+            return None
 
     async def _validate_child_wait(self, wait, parent, *, require_result: bool):
         """Use persisted identity and authority, never a caller's completion body."""

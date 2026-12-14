@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>Voice companion · Open Agency</title>
+  <link rel="stylesheet" href="/voice-companion/companion.css">
+  <script type="module" src="/voice-companion/companion.js"></script>
+</head>
+<body>
+  <main>
+    <header><span>Open Agency</span><button id="forget" type="button" class="quiet" hidden>Forget device</button></header>
+    <h1>Voice companion</h1>
+    <form id="pair" autocomplete="off">
+      <p>Enter the one-time code from your conversation.</p>
+      <label for="code">Pairing code</label>
+      <input id="code" type="password" spellcheck="false" autocapitalize="none" maxlength="47" required>
+      <button type="submit" class="primary">Pair this device</button>
+      <p class="quiet">Keep this tab open to stay paired.</p>
+    </form>
+    <section id="voice" aria-label="Voice controls" hidden>
+      <div id="requests" hidden>
+        <label for="request-picker">Requests</label>
+        <select id="request-picker"></select>
+      </div>
+      <p class="state" aria-live="polite"><span id="indicator" class="dot"></span><span id="status">Ready to record</span></p>
+      <div class="recorder">
+        <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <button id="record" type="button" class="primary">Record</button>
+        <button id="new-request" type="button" hidden>New request</button>
+        <button id="hands-free" type="button">Enable hands-free</button>
+        <button id="discard" type="button" hidden>Discard recording</button>
+        <button id="retry" type="button" hidden>Retry recording</button>
+        <button id="play-approval" type="button" hidden>Play approval request</button>
+        <button id="stop" type="button" hidden>Stop this request</button>
+      </div>
+      <div id="preview" class="history" hidden>
+        <h2>Live transcript preview</h2>
+        <p id="preview-text" class="message" aria-live="polite"></p>
+      </div>
+      <div id="history" class="history" hidden>
+        <h2>Your request</h2>
+        <p id="transcript" class="message"></p>
+        <div id="answer" hidden>
+          <h2>Agency replied</h2>
+          <p id="reply" class="message" aria-live="polite"></p>
+          <button id="play" type="button">Play reply</button>
+        </div>
+      </div>
+    </section>
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>

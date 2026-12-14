@@ -84,6 +84,28 @@ class WorkflowEditorRevisionApiTests(unittest.TestCase):
 
 
 class WorkflowEditorRevisionSQLTests(unittest.IsolatedAsyncioTestCase):
+    async def test_conditionally_updates_legacy_definition_with_implicit_defaults(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(lambda conn: WorkflowORM.__table__.create(conn))
+                await connection.run_sync(lambda conn: WorkflowVersionORM.__table__.create(conn))
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            repo = SQLWorkflowRepository(factory)
+            original = await repo.create(fixture_workflow())
+            async with factory() as session:
+                version = await session.get(WorkflowVersionORM, f"{original.id}:v1")
+                version.definition_json = {key: value for key, value in version.definition_json.items()
+                                           if key != "execution_host"}
+                await session.commit()
+            reviewed = await repo.get(original.id)
+            candidate = reviewed.model_copy(update={"description": "Approved revision", "versioning":
+                                                   reviewed.versioning.model_copy(update={"revision": 2})})
+            self.assertTrue(await repo.save_if_revision(candidate, 1, expected_definition=reviewed.model_dump(mode="json")))
+            self.assertEqual(await repo.get(original.id), candidate)
+        finally:
+            await engine.dispose()
+
     async def test_history_and_current_survive_independent_repository_reload(self):
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         try:

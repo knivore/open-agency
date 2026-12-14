@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+from pathlib import PureWindowsPath
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.domain import TaskDefinition
+from app.runtime.native.state import NativeExecutionState
+from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID
+from app.tools.file_read_evidence import missing_file_from_read, reviewed_file_read, reviewed_read_path
+
+
+_MISSING_SOURCE_ERROR_PREFIX = "Required terminal read reported missing source '"
+
+
+def required_tool_failure_summary(error: str | None) -> str | None:
+    if error and error.startswith(_MISSING_SOURCE_ERROR_PREFIX) and error.endswith("'."):
+        return "The required input file was missing. Provide the file, then retry the failed step in Workflow Runs."
+    return None
+
+
+def required_tool_ids(task: TaskDefinition) -> list[str]:
+    values = task.metadata.get("required_tool_ids")
+    return [str(tool_id) for tool_id in values] if isinstance(values, list) else []
+
+
+def missing_required_tool_ids(task: TaskDefinition, state: NativeExecutionState) -> list[str]:
+    attempted = {str(row.get("tool_id") or "") for row in state.task_tool_results.get(task.id, [])}
+    return [tool_id for tool_id in required_tool_ids(task) if tool_id not in attempted]
+
+
+class TerminalReadEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    path_field: str = Field(min_length=1)
+    content_field: str = Field(min_length=1)
+
+
+def terminal_read_evidence_rule(task: TaskDefinition) -> TerminalReadEvidence | None:
+    if "required_terminal_read_evidence" not in task.metadata:
+        return None
+    rule = TerminalReadEvidence.model_validate(task.metadata["required_terminal_read_evidence"])
+    if SYSTEM_COMMAND_RUN_TOOL_ID not in required_tool_ids(task):
+        raise ValueError("Terminal read evidence requires 'agency.command.run' in required_tool_ids.")
+    fields = task.output_schema.get("properties")
+    if (task.output_schema.get("type") != "object" or not isinstance(fields, dict)
+            or rule.path_field == rule.content_field or any(
+                not isinstance(fields.get(field), dict) or fields[field].get("type") != "string"
+                for field in (rule.path_field, rule.content_field)
+            )):
+        raise ValueError("Terminal read evidence requires two distinct string fields in the task output schema.")
+    return rule
+
+
+def terminal_read_output_error(task: TaskDefinition, state: NativeExecutionState, output: Any) -> str | None:
+    rule = terminal_read_evidence_rule(task)
+    if rule is None:
+        return None
+    path = output.get(rule.path_field) if isinstance(output, dict) else None
+    content = output.get(rule.content_field) if isinstance(output, dict) else None
+    if isinstance(path, str) and path.strip() and isinstance(content, str):
+        claimed_path = PureWindowsPath(path).as_posix()
+        for item in state.task_tool_results.get(task.id, []):
+            receipt = item.get("result")
+            if (item.get("tool_id") != SYSTEM_COMMAND_RUN_TOOL_ID or not isinstance(receipt, dict)
+                    or receipt.get("status") != "ok"):
+                continue
+            read = reviewed_file_read(receipt)
+            if (read and claimed_path in (read[0].as_posix(), reviewed_read_path(receipt))
+                    and content.strip() == read[1].strip()):
+                return None
+    return (f"Task output fields '{rule.path_field}' and '{rule.content_field}' must match the path "
+            "and contents from the same successful terminal file read.")
+
+
+def required_tool_result_error(task: TaskDefinition, state: NativeExecutionState) -> str | None:
+    missing = missing_required_tool_ids(task, state)
+    if missing:
+        return f"Task requires successful tool calls that were not recorded: {', '.join(missing)}."
+
+    success_statuses = task.metadata.get("required_tool_success_statuses")
+    if not isinstance(success_statuses, dict):
+        return None
+    results_by_tool: dict[str, list[Any]] = {}
+    for item in state.task_tool_results.get(task.id, []):
+        results_by_tool.setdefault(str(item.get("tool_id") or ""), []).append(item.get("result"))
+    for tool_id in required_tool_ids(task):
+        allowed = success_statuses.get(tool_id)
+        if not isinstance(allowed, list) or not allowed:
+            continue
+        normalized_allowed = {str(item).strip().lower() for item in allowed}
+        matching_results = [
+            result for result in results_by_tool.get(tool_id, [])
+            if isinstance(result, dict) and str(result.get("status") or "").strip().lower() in normalized_allowed
+        ]
+        if not matching_results:
+            return f"Required tool '{tool_id}' did not return an allowed success status."
+        if tool_id == SYSTEM_COMMAND_RUN_TOOL_ID:
+            missing_paths = [
+                missing_file_from_read(result) if result.get("exit_code") == 0 else None
+                for result in matching_results
+            ]
+            source = missing_paths[-1]
+            if source is not None and all(path is not None for path in missing_paths):
+                return f"{_MISSING_SOURCE_ERROR_PREFIX}{source.as_posix()}'."
+    return None

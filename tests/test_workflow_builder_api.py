@@ -1157,6 +1157,32 @@ class WorkflowBuilderApiTests(unittest.TestCase):
         error_codes = {item["code"] for item in result.validation_errors}
         self.assertIn("task.dependency.not_executable", error_codes)
 
+    def test_workflow_validation_accepts_explicit_evidence_from_an_agent_dependency(self):
+        workflow = self._workflow_payload()
+        report = workflow["task_definitions"][0]
+        workflow["task_definitions"].append({
+            "id": "source-task", "name": "Read", "description": "Read a source.",
+            "agent_id": report["agent_id"],
+        })
+        old_entrypoint = workflow["entrypoint"]
+        workflow["nodes"].append({
+            "id": "source-node", "name": "Read", "node_type": "agent",
+            "agent_id": report["agent_id"], "task_id": "source-task",
+        })
+        workflow["entrypoint"] = "source-node"
+        workflow["edges"].append({"source_node_id": "source-node", "target_node_id": old_entrypoint})
+        report["depends_on_task_ids"] = ["source-task"]
+        report["output_schema"] = {"type": "object", "properties": {"title": {"type": "string"}}}
+        rule = {"field": "title", "dependency_task_id": "source-task", "source_field": "title"}
+        report["metadata"] = {"required_dependency_evidence": [rule]}
+        validator = WorkflowValidationService(self.context)
+        valid = asyncio.run(validator.validate(WorkflowDefinition.model_validate(workflow)))
+        self.assertFalse([item for item in valid.validation_errors if item["code"].startswith("task.dependency")])
+
+        rule["dependency_task_id"] = "other-task"
+        invalid = asyncio.run(validator.validate(WorkflowDefinition.model_validate(workflow)))
+        self.assertIn("task.dependency_evidence.invalid", {item["code"] for item in invalid.validation_errors})
+
     def test_execution_create_list_and_get(self):
         workflow = self._workflow_payload()
         asyncio.run(

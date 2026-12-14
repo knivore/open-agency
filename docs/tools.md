@@ -41,6 +41,62 @@ MCP tools follow the same Agency-facing contract. The normalized Agency `name` i
 
 ## What Agents See
 
+### Terminal-first main chat
+
+By default, main-agent chat turns present up to two model functions. This follows FreeHand's approach of giving
+the model a terminal and letting it compose the work. [FreeHand](https://microsoft.github.io/FreeHand/)
+
+- `run_command` handles local inspection, files, Git, builds, tests, and data processing in the backend's command
+  workspace when the profile permits commands. Batch related steps in a script and set `timeout_seconds` for the job.
+  `mode: auto` uses Bash or `sh` on macOS and Linux and `cmd` on Windows. Choose `powershell` or `pwsh` on Windows
+  for PowerShell, or `bash` when an installed Bash is available on the backend's PATH. The tool description tells the
+  model the backend OS, default shell, and working directory behavior. The model can select its own inspection
+  and data-processing steps. The compact chat surface asks the model to select PowerShell before a review
+  when it proposes a common cmdlet such as `Get-Content` with automatic mode. Invalid arguments return a tool error. Valid
+  commands follow the existing review flow and return exit status, elapsed time, and a path to full output when truncated.
+  After a failed or empty check in the active turn, chat gives the model one chance to act on a follow-up read it
+  says it will perform. The next command still needs review. If the model promises the read again without requesting
+  it, chat reports that the read is incomplete. When a spoken calculation explicitly asks to reread a file, the
+  reply uses a new reviewed read from that turn.
+- `agency_capability` handles operations that need managed web access, Chrome, desktop or visual access, MCP,
+  connectors, or Agency state. `{"action":"search","query":"browser"}` returns up to eight ranked authorized matches.
+  Search for `agency` to list the available Agency groups and their operation counts. Search for `agency.browser`
+  to browse that group or `agency.browser screenshot` to rank matches within it. Search for `*` to browse every
+  granted operation, including equipped MCP and custom tools. `run_command` is advertised separately. For any
+  result with `next_offset`, send the same query with that number in the `offset` field to read the next page.
+  The compact tool description identifies `agency.browser.open` for public URL and title requests when granted.
+  A focused group or multiword search can include the leading match's input schema and relevant operating guidance.
+  An authorized exact tool ID or function name returns the operation's details. Invoke it with
+  `{"action":"call","tool_id":"agency.browser.open","arguments":{"url":"https://example.com"}}`.
+  The original operation supplies validation, permissions, approvals, and audit receipts. An argument schema error
+  includes the input schema when it fits in the error response. For a larger schema, the error identifies the exact
+  tool to look up. Repairing the arguments still goes through the operation's normal review.
+  To recall validated lessons for one workflow, call
+  `{"action":"call","tool_id":"agency.memory.list","arguments":{"lesson_workflow_id":"dispatch"}}`.
+  The conversation must belong to the workflow owner or an administrator and match the workflow's workspace.
+  The result carries the lesson, applicable conditions, and source and validation evidence. Archiving a lesson or
+  disabling lesson storage in the workflow's monitoring settings removes it from agent recall.
+  To save a requested personal preference, call `agency.memory.remember` with `scope: "user"` and the exact
+  preference as `content`. Chat binds the save to its authenticated owner and originating message. Use the memory
+  receipt to confirm the save.
+
+The terminal-first prompt includes saved agent instructions and the shared rules for reviewed actions and verified
+results. Capability discovery supplies workflow, connector, desktop, and other setup guidance as needed. When an
+approved operation resumes a turn, chat can restore its guidance from that turn's saved receipt.
+
+`run_command` runs on the backend host when Agency runs natively and inside the backend container when using Docker.
+Every completed or timed-out command receipt includes `host_os`, `shell`, `cwd`, and `exit_code`. The directory
+is the resolved starting directory for the process. The OS identifies the terminal runtime, such as Linux when
+the backend container runs on a Windows workstation.
+For access to a particular desktop, equip an approved computer-use MCP server on that host and look up its `shell`
+capability if the server provides one. Paired Chrome and native app access use the user's existing local consent flow.
+Managed HTTP and browser sessions run independently of the user's signed-in Chrome. [Browser configuration](unified-browser.md)
+
+Terminal-first chat keeps all granted operations discoverable when the optional router predicts a response mode or
+tool group. Set `MAIN_AGENT_TERMINAL_FIRST=false` to use action-based schemas and restore selective tool projection
+when authoritative routing is enabled. Explicit tool assignments, personas, and specialist routes receive their
+assigned schemas. Existing registry IDs and workflow grants still identify the underlying operations.
+
 ### Capability discovery and consolidation
 
 The frontend Capabilities tab groups each operation into one primary family using canonical `agency.*` namespaces.
@@ -59,8 +115,8 @@ silently granted to specialist agents. Filtering and bulk changes preserve assig
 including temporarily unavailable definitions. Main-agent built-in access remains managed by the harness policy and
 selective routing in `app/tools/routing.py`.
 
-Runtime consolidation is implemented in `app/tools/consolidation.py` for both main-agent chat and native workflow
-agents. Related app-owned system operations are advertised as `agency_capability_<family>_<boundary>` functions with an
+The action-based catalog in `app/tools/consolidation.py` serves native workflow agents and main-agent chat turns that
+use explicit schemas. Related app-owned system operations are advertised as `agency_capability_<family>_<boundary>` functions with an
 enumerated `action` and the original operation's flat parameters. For example:
 
 ```json
@@ -179,6 +235,18 @@ Agents may pass a nested `runtime_policy` to `agency.browser.open` with per-call
 navigation timeout, retry attempts, domain concurrency/pacing, and artifact retention. These are preferences, not new
 authority: the browser runtime clamps them to the local environment limits. See
 [Unified Browser Capability](./unified-browser.md) for lifecycle, challenge handoff, and security details.
+
+The browser tools report failures with `status: "error"` and include the runtime HTTP status when available.
+Transient HTTP failures on disposable reads carry a `retryable` hint. Successful results sent to the model
+retain the extracted content, links, and session details. The saved tool receipt also retains browser diagnostics
+and timings for inspection.
+
+For visual questions about a managed page, use `agency.browser.analyze-screenshot` with the question in `text`.
+Pass the retained `session_id` when more than one page is open. With an assigned Ollama vision profile, Agency
+captures the viewport and checks that the model is installed at the local endpoint before sending the image.
+The receipt includes the source URL, image digest, model profile, and analysis. The image stays out of the tool
+receipt and artifact upload on this route. Set `full_page_screenshot` to `true` when the question needs the whole
+page. [Ollama vision API](https://github.com/ollama/ollama/blob/main/docs/capabilities/vision.mdx)
 
 ## Voice And Media Tools
 
@@ -311,9 +379,29 @@ Operators can scaffold package folders and publish generated callables into shar
 `ToolDefinition` records without leaving the portal, while the backend service continues to enforce callable existence
 and conservative security defaults.
 
+Generated-tool case tests record the callable outcome and the case verdict separately. A callable can return a value
+and fail the case if its output differs from the supplied expectation or fails the schema. Use
+`agency.execution.events` to read the terminal verdict and `agency.execution.get` for the saved input, output, and
+expected result. Both operations use the execution's existing read permissions.
+
+Stage a generated-tool revision under a distinct tool ID when the active revision needs to stay available during
+evaluation. Test the failure case and a holdout under an owned goal. A reviewed agent or workflow update can then
+replace its grant with the tested revision. The review pins the source and implementation contract. Restoring a
+previous grant uses a new review and its own retained passing evidence.
+
+Workspace publication and case-test reviews also pin the target revision. A publication review identifies the
+candidate source and the contract to be registered. A case-test review identifies the registered source and
+contract being tested. Source or contract changes require fresh review before the operation runs.
+
 Agency now exposes a small workflow-governance tool family for main-agent and workflow-operator review loops. These
 tools are declared in `app/tools/config/agency_tools.yaml` and routed through
 `WorkflowService`.
+
+Use `agency.workflow.monitoring.events` with `findings_limit` when investigating recent failures. The response
+contains the requested latest findings, their source execution IDs, and the total number of findings. Omit the limit
+to review the full history with proposal and approval controls. Workflow owners and administrators can read monitor
+history and create improvement drafts. A draft linked to a finding in its own workflow preserves that finding while
+the draft remains in history. Expiry of unlinked findings leaves the original execution receipts available.
 
 Current governance review tools:
 

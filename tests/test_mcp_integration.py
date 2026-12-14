@@ -304,7 +304,9 @@ class MCPIntegrationTests(unittest.TestCase):
                     os.environ,
                     {"FIRECRAWL_API_KEY": "fc-secret", "PATH": "/usr/bin", "MCP_SERVER_EXTRA_PATHS": temp_dir},
                     clear=True,
-            ):
+            ), patch("app.protocols.mcp.client.get_settings") as settings:
+                settings.return_value.app_env = "development"
+                settings.return_value.parsed_mcp_server_allowed_env_vars = {"FIRECRAWL_API_KEY"}
                 env = build_mcp_process_environment(server)
                 resolved_command = resolve_mcp_command("npx", env)
 
@@ -708,6 +710,8 @@ class MCPIntegrationTests(unittest.TestCase):
 
 class MCPCatalogApiTests(unittest.TestCase):
     def setUp(self):
+        identity_settings = Settings(_env_file=None, AGENCY_INTERNAL_API_KEY="mcp-test-key")
+        self.enterContext(patch("app.api.identity.get_settings", return_value=identity_settings))
         self.context = create_test_api_context()
         asyncio.run(
             self.context.user_repo.create(
@@ -722,6 +726,7 @@ class MCPCatalogApiTests(unittest.TestCase):
             {
                 "x-agency-user-id": "user-mcp-catalog",
                 "x-agency-user-email": "mcp-catalog@example.com",
+                "x-agency-internal-api-key": "mcp-test-key",
             }
         )
 

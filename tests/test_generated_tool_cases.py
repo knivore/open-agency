@@ -68,6 +68,9 @@ class GeneratedToolCaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(run.metadata["generated_test_case"]["passed"])
         self.assertEqual(run.metadata["generated_source"], result["evidence"]["source_validation"])
         self.assertIn(run.id, (await self.context.goal_repo.get("goal")).execution_ids)
+        events = await self.context.execution_store.list_events(run.id)
+        self.assertEqual(events[-1].event_type.value, "execution.completed")
+        self.assertEqual(events[-1].payload["batch_id"], run.metadata["generated_test_case"]["batch_id"])
         self.assertEqual((await self.context.tool_repo.get(target.id)).model_dump(mode="json"),
                          target.model_dump(mode="json"))
 
@@ -110,6 +113,31 @@ class GeneratedToolCaseTests(unittest.IsolatedAsyncioTestCase):
         await self.context.goal_repo.save(GoalDefinition(id="foreign", objective="Other", owner_actor="other"))
         self.assertEqual((await self.inspect("foreign"))["status"], "not_found")
 
+    async def test_name_lookup_uses_only_owned_linked_case_evidence(self):
+        target = await self.publish('def run(value):\n    return {"value": value}\n')
+        case = {"input": {"value": "sample"}, "expected_output": {"value": "sample"}}
+        result = await self.invoke([case])
+        execution_ids = result["evidence"]["execution_ids"]
+        await self.context.goal_repo.save(GoalDefinition(id="foreign", objective="Foreign evidence",
+                                                        owner_actor="other", execution_ids=execution_ids))
+        tool = next(item for item in list_builtin_tool_definitions() if item.id == "agency.tool.workspace.verify")
+        args = {"candidate_name": "CASE trial"}
+        exact = await self.executor.aexecute(tool, args, self.execution_context)
+        self.assertEqual(exact, await self.inspect())
+        self.assertTrue(exact["runtime_tests_verified"])
+        self.assertNotIn("sample", str(exact))
+        self.assertEqual(await self.executor.aexecute(tool, {"candidate_name": "case"}, self.execution_context), exact)
+        foreign = await self.executor.aexecute(tool, {**args, "goal_id": "foreign"}, self.execution_context)
+        self.assertEqual(foreign["status"], "not_found")
+        await self.context.goal_repo.save(GoalDefinition(id="second", objective="Second trial", owner_actor="owner"))
+        from app.services.generated_tool_tools import test_generated_tool
+        await test_generated_tool(self.context, {"tool_id": target.id, "goal_id": "second", "cases": [case]},
+                                  owner_user_id="owner")
+        ambiguous = await self.executor.aexecute(tool, {"candidate_name": "case"}, self.execution_context)
+        self.assertEqual(ambiguous["status"], "ambiguous")
+        self.assertEqual({item["goal_id"] for item in ambiguous["matches"]}, {"goal", "second"})
+        self.assertNotIn("runtime_tests_verified", ambiguous)
+
     async def test_inspector_cross_checks_all_batch_members_and_preserves_historical_cases(self):
         await self.publish('def run():\n    return {"value": True}\n')
         result = await self.invoke(
@@ -142,10 +170,27 @@ class GeneratedToolCaseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_assertion_and_foreign_goal_do_not_claim_verification(self):
         await self.publish('def run():\n    return {"value": True}\n')
-        result = await self.invoke([{"input": {}, "expected_output": {"value": 1}}])
+        store = self.context.execution_store
+        updates = []
+        original_update = store.update_execution
+
+        async def track_status(execution):
+            updates.append(execution.status.value)
+            return await original_update(execution)
+
+        with patch.object(store, "update_execution", side_effect=track_status):
+            result = await self.invoke([{"input": {}, "expected_output": {"value": 1}}])
         self.assertFalse(result["runtime_tests_verified"])
-        run = await self.context.execution_store.get_execution(result["results"][0]["execution_id"])
+        run = await store.get_execution(result["results"][0]["execution_id"])
         self.assertEqual(run.status.value, "failed")
+        self.assertNotIn("completed", updates)
+        events = await store.list_events(run.id)
+        self.assertEqual([event.event_type.value for event in events[-2:]],
+                         ["tool.call.completed", "execution.failed"])
+        self.assertEqual(events[-1].payload["tool_id"], "generated.case_trial")
+        self.assertTrue(events[-1].payload["output_schema_valid"])
+        self.assertEqual(events[-1].payload["error"], run.error)
+        self.assertEqual(events[-1].payload["batch_id"], run.metadata["generated_test_case"]["batch_id"])
         await self.context.goal_repo.save(GoalDefinition(id="foreign", objective="Other", owner_actor="other"))
         blocked = await self.executor.aexecute(self.tool, {"tool_id": "generated.case_trial", "goal_id": "foreign",
                                                            "cases": [{"input": {}, "expected_output": {}}]},
@@ -698,7 +743,7 @@ class GeneratedToolCaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(still_old_pin.status, ExecutionStatus.FAILED)
             self.assertIn("equipped revision", still_old_pin.error)
 
-    async def create_generated_chat_review(self, target):
+    async def create_generated_chat_review(self, target, arguments=None):
         from types import SimpleNamespace
         from app.domain import Conversation
         from app.services.conversations.core import ConversationService
@@ -713,9 +758,97 @@ class GeneratedToolCaseTests(unittest.IsolatedAsyncioTestCase):
         chat = ConversationService(self.context)
         review = await chat._create_tool_execution_approval(
             profile=SimpleNamespace(id="fixture-profile", agent_id="fixture-agent"),
-            conversation_id="review-chat", tool=target, arguments={}, tool_call_id="fixture-review",
+            conversation_id="review-chat", tool=target, arguments=arguments or {}, tool_call_id="fixture-review",
             origin_message_id=None)
         return chat, review["approval_request"]["id"]
+
+    async def test_chat_publication_review_rejects_a_changed_candidate_source(self):
+        from app.services.conversations.core import ConversationApprovalStateError
+        from app.services.generated_tool_tools import WORKSPACE_APPROVAL_FINGERPRINT
+        from app.services.generated_tool_workspace import GeneratedToolWorkspaceError
+
+        tool = next(t for t in list_builtin_tool_definitions() if t.id == "agency.tool.workspace.publish")
+        await self.context.tool_repo.save(tool)
+        path = self.root / "case_trial" / "tools.py"
+        path.write_text('def run():\n    return {"value": "reviewed"}\n', encoding="utf-8")
+        arguments = {"package_id": "case_trial", "tool_id": "generated.case_trial", "name": "case_trial",
+                     "description": "Candidate", "callable_name": "run",
+                     "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}
+        with patch("app.services.generated_tool_workspace.generated_tools_root", return_value=self.root):
+            chat, review_id = await self.create_generated_chat_review(tool, arguments)
+            pending = await self.context.conversation_approval_repo.get(review_id)
+            self.assertIn(WORKSPACE_APPROVAL_FINGERPRINT, pending.metadata)
+            path.write_text('def run():\n    return {"value": "edited"}\n', encoding="utf-8")
+            with self.assertRaisesRegex(ConversationApprovalStateError, "source or contract changed"):
+                await chat.approve_request(review_id, actor_user_id="owner", reason="Check exact candidate source")
+            with self.assertRaisesRegex(GeneratedToolWorkspaceError, "source or contract changed"):
+                await self.service.publish_tool(expected_fingerprint=pending.metadata[WORKSPACE_APPROVAL_FINGERPRINT],
+                                                **arguments)
+        self.assertIsNone(await self.context.tool_repo.get(arguments["tool_id"]))
+
+    async def test_chat_case_review_rejects_republication_of_the_target(self):
+        from app.services.conversations.core import ConversationApprovalStateError
+        from app.services.generated_tool_tools import WORKSPACE_APPROVAL_FINGERPRINT, test_generated_tool
+
+        original = await self.publish('def run():\n    return {"value": "reviewed"}\n')
+        await self.context.tool_repo.save(self.tool)
+        arguments = {
+            "tool_id": original.id, "goal_id": "goal",
+            "cases": [{"input": {}, "expected_output": {"value": "reviewed"}}],
+        }
+        chat, review_id = await self.create_generated_chat_review(self.tool, arguments)
+        await self.publish('def run():\n    return {"value": "edited"}\n')
+        with self.assertRaisesRegex(ConversationApprovalStateError, "source or contract changed"):
+            await chat.approve_request(review_id, actor_user_id="owner", reason="Check exact case-test target")
+        saved = await self.context.conversation_approval_repo.get(review_id)
+        self.assertEqual(saved.status.value, "pending")
+        outcome = await test_generated_tool(self.context, arguments, owner_user_id="owner",
+                                            expected_fingerprint=saved.metadata[WORKSPACE_APPROVAL_FINGERPRINT])
+        self.assertEqual(outcome["status"], "blocked")
+        self.assertEqual((await self.context.goal_repo.get("goal")).execution_ids, [])
+
+    async def test_native_case_review_reuses_only_the_reviewed_target(self):
+        from app.domain import ExecutionStatus, WorkflowDefinition
+        from app.runtime.native.approvals import ApprovalManager
+        from app.runtime.native.errors import ExecutionApprovalSuspendedError, ToolExecutionError
+        from app.runtime.native.events import ExecutionEventEmitter
+        from app.runtime.native.state import NativeExecutionState
+        from app.runtime.native.tool_executor import ToolExecutor
+        from app.services.generated_tool_tools import WORKSPACE_APPROVAL_FINGERPRINT
+
+        store = self.context.execution_store
+        workflow = WorkflowDefinition(id="workflow", name="Case review", entrypoint="unused", tool_definitions=[self.tool])
+        arguments = {"tool_id": "generated.case_trial", "goal_id": "goal",
+                     "cases": [{"input": {}, "expected_output": {"value": "reviewed"}}]}
+        emitter = ExecutionEventEmitter(store)
+        for source_changed in (False, True):
+            with self.subTest(source_changed=source_changed):
+                await self.publish('def run():\n    return {"value": "reviewed"}\n')
+                parent = Execution(id=f"workspace-case-{source_changed}", workflow_id=workflow.id,
+                                   runtime_adapter_id="native", status=ExecutionStatus.RUNNING, created_by="owner")
+                await store.save_execution(parent)
+                state = NativeExecutionState(execution_id=parent.id, workflow_id=workflow.id)
+                manager = ApprovalManager(store)
+                request_executor = ToolExecutor(manager)
+                request_executor.tool_registry = self.context.tool_service.tool_registry
+                with self.assertRaises(ExecutionApprovalSuspendedError):
+                    await request_executor.execute(workflow, state, emitter, tool_id=self.tool.id, arguments=arguments)
+                review = (await store.list_approval_requests(parent.id))[0]
+                self.assertIn(WORKSPACE_APPROVAL_FINGERPRINT, review["request_payload"]["approval_metadata"])
+                if source_changed:
+                    await self.publish('def run():\n    return {"value": "edited"}\n')
+                self.assertTrue(await manager.approve(execution_id=parent.id, tool_id=self.tool.id))
+                resumed = await store.get_execution(parent.id)
+                resumed.status = ExecutionStatus.RUNNING
+                await store.update_execution(resumed)
+                restored = ToolExecutor(ApprovalManager(store))
+                restored.tool_registry = self.context.tool_service.tool_registry
+                if source_changed:
+                    with self.assertRaisesRegex(ToolExecutionError, "source or contract changed"):
+                        await restored.execute(workflow, state, emitter, tool_id=self.tool.id, arguments=arguments)
+                else:
+                    result = await restored.execute(workflow, state, emitter, tool_id=self.tool.id, arguments=arguments)
+                    self.assertTrue(result["runtime_tests_verified"], result)
 
     async def test_chat_generated_approval_cannot_execute_republished_and_retested_code(self):
         from fastapi import BackgroundTasks

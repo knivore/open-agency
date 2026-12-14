@@ -18,11 +18,13 @@ from .contracts import (
     OpenRequest,
     OwnerClaims,
 )
-from .security import derive_execution_secret, issue_capability
+from .security import browser_origin, derive_execution_secret, issue_capability
 
 
 class BrowserRuntimeClientError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, http_status: int | None = None) -> None:
+        super().__init__(message)
+        self.http_status = http_status
 
 
 class BrowserRuntimeClient:
@@ -54,6 +56,13 @@ class BrowserRuntimeClient:
             runtime_policy: BrowserRuntimePolicy | dict[str, Any] | None = None,
             correlation_id: str | None = None,
     ) -> dict[str, Any]:
+        try:
+            browser_origin(url)
+        except ValueError as exc:
+            raise BrowserRuntimeClientError(
+                "Correct the url to an absolute HTTP(S) URL without credentials, such as https://example.com/.",
+                http_status=422,
+            ) from exc
         owner_claims = OwnerClaims.model_validate(owner)
         request_hosts = list(allowed_hosts or [])
         explicit_host = urlsplit(url).hostname
@@ -156,10 +165,14 @@ class BrowserRuntimeClient:
             response = self._client.request(method, path, json=json, headers={"Authorization": f"Bearer {token}"})
             if response.is_error:
                 try:
-                    detail = response.json().get("detail")
+                    body = response.json()
+                    detail = body.get("detail") if isinstance(body, dict) else response.reason_phrase
                 except ValueError:
                     detail = response.text[:500]
-                raise BrowserRuntimeClientError(f"Browser runtime returned HTTP {response.status_code}: {detail}")
+                raise BrowserRuntimeClientError(
+                    f"Browser runtime returned HTTP {response.status_code}: {detail}",
+                    http_status=response.status_code,
+                )
             return response.json()
         except BrowserRuntimeClientError:
             raise

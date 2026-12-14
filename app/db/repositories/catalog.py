@@ -396,6 +396,8 @@ class InMemoryWorkflowCatalogRepository(InMemoryCatalogRepository[WorkflowDefini
         workflow_versions[revision] = payload
 
     async def create(self, item: WorkflowDefinition) -> WorkflowDefinition:
+        if item.id in self._items:
+            raise ValueError(f"Workflow '{item.id}' already exists")
         created = await super().create(item)
         self._remember_version(created)
         return created

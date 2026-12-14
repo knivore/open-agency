@@ -1,15 +1,19 @@
 # Shared agent harness and capability growth
 
-Current overview reviewed 2026-10-13. Following the requested code quality review, focused verification and launcher
-fixes have resumed; broad feature expansion remains deferred and the full harness objective is not complete. Dated
-verification notes below record behavior at the time of each trial; use the current overview and latest recovery
-sections for present guarantees, not an earlier trial's pending-work list.
+The overview and acceptance checklist describe the current Main Agent. The dated verification notes record what
+worked in each trial.
 
 ## Product contract
 
-Users describe an outcome to JARVIS, then Agency uses its own tools to prepare, execute and verify the work. Multi-step
-work can be represented by a durable goal. The user must retain controls to pause or stop work and inspect what
-happened. A saved goal is not, by itself, proof that a background agent will keep pursuing it.
+Users describe an outcome to JARVIS in the same conversation across supported devices. The Main Agent chooses how
+to prepare, execute and verify the work. It can carry out the request directly or hand off work that needs a workflow
+or a scoped worker. Agency records actions and reviews and gives the user controls to pause or stop work. For
+continuing work, link runs and verified outcomes to a durable goal.
+
+The [self-hosted Main Agent goal](ollama-voice-assistant-uat.md) defines acceptance for everyday requests,
+local live media and companion devices, capability recovery, two-way workflow delegation, and evidence-based
+improvements. Codex helps build and evaluate these capabilities. Agency's Main Agent serves requests on the owner's
+host using its own model profiles and the governance controls described here.
 
 Harness capabilities belong in the tool registry. JARVIS is the main orchestrator, with broad policy-authorized tool
 access; workflow agents receive explicit tool assignments. Operators can bind resources and activate event or timer
@@ -39,11 +43,96 @@ need parity auditing; this is not a claim that every Agency feature is already a
 
 ## Model response loop
 
+Full main-agent chat defaults to [terminal-first tooling](tools.md#terminal-first-main-chat). The model receives the
+approved command interface when equipped and can discover browser, desktop, MCP, connectors, and Agency operations
+through one capability interface. The selected operation owns execution and review. Native workflow nodes continue
+to use their saved tool IDs and execution contracts.
+
+The terminal-first rollout reduced the 156-operation catalog from 84 model functions to 2 and the initial serialized
+schemas from about 173 KB to 2.3 KB. Windows PowerShell and Git Bash executed pipeline checks. The isolated browser image
+passed all 11 Patchright scenarios and extracted `https://example.com/` with Patchright, Scrapling, and Playwright MCP.
+The PR smoke workflow covers native shell execution on Windows and macOS. The evidence log also covers live paired
+Chrome on Windows. Live native macOS still needs host validation.
+[Live Chrome trial](main-agent-capability-trials.md#live-agency-chrome-connection-reading-and-navigation-2026-10-13)
+
+### Deciding what the harness should do
+
+| Responsibility | Owner |
+| --- | --- |
+| Choose the approach, script commands, ask for help and verify the user's outcome | Main Agent |
+| Capture after a local wake, play replies, and handle a spoken correction or Stop | Paired companion and conversation runtime |
+| Supply scoped identities, capability discovery, timeouts, approvals, cancellation and receipts | Agency runtime |
+| Run a saved process or give a worker a bounded assignment when the request calls for it | Workflow runtime |
+| Record recurring failures, test candidate instructions or tools, and retain the reviewed revision | Agency's improvement workflow |
+| Decide whether a correction belongs to the active task, durable memory, or a candidate for later review | Main Agent with scoped memory and review services |
+
+Start with the shell for tasks it can complete with its existing access. Use capability discovery for an authenticated
+browser session, desktop interaction, a connector, or a governed Agency action. Add new operations under an existing
+group when they need those managed boundaries. Expose the operation schema when the model asks for it. Let the model
+browse the entire granted catalog or page through filtered results, including operations outside the built-in families.
+Let the model batch shell work and set a timeout within the runtime limit. It can keep notes and intermediate files
+in its authorized workspace. Agency keeps the durable conversation and audit records separately.
+
+The compact instructions let the model choose how to reason, write, and build a solution. Terminal-first Main Agent
+turns keep their granted command and discovery interfaces when the optional intent router predicts a text reply, a
+tool group, or a clarification. The router can focus the context, and the Main Agent can still resolve ambiguity
+from nearby messages, call tools outside the predicted group, or continue earlier work. The runtime enforces the
+session's grants and reviews when the model acts. Explicit specialist handoffs use the specialist's own tool scope.
+
+Treat the capability catalog as a description of what the agent can access. The user request defines what it is
+trying to accomplish. Use the smallest standing prompt that explains the runtime. Load operation-specific guidance
+and reviewed skills when they apply. When a repair heuristic rewrites or retries an answer, test that it distinguishes
+a claim about actual execution from text the user requested as part of the answer. Use runtime records for approvals,
+tool results, and Stop.
+
+Test reductions against the same model, request, permissions and expected result. Include failure recovery and Stop
+where the task can run long or make changes. Remove instructions when tests show that the model can make the decisions
+reliably. For reasoning, writing and coding tasks that need no tools, use the same model directly as a baseline for
+checking instruction-following. Use fresh tasks that combine existing capabilities to check generalization. Keep
+brief, on-demand guidance for failures the local model still exhibits. FreeHand's reported results
+vary by model tier, so measuring with Agency's own Ollama profiles matters.
+[FreeHand](https://microsoft.github.io/FreeHand/) · [Anthropic's harness guidance](https://claude.dev/blog/unhobbling-agent-harnesses/) ·
+[Agency comparison](main-agent-capability-trials.md#capability-discovery-and-prompt-comparison-2026-12-13)
+
 The Codex adapter accepts one response envelope per model call. That is not a one-tool limit for the entire user
 request: Agency can feed each result into the next model call. The adapter instructions explicitly ask for the next
 needed tool, continued repair within scope, and truthful reporting of actual pending approvals. A live trial showed that
 ambiguous "next turn" wording led JARVIS to describe future actions and stop. Prompt changes are tested for inclusion
 but require live behavioral verification; durable scheduling is a separate concern.
+
+### Learning from interactions
+
+Keep turn-specific state in the conversation or a compact pack. Let JARVIS retrieve relevant scoped knowledge
+and load approved procedures when it needs them. Use bounded daily review to turn retained evidence into candidates
+for evaluation. Code enforces access, revisions, and execution rules. Reviewed memory, instructions, skills,
+and workflows carry the behavior that needs to change over time.
+[Learning lifecycle and context budgets](jarvis-learning.md)
+
+## Workflow delegation from a conversation
+
+The Main Agent launches a saved workflow through the same approval and execution APIs used by Assistant.
+The execution records its owner, conversation, and originating turn before dispatch. A protected launch
+has its own review. A workflow step that needs an approved tool still requests review for that invocation.
+
+Conversation Stop cancels active workflow runs linked to the selected turn through execution control.
+Child workflow cancellation follows the persisted parent and owner. Completed runs remain available for
+review. The spoken acknowledgement records the execution IDs that received the Stop request.
+
+For a follow-up, the Main Agent reads recent workflow outcomes from the execution store, using the
+conversation's owner, origin, and execution ID to verify the link. It sees bounded final output alongside
+the run status. The Monitor retains the complete run, node results, and approval records.
+
+### Testing a new workflow before owner review
+
+For a data-only task, the Main Agent can call `agency.workflow.propose-create` with a goal and a `sample_trial`
+containing `input_payload` and `expected_output`. The builder drafts a native task and a scoped worker using
+the selected Ollama profile. The sample supplies the input and output fields and their JSON types. A complete
+native definition can supply its own schemas and several model-only tasks.
+
+Agency runs the sample in an in-memory execution store with no tool grants. The review records the expected and
+actual output and the tested definition and profile hashes. A failed sample or changed profile requires a new trial
+before that workflow can be approved. The workflow and worker become available after approval. A declined draft
+stays in the editor and requires an explicit owner decision before it can launch.
 
 ## Growing reusable capabilities
 
@@ -735,6 +824,10 @@ workers cannot spend the same allowance twice. The saved evaluation exposes
 a safe dispatch_blocker for inspection; the worker does not retry it on every tick. Manual dispatch can still be
 reviewed. This limit is not a cumulative token/cost budget or a concurrency policy.
 
+After the queue accepts the run, the retained evaluation reports `authoritative_result.action` as `run_workflow`
+and `status` as `queued`, with the linked workflow, goal, and execution IDs. Read the execution record for the
+current run status and any required tool approval. Previously saved queue receipts are reconciled when loaded.
+
 After evaluation, the service attempts continuation. The Operator worker also finds completed, unclaimed decisions after
 a restart, even when no timer is due. An event retry can continue such a decision without calling the model again. A
 preparing dispatch is uncertain and never replayed automatically. Pending continuation waits while another decision is
@@ -1006,16 +1099,17 @@ backend process to signal it without shared memory. The API reports a saved requ
 physical process termination. New turns use distinct identities and can proceed after Stop.
 
 Original turn work, approved tool execution and recovered approval continuations use this cooperative wrapper. Stops
-fence model/tool-loop advancement and final assistant writes. Pending approvals check their original turn before
-acceptance; pending recovered follow-ups cancel without regenerating or replaying mutations. Running follow-ups are
+fence model/tool-loop advancement and final assistant writes. Stop closes pending reviews linked to that original turn.
+An approval decision checks the stored Stop marker and updates the pending state together. Recovered follow-ups cancel
+without regenerating or replaying mutations. Running follow-ups are
 cancelled and do not claim completed status. Actual process shutdown remains an interruption and is not mislabeled as
 user Stop. Initial turn cancellation saves a stopped assistant response and emits `turn.cancelled`, so the waiting state
 also resolves through reconnect/readback.
 
 Limits: completed effects are retained. An already executing synchronous tool or external request may finish after
 cancellation; Stop does not kill that Python thread or roll back remote changes. This is not an atomic transaction fence
-across all approval acceptance/application races. Pending approvals remain audit records; the UI can still display them,
-but acceptance from a stopped turn is rejected. Separate goals, Operators and workflow executions require their own
+across all approval acceptance/application races. The UI shows cancelled reviews as audit records and removes their
+decision controls. Separate goals, Operators and workflow executions require their own
 scoped Stop controls. Old approval records without a recoverable message/turn link cannot be safely associated with a
 chat Stop. An HTTP observation timeout does not prove any work has stopped; authoritative task, execution and persisted
 control state remain necessary. This feature does not claim full distributed termination or complete automation of all
@@ -1841,6 +1935,63 @@ output_schema, human_approval_required, timeout_seconds, max_retries, model_prof
 Explicit referenced task contracts take precedence over node config. Tool grants cannot be added through config. For
 independently equipped task tools or task-targeted management, use an explicit saved task. Runtime-only IDs are not
 saved task-catalog entries.
+
+For a saved task that must produce a tool receipt, use `metadata.required_tool_ids`. Set
+`metadata.required_tool_success_statuses` to a mapping of tool IDs to allowed result statuses when the outcome
+needs to be checked, such as `{"agency.voice.generate": ["generated"]}` for a spoken artifact. Equip the tool
+through the normal task or agent grants. The model receives the evidence requirement in its prompt. If it answers
+before attempting any tool and the required tools are equipped, the runtime gives it one chance to call them.
+Missing or unsuccessful required receipts cause the task to follow the workflow's existing failure route.
+For a required terminal result, a recognized file-read fallback that reports a missing source cannot satisfy
+the success check on its own. The original command, output, and process exit code remain in its tool receipt.
+For a task that passes the full contents of a file to a downstream step, declare
+`metadata.required_terminal_read_evidence` with `path_field` and `content_field`. Both name distinct string
+properties in the output schema. The task must require `agency.command.run`. The two output values must
+come from the same successful, complete `cat` or `Get-Content -LiteralPath` receipt. A directory listing,
+an empty or truncated result, or contents from a different file cannot verify the handoff. Recovery can still
+use the authorized terminal operations before the final read. Use dependency evidence rules to carry the
+verified fields into downstream output.
+A conversation-launched workflow with this failure tells the user that the required input file was missing
+and points to Workflow Runs for a retry. The Main Agent can explain the failure in a follow-up using the
+saved outcome for that conversation and owner. For a request such as “run the same check again,”
+the Main Agent needs a new launch or review receipt on the current turn before reporting progress.
+When the conversation identifies one workflow, an explicit rerun can reuse the inputs of its latest
+verified launch. Launch order governs the choice when earlier runs complete later. The new review
+records which execution supplied its inputs. Delegated work still follows its own approval policy.
+For a fresh, explicitly named launch, a unique visible catalog match gives the Main Agent the exact
+workflow ID and input fields. The Main Agent supplies the requested values through the existing workflow
+capability. Progress reports for the launch require a review or execution receipt for the current turn.
+
+A verified native approval wait releases its worker while the owner decides. Repair checks the saved
+wait, review, execution, and invocation before treating a wait as durable. An approved or rejected
+decision can resume the existing saved continuation if the decision was recorded before the wait woke.
+For a paired voice request, the pending review cue uses the saved parent and child workflow names and
+the kind of action. The owner can inspect the full command and its arguments in Workflow Runs.
+After an API restart, conversation history and event replay recover missing workflow completion
+messages from the saved launch and its owner-scoped execution. A stable message ID keeps concurrent
+reads from creating duplicate completion messages.
+[SQL restart trial](main-agent-capability-trials.md#recovering-delegated-voice-reviews-after-an-api-restart-2026-12-13)
+
+Use `metadata.required_dependency_evidence` on a native task when a downstream result must preserve a verified
+title, citation, or other value from an earlier task. Declare the source task in `depends_on_task_ids` and the
+target fields in the downstream object's `output_schema.properties`. In the workflow proposal tool, provide
+the complete workflow definition with these task fields.
+
+```json
+{
+  "required_dependency_evidence": [
+    {"field": "briefing", "dependency_task_id": "read-page", "source_field": "title", "match": "contains"},
+    {"field": "evidence_url", "dependency_task_id": "read-page", "source_field": "evidence_url", "match": "exact"}
+  ]
+}
+```
+
+`exact` is the default and compares the entire output field. `contains` requires the exact upstream text
+to appear in the target field. The runtime builds the output contract from one successful source result in
+the current execution. Missing or ambiguous evidence fails the downstream task before it invokes the model.
+A response that drops the required evidence receives one tool-free repair attempt before the normal failure
+route. A source task that verifies a page can use `required_tool_ids` and `required_tool_success_statuses`
+to require its browser receipt.
 
 Trigger transport has already created the execution; a trigger node records
 `{"status":"success", "input":<execution.input_payload>}` and checkpoints it so default/success edges can reach the next

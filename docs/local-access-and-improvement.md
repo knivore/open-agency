@@ -24,6 +24,15 @@ offers. Sign-in and allowed-site selection belong to the human. Codex's connecti
 never exports cookies into managed MCP sessions. Managed browser launch settings remain in the managed provider;
 existing Chrome uses its current browser settings and selected site permissions.
 
+When Agency checks a Chrome or desktop connection, the status includes the Local Access path and the next step
+for that state. A read attempted while disconnected returns the same setup instructions and does not send a command
+to the device. After approving the connection, return to the same conversation and ask Agency to continue.
+
+For a snapshot question, choose a vision-capable model in the existing visual review flow. A local Ollama
+profile can analyze the reviewed image when its model is installed on this machine and the profile enables vision.
+The same owner, image, and destination checks apply before sending the image. Each capture still requires the
+extension's approval and each analysis still requires tool review.
+
 ## Connect native Windows and macOS apps
 
 Click **Connect apps** to find a running desktop companion and hand off the connection request automatically. The

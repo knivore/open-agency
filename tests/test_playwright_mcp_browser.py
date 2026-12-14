@@ -73,7 +73,7 @@ class MCPSettingsTests(unittest.TestCase):
         self.assertEqual(mapped["context"]["viewport"], {"width": 390, "height": 844})
         self.assertEqual(mapped["context"]["httpCredentials"], options.http_credentials)
         self.assertEqual(mapped["context"]["storageState"], options.storage_state)
-        self.assertEqual(mapped["context"]["recordVideo"], {"dir": "/owned/video"})
+        self.assertEqual(mapped["context"]["recordVideo"], {"dir": str(Path("/owned") / "video")})
         self.assertNotIn("Authorization", mapped["context"]["extraHTTPHeaders"])
         self.assertEqual(mapped["launch"]["proxy"]["password"], "pass")
         self.assertFalse(mapped["launch"]["headless"])

@@ -9,7 +9,9 @@ from app.api.context import create_test_api_context
 from app.domain import ModelProfileDefinition, Conversation, Execution, ExecutionStatus
 from app.llm.azure import AzureOpenAIModelClient
 from app.llm.base import ModelResponse
+from app.llm.ollama import OllamaModelClient
 from app.llm.openai_compatible import OpenAICompatibleModelClient
+from app.llm.registry import LLMEnvironmentConfig
 from app.services.agent_tools import connector_system_tool_definitions
 from app.services.connector_tools import run_connector_tool
 from app.services.conversations.core import ConversationService
@@ -99,6 +101,25 @@ class DesktopVisionTests(unittest.IsolatedAsyncioTestCase):
         self.broker.sessions["owner"]["snapshot"]["expires"] = 0
         self.assertEqual((await self.call("analyze", args))["status"], "blocked")
         self.sdk.chat.completions.create.assert_not_called()
+
+    async def test_owned_approved_snapshot_can_use_native_local_ollama(self):
+        profile = self.profile.model_copy(update={"provider": "ollama", "model": "fixture:latest",
+                                                  "base_url": "http://host.docker.internal:11434"})
+        await self.context.model_profile_repo.update(profile.id, profile.model_dump(mode="json"))
+        self.resolve.return_value = OllamaModelClient(profile, LLMEnvironmentConfig())
+        with patch("app.llm.ollama.httpx.get") as tags, patch("app.llm.ollama.httpx.post") as chat:
+            args = await self.reviewed()
+            self.assertEqual(args["destination_origin"], "http://host.docker.internal:11434")
+            tags.assert_not_called()
+            chat.assert_not_called()
+            tags.return_value.json.return_value = {"models": [{"name": "fixture:latest", "size": 42, "details": {"format": "gguf"}}]}
+            chat.return_value.json.return_value = {"message": {"content": "Image analyzed locally."}}
+            result = await self.call("analyze", args)
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["provider"], "ollama")
+            self.assertEqual(chat.call_count, 1)
+            self.assertEqual(base64.b64decode(chat.call_args.kwargs["json"]["messages"][1]["images"][0]), self.image)
+            self.assertNotIn("data:image", str(result))
 
     async def test_text_adapter_and_azure_oauth_are_rejected(self):
         self.resolve.return_value = SimpleNamespace()

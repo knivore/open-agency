@@ -35,3 +35,20 @@ class GoalORM(TimestampMixin, Base):
 
     parent_goal = relationship("GoalORM", remote_side="GoalORM.id")
     executions = relationship("ExecutionORM", back_populates="goal")
+
+
+class GoalMonitorObservationORM(Base):
+    __tablename__ = "goal_monitor_observations"
+    __table_args__ = (
+        Index("ix_goal_monitor_observations_scope", "owner_id", "workspace_id", "recorded_at", "id"),
+        Index("ix_goal_monitor_observations_recorded_at", "recorded_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    goal_id: Mapped[str] = mapped_column(ForeignKey("goals.id", ondelete="CASCADE"), nullable=False)
+    owner_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    workspace_id: Mapped[str | None] = mapped_column(String(255))
+    recorded_at: Mapped[object] = mapped_column(DateTime(timezone=True), nullable=False)
+    category: Mapped[str] = mapped_column(String(100), nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(64), nullable=False)

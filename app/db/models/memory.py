@@ -9,6 +9,29 @@ from app.db.base import Base
 from app.db.models.common import JSON_VARIANT, TimestampMixin, VectorVariant
 
 
+class WorkspaceDailyReviewORM(TimestampMixin, Base):
+    __tablename__ = "workspace_daily_reviews"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    after_conversation_id: Mapped[str | None] = mapped_column(String(64))
+    queued_conversations: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class WorkspaceDailyReviewControlORM(Base):
+    __tablename__ = "workspace_daily_review_controls"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    stopped: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class DailySummaryRetentionORM(Base):
+    __tablename__ = "daily_summary_retention"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    deleted: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
 class MemoryRecordORM(TimestampMixin, Base):
     __tablename__ = "memory_records"
     __table_args__ = (

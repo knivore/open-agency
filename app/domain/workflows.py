@@ -123,6 +123,12 @@ class WorkflowDefinition(DomainModel):
     def default_runtime_adapter(self) -> Optional[str]:
         return self.default_runtime_adapter_id
 
+    @property
+    def is_rejected_draft(self) -> bool:
+        provenance = self.metadata.get("provenance")
+        return (not self.versioning.is_published and isinstance(provenance, dict)
+                and provenance.get("decision") == "rejected_saved_as_draft")
+
 
 class RuntimeAdapterDefinition(DomainModel):
     id: str = Field(default_factory=lambda: str(uuid4()))

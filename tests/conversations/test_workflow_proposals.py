@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import unittest
 from unittest.mock import AsyncMock, patch
+
+from fastapi import BackgroundTasks
 
 from app.api.context import create_test_api_context
 from app.domain import (
@@ -11,6 +14,9 @@ from app.domain import (
     ConversationRole,
     CredentialDefinition,
     ModelProfileDefinition,
+    PersonaDefinition,
+    PersonaVersion,
+    UserDefinition,
     SecuritySettings,
     ToolDefinition,
     ToolImplementationReference,
@@ -19,6 +25,7 @@ from app.domain import (
     WorkflowDefinition,
 )
 from app.llm.base import ModelResponse, ModelToolCall
+from app.llm.ollama import OllamaModelClient
 from app.llm.registry import LLMEnvironmentConfig
 from app.services.agent_tools import (
     SYSTEM_CONNECTOR_INSTALLATIONS_TOOL_ID,
@@ -29,9 +36,10 @@ from app.services.agent_tools import (
     SYSTEM_EXECUTION_GET_TOOL_ID,
     SYSTEM_EXECUTION_PAUSE_TOOL_ID,
 )
-from app.services.conversations.core import ConversationService
-from app.services.conversations.transcript import build_model_messages
+from app.services.conversations.core import ConversationApprovalStateError, ConversationService
+from app.services.conversations.transcript import build_model_messages, history_for_active_turn
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
+from app.services.reviewed_procedures import ReviewedProcedures
 
 
 class _FakeModelClient:
@@ -313,10 +321,12 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         )
 
         self.assertEqual(requested["assistant_message"]["message_type"], "workflow_proposal")
+        background = BackgroundTasks()
         approved = await self.service.approve_request(
             requested["approval_request"]["id"],
             actor_user_id="user-1",
             reason="Looks good",
+            background_tasks=background,
         )
         self.assertEqual(approved["approval_request"]["status"], "approved")
         self.assertEqual(approved["workflow"]["id"], "workflow-create")
@@ -334,8 +344,26 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(receipts[0].content["status"], "persisted")
         self.assertEqual(receipts[0].content["resource_id"], "workflow-create")
         self.assertNotIn("Workflow description", receipts[0].plain_text)
-        prompt = build_model_messages(instructions=None, history=history)
+        origin = next(message for message in history if message.id == "message-create")
+        resumed = history_for_active_turn(history, origin, "turn:message-create")
+        self.assertIn(receipts[0], resumed)
+        self.assertTrue(any(message.message_type == ConversationMessageType.APPROVAL_RESULT for message in resumed))
+        prompt = build_model_messages(instructions=None, history=resumed)
         self.assertTrue(any("Approved setup mutation saved by the backend" in str(m.content) for m in prompt))
+
+        self.context.llm_provider_registry.register("ollama", OllamaModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-fake", name="Local fixture", provider="ollama", model="fixture",
+            base_url="http://127.0.0.1:11434",
+        ))
+        with patch.object(OllamaModelClient, "agenerate_text", return_value=ModelResponse(
+            content="Workflow Create was saved.", provider="ollama", model="fixture",
+        )) as generate:
+            await background()
+        generate.assert_awaited_once()
+        resumed_request = next(m for m in reversed(generate.await_args.args[0]) if m.role == "user")
+        self.assertIn("Create a workflow", resumed_request.content)
+        self.assertIn(receipts[0].plain_text, resumed_request.content)
 
     async def test_new_workflow_proposal_defaults_visibility_but_preserves_explicit_choice(self) -> None:
         for choice in (None, False):
@@ -362,7 +390,7 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
             "plain_text": "Create workflow", "content": {"workflow_proposal": {
                 "workflow": self._workflow_payload(workflow_id="failed-save", name="Failure trial")}},
         }})
-        with patch.object(self.context.workflow_repo, "save", new=AsyncMock(side_effect=RuntimeError("save failed"))):
+        with patch.object(self.context.workflow_repo, "create", new=AsyncMock(side_effect=RuntimeError("save failed"))):
             with self.assertRaisesRegex(RuntimeError, "save failed"):
                 await self.service.approve_request(requested["approval_request"]["id"], actor_user_id="user-1",
                                                    reason="Review")
@@ -596,6 +624,119 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         schedules = await self.context.schedule_repo.list()
         self.assertEqual(len(schedules), 0)
 
+    async def _request_sample_workflow(self, expected_output="copper meadow", *, input_payload=None, entered=None):
+        class TrialModel(_FakeModelClient):
+            def generate_text(self, messages, **kwargs):
+                if kwargs.get("tools"):
+                    raise AssertionError("A proposal sample must not expose tools")
+                return ModelResponse(content='{"handoff":"copper meadow"}', provider="ollama", model=self.profile.model)
+
+            def generate_structured(self, messages, **kwargs):
+                return self.generate_text(messages, **kwargs)
+
+            async def agenerate_text(self, messages, **kwargs):
+                if entered is not None:
+                    entered.set()
+                    await asyncio.Event().wait()
+                return self.generate_text(messages, **kwargs)
+
+        self.context.llm_provider_registry.register("ollama", TrialModel)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="proposal-ollama", name="Ollama fixture", provider="ollama", model="fixture",
+        ))
+        workflow = self._workflow_payload(workflow_id="sample-workflow", name="Reusable handoff")
+        workflow["agent_definitions"] = [{
+            "id": "sample-worker", "name": "Handoff worker", "model_profile_id": "proposal-ollama", "tool_ids": [],
+        }]
+        workflow["task_definitions"][0].update({
+            "agent_id": "sample-worker", "input_schema": {
+                "type": "object", "required": ["note"], "properties": {"note": {"type": "string"}},
+            },
+            "output_schema": {
+                "type": "object", "required": ["handoff"], "properties": {"handoff": {"type": "string"}},
+            },
+        })
+        return await self.service.post_message("conversation-1", {
+            "message": {
+                "id": "sample-workflow-user", "role": "user", "message_type": "user_text",
+                "plain_text": "Draft and trial a reusable note handoff.",
+                "content": {"workflow_proposal": {
+                    "workflow": workflow, "sample_trial": {
+                        "input_payload": input_payload if input_payload is not None else {"note": "copper meadow"},
+                        "expected_output": {"handoff": expected_output},
+                    },
+                }},
+            },
+        })
+
+    async def test_sample_passes_before_approval_without_registering_workflow(self):
+        from app.services.workflow_proposal_trials import workflow_trial_digest
+
+        response = await self._request_sample_workflow()
+        approval = response["approval_request"]
+        data = approval["proposed_payload"]
+        evidence = data["sample_trial"]
+        self.assertEqual(evidence["status"], "passed", evidence)
+        self.assertEqual(evidence["actual_output"], {"handoff": "copper meadow"})
+        self.assertEqual(evidence["workflow_sha256"], workflow_trial_digest(
+            WorkflowDefinition.model_validate(data["workflow"])))
+        self.assertEqual(response["assistant_message"]["content"]["sample_trial"], evidence)
+        self.assertIsNone(await self.context.workflow_repo.get("sample-workflow"))
+        self.assertIsNone(await self.context.execution_store.get_execution(evidence["trial_execution_id"]))
+        background = BackgroundTasks()
+        accepted = await self.service.approve_request(
+            approval["id"], actor_user_id="user-1", reason=None, background_tasks=background,
+        )
+        self.assertIn("Approved and saved Reusable handoff, revision 1", accepted["assistant_message"]["plain_text"])
+        self.assertEqual(accepted["assistant_message"]["metadata"]["turn_id"], "turn:sample-workflow-user")
+        self.assertEqual(background.tasks, [])
+        saved = accepted["workflow"]
+        self.assertEqual(saved["task_definitions"], data["workflow"]["task_definitions"])
+        self.assertEqual(saved["agent_definitions"], data["workflow"]["agent_definitions"])
+
+    async def test_failed_sample_blocks_approval_and_leaves_review_pending(self):
+        response = await self._request_sample_workflow(expected_output="silver river")
+        approval = response["approval_request"]
+        evidence = approval["proposed_payload"]["sample_trial"]
+        self.assertEqual(evidence["status"], "failed")
+        self.assertEqual(evidence["actual_output"], {"handoff": "copper meadow"})
+        with self.assertRaisesRegex(ConversationApprovalStateError, "passing sample"):
+            await self.service.approve_request(approval["id"], actor_user_id="user-1", reason=None)
+        self.assertIsNone(await self.context.workflow_repo.get("sample-workflow"))
+        self.assertEqual((await self.context.conversation_approval_repo.get(approval["id"])).status.value, "pending")
+
+    async def test_invalid_input_stops_before_sample_execution(self):
+        result = await self._request_sample_workflow(input_payload={"note": 42})
+        evidence = result["approval_request"]["proposed_payload"]["sample_trial"]
+        self.assertEqual(evidence["status"], "failed")
+        self.assertIn("not of type", evidence["reason"])
+        self.assertNotIn("trial_execution_id", evidence)
+
+    async def test_stop_during_sample_does_not_leave_a_launchable_review(self):
+        from app.services.conversation_turn_control import stop_turn
+
+        entered = asyncio.Event()
+        pending = asyncio.create_task(self._request_sample_workflow(entered=entered))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            await stop_turn(self.context, conversation_id="conversation-1", origin_message_id="sample-workflow-user")
+            response = await asyncio.wait_for(pending, 5)
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        self.assertEqual(response["assistant_message"]["metadata"]["assistant_turn_status"], "cancelled")
+        self.assertEqual(await self.context.conversation_approval_repo.list_by_conversation("conversation-1"), [])
+        self.assertIsNone(await self.context.workflow_repo.get("sample-workflow"))
+
+    async def test_changed_model_profile_requires_a_fresh_trial(self):
+        result = await self._request_sample_workflow()
+        approval = result["approval_request"]
+        self.assertEqual(approval["proposed_payload"]["sample_trial"]["status"], "passed")
+        await self.context.model_profile_repo.update("proposal-ollama", {"temperature": 0.8})
+        with self.assertRaisesRegex(ConversationApprovalStateError, "profile changed"):
+            await self.service.approve_request(approval["id"], actor_user_id="user-1", reason=None)
+        self.assertIsNone(await self.context.workflow_repo.get("sample-workflow"))
+
     async def test_rejected_create_saves_draft_workflow(self) -> None:
         requested = await self.service.post_message(
             "conversation-1",
@@ -630,6 +771,8 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(workflow.metadata["created_by"], "user-1")
         self.assertEqual(workflow.metadata["owner_ids"], ["user-1"])
         self.assertEqual(workflow.metadata["provenance"]["decision"], "rejected_saved_as_draft")
+        with self.assertRaisesRegex(ValueError, "declined draft"):
+            await self.context.runtime_registry.create_execution(workflow.id, {}, {"created_by": "user-1"})
 
     async def test_approved_update_creates_new_active_revision(self) -> None:
         await self.context.workflow_repo.save(
@@ -1419,6 +1562,84 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(workflow["metadata"]["input_keys"], [])
         self.assertFalse(workflow["metadata"]["protected_execution"])
         self.assertTrue(workflow["metadata"]["mutable_by_agent"])
+
+    async def test_main_agent_loads_only_the_exact_reviewed_persona_section(self) -> None:
+        user = await self.context.user_repo.save(UserDefinition(id="user-1", email="owner@example.net"))
+        persona = await self.context.persona_repo.create(PersonaDefinition(
+            slug="dispatch-procedure", name="Dispatch Procedure", created_by_user_id=user.id,
+        ))
+        version = await self.context.persona_version_repo.create(PersonaVersion(
+            persona_id=persona.id, status="approved", approved_by_user_id=user.id,
+            package={"workflows": [
+                {"title": "Dispatch", "description": "Check the total and list shortages."},
+                {"title": "Other", "description": "Unrelated procedure contents."},
+            ]},
+        ))
+        reader = ReviewedProcedures(self.context)
+        chat = await self.context.conversation_repo.get("conversation-1")
+        selection = {"persona_id": persona.id, "version_id": version.id, "title": "Dispatch",
+                     "triggers": ["dispatch report"]}
+
+        async def propose():
+            result = await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": "Review this procedure.",
+                "content": {"agent_update_proposal": {"agent_id": "main-agent", "procedure_binding": selection}},
+            }})
+            return result["approval_request"]
+
+        async def get_active():
+            return await self.context.agent_repo.get("main-agent")
+
+        async def approve(item):
+            return await self.service.approve_request(
+                item["id"], actor_user_id=user.id, reason="Reviewed", background_tasks=BackgroundTasks(),
+            )
+
+        pending = await propose()
+        self.assertEqual(pending["proposed_payload"]["procedure_review"]["section"], "Check the total and list shortages.")
+        self.assertEqual(await reader.for_turn(await get_active(), chat, "Make a dispatch report."), ("", {}))
+        updated = version.model_copy(update={"package": {"workflows": [
+            {"title": "Dispatch", "description": "List exceptions before the total."},
+            {"title": "Other", "description": "Unrelated procedure contents."},
+        ]}})
+        await self.context.persona_version_repo.save(updated)
+        with self.assertRaisesRegex(ConversationApprovalStateError, "procedure section changed"):
+            await approve(pending)
+        freshly_reviewed = await propose()
+        stale_duplicate = await propose()
+        await approve(freshly_reviewed)
+        with self.assertRaisesRegex(ConversationApprovalStateError, "agent changed"):
+            await approve(stale_duplicate)
+
+        active = await get_active()
+        prompt, evidence = await reader.for_turn(active, chat, "Make a dispatch report.")
+        self.assertIn("List exceptions before the total.", prompt)
+        self.assertNotIn("Unrelated procedure", prompt)
+        self.assertEqual(evidence["approval_id"], freshly_reviewed["id"])
+        reply = AsyncMock(return_value={"text": "Report ready."})
+        with patch.object(ConversationService, "_call_direct_reply_model", reply):
+            sent = await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": "Make a dispatch report.",
+            }})
+        self.assertEqual(sent["assistant_message"]["plain_text"], "Report ready.")
+        model_input = build_model_messages(
+            instructions=reply.await_args.kwargs["instructions"], history=reply.await_args.kwargs["history"],
+            task_guidance=reply.await_args.kwargs["task_guidance"],
+        )
+        guided = [item for item in model_input if isinstance(item.content, str)
+                  and "List exceptions before the total." in item.content]
+        self.assertEqual(len(guided), 1)
+        self.assertEqual(guided[0].role, "user")
+        self.assertIn("Make a dispatch report.", guided[0].content)
+        self.assertEqual(reply.await_args.kwargs["routing_metadata"]["reviewed_procedure"], evidence)
+        for other_chat, query in (
+            (chat, "Check the dispatch total."),
+            (chat.model_copy(update={"created_by_user_id": "other-user"}), "Make a dispatch report."),
+            (chat.model_copy(update={"workspace_id": "other-workspace"}), "Make a dispatch report."),
+        ):
+            self.assertEqual(await reader.for_turn(active, other_chat, query), ("", {}))
+        await self.context.persona_version_repo.save(version)
+        self.assertEqual(await reader.for_turn(active, chat, "Make a dispatch report."), ("", {}))
 
     async def test_structured_agent_update_uses_page_context_agent_id(self) -> None:
         await self.context.agent_repo.save(
@@ -2660,6 +2881,42 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
             await background()
             reply.assert_awaited_once()
 
+    async def test_workflow_approval_checks_same_revision_edits_before_and_during_apply(self):
+        profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
+        repo = self.context.workflow_repo
+        save_if_revision = repo.save_if_revision
+        for during_apply in (False, True):
+            with self.subTest(during_apply=during_apply):
+                workflow = WorkflowDefinition.model_validate(self._workflow_payload(
+                    workflow_id=f"review-conflict-{during_apply}", name="Review target"))
+                workflow.metadata = {"visible_to_main_agent": True, "mutable_by_main_agent": True}
+                await repo.save(workflow)
+                proposed = await self.service._create_workflow_update_proposal(
+                    profile=profile, conversation_id="conversation-1", origin_message_id="message-1",
+                    request={"workflow_id": workflow.id, "patch": {"description": "Reviewed description"}},
+                )
+                review_id = proposed["approval_request"]["id"]
+                concurrent = workflow.model_copy(update={"description": "Concurrent edit"})
+
+                async def compete(item, expected_revision, *, expected_definition):
+                    await repo.save(concurrent)
+                    return await save_if_revision(item, expected_revision, expected_definition=expected_definition)
+
+                if during_apply:
+                    with patch.object(repo, "save_if_revision", side_effect=compete):
+                        with self.assertRaisesRegex(ConversationApprovalStateError, "during approval"):
+                            await self.service.approve_request(review_id, actor_user_id="user-1", reason="Review")
+                else:
+                    await repo.save(concurrent)
+                    with self.assertRaisesRegex(ConversationApprovalStateError, "since review"):
+                        await self.service.approve_request(review_id, actor_user_id="user-1", reason="Review")
+                saved = await self.context.conversation_approval_repo.get(review_id)
+                if during_apply:
+                    self.assertEqual(saved.metadata["workflow_mutation_status"], "conflict")
+                else:
+                    self.assertEqual(saved.status.value, "pending")
+                self.assertEqual(await repo.get(workflow.id), concurrent)
+
     async def test_failed_continuation_does_not_replay_approved_tool(self):
         from app.domain import ApprovalRequest, ApprovalStatus, ApprovalType, ApprovalTargetType
         approval = ApprovalRequest(approval_type=ApprovalType.TOOL_EXECUTE, target_type=ApprovalTargetType.TOOL,
@@ -2903,14 +3160,19 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
 
     async def test_generated_registration_requires_approval_and_dispatches_after_acceptance(self):
         from app.domain import ApprovalRequest, ApprovalStatus
+        from app.services.generated_tool_tools import generated_tool_contract_fingerprint
         from app.tools.cli_discovery import list_builtin_tool_definitions
         profile = await self.context.main_agent_profile_repo.get("main-agent-profile")
         tool = next(t for t in list_builtin_tool_definitions() if t.id == "agency.tool.workspace.publish")
         await self.context.tool_repo.save(tool)
         arguments = {"package_id": "trial", "tool_id": "generated.trial", "name": "trial_tool", "description": "Trial",
                      "callable_name": "run", "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}
-        with patch("app.services.generated_tool_workspace.GeneratedToolWorkspaceService.publish_tool",
-                   new=AsyncMock(return_value=tool)) as publish:
+        with (
+                patch("app.services.generated_tool_workspace.GeneratedToolWorkspaceService.prepare_tool_definition",
+                      return_value=tool),
+                patch("app.services.generated_tool_workspace.GeneratedToolWorkspaceService.publish_tool",
+                      new=AsyncMock(return_value=tool)) as publish,
+        ):
             proposal = await self.service._execute_conversation_tool_management_tool(
                 profile=profile, conversation_id="conversation-1", tool=tool,
                 arguments=arguments, origin_message_id="message-1",
@@ -2920,7 +3182,7 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
             approval = approval.model_copy(update={"status": ApprovalStatus.APPROVED})
             with patch.object(ConversationService, "_generate_assistant_reply", new=AsyncMock(return_value={})):
                 result = await self.service._maybe_execute_tool_from_approval(approval)
-            publish.assert_awaited_once_with(**arguments)
+            publish.assert_awaited_once_with(expected_fingerprint=generated_tool_contract_fingerprint(tool), **arguments)
             self.assertEqual(result["tool_result"]["status"], "ok")
             self.assertFalse(result["tool_result"]["runtime_tests_verified"])
 

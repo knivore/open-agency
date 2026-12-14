@@ -6,12 +6,16 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict
 
-from app.domain import ExecutionStatus, ExecutionWait, ExecutionWaitKind, ExecutionWaitStatus
-from app.runtime.native.errors import ExecutionApprovalSuspendedError
+from app.domain import Execution, ExecutionStatus, ExecutionWait, ExecutionWaitKind, ExecutionWaitStatus
+from app.runtime.native.errors import ExecutionApprovalSuspendedError, ExecutionCancelledError
+from app.services.execution_classification import durable_approval_wait_id
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -36,6 +40,7 @@ class ApprovalManager:
     ):
         self.execution_store = execution_store
         self.delegate_decision_provider = delegate_decision_provider
+        self.delegate_decision_notifier: Callable[..., Awaitable[None]] | None = None
         self.poll_interval_seconds = max(0.01, poll_interval_seconds)
         self._pending: Dict[str, asyncio.Future[ApprovalDecision]] = {}
         self._request_ids: Dict[str, str] = {}
@@ -120,14 +125,22 @@ class ApprovalManager:
                 approval_metadata=approval_metadata or {},
             )
             if delegated_decision is not None:
-                await self._resolve(
+                accepted = await self._resolve(
                     execution_id=execution_id,
                     tool_id=tool_id,
                     decision=delegated_decision,
                     responded_by="main_agent",
                 )
-                await self._finish_inline_decision(execution_id)
-                return delegated_decision
+                if accepted:
+                    await self._notify_delegated_approval(
+                        execution_id, self._request_ids.get(key), delegated_decision,
+                    )
+                    await self._finish_inline_decision(execution_id)
+                    return delegated_decision
+                if self.execution_store is not None:
+                    current = await self.execution_store.get_execution(execution_id)
+                    if current is not None and current.status in {ExecutionStatus.CANCELLING, ExecutionStatus.CANCELLED}:
+                        raise ExecutionCancelledError("Execution was stopped while its approval was pending.")
             if wait_id:
                 # The request, wait, and continuation are durable. Unwind the
                 # coroutine so no local worker or isolated container is held
@@ -181,24 +194,27 @@ class ApprovalManager:
             return None
         # Generated revisions join arguments in the durable invocation identity.
         # Ordinary approvals retain their existing argument-only compatibility.
-        from app.services.generated_tool_tools import GENERATED_APPROVAL_FINGERPRINT
-        expected_revision = (approval_metadata or {}).get(GENERATED_APPROVAL_FINGERPRINT)
-        saved_revision = (pending.get("approval_metadata") or {}).get(GENERATED_APPROVAL_FINGERPRINT)
-        if expected_revision != saved_revision:
+        from app.services.generated_tool_tools import GENERATED_APPROVAL_FINGERPRINT, WORKSPACE_APPROVAL_FINGERPRINT
+        revision_keys = (GENERATED_APPROVAL_FINGERPRINT, WORKSPACE_APPROVAL_FINGERPRINT)
+        expected = {key: (approval_metadata or {}).get(key) for key in revision_keys}
+        saved_metadata = pending.get("approval_metadata") or {}
+        if any(saved_metadata.get(key) != value for key, value in expected.items()):
             return None
         request_id = pending.get("request_id")
         if not isinstance(request_id, str) or not hasattr(self.execution_store, "get_approval_request"):
             return None
         request = await self.execution_store.get_approval_request(request_id)
-        if expected_revision is not None or saved_revision is not None:
+        if any(value is not None for value in expected.values()):
             # The review row is the human-facing authority. A changed execution
             # continuation must not relabel an older row as a new code review.
             reviewed_metadata = ((request or {}).get("request_payload") or {}).get("approval_metadata") or {}
-            if reviewed_metadata.get(GENERATED_APPROVAL_FINGERPRINT) != expected_revision:
+            if any(reviewed_metadata.get(key) != value for key, value in expected.items()):
                 return None
         decision = self._persisted_decision(request)
         if decision is None:
             return None
+        if request and request.get("responded_by") == "main_agent":
+            await self._notify_delegated_approval(execution_id, request_id, decision)
         metadata.pop("pending_approval", None)
         execution.metadata = metadata
         await self.execution_store.update_execution(execution)
@@ -290,6 +306,17 @@ class ApprovalManager:
             metadata=metadata if isinstance(metadata, dict) else {},
         )
 
+    async def _notify_delegated_approval(
+            self, execution_id: str, request_id: str | None, decision: ApprovalDecision,
+    ) -> None:
+        if self.delegate_decision_notifier is None or not decision.granted or not request_id:
+            return
+        try:
+            await self.delegate_decision_notifier(execution_id=execution_id, request_id=request_id, decision=decision)
+        except Exception:
+            # The run's durable approval decision remains available to the owner.
+            logger.exception("Could not publish delegated approval %s", request_id)
+
     async def _request_delegated_decision(
             self,
             *,
@@ -320,6 +347,10 @@ class ApprovalManager:
     ) -> bool:
         key = self._key(execution_id, tool_id)
         future = self._pending.get(key)
+        if self.execution_store is not None and hasattr(self.execution_store, "get_execution"):
+            execution = await self.execution_store.get_execution(execution_id)
+            if execution is not None and execution.status in {ExecutionStatus.CANCELLING, ExecutionStatus.CANCELLED}:
+                return False
         status = "approved" if decision.granted else "rejected"
         response_payload = {
             "reason": decision.reason,
@@ -369,6 +400,43 @@ class ApprovalManager:
         if future is not None and not future.done():
             future.set_result(decision)
         return persisted is not None or future is not None
+
+    async def recover_durable_wait(self, execution: Execution) -> ExecutionWaitStatus | None:
+        wait_id = durable_approval_wait_id(execution)
+        if wait_id is None:
+            return None
+        pending = execution.metadata["pending_approval"]
+        request_id = pending["request_id"]
+        tool_id = pending["tool_id"]
+        digest = pending.get("invocation_digest")
+        wait = await self.execution_store.get_execution_wait(wait_id)
+        if (wait is None or wait.execution_id != execution.id or wait.kind != ExecutionWaitKind.APPROVAL
+                or wait.metadata.get("source") != "approval_manager" or wait.metadata.get("approval_request_id") != request_id
+                or wait.metadata.get("tool_id") != tool_id or not isinstance(digest, str) or not digest
+                or wait.request_payload.get("invocation_digest") != digest):
+            return None
+        request = await self.execution_store.get_approval_request(request_id)
+        if (request is None or request.get("execution_id") != execution.id or request.get("tool_id") != tool_id
+                or (request.get("request_payload") or {}).get("invocation_digest") != digest):
+            return None
+
+        status = request.get("status")
+        if status == "pending":
+            return ExecutionWaitStatus.PENDING if wait.status == ExecutionWaitStatus.PENDING else None
+        if status not in {"approved", "rejected"}:
+            return None
+        if wait.status == ExecutionWaitStatus.PENDING:
+            # The vote can persist before its wait is resolved.
+            await self._resolve_durable_approval_wait(
+                execution_id=execution.id, approval_request_id=request_id, status=status,
+                response_payload=request.get("response_payload") or {},
+                responded_by=request.get("responded_by") or "runtime_reconciler",
+            )
+            wait = await self.execution_store.get_execution_wait(wait_id)
+        if (wait is not None and wait.status == ExecutionWaitStatus.RESOLVED
+                and wait.resolution_key == f"approval:{request_id}:{status}"):
+            return ExecutionWaitStatus.RESOLVED
+        return None
 
     async def _resolve_durable_approval_wait(
             self,

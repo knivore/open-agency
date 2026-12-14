@@ -26,7 +26,7 @@ from app.runtime.governance.recorder import record_context_health_snapshot, reco
 from app.runtime.governance.token_usage import normalize_token_usage
 from app.services.conversations.audit import CONVERSATION_AUDIT_WORKFLOW_ID, ConversationAuditService
 from app.services.conversations.core import ConversationNotFoundError
-from app.services.memory import MemoryService
+from app.services.memory import HANDOFF_TOOL_OUTCOMES_TITLE, MemoryService
 
 COMPACT_TOOL_SOURCE = "compact_tool"
 SUPPORTED_COMPACT_STRATEGIES = {"deterministic", "llm", "auto"}
@@ -736,12 +736,18 @@ class ConversationCompactService:
                 ConversationMessageType.ASSISTANT_TEXT.value,
             }
         ]
+        # Owner decisions and constraints take precedence over model paraphrases.
+        # Keep recent corrections within the bounded summary even in a long chat.
+        decision_sources = [
+            *reversed(user_items),
+            *(item for item in reversed(transcript) if item["role"] != ConversationRole.USER.value),
+        ]
         return {
             "goals": [ConversationCompactService._truncate(item["text"], 220) for item in user_items[:3]],
             "facts": ConversationCompactService._extract_marker_lines(transcript, ("fact", "source of truth")),
             "preferences": ConversationCompactService._extract_marker_lines(transcript, ("prefer", "preference")),
-            "decisions": ConversationCompactService._extract_marker_lines(transcript, ("decided", "decision")),
-            "constraints": ConversationCompactService._extract_marker_lines(transcript, ("must", "constraint", "keep")),
+            "decisions": ConversationCompactService._extract_marker_lines(decision_sources, ("decided", "decision")),
+            "constraints": ConversationCompactService._extract_marker_lines(decision_sources, ("must", "constraint", "keep")),
             "commitments": ConversationCompactService._extract_marker_lines(transcript, ("todo", "next", "will")),
             "open_questions": ConversationCompactService._extract_questions(user_items),
             "next_actions": [ConversationCompactService._truncate(item["text"], 220) for item in user_items[-3:]],
@@ -864,15 +870,15 @@ class ConversationCompactService:
             return ConversationCompactService._render_sections(sections)
         sections = [
             ("Current state", structured["goals"][:2] or structured["next_actions"][:1]),
-            # Keep a bounded evidence trail even when no keyword extractor matched
-            # a tool result. This is historical evidence, not an instruction to replay.
-            ("Recent tool outcomes (historical; verify current state before acting)", [
-                f"{item['id']}: {ConversationCompactService._truncate(item['text'], 500)}"
-                for item in [entry for entry in transcript
-                             if entry["message_type"] == ConversationMessageType.TOOL_RESULT.value][-4:]
-            ]),
             ("Decisions", structured["decisions"]),
             ("Constraints", structured["constraints"]),
+            # Put bounded evidence after owner context so a large receipt cannot
+            # push a pending constraint out of the prompt excerpt.
+            (HANDOFF_TOOL_OUTCOMES_TITLE, [
+                f"{item['id']}: {ConversationCompactService._truncate(item['text'], 500)}"
+                for item in reversed([entry for entry in transcript
+                                      if entry["message_type"] == ConversationMessageType.TOOL_RESULT.value][-4:])
+            ]),
             ("Open questions", structured["open_questions"]),
             ("Next actions", structured["next_actions"]),
             ("Artifacts", structured["artifacts"]),

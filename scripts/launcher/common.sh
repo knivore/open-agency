@@ -335,7 +335,34 @@ startup_url_for_frontend() {
 agency_frontend_reachable() {
   command_exists curl &&
     curl -fsS --max-time 2 "http://127.0.0.1:${FRONTEND_PORT}/login" 2>/dev/null |
-      grep '<title>Agency' >/dev/null
+      grep -E '<title>(Open )?Agency</title>' >/dev/null
+}
+
+# The gateway runs on the Windows host even when the frontend runs in Docker.
+# Only an existing USB pairing opts a laptop in. Never pair or open a tunnel here.
+workspace_wifi_gateway() {
+  local action="$1"
+  local script="${FE_DIR}/mobile/wifi.ps1"
+  local state="${LOCALAPPDATA:-}/OpenAgency/workspace-wifi"
+  local script_win
+  if [ -z "${LOCALAPPDATA:-}" ] || [ ! -f "$script" ] || ! command_exists cygpath; then
+    return 0
+  fi
+  if [ "$action" = start ]; then
+    [ -f "$state/phone.pem" ] || return 0
+    [ "${AGENCY_WORKSPACE_WIFI_AUTO_START:-true}" != false ] || return 0
+    # The mobile proxy only targets 127.0.0.1:3000. Never proxy an unrelated port.
+    if [ "$FRONTEND_PORT" != 3000 ]; then
+      echo "Workspace Wi-Fi skipped. The gateway requires frontend port 3000." >&2
+      return 0
+    fi
+  elif [ ! -f "$state/phone.pem" ] && [ ! -f "$state/gateway.pid" ]; then
+    return 0
+  fi
+  if ! script_win="$(cygpath -aw "$script")" ||
+     ! powershell.exe -NoProfile -NonInteractive -File "$script_win" "$action"; then
+    echo "Workspace Wi-Fi $action failed. Check the Wi-Fi connection and mobile/wifi.ps1." >&2
+  fi
 }
 
 record_public_endpoint_if_present() {

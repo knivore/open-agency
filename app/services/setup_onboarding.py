@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from app.domain import ModelProfileDefinition, ModelProviderDefinition, ModelProviderType, ProviderEndpointDefinition
+from app.services.main_agent_setup.prompt_doc import extract_prompt_from_doc
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 
 if TYPE_CHECKING:
@@ -115,10 +116,7 @@ class SetupOnboardingService:
             MainAgentSetupConfig(
                 agent_name=agent_name.strip() or "Main Agent",
                 agent_description="Default conversational orchestrator for this local install.",
-                agent_instructions=(
-                    "You are the main local Agency assistant. Help the user directly, use tools carefully, "
-                    "and ask for approval before risky mutations."
-                ),
+                agent_instructions=extract_prompt_from_doc(),
                 model_profile_id=model_profile_id,
                 profile_id="main-agent-profile",
             )

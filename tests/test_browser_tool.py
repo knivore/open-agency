@@ -1,13 +1,80 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import unittest
 from unittest.mock import MagicMock, patch
 
+import httpx
+
+from app.browser_runtime.client import BrowserRuntimeClient
+from app.browser_runtime.model_result import browser_result_for_model
 from app.core.outbound_http import validate_outbound_http_url
+from app.api.context import create_test_api_context
+from app.domain import AgentDefinition, ModelProfileDefinition
+from app.llm.ollama import OllamaModelClient
+from app.tools.definitions import build_tool_catalog_specs
 from app.tools.implementations.browser import open_browser
 
 
+class BrowserVisionToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_assigned_ollama_receives_owned_screenshot_without_azure_or_artifact_upload(self):
+        context = create_test_api_context()
+        context.llm_provider_registry.register("ollama", OllamaModelClient)
+        await context.model_profile_repo.create(ModelProfileDefinition(
+            id="local-vision", name="Local Vision", provider="ollama", model="fixture:latest", supports_vision=True,
+            base_url="http://host.docker.internal:11434", parameters={"num_gpu": 0}))
+        await context.agent_repo.save(AgentDefinition(id="actor", name="Fixture agent", model_profile_id="local-vision"))
+        tool = build_tool_catalog_specs()["agency.browser.analyze-screenshot"].tool_definition
+        registry = context.tool_service.tool_registry
+        image = b"\x89PNG\r\n\x1a\nfixture"
+        encoded = base64.b64encode(image).decode()
+        with (patch("app.tools.implementations.browser.get_browser_runtime_client") as browser,
+              patch("app.tools.implementations.browser._upload_browser_screenshot") as upload,
+              patch("app.tools.implementations.browser._get_llm_client") as azure,
+              patch("app.llm.ollama.httpx.get") as tags, patch("app.llm.ollama.httpx.post") as chat):
+            browser.return_value.status.return_value = {"sessions": [{"session_id": "brs_fixture"}]}
+            browser.return_value.action.return_value = {"screenshot_base64": encoded, "final_url": "https://example.com"}
+            tags.return_value.json.return_value = {"models": [{"name": "fixture:latest", "size": 42, "details": {"format": "gguf"}}]}
+            chat.return_value.json.return_value = {"message": {"content": "A purple circle."}}
+            result = await registry.execute(tool, {"question": "Which shape?"},
+                                            execution_id="conversation-browser:fixture", agent_id="actor", actor_user_id="owner")
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["image_sha256"], hashlib.sha256(image).hexdigest())
+            self.assertNotIn(encoded, str(result))
+            self.assertEqual(chat.call_args.kwargs["json"]["messages"][1], {
+                "role": "user", "content": "Which shape?", "images": [encoded]})
+            self.assertEqual(browser.return_value.action.call_args.kwargs["owner"].execution_id,
+                             "conversation-browser:fixture")
+            self.assertEqual(browser.return_value.action.call_args.args, ("brs_fixture",))
+            self.assertIs(browser.return_value.action.call_args.kwargs["full_page"], False)
+            azure.assert_not_called()
+            upload.assert_not_called()
+
+            chat.reset_mock()
+            tags.return_value.json.return_value["models"][0]["remote_host"] = "https://example.com"
+            blocked = await registry.execute(tool, {"session_id": "brs_fixture", "text": "Which shape?"},
+                                             execution_id="conversation-browser:fixture", agent_id="actor")
+            self.assertEqual(blocked["status"], "error")
+            chat.assert_not_called()
+            azure.assert_not_called()
+
+
 class BrowserOpenToolTests(unittest.TestCase):
+    @patch("app.tools.implementations.browser.get_browser_runtime_client")
+    def test_open_reports_missing_url_scheme_before_contacting_the_runtime(self, get_client):
+        transport = MagicMock(side_effect=AssertionError("Invalid URLs must not reach the browser runtime"))
+        client = BrowserRuntimeClient(signing_secret="test-signing-key", transport=httpx.MockTransport(transport))
+        self.addCleanup(client.close_client)
+        get_client.return_value = client
+
+        result = open_browser(url="example.com")
+
+        self.assertEqual(result["http_status"], 422)
+        self.assertIn("Correct the url", result["error"])
+        self.assertIn("https://example.com/", result["error"])
+        transport.assert_not_called()
+
     @patch("app.core.outbound_http.socket.getaddrinfo")
     def test_outbound_url_rejects_allowlisted_hostname_resolving_private(self, getaddrinfo):
         getaddrinfo.return_value = [(2, 1, 6, "", ("10.0.0.5", 443))]
@@ -101,6 +168,55 @@ class BrowserOpenToolTests(unittest.TestCase):
 
         self.assertIn("disabled by operator policy", result["Error Message"])
         runtime_client.assert_not_called()
+
+    @patch("app.tools.implementations.browser.get_browser_runtime_client")
+    def test_open_classifies_runtime_errors_and_only_marks_disposable_reads_retryable(self, get_client):
+        for status_code in (503, 403):
+            with self.subTest(status=status_code):
+                runtime = BrowserRuntimeClient(
+                    signing_secret="test-signing-key-for-browser-fixtures",
+                    transport=httpx.MockTransport(lambda _: httpx.Response(status_code, json=["runtime fixture"])),
+                )
+                self.addCleanup(runtime.close_client)
+                get_client.return_value = runtime
+
+                result = open_browser(url="https://example.com", extract_mode="text")
+                interactive = open_browser(url="https://example.com", keep_open=True)
+
+                self.assertEqual(result["status"], "error")
+                self.assertEqual(result["http_status"], status_code)
+                self.assertEqual(result["retryable"], status_code == 503)
+                self.assertEqual(result["Error Message"], result["error"])
+                self.assertNotIn("retryable", interactive)
+
+    def test_model_browser_result_keeps_links_and_receipt_remains_complete(self):
+        receipt = {
+            "version": "agency.browser.v1",
+            "status": "ok",
+            "final_url": "https://example.com/",
+            "title": "Example Domain",
+            "session_id": None,
+            "url": "https://example.com/",
+            "challenge": {"kind": "none", "http_status": 200},
+            "timings": {"total_ms": 10},
+            "diagnostics": {"attempts": [{"outcome": "ok"}]},
+            "extraction": {
+                "mode": "markdown", "text": "Learn more", "markdown": "[Learn more](https://www.iana.org/)",
+                "links": [{"text": "Learn more", "url": "https://www.iana.org/"}], "truncated": False,
+            },
+        }
+        result = browser_result_for_model(receipt)
+        self.assertEqual(result["final_url"], receipt["final_url"])
+        self.assertEqual(result["title"], receipt["title"])
+        self.assertIsNone(result["session_id"])
+        self.assertEqual(result["extraction"]["links"], receipt["extraction"]["links"])
+        self.assertEqual(result["extraction"]["markdown"], receipt["extraction"]["markdown"])
+        self.assertNotIn("text", result["extraction"])
+        self.assertNotIn("diagnostics", result)
+        self.assertEqual(receipt["extraction"]["text"], "Learn more")
+        self.assertEqual(receipt["timings"]["total_ms"], 10)
+        failed = {**receipt, "status": "human_action_required"}
+        self.assertIs(browser_result_for_model(failed), failed)
 
 
 if __name__ == "__main__":

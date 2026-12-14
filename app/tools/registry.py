@@ -10,6 +10,7 @@ from app.domain import ToolDefinition, ToolGroupDescriptor, ToolType
 from app.protocols.mcp.registry import MCPClientRegistry
 from app.runtime.native.approvals import ApprovalManager
 from app.runtime.native.errors import ToolExecutionError
+from app.tools.consolidation import normalize_browser_arguments, normalize_desktop_arguments
 from app.tools.contracts.builtins import generated_builtin_contracts
 from app.tools.contracts.models import ToolContract
 from app.tools.contracts.registry import ToolContractRegistry
@@ -30,7 +31,7 @@ from .routing import compact_tool_groups, resolve_tool_groups, tool_catalogue_ve
 
 
 def normalize_tool_arguments(tool: ToolDefinition, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Normalize safe scalar shorthand emitted for string-array arguments."""
+    """Normalize known shorthand before validating the original contract."""
     if not isinstance(arguments, dict) or not isinstance(tool.input_schema, dict):
         return arguments
 
@@ -38,7 +39,7 @@ def normalize_tool_arguments(tool: ToolDefinition, arguments: dict[str, Any]) ->
     if not isinstance(properties, dict):
         return arguments
 
-    normalized = dict(arguments)
+    normalized = dict(normalize_desktop_arguments(tool.id, normalize_browser_arguments(tool.id, arguments)))
     for name, property_schema in properties.items():
         if not isinstance(property_schema, dict):
             continue
@@ -141,6 +142,7 @@ class ToolRegistry:
             connector_binding: dict[str, Any] | None = None,
             actor_user_id: str | None = None,
             generated_grant_metadata: dict[str, Any] | None = None,
+            workspace_fingerprint: str | None = None,
             node_id: str | None = None,
             invocation_iteration: int | None = None,
             deadline_at: datetime | None = None,
@@ -190,6 +192,7 @@ class ToolRegistry:
             invocation_iteration=invocation_iteration,
             deadline_at=deadline_at,
             task_attempt=task_attempt,
+            workspace_fingerprint=workspace_fingerprint,
         )
         if getattr(executor, "async_execution", False):
             return await executor.aexecute(tool, arguments, context)

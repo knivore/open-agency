@@ -20,6 +20,9 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+DAILY_LEARNING_ORIGIN = "daily_learning_origin"
+
+
 class PersonaStatus(str, Enum):
     DRAFT = "draft"
     IN_REVIEW = "in_review"

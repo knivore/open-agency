@@ -69,6 +69,12 @@ COPY requirements.txt /tmp/requirements.txt
 RUN python -m pip install --upgrade pip && \
     python -m pip install -r /tmp/requirements.txt
 
+ARG AGENCY_INSTALL_LOCAL_SPEECH=true
+COPY requirements-local-speech.txt /tmp/requirements-local-speech.txt
+RUN if [ "$AGENCY_INSTALL_LOCAL_SPEECH" = "true" ]; then \
+        python -m pip install -r /tmp/requirements-local-speech.txt; \
+    fi
+
 ARG OPENVOICE_COMMIT=74a1d147b17a8c3092dd5430504bd83ef6c7eb23
 
 # OpenVoice V1 pins Python-era dependencies that are incompatible with the
@@ -83,6 +89,12 @@ RUN git clone https://github.com/myshell-ai/OpenVoice.git /opt/openvoice && \
     uv pip install --python /opt/openvoice/.venv/bin/python --no-deps -e /opt/openvoice && \
     uv pip install --python /opt/openvoice/.venv/bin/python -r /tmp/openvoice-requirements.txt && \
     /opt/openvoice/.venv/bin/python -c "from openvoice.api import BaseSpeakerTTS, ToneColorConverter"
+
+ARG AGENCY_INSTALL_LOCAL_PIPER=true
+RUN if [ "$AGENCY_INSTALL_LOCAL_PIPER" = "true" ]; then \
+        python -m venv /opt/piper && \
+        /opt/piper/bin/pip install --only-binary=:all: piper-tts==1.9.1; \
+    fi
 
 COPY . /app
 

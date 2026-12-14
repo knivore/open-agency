@@ -37,6 +37,7 @@ from app.domain import (
     PersonaVersionStatus,
     UserDefinition,
 )
+from app.domain.personas import DAILY_LEARNING_ORIGIN
 from app.llm.base import ModelMessage
 from app.services.memory import MemoryService
 from app.services.persona_distillation_pipeline import (
@@ -1792,6 +1793,10 @@ class PersonaFactoryService:
         persona = await self.context.persona_repo.get(persona_id)
         if persona is None:
             raise PersonaNotFoundError(f"Persona '{persona_id}' not found.")
+        if DAILY_LEARNING_ORIGIN in persona.metadata:
+            if persona.created_by_user_id != current_user.id:
+                raise PersonaNotFoundError(f"Persona '{persona_id}' not found.")
+            raise PersonaDistillationError("Edit the learned procedure through its existing draft.")
         normalized_content = content.strip()
         if not normalized_content:
             raise PersonaDistillationError("Feedback content is required.")
@@ -2295,8 +2300,12 @@ class PersonaFactoryService:
         if run is None:
             raise PersonaDistillationError(f"Persona distillation run '{run_id}' not found.")
         self._validate_package(package)
+        metrics = dict(run.distillation_metrics)
+        if package != run.output_package:
+            metrics.pop("skill_evaluation", None)
         saved = await self.context.persona_distillation_run_repo.save(
-            run.model_copy(update={"output_package": package, "status": PersonaDistillationStatus.NEEDS_REVIEW})
+            run.model_copy(update={"output_package": package, "status": PersonaDistillationStatus.NEEDS_REVIEW,
+                                   "distillation_metrics": metrics})
         )
         await self._append_audit_event(
             "persona.factory.package.updated",
@@ -2315,6 +2324,7 @@ class PersonaFactoryService:
             *,
             current_user: UserDefinition,
             version: str | None = None,
+            evaluation_id: str | None = None,
     ) -> dict[str, Any]:
         run = await self.context.persona_distillation_run_repo.get(run_id)
         if run is None:
@@ -2322,30 +2332,43 @@ class PersonaFactoryService:
         persona = await self.context.persona_repo.get(run.persona_id)
         if persona is None:
             raise PersonaNotFoundError(f"Persona '{run.persona_id}' not found.")
+        evaluation = None
+        if DAILY_LEARNING_ORIGIN in persona.metadata:
+            from app.services.memory import MemoryPermissionError, MemoryPolicyError
+            from app.services.reviewed_procedures import SKILL_EVALUATION
+            from app.services.skill_evaluation import SkillEvaluations
+
+            if run.status != PersonaDistillationStatus.NEEDS_REVIEW:
+                raise PersonaDistillationError("Only a pending skill draft can be approved.")
+            try:
+                evaluation = await SkillEvaluations(self.context).require_passing(run, persona, current_user, evaluation_id)
+            except (MemoryPermissionError, MemoryPolicyError) as exc:
+                raise PersonaDistillationError(str(exc)) from exc
         package = dict(run.output_package or {})
         self._validate_package(package)
         self._validate_package_review_ready(package)
+        if evaluation is not None:
+            package["provenance"] = {**(package.get("provenance") or {}), SKILL_EVALUATION: evaluation}
         version_label = version or await self._next_version_label(persona.id)
-        persona_version = await self.context.persona_version_repo.create(
-            PersonaVersion(
-                persona_id=persona.id,
-                version=version_label,
-                status=PersonaVersionStatus.APPROVED,
-                package=package,
-                generated_from_run_id=run.id,
-                approved_by_user_id=current_user.id,
-            )
+        persona_version = PersonaVersion(
+            persona_id=persona.id, version=version_label, status=PersonaVersionStatus.APPROVED, package=package,
+            generated_from_run_id=run.id, approved_by_user_id=current_user.id,
         )
-        run = await self.context.persona_distillation_run_repo.save(
-            run.model_copy(update={"status": PersonaDistillationStatus.COMPLETED, "completed_at": utc_now()})
-        )
-        persona = await self.context.persona_repo.update(
-            persona.id,
-            {
-                "status": PersonaStatus.APPROVED.value,
-                "current_version_id": persona_version.id,
-            },
-        )
+        completed = run.model_copy(update={"status": PersonaDistillationStatus.COMPLETED, "completed_at": utc_now()})
+        if evaluation is not None:
+            if not await self.context.persona_distillation_run_repo.approve_evaluated_skill(
+                run, completed, persona, persona_version,
+            ):
+                raise PersonaDistillationError("The skill draft changed during approval. Open it again.")
+            run = await self.context.persona_distillation_run_repo.get(run.id)
+            persona = await self.context.persona_repo.get(persona.id)
+            persona_version = await self.context.persona_version_repo.get(persona_version.id)
+        else:
+            persona_version = await self.context.persona_version_repo.create(persona_version)
+            run = await self.context.persona_distillation_run_repo.save(completed)
+            persona = await self.context.persona_repo.update(persona.id, {
+                "status": PersonaStatus.APPROVED.value, "current_version_id": persona_version.id,
+            })
         await self._append_audit_event(
             "persona.factory.run.approved",
             persona_id=persona.id,
@@ -2372,6 +2395,8 @@ class PersonaFactoryService:
         persona = await self.context.persona_repo.get(run.persona_id)
         if persona is None:
             raise PersonaNotFoundError(f"Persona '{run.persona_id}' not found.")
+        if DAILY_LEARNING_ORIGIN in persona.metadata:
+            raise PersonaPublishError("Use the Main Agent procedure review to activate this private skill.")
         version = await self._approved_version_for_run(persona=persona, run=run, current_user=current_user)
         return await self.publish_version(persona=persona, version=version, current_user=current_user)
 
@@ -2382,6 +2407,8 @@ class PersonaFactoryService:
             version: PersonaVersion,
             current_user: UserDefinition,
     ) -> dict[str, Any]:
+        if DAILY_LEARNING_ORIGIN in persona.metadata:
+            raise PersonaPublishError("Use the Main Agent procedure review to activate this private skill.")
         if version.status not in {PersonaVersionStatus.APPROVED, PersonaVersionStatus.PUBLISHED}:
             raise PersonaPublishError("Only approved persona versions can be published.")
         package = dict(version.package or {})
@@ -2453,6 +2480,10 @@ class PersonaFactoryService:
             persona = await self.context.persona_repo.get(persona_id)
             if persona is None:
                 raise PersonaNotFoundError(f"Persona '{persona_id}' not found.")
+            if DAILY_LEARNING_ORIGIN in persona.metadata:
+                if persona.created_by_user_id != current_user.id:
+                    raise PersonaNotFoundError(f"Persona '{persona_id}' not found.")
+                raise PersonaDistillationError("Edit the learned procedure through its existing draft.")
             return persona
         if not name or not name.strip():
             raise PersonaDistillationError("Persona name is required when persona_id is not provided.")

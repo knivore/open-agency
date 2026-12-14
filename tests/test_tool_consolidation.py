@@ -22,11 +22,12 @@ from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import InMemoryExecutionStore, NativeExecutionState
 from app.runtime.native.tool_executor import ToolExecutor
 from app.services.agent_tools import AgentToolResolver
-from app.services.conversations.core import ConversationService
+from app.services.conversations.core import ConversationService, _unverified_tool_deferral_reason
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 from app.tools.builtins import builtin_tool_definitions
 from app.tools.consolidation import action_bindings, build_tool_payload, resolve_action_call
 from app.tools.names import tool_call_name
+from app.tools.terminal_surface import CAPABILITY_NAME, TerminalToolSurface
 from tests.conversations.test_main_agent import _FakeModelClient
 
 
@@ -145,6 +146,332 @@ class ActionContractTests(unittest.TestCase):
         self.assertEqual(schema, original)
 
 
+class TerminalSurfaceTests(unittest.TestCase):
+    def test_unfamiliar_topic_returns_only_granted_alternatives(self):
+        for granted in (True, False):
+            tools = [t for t in builtin_tool_definitions() if granted or t.id != "agency.browser.open"]
+            surface = TerminalToolSurface(tools, enabled=True)
+            result = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "foobarmuseumhours"})
+            self.assertEqual(result["items"], [])
+            self.assertEqual("agency.browser.open" in result["guidance"], granted)
+
+    def test_capability_gap_repair_respects_quoted_text_opt_out_and_prior_operations(self):
+        claim = "I don't have a currency conversion tool available."
+        def reason(request, attempted=None, current=None):
+            return _unverified_tool_deferral_reason(
+                claim, [], request, attempted_tool_ids=attempted or [],
+                attempted_call_names={CAPABILITY_NAME}, current_tool_call_ids=current or set(),
+            )
+        request = "Convert 30 EUR at 1.5 SGD per EUR"
+        self.assertEqual(reason(request), "unverified_capability_gap")
+        self.assertIsNone(reason(request, ["agency.browser.open"]))
+        self.assertIsNone(reason(request, current={"reviewed-call"}))
+        self.assertIsNone(reason("Don't use tools. " + request))
+        self.assertIsNone(reason(f'Repeat "{claim}"'))
+        self.assertIsNone(reason("Stop."))
+        self.assertEqual(_unverified_tool_deferral_reason(
+            "The currency converter tool is not available.", [], request,
+            attempted_tool_ids=[], attempted_call_names={CAPABILITY_NAME},
+        ), "unverified_capability_gap")
+
+    def test_a_workflow_launch_record_on_the_current_turn_prevents_recovery(self):
+        tools = builtin_tool_definitions()
+        request = "Please run the inventory check workflow. Set the team to Oak."
+        for claim in ("The inventory check workflow has been queued for your review.",
+                      "The workflow has been successfully run. The inventory check workflow has completed.",
+                      "Running the inventory check workflow with team set to Oak.",
+                      "I'm now launching the inventory check workflow.",
+                      "The inventory check workflow is running."):
+            with self.subTest(claim=claim):
+                self.assertEqual(_unverified_tool_deferral_reason(
+                    claim, tools, request, attempted_tool_ids=["agency.workflow.run"],
+                    attempted_call_names={"run_workflow"},
+                ), "unverified_workflow_launch")
+                self.assertIsNone(_unverified_tool_deferral_reason(
+                    claim, tools, request, attempted_tool_ids=[], attempted_call_names=set(), workflow_launch_recorded=True,
+                ))
+
+    def test_workflow_launch_progress_check_preserves_clarification_and_conditional_requests(self):
+        tools = builtin_tool_definitions()
+        for request, response in (
+            ("Please run the inventory check workflow.", "Which team should I check?"),
+            ("If the file is ready, run the inventory check workflow.", "Running the inventory check workflow."),
+            ("What is the inventory check workflow doing?", "The inventory check workflow is running."),
+        ):
+            with self.subTest(request=request, response=response):
+                self.assertIsNone(_unverified_tool_deferral_reason(
+                    response, tools, request, attempted_tool_ids=[], attempted_call_names=set(),
+                ))
+
+    def test_contextual_workflow_rerun_cannot_claim_an_old_launch(self):
+        tools = builtin_tool_definitions()
+        claim = "The inventory check workflow is queued again with your file now in place."
+        request = "I put the file in place. Please run the same check again."
+        for rerun in (request, "Retry that workflow.", "Please run it again."):
+            with self.subTest(rerun=rerun):
+                self.assertEqual(_unverified_tool_deferral_reason(
+                    claim, tools, rerun, attempted_tool_ids=[], attempted_call_names=set(),
+                    has_workflow_outcome=True,
+                ), "unverified_workflow_launch")
+        for user_text, has_outcome, has_launch in (
+            (request, False, False),
+            (request, True, True),
+            ("Did you run the same check again?", True, False),
+            ("Please run the same check again if I upload the file tomorrow.", True, False),
+            ("Please run the same check again tomorrow.", True, False),
+            ("What did the previous workflow return?", True, False),
+        ):
+            with self.subTest(request=user_text, has_outcome=has_outcome, has_launch=has_launch):
+                self.assertIsNone(_unverified_tool_deferral_reason(
+                    claim, tools, user_text, attempted_tool_ids=[], attempted_call_names=set(),
+                    has_workflow_outcome=has_outcome, workflow_launch_recorded=has_launch,
+                ))
+
+    def test_workflow_launch_validates_decoded_nested_inputs_in_both_call_forms(self):
+        surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
+        def gateway(arguments):
+            return {"tool_id": "agency.workflow.run", "arguments": arguments}
+
+        for name, wrap in ((CAPABILITY_NAME, gateway), ("run_workflow", lambda arguments: arguments),
+                           ("agency.workflow.run", lambda arguments: {"arguments": json.dumps(arguments)})):
+            with self.subTest(name=name):
+                args = {"workflow_id": "inventory", "input_payload": '{"topic":"today"}'}
+                tool, resolved = surface.resolve(name, wrap(args))
+                self.assertEqual(tool.id, "agency.workflow.run")
+                self.assertEqual(resolved["input_payload"], {"topic": "today"})
+                for invalid in ("not JSON", "[1]", "null"):
+                    with self.assertRaises(ValidationError):
+                        surface.resolve(name, wrap({**args, "input_payload": invalid}))
+
+    def test_entry_point_guidance_stays_within_the_granted_capabilities(self):
+        ids = {"agency.workflow.list", "agency.workflow.run", "agency.tool.workspace.verify"}
+        tools = {tool.id: tool for tool in builtin_tool_definitions() if tool.id in ids}
+        for allowed in sorted(ids):
+            with self.subTest(allowed=allowed):
+                [payload] = TerminalToolSurface([tools[allowed]], enabled=True).payload()
+                self.assertEqual(payload["function"]["name"], CAPABILITY_NAME)
+                self.assertIn(allowed, payload["function"]["description"])
+                for excluded in ids - {allowed}:
+                    self.assertNotIn(excluded, payload["function"]["description"])
+
+    def test_invalid_gateway_envelope_explains_how_to_retry(self):
+        surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
+        bad_request = {"action": "call", "tool_id": "agency.browser.open", "url": "https://example.com/"}
+        with self.assertRaisesRegex(ValidationError, "Put operation inputs inside arguments") as rejected:
+            surface.resolve(CAPABILITY_NAME, bad_request)
+        self.assertIn('{"action":"search","query":"keywords"}', rejected.exception.message)
+        self.assertIn('{"action":"call","tool_id":', rejected.exception.message)
+        tool, args = surface.resolve(CAPABILITY_NAME, {
+            "action": "call", "tool_id": "agency.browser.open", "arguments": {"url": "https://example.com/"},
+        })
+        self.assertEqual(tool.id, "agency.browser.open")
+        self.assertEqual(args, {"url": "https://example.com/"})
+
+    def test_direct_generated_verification_call_returns_schema_for_missing_arguments(self):
+        tool = next(tool for tool in builtin_tool_definitions() if tool.id == "agency.tool.workspace.verify")
+        surface = TerminalToolSurface([tool], enabled=True)
+        with self.assertRaisesRegex(ValidationError, "Use this input schema") as error:
+            surface.resolve(tool.name, {})
+        self.assertIn('"required":["tool_id","goal_id"]', error.exception.message)
+        arguments = {"tool_id": "generated.shortcode", "goal_id": "evaluation"}
+        self.assertEqual(surface.resolve(tool.name, arguments), (tool, arguments))
+
+    def test_invalid_agent_instruction_proposal_returns_its_input_schema(self):
+        surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
+        request = {"action": "call", "tool_id": "agency.agent.propose-update",
+                   "arguments": {"agent_id": "main", "instructions": "Keep this change scoped."}}
+        with self.assertRaisesRegex(ValidationError, "patch.instructions"):
+            surface.resolve(CAPABILITY_NAME, request)
+        request["arguments"] = {"agent_id": "main", "patch": {"instructions": "Keep this change scoped."}}
+        tool, arguments = surface.resolve(CAPABILITY_NAME, request)
+        self.assertEqual(tool.id, request["tool_id"])
+        self.assertEqual(arguments, request["arguments"])
+
+    def test_direct_capability_call_accepts_gateway_envelope_for_same_operation(self):
+        tools = builtin_tool_definitions()
+        tool_id = "agency.agent.get"
+        tool = next(tool for tool in tools if tool.id == tool_id)
+        surface = TerminalToolSurface([tool], enabled=True)
+        envelope = {"tool_id": tool_id, "arguments": '{"agent_id":"main"}'}
+
+        for request in (envelope, {"action": "call", **envelope}):
+            with self.subTest(request=request):
+                self.assertEqual(surface.resolve(tool_id, request), (tool, {"agent_id": "main"}))
+        with self.assertRaisesRegex(ValidationError, "agent_id"):
+            surface.resolve(tool_id, {**envelope, "arguments": "{}"})
+        self.assertIsNone(surface.resolve("agency.agent.list", envelope))
+        different = {**envelope, "tool_id": "agency.agent.list"}
+        self.assertEqual(TerminalToolSurface(tools, enabled=True).resolve(tool_id, different), (tool, different))
+
+    def test_direct_capability_call_preserves_declared_envelope_fields(self):
+        request = {"tool_id": "one", "arguments": {"count": 2}}
+        tool = operation("one", schema={"type": "object", "properties": {
+            "tool_id": {"type": "string"}, "arguments": {"type": "object"},
+        }, "required": ["tool_id", "arguments"]})
+        self.assertEqual(TerminalToolSurface([tool], enabled=True).resolve(tool.id, request), (tool, request))
+
+    def test_paired_access_hint_names_only_equipped_desktop_capabilities(self):
+        tools = builtin_tool_definitions(include_connectors=True)
+        chrome = next(tool for tool in tools if tool.id == "agency.connector.desktop_browser")
+        instructions = TerminalToolSurface([chrome], enabled=True).payload()[0]["function"]["description"]
+        self.assertIn("agency.connector.desktop_browser with action status", instructions)
+        self.assertNotIn("agency.connector.desktop_apps", instructions)
+
+    def test_desktop_recognizes_equivalent_model_transport_without_widening_scope(self):
+        tools = [tool for tool in builtin_tool_definitions(include_connectors=True) if tool.id in {
+            "agency.connector.desktop_browser", "agency.connector.desktop_apps"}]
+        surface = TerminalToolSurface(tools, enabled=True)
+        chrome = {"tool_id": "desktop_browser", "arguments": '{"action":"read","tab_id":"74"}'}
+        apps = {"action": "call", "tool_id": "desktop_apps", "arguments": '{"action":"list_windows"}'}
+        self.assertEqual(surface.resolve(CAPABILITY_NAME, chrome)[1], {"action": "read", "tab_id": 74})
+        self.assertEqual(surface.resolve("desktop_apps", apps)[1], {"action": "windows"})
+        self.assertEqual(TerminalToolSurface(tools, enabled=False).resolve("desktop_apps", apps)[1],
+                         {"action": "windows"})
+        self.assertEqual(surface.resolve("desktop_apps", {"action": "read_window", "window_id": "61"})[1],
+                         {"action": "read", "window_id": 61})
+        with self.assertRaises(ValidationError):
+            surface.resolve("desktop_browser", {"action": "read", "tab_id": "74.0"})
+        with self.assertRaises(ValidationError):
+            surface.resolve("desktop_apps", {**apps, "tool_id": "desktop_browser"})
+        with self.assertRaises(ValueError):
+            surface.resolve(CAPABILITY_NAME, {**chrome, "tool_id": "open_browser"})
+
+    def test_shell_discovery_pseudocommand_receives_a_function_call_correction(self):
+        surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
+        with self.assertRaisesRegex(ValueError, "Call agency_capability directly"):
+            surface.resolve("run_command", {"command": 'agency_capability action=search query="managed browser"'})
+        tool, args = surface.resolve("run_command", {"command": "Get-Location", "mode": "powershell"})
+        self.assertEqual(tool.id, "agency.command.run")
+        self.assertEqual(args["command"], "Get-Location")
+
+    def test_catalog_has_two_model_functions_and_keeps_browser_discoverable(self):
+        tools = builtin_tool_definitions(include_connectors=True)
+        surface = TerminalToolSurface(tools, enabled=True)
+        payload = surface.payload()
+        self.assertEqual([item["function"]["name"] for item in payload], ["run_command", CAPABILITY_NAME])
+        self.assertLess(len(json.dumps(payload)), len(json.dumps(build_tool_payload(tools))) / 10)
+        for item in payload:
+            Draft202012Validator.check_schema(item["function"]["parameters"])
+        search = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "browser"})
+        self.assertIn("agency.browser.open", {item["tool_id"] for item in search["items"]})
+        definition = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "open_browser"})
+        self.assertEqual(definition["tool_id"], "agency.browser.open")
+        self.assertIn("url", definition["input_schema"]["properties"])
+        self.assertNotIn("implementation", definition)
+
+    def test_model_terminal_help_explains_the_windows_default(self):
+        surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
+        with patch("app.tools.terminal_surface.sys.platform", "win32"):
+            description = surface.payload()[0]["function"]["description"]
+        self.assertIn("Omitting mode runs cmd.exe", description)
+        self.assertIn("Use mode='powershell'", description)
+        self.assertIn("Omit cwd to use the default workspace", description)
+
+    def test_managed_page_open_hint_is_scoped_to_the_granted_tool(self):
+        tools = builtin_tool_definitions()
+        seen = TerminalToolSurface(tools, enabled=True).payload()[-1]["function"]["description"]
+        restricted = TerminalToolSurface([tool for tool in tools if tool.id != "agency.browser.open"], enabled=True)
+        self.assertIn("call agency.browser.open with url", seen)
+        self.assertNotIn("call agency.browser.open with url", restricted.payload()[-1]["function"]["description"])
+
+    def test_model_browser_call_normalizes_only_explicit_quoted_booleans(self):
+        surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
+        arguments = {"url": "https://example.com/", "keep_open": "True"}
+        call = {"action": "call", "tool_id": "agency.browser.open", "arguments": arguments}
+        self.assertIs(surface.resolve(CAPABILITY_NAME, call)[1]["keep_open"], True)
+        self.assertIs(surface.resolve("open_browser", {**arguments, "keep_open": "false"})[1]["keep_open"], False)
+        self.assertEqual(arguments["keep_open"], "True")
+        with self.assertRaises(ValidationError):
+            surface.resolve(CAPABILITY_NAME, {**call, "arguments": {**arguments, "keep_open": "maybe"}})
+
+    def test_search_ranks_relevant_tools_for_live_browser_and_schedule_queries(self):
+        surface = TerminalToolSurface(builtin_tool_definitions(include_connectors=True), enabled=True)
+        for query, tool_id, parameter in [
+            ("managed browser sessionless markdown extraction", "agency.browser.open", "extract_mode"),
+            ("schedule create workflow scheduler interval trigger", "agency.schedule.create", "schedule"),
+        ]:
+            with self.subTest(query=query):
+                result = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": query})
+                self.assertEqual(result["items"][0]["tool_id"], tool_id)
+                self.assertIn(parameter, result["items"][0]["input_schema"]["properties"])
+                self.assertTrue(all("input_schema" not in item for item in result["items"][1:]))
+        no_match = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "cedarregisterfixture"})
+        self.assertEqual(no_match["items"], [])
+        self.assertIn("Pass record names", no_match["guidance"])
+
+    def test_search_groups_and_narrows_only_authorized_capabilities(self):
+        granted = {"agency.browser.open", "agency.connector.desktop_browser", "agency.command.run"}
+        surface = TerminalToolSurface(
+            [tool for tool in builtin_tool_definitions(include_connectors=True) if tool.id in granted],
+            enabled=True,
+        )
+        catalog = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency"})
+        self.assertEqual(catalog["groups"], [
+            {"query": "agency.browser", "operation_count": 1},
+            {"query": "agency.connector", "operation_count": 1},
+        ])
+        browser = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency.browser"})
+        self.assertEqual([item["tool_id"] for item in browser["items"]], ["agency.browser.open"])
+        self.assertNotIn("input_schema", browser["items"][0])
+        match = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency.browser open"})
+        self.assertEqual(match["items"][0]["tool_id"], "agency.browser.open")
+        self.assertIn("url", match["items"][0]["input_schema"]["properties"])
+        empty = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency.workflow"})
+        self.assertEqual(empty["items"], [])
+
+    def test_discovery_returns_only_guidance_for_authorized_capabilities(self):
+        tools = [tool for tool in builtin_tool_definitions() if tool.id in {
+            "agency.workflow.propose-create", "agency.browser.open",
+        }]
+        surface = TerminalToolSurface(tools, enabled=True)
+        workflow = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency.workflow.propose-create"})
+        self.assertIn("setup_mutation_receipt", workflow["guidance"])
+        self.assertNotIn("WhatsApp", workflow["guidance"])
+        browser = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency.browser.open"})
+        self.assertIn("managed isolated browser", browser["guidance"])
+        self.assertIn("omit keep_open", browser["guidance"])
+        self.assertNotIn("setup_mutation_receipt", browser["guidance"])
+        hidden = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency.connector.credentials"})
+        self.assertTrue({item["tool_id"] for item in hidden["items"]} <= {tool.id for tool in tools})
+        self.assertTrue(all("resolve_connector_credential" not in item.get("guidance", "") for item in hidden["items"]))
+
+    def test_discovery_pages_the_full_granted_catalog_and_filtered_matches(self):
+        standard = [operation(f"record-{index:02}") for index in range(9)]
+        custom = operation("custom").model_copy(update={"id": "generated.records"})
+        mcp = operation("mcp").model_copy(update={"id": "mcp:workshop:read_records"})
+        surface = TerminalToolSurface([mcp, *reversed(standard), custom], enabled=True)
+
+        for query, tools in [("*", [*standard, custom, mcp]), ("agency.execution", standard), ("record", standard)]:
+            with self.subTest(query=query):
+                first = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": query})
+                second = surface.resolve(CAPABILITY_NAME, {"query": query, "offset": first["next_offset"]})
+                self.assertEqual(len(first["items"]), 8)
+                self.assertEqual(first["total_matches"], len(tools))
+                self.assertEqual([item["tool_id"] for item in first["items"] + second["items"]],
+                                 [tool.id for tool in tools])
+                self.assertNotIn("next_offset", second)
+        with self.assertRaises(ValidationError):
+            surface.resolve(CAPABILITY_NAME, {"action": "call", "tool_id": mcp.id, "arguments": {}, "offset": 8})
+        self.assertEqual(surface.resolve(CAPABILITY_NAME, {"query": mcp.id})["input_schema"], mcp.input_schema)
+
+    def test_gateway_uses_only_supplied_tools_and_validates_original_arguments(self):
+        tool = operation("one", schema={"type": "object", "properties": {"count": {"type": "integer"}},
+                                        "required": ["count"], "additionalProperties": False})
+        surface = TerminalToolSurface([tool], enabled=True)
+        self.assertEqual([item["function"]["name"] for item in surface.payload()], [CAPABILITY_NAME])
+        self.assertEqual(TerminalToolSurface([], enabled=True).payload(), [])
+        search = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "execution_two"})
+        self.assertEqual({item["tool_id"] for item in search["items"]}, {tool.id})
+        arguments = {"action": "call", "tool_id": tool.id, "arguments": {"count": 2}}
+        self.assertEqual(surface.resolve(CAPABILITY_NAME, arguments), (tool, {"count": 2}))
+        with self.assertRaises(ValueError):
+            surface.resolve(CAPABILITY_NAME, {**arguments, "tool_id": "agency.execution.two"})
+        with self.assertRaises(ValidationError):
+            surface.resolve(CAPABILITY_NAME, {**arguments, "arguments": {"count": "2"}})
+        with self.assertRaises(ValidationError):
+            surface.resolve(CAPABILITY_NAME, {**arguments, "query": "anything"})
+
+
 class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.context = create_test_api_context()
@@ -164,15 +491,347 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         reset_settings_cache()
 
-    async def _chat(self, calls):
+    async def _chat(self, calls, *, earlier_calls=()):
         chat = await self.service.create_conversation({"id": "consolidated-chat", "created_by_user_id": "owner"})
-        _FakeModelClient.responses = [ModelResponse(content=None, tool_calls=calls, provider="fake", model="fake"),
-                                      ModelResponse(content="Completed inspection.", provider="fake", model="fake")]
+        batches = [[call] for call in earlier_calls] + [calls]
+        _FakeModelClient.responses = [ModelResponse(content=None, tool_calls=batch, provider="fake", model="fake")
+                                      for batch in batches]
+        _FakeModelClient.responses.append(ModelResponse(content="Completed inspection.", provider="fake", model="fake"))
         result = await self.service.post_message(chat.id, {"message": {"role": "user", "message_type": "user_text",
                                                                        "plain_text": "Use the requested capability now.",
                                                                        "content": {
                                                                            "text": "Use the requested capability now."}}})
         return result, (await self.service.list_messages(chat.id))["items"]
+
+    async def test_default_model_searches_and_calls_with_canonical_execution_receipt(self):
+        goal = await self.context.goal_repo.create(GoalDefinition(objective="Owned goal", owner_actor="owner"))
+        discover = ModelToolCall(id="search-call", name=CAPABILITY_NAME,
+                                 arguments={"action": "search", "query": "get_goal"})
+        call = ModelToolCall(id="goal-call", name=CAPABILITY_NAME,
+                             arguments={"action": "call", "tool_id": "agency.goal.get",
+                                        "arguments": {"goal_id": goal.id}})
+        result, messages = await self._chat([call], earlier_calls=[discover])
+        self.assertEqual(result["assistant_message"]["plain_text"], "Completed inspection.")
+        self.assertEqual([item["function"]["name"] for item in _FakeModelClient.seen_tools[0]],
+                         ["run_command", CAPABILITY_NAME])
+        initial_instructions = _FakeModelClient.seen_messages[0][0][1]
+        self.assertIn("Use equipped tools.", initial_instructions)
+        self.assertIn("including tasks with no dedicated tool", initial_instructions)
+        self.assertIn("Use saved receipts", initial_instructions)
+        self.assertNotIn("Workflow Planning Contract", initial_instructions)
+        self.assertNotIn("WhatsApp", initial_instructions)
+        catalog_results = [json.loads(content) for role, content, name in _FakeModelClient.seen_messages[1]
+                           if role == "tool" and name == CAPABILITY_NAME]
+        self.assertEqual(catalog_results[0]["tool_id"], "agency.goal.get")
+        self.assertIn("goal_id", catalog_results[0]["input_schema"]["required"])
+        self.assertIn("include_automation=true", catalog_results[0]["guidance"])
+        calls = [item["content"] for item in messages if item["message_type"] == "tool_call"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["tool_id"], "agency.goal.get")
+        self.assertEqual(calls[0]["arguments"], {"goal_id": goal.id})
+
+    async def test_failed_workflow_call_cannot_be_reported_as_completed(self):
+        await self.context.agent_repo.update(self.profile.agent_id, {"tool_ids": ["agency.workflow.run"]})
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        failed_call = ModelToolCall(
+            id="failed-run", name=CAPABILITY_NAME,
+            arguments={"action": "call", "tool_id": "agency.workflow.run",
+                       "arguments": {"workflow_id": "missing-workflow", "input_payload": {"note": "red apple"}}},
+        )
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[failed_call], provider="fake", model="fake"),
+            ModelResponse(content="The workflow has been successfully run.", provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(chat.id, {
+            "message": {"role": "user", "message_type": "user_text",
+                        "plain_text": "Please run the Shift Handoff workflow with the note red apple."},
+        })
+        self.assertIsNone(result.get("approval_request"))
+        self.assertEqual(result["assistant_message"]["plain_text"], "I couldn’t create a workflow launch request for this turn.")
+        messages = (await self.service.list_messages(chat.id))["items"]
+        [receipt] = [item["content"]["result"] for item in messages if item["message_type"] == "tool_result"]
+        self.assertEqual(receipt["status"], "error")
+        self.assertIn("missing-workflow", receipt["error"])
+        self.assertEqual(len(_FakeModelClient.seen_messages), 2)
+
+    async def test_invalid_workflow_arguments_require_a_receipt_even_with_an_indirect_claim(self):
+        await self.context.agent_repo.update(self.profile.agent_id, {"tool_ids": ["agency.workflow.run"]})
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        rejected_call = ModelToolCall(
+            id="rejected-run", name="agency.workflow.run",
+            arguments={"action": "run", "workflow_id": "shift-handoff", "input_payload": {"note": "red apple"}},
+        )
+        unsupported = "All set. Your note has been saved."
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[rejected_call], provider="fake", model="fake"),
+            ModelResponse(content=unsupported, provider="fake", model="fake"),
+            ModelResponse(content=unsupported, provider="fake", model="fake"),
+        ]
+        result = await self.service.post_message(chat.id, {
+            "message": {"role": "user", "message_type": "user_text",
+                        "plain_text": "Please run the Shift Handoff workflow with the note red apple."},
+        })
+        self.assertIsNone(result.get("approval_request"))
+        self.assertEqual(result["assistant_message"]["plain_text"], "I couldn’t create a workflow launch request for this turn.")
+        messages = (await self.service.list_messages(chat.id))["items"]
+        [receipt] = [item["content"] for item in messages if item["message_type"] == "tool_result"]
+        self.assertEqual(receipt["tool_id"], "agency.workflow.run")
+        self.assertFalse(receipt["result"]["approval_created"])
+        self.assertEqual(len(_FakeModelClient.seen_messages), 3)
+
+    async def test_voice_gap_after_discovery_uses_granted_reader_with_real_receipt(self):
+        url = "https://example.org/hours"
+        draft = "I don't have a museum hours tool."
+        search = ModelToolCall(id="lookup", name=CAPABILITY_NAME,
+                               arguments={"action": "search", "query": "foobarmuseumhours"})
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[search], provider="fake", model="fake"),
+            ModelResponse(content=draft, provider="fake", model="fake"),
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="read", name=CAPABILITY_NAME, arguments={
+                    "action": "call", "tool_id": "agency.browser.open", "arguments": {"url": url}
+                })], provider="fake", model="fake"),
+            ModelResponse(content="It opens at ten.", provider="fake", model="fake"),
+        ]
+        chat = await self.service.create_conversation({"id": "museum", "created_by_user_id": "owner"})
+        request = f"When does the museum open? Check {url}"
+        with patch("app.tools.implementations.browser.get_browser_runtime_client") as client:
+            client.return_value.open.return_value = {"status": "ok", "final_url": url, "title": "Open at ten"}
+            result = await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "metadata": {"input_modality": "voice"},
+                "plain_text": request, "content": {"text": request},
+            }})
+        client.return_value.open.assert_called_once()
+        self.assertEqual(result["assistant_message"]["plain_text"], "It opens at ten.")
+        messages = (await self.service.list_messages(chat.id))["items"]
+        self.assertFalse(any(m["plain_text"] == draft for m in messages))
+        self.assertTrue(any(m["message_type"] == "tool_result" and m["content"]["tool_id"] == "agency.browser.open"
+                            for m in messages))
+        self.assertTrue(any(name == "capability_recovery" and "agency.browser.open" in text
+                            for _, text, name in _FakeModelClient.seen_messages[2]))
+
+    async def test_failed_read_uses_another_source_in_the_same_turn(self):
+        original_url = "https://example.org/old-hours"
+        index_url = "https://example.org/"
+        draft = "The hours page returned 404. Would you like me to try another source?"
+
+        def open_page(url):
+            return ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id=None, name=CAPABILITY_NAME, arguments={
+                    "action": "call", "tool_id": "agency.browser.open", "arguments": {"url": url},
+                })], provider="fake", model="fake")
+
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id=None, name=CAPABILITY_NAME, arguments={
+                    "action": "call", "tool_id": "agency.museum.hours", "arguments": {},
+                })], provider="fake", model="fake"),
+            open_page(original_url),
+            ModelResponse(content=draft, provider="fake", model="fake"),
+            open_page(index_url),
+            ModelResponse(content="The official homepage lists a ten o'clock opening.", provider="fake", model="fake"),
+        ]
+        chat = await self.service.create_conversation({"id": "museum-index", "created_by_user_id": "owner"})
+        request = "Check when the museum opens today."
+        with patch("app.tools.implementations.browser.get_browser_runtime_client") as client:
+            browser = client.return_value.open
+            browser.side_effect = [
+                {"status": "error", "http_status": 404, "error": "Not Found"},
+                {"status": "ok", "final_url": index_url, "title": "Museum opens at ten"},
+            ]
+            result = await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+            }})
+            self.assertEqual([call.kwargs["url"] for call in browser.call_args_list], [original_url, index_url])
+        self.assertEqual(result["assistant_message"]["plain_text"], "The official homepage lists a ten o'clock opening.")
+        self.assertFalse(any(draft in text for _, text, _ in _FakeModelClient.seen_messages[-1]
+                             if isinstance(text, str)))
+
+    async def test_missing_integration_can_be_solved_without_a_tool(self):
+        _FakeModelClient.responses = [
+            ModelResponse(content="I don't have a sorting tool.", provider="fake", model="fake"),
+            ModelResponse(content="Amy, Bob, Carl", provider="fake", model="fake"),
+        ]
+        chat = await self.service.create_conversation({"id": "sort", "created_by_user_id": "owner"})
+        request = "Alphabetize Carl, Amy and Bob."
+        result = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+        }})
+        self.assertEqual(result["assistant_message"]["plain_text"], "Amy, Bob, Carl")
+        self.assertEqual(len(_FakeModelClient.seen_messages), 2)
+
+    async def test_gateway_mutation_uses_underlying_approval(self):
+        goal = await self.context.goal_repo.create(GoalDefinition(objective="Original", owner_actor="owner"))
+        arguments = {"goal_id": goal.id, "patch": {"objective": "Reviewed change"}}
+        call = ModelToolCall(id="review", name=CAPABILITY_NAME,
+                             arguments={"action": "call", "tool_id": "agency.goal.update", "arguments": arguments})
+        result, _ = await self._chat([call])
+        self.assertEqual(result["approval_request"]["proposed_payload"]["tool_id"], "agency.goal.update")
+        self.assertEqual(result["approval_request"]["proposed_payload"]["arguments"], arguments)
+        self.assertEqual((await self.context.goal_repo.get(goal.id)).objective, "Original")
+        await self.service.approve_request(result["approval_request"]["id"], actor_user_id="owner",
+                                           reason="Apply fixture change")
+        self.assertEqual((await self.context.goal_repo.get(goal.id)).objective, "Reviewed change")
+        self.assertTrue(any(role == "system" and name == "capability_guidance" and "include_automation=true" in content
+                            for role, content, name in _FakeModelClient.seen_messages[-1]))
+
+    async def test_terminal_command_executes_only_after_approval(self):
+        arguments = {"command": "echo agency-terminal-ready", "timeout_seconds": 5}
+        result, messages = await self._chat([ModelToolCall(id="shell", name="run_command", arguments=arguments)])
+        self.assertFalse(any("agency-terminal-ready" in str(item["content"].get("result")) for item in messages))
+        approval = result["approval_request"]
+        self.assertEqual(approval["proposed_payload"]["tool_id"], "agency.command.run")
+        self.assertEqual(approval["proposed_payload"]["arguments"], arguments)
+        approved = await self.service.approve_request(approval["id"], actor_user_id="owner", reason="Run test command")
+        output = approved["tool_result"]
+        self.assertEqual(output.get("exit_code"), 0, output)
+        self.assertEqual(output["stdout"].strip(), "agency-terminal-ready")
+
+    async def test_linked_page_deferral_resumes_after_an_approved_terminal_read(self):
+        url = "https://example.com/notice"
+        draft = "I found the link. I’ll check that link now."
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="read-link", name="run_command", arguments={"command": f"echo {url}"})],
+                provider="fake", model="fake"),
+            ModelResponse(content=draft, provider="fake", model="fake"),
+            ModelResponse(content=None, tool_calls=[ModelToolCall(
+                id="open-link", name=CAPABILITY_NAME,
+                arguments={"action": "call", "tool_id": "agency.browser.open", "arguments": {"url": url}})],
+                provider="fake", model="fake"),
+            ModelResponse(content="The notice says to meet at Cedar Hall.", provider="fake", model="fake"),
+        ]
+        chat = await self.service.create_conversation({"id": "linked-notice", "created_by_user_id": "owner"})
+        request = "Read the plan and check the notice linked inside it."
+        submitted = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+        }})
+        with patch("app.tools.implementations.browser.get_browser_runtime_client") as browser_client:
+            browser = browser_client.return_value
+            browser.open.return_value = {"status": "ok", "final_url": url, "title": "Cedar Hall"}
+            await self.service.approve_request(submitted["approval_request"]["id"], actor_user_id="owner",
+                                               reason="Read the fixture link")
+        browser.open.assert_called_once()
+        self.assertEqual(browser.open.call_args.kwargs["url"], url)
+        saved = (await self.service.list_messages(chat.id))["items"]
+        self.assertFalse(any(message["plain_text"] == draft for message in saved))
+        self.assertEqual([message["plain_text"] for message in saved if message["message_type"] == "assistant_text"],
+                         ["The notice says to meet at Cedar Hall."])
+
+    async def test_terminal_argument_error_goes_back_to_model_before_review(self):
+        invalid = ModelToolCall(id="bad-command", name="run_command", arguments={"command": ["Get-Content notes.txt"]})
+        valid = ModelToolCall(id="repaired-command", name="run_command",
+                             arguments={"command": "Get-Content notes.txt", "mode": "powershell"})
+        result, history = await self._chat([valid], earlier_calls=[invalid])
+        errors = [message["content"]["result"] for message in history if message["tool_call_id"] == invalid.id]
+        self.assertEqual(len(errors), 1)
+        self.assertFalse(errors[0]["approval_created"])
+        self.assertIn("is not of type 'string'", errors[0]["error"])
+        approvals = await self.context.conversation_approval_repo.list_by_conversation("consolidated-chat")
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(result["approval_request"]["proposed_payload"]["arguments"], valid.arguments)
+
+    async def test_windows_cmdlet_requires_the_correct_shell_before_review(self):
+        command = "Get-Content -LiteralPath stock.csv"
+        first = ModelToolCall(id="automatic-shell", name="run_command", arguments={"command": command})
+        corrected = ModelToolCall(id="explicit-powershell", name="run_command",
+                                  arguments={"command": command, "mode": "powershell"})
+        with patch("app.tools.terminal_surface.sys.platform", "win32"):
+            result, history = await self._chat([corrected], earlier_calls=[first])
+
+        error = next(item["content"]["result"] for item in history if item["tool_call_id"] == first.id)
+        self.assertFalse(error["approval_created"])
+        self.assertIn("mode='powershell'", error["error"])
+        approvals = await self.context.conversation_approval_repo.list_by_conversation("consolidated-chat")
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(result["approval_request"]["proposed_payload"]["arguments"], corrected.arguments)
+
+    async def test_windows_cmd_repairs_an_unavailable_read_alias_before_review(self):
+        first = ModelToolCall(id="missing-cat", name="run_command",
+                              arguments={"command": "cat stock.csv", "mode": None})
+        corrected = ModelToolCall(id="native-read", name="run_command",
+                                  arguments={"command": "Get-Content -LiteralPath stock.csv", "mode": "powershell"})
+        with (
+            patch("app.tools.terminal_surface.sys.platform", "win32"),
+            patch("app.tools.terminal_surface.shutil.which", return_value=None),
+        ):
+            result, history = await self._chat([corrected], earlier_calls=[first])
+
+        error = next(item["content"]["result"] for item in history if item["tool_call_id"] == first.id)
+        self.assertFalse(error["approval_created"])
+        self.assertIn("Get-Content and mode='powershell'", error["error"])
+        approvals = await self.context.conversation_approval_repo.list_by_conversation("consolidated-chat")
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(result["approval_request"]["proposed_payload"]["arguments"], corrected.arguments)
+
+    async def test_terminal_deferral_repairs_failed_and_empty_checks_with_review(self):
+        calls = [ModelToolCall(id=call_id, name="run_command", arguments={"command": command})
+                 for call_id, command in [("utility", "exit 1"), ("empty-filter", "exit 0"),
+                                          ("source-read", "echo verified-calendar-source")]]
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[calls[0]], provider="fake", model="fake"),
+            ModelResponse(content="The utility is missing. I will proceed to read the full export.",
+                          provider="fake", model="fake"),
+            ModelResponse(content=None, tool_calls=[calls[1]], provider="fake", model="fake"),
+            ModelResponse(content="The filter returned no results. Let me read the entire calendar file.",
+                          provider="fake", model="fake"),
+            ModelResponse(content=None, tool_calls=[calls[2]], provider="fake", model="fake"),
+            ModelResponse(content="I verified the calendar source.", provider="fake", model="fake"),
+        ]
+        chat = await self.service.create_conversation({"id": "terminal-deferral", "created_by_user_id": "owner"})
+        result = await self.service.post_message(chat.id, {"message": {"role": "user", "message_type": "user_text",
+            "plain_text": "Check the optional calendar utility. If it is absent, read the export directly."}})
+        for call, expected_exit in zip(calls, [1, 0, 0], strict=True):
+            approval = result["approval_request"]
+            self.assertEqual(approval["proposed_payload"]["arguments"], call.arguments)
+            messages = (await self.service.list_messages(chat.id))["items"]
+            self.assertFalse(any(item["message_type"] == "tool_result" and item["tool_call_id"] == call.id
+                                 for item in messages))
+            result = await self.service.approve_request(approval["id"], actor_user_id="owner", reason="Run fixture")
+            self.assertEqual(result["tool_result"]["exit_code"], expected_exit)
+        self.assertEqual(result["tool_result"]["stdout"].strip(), "verified-calendar-source")
+        self.assertEqual(result["assistant_message"]["plain_text"], "I verified the calendar source.")
+        repairs = [content for batch in _FakeModelClient.seen_messages for role, content, name in batch
+                   if role == "system" and name == "unperformed_tool_step"]
+        self.assertEqual(len(repairs), 2)
+        self.assertTrue(all("one bounded read of the source" in repair for repair in repairs))
+
+    async def test_terminal_recovery_reports_incomplete_when_model_still_does_not_read(self):
+        call = ModelToolCall(id="empty-filter", name="run_command", arguments={"command": "exit 0"})
+        draft = "The filter returned no results. Let me read the source file."
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, tool_calls=[call], provider="fake", model="fake"),
+            ModelResponse(content=draft, provider="fake", model="fake"),
+            ModelResponse(content=draft, provider="fake", model="fake"),
+        ]
+        chat = await self.service.create_conversation({"id": "terminal-incomplete", "created_by_user_id": "owner"})
+        result = await self.service.post_message(chat.id, {"message": {"role": "user", "message_type": "user_text",
+            "plain_text": "Find the event in the calendar export."}})
+        approval_id = result["approval_request"]["id"]
+        result = await self.service.approve_request(approval_id, actor_user_id="owner", reason="Run fixture")
+        self.assertEqual(result["approval_request"]["id"], approval_id)
+        self.assertEqual(result["approval_request"]["status"], "approved")
+        self.assertIn("The follow-up read was not performed.", result["assistant_message"]["plain_text"])
+        self.assertEqual(len(_FakeModelClient.seen_tools), 3)
+
+    def test_terminal_deferral_requires_a_current_gap_and_respects_input_requests(self):
+        from app.services.conversations.core import _unverified_tool_deferral_reason
+
+        examples = [
+            ("Let me read the entire file.", "Read the file.", True, None, "terminal_read_not_performed"),
+            ("Let me read the entire file.", "Read the file.", False, None, None),
+            ("Let me read the entire file.", "Only explain the next step.", True, None, None),
+            ("Let me read the entire file.", "Stop reading the file.", True, None, None),
+            ("Please upload that file. I will read it once you provide it.", "Read the file.", True, None, None),
+            ("I’ll read `plan.md` and check the notice it links to.", "Read the file and the link.",
+             False, "file", "linked_source_file_not_read"),
+            ("Please provide the link. I’ll read the notice then.", "Read the linked notice.", False, "page", None),
+        ]
+        for draft, request, unverified, linked_step, expected in examples:
+            with self.subTest(draft=draft, request=request, unverified=unverified):
+                self.assertEqual(_unverified_tool_deferral_reason(
+                    draft, [], request, attempted_tool_ids=[], attempted_call_names=set(),
+                    terminal_read_unverified=unverified, linked_source_step=linked_step), expected)
 
     async def test_registry_growth_is_granted_to_main_but_not_specialists_or_unreviewed_code(self):
         resolver = AgentToolResolver(self.context)

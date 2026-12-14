@@ -1,0 +1,10 @@
+# Import into a private listener with the Agency backend's HTTP address.
+(agency_voice_companion) {
+    @companion path_regexp companion ^/(voice-companion(/(wake/)?[^/]+)?|conversations/(voice/(pair|prepare)|[^/]+/(voice/input|stream|messages/[^/]+/speech|turns/[^/]+/stop)))$
+    handle @companion {
+        reverse_proxy {args[0]}
+    }
+    handle {
+        respond 404
+    }
+}

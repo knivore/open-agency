@@ -3,6 +3,13 @@ from app.services.desktop_browser import DesktopBrowserBroker
 
 
 class DesktopAppsBroker(DesktopBrowserBroker):
+    connection_guidance = {
+        "not_paired": "Open the Agency Desktop Companion and choose Connect apps in Agency Local Access. Select only the windows needed for this task, then choose Connect selected apps. On macOS, grant Accessibility permission if prompted.",
+        "offline": "Open the Agency Desktop Companion on the paired computer and check status again. If it stays offline, use Connect apps in Local Access and select the windows again.",
+        "stopped": "Local app control is stopped. Only the human can reconnect it from Connect apps in Local Access and select the windows again.",
+        "connected": "Use action windows to list allowed windows, then action read with the numeric window_id from that result. Changes require a fresh observed element and approval in the companion.",
+    }
+
     def begin_pairing(self, owner):
         result = super().begin_pairing(owner)
         result[

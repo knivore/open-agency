@@ -57,6 +57,8 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
             "name": "current_assistant_turn", "description": "Inspect fictional state.", "parameters": {"type": "object"}}}])
 
         def run(command, **kwargs):
+            self.assertEqual(kwargs["encoding"], "utf-8")
+            self.assertEqual(kwargs["errors"], "replace")
             prompt = kwargs["input"]
             self.assertLessEqual(len(prompt.encode("utf-8")), 16000)
             self.assertIn("Require human approval before any mutation.", prompt)

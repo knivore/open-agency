@@ -14,6 +14,7 @@ from jsonschema import ValidationError as JSONSchemaValidationError, validate
 from typing import Any, Awaitable, Callable, Dict, List, Tuple
 from uuid import uuid4
 
+from app.browser_runtime.model_result import browser_result_for_model
 from app.domain import (
     AgentDefinition,
     ContextCompactionRecord,
@@ -29,7 +30,7 @@ from app.domain import (
     WorkflowDefinition,
 )
 from app.llm.base import BaseModelClient, ModelMessage, ModelToolCall
-from app.llm.fallback import ModelFallbackExhaustedError
+from app.llm.fallback import FallbackModelClient, ModelFallbackExhaustedError
 from app.runtime.governance.budgets import resolve_token_budget_policy
 from app.runtime.governance.compaction import ContextCompactionResult
 from app.runtime.governance.context_health import estimate_context_health
@@ -39,6 +40,7 @@ from app.runtime.governance.recorder import (
     record_token_usage_snapshot,
 )
 from app.runtime.governance.token_usage import normalize_token_usage
+from app.runtime.native.dependency_evidence import dependency_output_schema
 from app.runtime.native.errors import (
     ExecutionCancelledError,
     ExecutionPausedError,
@@ -47,7 +49,9 @@ from app.runtime.native.errors import (
 )
 from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import NativeExecutionState, record_graph_context_working_set_entry
+from app.runtime.native.tool_evidence import missing_required_tool_ids, required_tool_ids, terminal_read_evidence_rule
 from app.runtime.native.tool_executor import ToolExecutor
+from app.services.conversation_turn_control import SCHEDULED_INFERENCE
 from app.tools.consolidation import build_tool_payload, resolve_action_call
 
 MemoryPromptBuilder = Callable[
@@ -111,6 +115,11 @@ def _structured_model_output(content: Any, output_schema: dict[str, Any]) -> Any
     parsed = content
     if isinstance(content, str):
         stripped = content.strip()
+        if stripped.startswith("```") and output_schema.get("type") != "string":
+            lines = stripped.splitlines()
+            if (len(lines) >= 3 and lines[0].strip().casefold() in {"```", "```json"}
+                    and lines[-1].strip() == "```"):
+                stripped = "\n".join(lines[1:-1]).strip()
         if stripped.startswith(("{", "[")):
             parsed = json.loads(stripped)
     validate(instance=parsed, schema=output_schema)
@@ -329,6 +338,18 @@ class AgentExecutor:
             task.instructions or "",
             f"Expected output: {task.expected_output}" if task.expected_output else "",
         ]
+        required_tools = required_tool_ids(task)
+        if required_tools:
+            system_parts.append(
+                f"Required tool calls before the final answer: {', '.join(required_tools)}. "
+                "Use actual tool results as evidence and carry any requested artifact reference from the tool result."
+            )
+        if terminal_read := terminal_read_evidence_rule(task):
+            system_parts.append(
+                "Use a direct cat or Get-Content -LiteralPath command for the final verified file read. "
+                f"Copy the recorded path into '{terminal_read.path_field}' and the complete contents into "
+                f"'{terminal_read.content_field}'. Both fields must come from the same successful read."
+            )
         if task.output_schema:
             system_parts.append(_structured_output_contract(task.output_schema))
         if self.memory_prompt_builder is not None:
@@ -1017,6 +1038,7 @@ class AgentExecutor:
             task: TaskDefinition,
             profile: ModelProfileDefinition,
             model_client: BaseModelClient,
+            execution: Execution,
             state: NativeExecutionState,
             emitter: ExecutionEventEmitter,
             messages: List[ModelMessage],
@@ -1060,12 +1082,27 @@ class AgentExecutor:
         )
 
         if hasattr(model_client, "agenerate_text"):
-            return await model_client.agenerate_text(
-                messages,
-                temperature=profile.temperature,
-                max_tokens=profile.max_tokens,
-                tools=model_tools,
-            )
+            scheduled = (execution.trigger_type == "schedule"
+                         and execution.trigger_payload.get("source") in {"scheduler", "event"})
+            priority = SCHEDULED_INFERENCE.set(scheduled)
+            try:
+                voice_timeout = (
+                    model_client.local_voice_timeout()
+                    if isinstance(model_client, FallbackModelClient)
+                    and execution.metadata.get("conversation_voice_origin") is True else None
+                )
+                voice_options = {"primary_voice_timeout": voice_timeout} if voice_timeout is not None else {}
+                if voice_options and (preferred := state.voice_model_fallbacks.get(profile.id)):
+                    voice_options["preferred_voice_fallback"] = preferred
+                return await model_client.agenerate_text(
+                    messages,
+                    temperature=profile.temperature,
+                    max_tokens=profile.max_tokens,
+                    tools=model_tools,
+                    **voice_options,
+                )
+            finally:
+                SCHEDULED_INFERENCE.reset(priority)
         return await asyncio.to_thread(
             model_client.generate_text,
             messages,
@@ -1276,13 +1313,14 @@ class AgentExecutor:
                     "result": tool_result,
                 }
             )
+            model_result = browser_result_for_model(tool_result)
             state.memory_entries.append(
-                {"tool_name": tool_call.name, "arguments": tool_call.arguments, "output": tool_result}
+                {"tool_name": tool_call.name, "arguments": tool_call.arguments, "output": model_result}
             )
             messages.append(
                 ModelMessage(
                     role="tool",
-                    content=json.dumps(tool_result, default=str),
+                    content=json.dumps(model_result, default=str),
                     name=tool_call.name,
                     tool_call_id=call_id,
                 )
@@ -1322,6 +1360,9 @@ class AgentExecutor:
             execution: Execution,
             execution_input: Dict[str, Any],
     ) -> Tuple[Any, List[ModelMessage]]:
+        output_schema = dependency_output_schema(workflow, task, state)
+        if output_schema is not None:
+            task = task.model_copy(update={"output_schema": output_schema})
         messages = await self._build_messages(workflow, task, agent, execution, execution_input, state)
         max_iterations = int(agent.framework_hints.adapter_config.get("max_iterations", 5))
         tool_payload = await self._tool_payload(workflow, agent, task)
@@ -1333,6 +1374,7 @@ class AgentExecutor:
         )
 
         first_iteration = 1
+        evidence_repair = False
         structured_output_repair = False
         finalization_grace = False
         finalization_prompt_added = False
@@ -1440,6 +1482,7 @@ class AgentExecutor:
                     task=task,
                     profile=profile,
                     model_client=model_client,
+                    execution=execution,
                     state=state,
                     emitter=emitter,
                     messages=messages,
@@ -1497,6 +1540,7 @@ class AgentExecutor:
                     task=task,
                     profile=profile,
                     model_client=model_client,
+                    execution=execution,
                     state=state,
                     emitter=emitter,
                     messages=messages,
@@ -1518,7 +1562,19 @@ class AgentExecutor:
                 response_content=response.content,
             )
             fallback = usage.provider_usage.get("model_fallback")
-            if isinstance(fallback, dict) and fallback.get("used") is True:
+            fallback_used = isinstance(fallback, dict) and fallback.get("used") is True
+            remember_voice_selection = (
+                execution.metadata.get("conversation_voice_origin") is True
+                and isinstance(model_client, FallbackModelClient) and model_client.local_voice_timeout() is not None
+            )
+            preferred = None
+            if remember_voice_selection and fallback_used:
+                preferred = {key: fallback.get(key) for key in (
+                    "primary_model", "fallback_model", "fallback_provider", "fallback_index",
+                )}
+                preferred["scope"] = "execution"
+
+            if fallback_used:
                 await emitter.emit(
                     state,
                     ExecutionEventType.MODEL_FALLBACK_USED,
@@ -1544,6 +1600,8 @@ class AgentExecutor:
                 actor=agent.name,
                 payload={
                     "iteration": iteration,
+                    "model_profile_id": profile.id,
+                    **({"voice_fallback": preferred} if remember_voice_selection else {}),
                     "content": response.content,
                     "tool_calls": [tool_call.name for tool_call in response.tool_calls],
                     "usage": response.usage,
@@ -1555,6 +1613,7 @@ class AgentExecutor:
                     "model_provider": response.provider or profile.provider,
                     "model_name": response.model or profile.model,
                     "latency_ms": response.latency_ms,
+                    **response.provider_timing_ms,
                     "input_tokens": usage.prompt_tokens,
                     "output_tokens": usage.completion_tokens,
                     "prompt_tokens": usage.prompt_tokens,
@@ -1567,6 +1626,12 @@ class AgentExecutor:
                 task_id=task.id,
                 model_request_id=model_request_id,
             )
+            if remember_voice_selection:
+                if preferred is None:
+                    state.voice_model_fallbacks.pop(profile.id, None)
+                else:
+                    state.voice_model_fallbacks[profile.id] = preferred
+
             token_event = await emitter.emit(
                 state,
                 ExecutionEventType.TOKEN_USAGE_RECORDED,
@@ -1727,6 +1792,25 @@ class AgentExecutor:
                     agent_id=agent.id,
                     task_id=task.id,
                 )
+
+            missing = missing_required_tool_ids(task, state)
+            if (not evidence_repair and not structured_output_repair and not finalization_grace
+                    and iteration < max_iterations and tool_payload and missing
+                    and not state.task_tool_results.get(task.id)):
+                equipped = {tool.id for tool in self.tool_executor.available_tools(workflow)
+                            if tool.id in (task.tool_ids or agent.tool_ids)}
+                if all(tool_id in equipped for tool_id in missing):
+                    # This correction only runs before the task has recorded a
+                    # tool attempt. Existing failures follow the workflow's policy.
+                    evidence_repair = True
+                    messages.append(ModelMessage(
+                        role="system",
+                        content=f"The previous answer lacks required tool receipts: {', '.join(missing)}. "
+                                "Call the missing equipped tools now using the task input and existing evidence. "
+                                "Do not repeat tools that have already returned a result. "
+                                "Use actual results before claiming completion.",
+                    ))
+                    continue
 
             try:
                 return _structured_model_output(response.content, task.output_schema), messages

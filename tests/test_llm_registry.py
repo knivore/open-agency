@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import httpx
 
 from app.domain import ModelProfileDefinition
 from app.core.outbound_http import validate_model_provider_url
@@ -15,6 +19,7 @@ from app.llm.openai_compatible import OpenAICompatibleModelClient
 from app.llm.openai_helpers import sanitize_openai_message_name
 from app.llm.openrouter import DEFAULT_OPENROUTER_BASE_URL, OpenRouterModelClient
 from app.llm.registry import LLMEnvironmentConfig, ModelProviderRegistry
+from app.services.conversation_turn_control import SCHEDULED_INFERENCE
 
 
 class FakeModelClient:
@@ -79,6 +84,33 @@ class ModelProviderRegistryTests(unittest.TestCase):
                 provider_key="openai",
                 allowed_custom_hosts=set(),
             )
+
+    def test_standard_local_ollama_endpoint_does_not_require_a_custom_host(self):
+        for url in ("http://localhost:11434", "http://127.0.0.1:11434/"):
+            with self.subTest(url=url):
+                self.assertEqual(validate_model_provider_url(
+                    url, provider_key="ollama", allowed_custom_hosts=set(),
+                ).port, 11434)
+
+    def test_custom_ollama_endpoints_and_other_providers_keep_the_host_allowlist(self):
+        for provider, url in (
+            ("ollama", "http://localhost:8080"),
+            ("ollama", "http://localhost:11434/custom"),
+            ("ollama", "http://localhost:11434?target=custom"),
+            ("ollama", "http://localhost:11434?"),
+            ("ollama", "http://127.0.0.2:11434"),
+            ("ollama", "http://localhost.example.test:11434"),
+            ("openai_compatible", "http://localhost:11434"),
+        ):
+            with self.subTest(provider=provider, url=url), self.assertRaisesRegex(ValueError, "not allowlisted"):
+                validate_model_provider_url(url, provider_key=provider, allowed_custom_hosts=set())
+        with self.assertRaisesRegex(ValueError, "without user information"):
+            validate_model_provider_url(
+                "http://user:password@localhost:11434", provider_key="ollama", allowed_custom_hosts=set(),
+            )
+        self.assertEqual(validate_model_provider_url(
+            "http://localhost:8080", provider_key="ollama", allowed_custom_hosts={"localhost"},
+        ).port, 8080)
 
     @patch("app.llm.openai_compatible.OpenAI")
     def test_custom_compatible_endpoint_does_not_inherit_local_gateway_key(self, openai_cls):
@@ -538,6 +570,39 @@ class ModelProviderRegistryTests(unittest.TestCase):
         self.assertEqual(call_kwargs["stream_options"], {"include_usage": True})
 
     @patch("app.llm.ollama.httpx.post")
+    def test_ollama_fallback_continues_past_a_missing_model_only(self, post):
+        url = "http://127.0.0.1:11434/api/chat"
+        profile = ModelProfileDefinition(
+            name="Ollama", provider="ollama", model="primary", base_url="http://127.0.0.1:11434",
+            fallback_strategy="manual", fallback_models=[{"model": "missing"}, {"model": "available"}],
+        )
+        registry = ModelProviderRegistry.create_default()
+        messages = [ModelMessage(role="user", content="What is two plus two?")]
+        for missing_error, can_continue in (("model 'missing' not found", True), ("Not Found", False)):
+            with self.subTest(error=missing_error):
+                post.reset_mock()
+                missing_url = url if can_continue else "http://127.0.0.1:11434/network/api/chat"
+                post.side_effect = [
+                    httpx.Response(500, json={"error": "busy"}, request=httpx.Request("POST", url)),
+                    httpx.Response(404, json={"error": missing_error}, request=httpx.Request("POST", missing_url)),
+                    httpx.Response(200, json={"message": {"content": "Four."}, "model": "available"},
+                                   request=httpx.Request("POST", url)),
+                ]
+                client = registry.resolve(profile)
+                if can_continue:
+                    response = client.generate_text(messages)
+                    self.assertEqual(response.content, "Four.")
+                    self.assertEqual(
+                        [call.kwargs["json"]["model"] for call in post.call_args_list],
+                        ["primary", "missing", "available"],
+                    )
+                    self.assertEqual(response.usage["model_fallback"]["attempts"][1]["category"], "service_unavailable")
+                else:
+                    with self.assertRaises(httpx.HTTPStatusError):
+                        client.generate_text(messages)
+                    self.assertEqual(post.call_count, 2)
+
+    @patch("app.llm.ollama.httpx.post")
     def test_ollama_generate_text_uses_profile_timeout(self, post):
         response = MagicMock()
         response.json.return_value = {"message": {"content": "hello"}}
@@ -553,13 +618,20 @@ class ModelProviderRegistryTests(unittest.TestCase):
         result = client.generate_text([ModelMessage(role="user", content="hello")])
 
         self.assertEqual(result.content, "hello")
+        self.assertEqual(result.usage, {})
+        self.assertEqual(result.provider_timing_ms, {})
         self.assertEqual(post.call_args.kwargs["timeout"], 3.0)
         self.assertIs(post.call_args.kwargs["trust_env"], False)
 
     @patch("app.llm.ollama.httpx.post")
     def test_ollama_generate_text_passes_thinking_flag(self, post):
         response = MagicMock()
-        response.json.return_value = {"message": {"content": "hello"}}
+        response.json.return_value = {
+            "message": {"content": "hello"}, "prompt_eval_count": 112,
+            "eval_count": 4, "prompt_eval_cached_count": 80,
+            "total_duration": 500_000_000, "load_duration": 100_000_000,
+            "prompt_eval_duration": 150_000_000, "eval_duration": 200_000_000,
+        }
         post.return_value = response
         profile = ModelProfileDefinition(
             name="Ollama",
@@ -572,8 +644,538 @@ class ModelProviderRegistryTests(unittest.TestCase):
         result = client.generate_text([ModelMessage(role="user", content="hello")])
 
         self.assertEqual(result.content, "hello")
+        self.assertEqual(result.usage, {"prompt_tokens": 112, "completion_tokens": 4, "cached_tokens": 80})
+        self.assertEqual(result.provider_timing_ms, {
+            "provider_total_ms": 500.0, "provider_load_ms": 100.0, "provider_prompt_eval_ms": 150.0,
+            "provider_eval_ms": 200.0, "provider_unattributed_ms": 50.0,
+        })
         self.assertIs(post.call_args.kwargs["json"]["think"], False)
         self.assertIs(post.call_args.kwargs["trust_env"], False)
+
+    @patch("app.llm.ollama.httpx.post")
+    def test_ollama_removes_an_orphaned_reasoning_delimiter_between_identical_answers(self, post):
+        client = OllamaModelClient(ModelProfileDefinition(
+            name="Ollama", provider="ollama", model="fixture",
+        ), LLMEnvironmentConfig())
+        answer = "Take your umbrella with you today."
+        duplicated = f"{answer}\n</think>\n\n{answer}"
+        literal = "```xml\n<think>Example text.</think>\n```"
+        for raw, expected in ((duplicated, answer), (literal, literal)):
+            with self.subTest(raw=raw):
+                post.return_value.json.return_value = {"message": {"content": raw}}
+                response = client.generate_text([ModelMessage(role="user", content="Write a short reply.")])
+                self.assertEqual(response.content, expected)
+                self.assertEqual(response.raw_response["message"]["content"], raw)
+
+    @patch("app.llm.ollama.httpx.post")
+    def test_ollama_generate_text_uses_profile_runner_options(self, post):
+        post.return_value.json.return_value = {"message": {"content": "Verified"}}
+        profile = ModelProfileDefinition(
+            name="Local model",
+            provider="ollama",
+            model="fixture",
+            parameters={"num_gpu": 0, "num_ctx": 4096},
+        )
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+
+        client.generate_text([ModelMessage(role="user", content="hello")])
+
+        options = post.call_args.kwargs["json"]["options"]
+        self.assertEqual(options["num_gpu"], 0)
+        self.assertEqual(options["num_ctx"], 4096)
+
+    @patch("app.llm.ollama.httpx.post")
+    def test_local_ollama_retries_cuda_error_on_cpu_with_the_same_tool_transcript(self, post):
+        client = OllamaModelClient(ModelProfileDefinition(
+            name="Local model", provider="ollama", model="fixture", base_url="http://127.0.0.1:11434",
+            parameters={"num_ctx": 4096, "request_timeout_seconds": 10},
+        ), LLMEnvironmentConfig())
+        url = client.base_url + "/api/chat"
+        request = httpx.Request("POST", url)
+        post.side_effect = [
+            httpx.Response(500, json={"error": "CUDA error: an illegal instruction was encountered"}, request=request),
+            httpx.Response(200, json={"message": {"content": "The verified total is 44."}}, request=request),
+        ]
+        messages = [ModelMessage(role="tool", content='{"exit_code":0,"stdout":"44"}', name="run_command",
+                                 tool_call_id="approved-read")]
+        tools = [{"type": "function", "function": {"name": "run_command"}}]
+
+        with self.assertLogs("app.llm.ollama", level="WARNING"):
+            result = client.generate_text(messages, tools=tools)
+
+        self.assertEqual(result.content, "The verified total is 44.")
+        first, second = post.call_args_list
+        self.assertEqual(first.args, (url,))
+        self.assertEqual(second.args, (url,))
+        initial = first.kwargs["json"]
+        self.assertNotIn("num_gpu", initial["options"])
+        self.assertEqual(second.kwargs["json"], {**initial, "options": {"num_ctx": 4096, "num_gpu": 0}})
+        self.assertGreater(second.kwargs["timeout"], 0)
+        self.assertLess(second.kwargs["timeout"], first.kwargs["timeout"])
+
+    def test_ollama_reuses_recovered_cpu_runner_across_clients_until_it_changes(self):
+        posted = []
+        resident_vram = iter([0, 1024])
+        profile = ModelProfileDefinition(
+            name="Local recovery fixture", provider="ollama", model="resume-test:9b",
+            base_url="http://127.0.0.1:17543", parameters={"num_ctx": 8192},
+        )
+
+        def response(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [
+                    {"name": profile.model, "size_vram": next(resident_vram), "context_length": 8192},
+                ]})
+            posted.append(json.loads(request.content))
+            if len(posted) == 1:
+                return httpx.Response(500, json={"error": "CUDA error: fixture failure"})
+            return httpx.Response(200, json={"message": {"content": "Verified."}})
+
+        async def request(messages):
+            # Each approval continuation resolves its own provider client.
+            client = OllamaModelClient(profile, LLMEnvironmentConfig())
+            return await client.agenerate_text(messages)
+
+        async def trial():
+            await request([ModelMessage(role="user", content="Read the approved source.")])
+            receipt = ModelMessage(role="tool", name="run_command", tool_call_id="reviewed-read",
+                                   content='{"stdout":"Cedar Room"}')
+            await request([receipt])
+            await request([ModelMessage(role="user", content="Another request.")])
+
+        async_client = httpx.AsyncClient
+        with patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
+                transport=httpx.MockTransport(response), **kwargs)), self.assertLogs("app.llm.ollama", "WARNING"):
+            asyncio.run(trial())
+        self.assertEqual([payload["options"].get("num_gpu") for payload in posted], [None, 0, 0, None])
+        self.assertEqual(posted[2]["messages"][0]["tool_call_id"], "reviewed-read")
+
+    def test_primary_voice_deadline_keeps_the_configured_fallback_budget(self):
+        profile = ModelProfileDefinition(
+            name="Voice fixture", provider="ollama", model="primary:27b", base_url="http://localhost:11434",
+            parameters={"request_timeout_seconds": 10, "voice_primary_timeout_seconds": 0.02}, fallback_strategy="manual",
+            fallback_models=[{"model": "backup:9b", "parameters": {"request_timeout_seconds": 20}}],
+        )
+        seen = []
+
+        async def response(request):
+            payload = json.loads(request.content)
+            seen.append((payload, request.extensions["timeout"]["read"]))
+            if payload["model"] == profile.model and payload["messages"][0]["content"] == "Voice request":
+                await asyncio.Event().wait()
+            return httpx.Response(200, json={"message": {"content": "Verified."}})
+
+        async def trial():
+            registry = ModelProviderRegistry.create_default()
+            client = registry.resolve(profile)
+            spoken = await client.agenerate_text([ModelMessage(role="user", content="Voice request")],
+                                                 primary_voice_timeout=client.local_voice_timeout())
+            await client.agenerate_text([ModelMessage(role="user", content="Typed request")])
+            return spoken
+
+        async_client = httpx.AsyncClient
+        with patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
+                transport=httpx.MockTransport(response), **kwargs)):
+            result = asyncio.run(asyncio.wait_for(trial(), 2))
+        self.assertEqual(result.usage["model_fallback"]["attempts"][0]["category"], "timeout")
+        self.assertEqual([(payload["model"], timeout) for payload, timeout in seen],
+                         [("primary:27b", 0.02), ("backup:9b", 20), ("primary:27b", 10)])
+        self.assertEqual(seen[0][0]["messages"], seen[1][0]["messages"])
+
+    def test_voice_preload_prefers_resident_backup_only_for_the_current_turn(self):
+        profile = ModelProfileDefinition(
+            name="Voice standby fixture", provider="ollama", model="standby-primary:27b",
+            base_url="http://localhost:11434", fallback_strategy="manual",
+            parameters={"num_ctx": 12288, "voice_primary_timeout_seconds": 0.2},
+            fallback_models=[{"model": "standby-backup:9b"}],
+        )
+        seen = []
+
+        async def trial():
+            warming, release = asyncio.Event(), asyncio.Event()
+            vram_bytes = 0
+
+            async def response(request):
+                if request.url.path == "/api/ps":
+                    return httpx.Response(200, json={"models": [
+                        {"name": "standby-backup:9b", "size_vram": vram_bytes, "context_length": 12288},
+                    ]})
+                payload = json.loads(request.content)
+                message = payload["messages"][0]["content"]
+                seen.append((payload["model"], message))
+                if message == "Ready?":
+                    warming.set()
+                    await release.wait()
+                if message == "Backup lost" and payload["model"] == "standby-backup:9b":
+                    return httpx.Response(503, json={"error": "Service unavailable"})
+                return httpx.Response(200, json={"message": {"content": "Verified."}})
+
+            async_client = httpx.AsyncClient
+            registry = ModelProviderRegistry.create_default()
+            with (patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
+                    transport=httpx.MockTransport(response), **kwargs)),
+                  patch.object(OllamaModelClient, "require_installed_model")):
+                client = registry.resolve(profile)
+                client.start_voice_preload(standby=True)
+                await warming.wait()
+                self.assertFalse(await client._fallback_client(client.fallback_profiles[0]).voice_gpu_runner_resident())
+                vram_bytes = 4000
+                options = {"primary_voice_timeout": client.local_voice_timeout()}
+                first = await client.agenerate_text([ModelMessage(role="user", content="Review this")], **options)
+                fallback = first.usage["model_fallback"]
+                self.assertEqual(fallback["selection_reason"], "resident_backup_during_preload")
+                self.assertEqual(fallback["attempts"], [])
+                release.set()
+                while client.voice_preload_pending():
+                    await asyncio.sleep(0)
+
+                continued = registry.resolve(profile)
+                preferred = {"preferred_voice_fallback": fallback}
+                second = await continued.agenerate_text([ModelMessage(role="user", content="Approved")],
+                                                        **options, **preferred)
+                self.assertEqual(second.usage["model_fallback"]["selection_reason"], "same_voice_turn")
+                recovered = await continued.agenerate_text([ModelMessage(role="user", content="Backup lost")],
+                                                           **options, **preferred)
+                self.assertNotIn("model_fallback", recovered.usage)
+                await continued.agenerate_text([ModelMessage(role="user", content="New voice turn")], **options)
+                await continued.agenerate_text([ModelMessage(role="user", content="Typed")], **preferred)
+
+        asyncio.run(asyncio.wait_for(trial(), 2))
+        self.assertEqual(seen, [
+            ("standby-primary:27b", "Ready?"),
+            ("standby-backup:9b", "Review this"),
+            ("standby-backup:9b", "Approved"),
+            ("standby-backup:9b", "Backup lost"),
+            ("standby-primary:27b", "Backup lost"),
+            ("standby-primary:27b", "New voice turn"),
+            ("standby-primary:27b", "Typed"),
+        ])
+
+    def test_voice_preload_is_shared_and_stopping_one_turn_preserves_another(self):
+        posted = []
+        profile = ModelProfileDefinition(
+            name="Local voice fixture", provider="ollama", model="preload-fixture:27b",
+            base_url="http://127.0.0.1:19543", parameters={"num_ctx": 12288, "keep_alive": 0},
+        )
+
+        async def trial():
+            warming, release = asyncio.Event(), asyncio.Event()
+
+            async def response(request):
+                if request.url.path == "/api/ps":
+                    return httpx.Response(200, json={"models": []})
+                payload = json.loads(request.content)
+                posted.append(payload)
+                if not payload["messages"]:
+                    warming.set()
+                    await release.wait()
+                    return httpx.Response(200, json={"done_reason": "load"})
+                return httpx.Response(200, json={"message": {"content": "Verified."}})
+
+            async_client = httpx.AsyncClient
+            tags = httpx.Response(200, request=httpx.Request("GET", profile.base_url + "/api/tags"),
+                                  json={"models": [{"name": profile.model, "size": 3000,
+                                                    "details": {"format": "gguf"}}]})
+            with (patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
+                      transport=httpx.MockTransport(response), **kwargs)),
+                  patch("app.llm.ollama.httpx.get", return_value=tags) as installed):
+                first = OllamaModelClient(profile, LLMEnvironmentConfig())
+                second = OllamaModelClient(profile, LLMEnvironmentConfig())
+                first.start_voice_preload()
+                second.start_voice_preload()
+                await asyncio.wait_for(warming.wait(), 2)
+                stopped = asyncio.create_task(first.agenerate_text([ModelMessage(role="user", content="Stop me")]))
+                continuing = asyncio.create_task(second.agenerate_text([ModelMessage(role="user", content="Continue")]))
+                await asyncio.sleep(0)
+                stopped.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await stopped
+                with self.assertRaises(TimeoutError):
+                    await first.agenerate_text([ModelMessage(role="user", content="Deadline")],
+                                               primary_voice_timeout=0.03)
+                self.assertEqual(len(posted), 1)
+                release.set()
+                self.assertEqual((await asyncio.wait_for(continuing, 2)).content, "Verified.")
+                installed.assert_called_once()
+
+        asyncio.run(trial())
+        self.assertEqual(posted[0], {"model": profile.model, "messages": [], "stream": False,
+                                     "options": {"num_ctx": 12288}})
+        self.assertEqual([message["content"] for message in posted[1]["messages"]], ["Continue"])
+        self.assertEqual(posted[1]["keep_alive"], 0)
+
+    def test_voice_deadline_includes_and_releases_an_unshared_preload(self):
+        profile = ModelProfileDefinition(
+            name="Cold runner fixture", provider="ollama", model="cold-runner:27b",
+            base_url="http://localhost:11434", parameters={"voice_primary_timeout_seconds": 0.05},
+            fallback_models=[{"model": "cold-runner-backup:9b"}],
+        )
+        posted = []
+
+        async def trial():
+            warming, abandoned = asyncio.Event(), asyncio.Event()
+
+            async def response(request):
+                if request.url.path == "/api/ps":
+                    return httpx.Response(200, json={"models": []})
+                payload = json.loads(request.content)
+                posted.append((payload["model"], payload["messages"]))
+                if not payload["messages"]:
+                    warming.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        abandoned.set()
+                return httpx.Response(200, json={"message": {"content": "Backup answered."}})
+
+            async_client = httpx.AsyncClient
+            with (patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
+                      transport=httpx.MockTransport(response), **kwargs)),
+                  patch.object(OllamaModelClient, "require_installed_model")):
+                client = ModelProviderRegistry.create_default().resolve(profile)
+                client.start_voice_preload()
+                await warming.wait()
+                result = await client.agenerate_text([ModelMessage(role="user", content="Read the result")],
+                                                     primary_voice_timeout=client.local_voice_timeout())
+                await abandoned.wait()
+                return result
+
+        result = asyncio.run(asyncio.wait_for(trial(), 2))
+        self.assertEqual(result.content, "Backup answered.")
+        self.assertEqual(result.usage["model_fallback"]["attempts"][0]["category"], "timeout")
+        self.assertEqual(posted, [(profile.model, []), ("cold-runner-backup:9b", [
+            {"role": "user", "content": "Read the result"},
+        ])])
+
+    def test_standby_prepares_first_decode_without_changing_reply_deadline(self):
+        profile = ModelProfileDefinition(
+            name="Standby runner fixture", provider="ollama", model="standby-runner:27b",
+            base_url="http://127.0.0.1:19566",
+            parameters={"num_ctx": 12288, "num_gpu": 0, "request_timeout_seconds": 20, "think": False},
+        )
+        posted = []
+
+        def response(request):
+            posted.append((json.loads(request.content), request.extensions["timeout"]["read"]))
+            return httpx.Response(200, json={"message": {"content": "Ready"}})
+
+        async def trial():
+            client = OllamaModelClient(profile, LLMEnvironmentConfig())
+            client.start_voice_preload(standby=True)
+            client.start_voice_preload(standby=True)
+            await client.agenerate_text([ModelMessage(role="user", content="My voice request")])
+
+        async_client = httpx.AsyncClient
+        with (patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
+                  transport=httpx.MockTransport(response), **kwargs)),
+              patch.object(OllamaModelClient, "require_installed_model") as installed):
+            asyncio.run(trial())
+        installed.assert_called_once()
+        self.assertEqual(len(posted), 2)
+        warmup, timeout = posted[0]
+        self.assertEqual(warmup["messages"], [{"role": "user", "content": "Ready?"}])
+        self.assertEqual(warmup["options"], {"num_ctx": 12288, "num_gpu": 0, "num_predict": 1})
+        self.assertNotIn("tools", warmup)
+        self.assertEqual(timeout, 180)
+        reply, timeout = posted[1]
+        self.assertEqual(reply["messages"], [{"role": "user", "content": "My voice request"}])
+        self.assertEqual(timeout, 20)
+
+    def test_voice_cuda_error_skips_repeat_attempts_until_the_primary_succeeds(self):
+        profile = ModelProfileDefinition(
+            name="GPU voice fixture", provider="ollama", model="cuda-fixture:27b",
+            base_url="http://localhost:11434",
+            parameters={"voice_primary_timeout_seconds": 1, "cpu_fallback_on_cuda_error": False},
+            fallback_models=[{"model": "cuda-fixture-backup:9b"}],
+        )
+        requests = []
+
+        def response(request):
+            payload = json.loads(request.content)
+            requests.append(payload["model"])
+            if len(requests) == 1:
+                return httpx.Response(500, json={"error": "CUDA error: an illegal instruction was encountered"})
+            return httpx.Response(200, json={"message": {"content": "Verified."}})
+
+        async def trial():
+            client = ModelProviderRegistry.create_default().resolve(profile)
+            prompt = [ModelMessage(role="user", content="Read the result")]
+            deadline = client.local_voice_timeout()
+            first = await client.agenerate_text(prompt, primary_voice_timeout=deadline)
+            client.start_voice_preload()
+            second = await client.agenerate_text(prompt, primary_voice_timeout=deadline)
+            await client.agenerate_text(prompt)
+            recovered = await client.agenerate_text(prompt, primary_voice_timeout=deadline)
+            return first, second, recovered
+
+        async_client = httpx.AsyncClient
+        with patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
+                transport=httpx.MockTransport(response), **kwargs)):
+            first, second, recovered = asyncio.run(trial())
+        self.assertEqual(requests, [profile.model, "cuda-fixture-backup:9b", "cuda-fixture-backup:9b",
+                                    profile.model, profile.model])
+        self.assertEqual(first.usage["model_fallback"]["attempts"][0]["error_type"], "HTTPStatusError")
+        self.assertEqual(second.usage["model_fallback"]["attempts"][0]["error_type"], "OllamaVoiceRunnerCoolingDown")
+        self.assertNotIn("model_fallback", recovered.usage)
+
+    def test_voice_preview_skips_preload_during_scheduled_inference(self):
+        profile = ModelProfileDefinition(
+            name="Scheduled runner fixture", provider="ollama", model="schedule-fixture:9b",
+            base_url="http://127.0.0.1:19556",
+        )
+        posts = []
+
+        async def trial():
+            running, release = asyncio.Event(), asyncio.Event()
+
+            async def response(request):
+                sent = json.loads(request.content)["messages"]
+                posts.append(sent)
+                running.set()
+                await release.wait()
+                return httpx.Response(200, json={"message": {"content": "Scheduled result."}})
+
+            async_client = httpx.AsyncClient
+            with patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
+                    transport=httpx.MockTransport(response), **kwargs)):
+                client = OllamaModelClient(profile, LLMEnvironmentConfig())
+                marker = SCHEDULED_INFERENCE.set(True)
+                try:
+                    scheduled = asyncio.create_task(client.agenerate_text([ModelMessage(role="user", content="Schedule")]))
+                finally:
+                    SCHEDULED_INFERENCE.reset(marker)
+                await running.wait()
+                client.start_voice_preload()
+                await asyncio.sleep(0)
+                release.set()
+                self.assertEqual((await scheduled).content, "Scheduled result.")
+
+        asyncio.run(asyncio.wait_for(trial(), 2))
+        self.assertEqual(posts, [[{"role": "user", "content": "Schedule"}]])
+
+    def test_voice_preload_skips_a_remote_tag_without_breaking_the_normal_request(self):
+        profile = ModelProfileDefinition(
+            name="Nonlocal tag fixture", provider="ollama", model="remote-backed:27b",
+            base_url="http://127.0.0.1:19543",
+        )
+        posted = []
+
+        def response(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": []})
+            posted.append(json.loads(request.content))
+            return httpx.Response(200, json={"message": {"content": "Verified."}})
+
+        async def trial():
+            client = OllamaModelClient(profile, LLMEnvironmentConfig())
+            client.start_voice_preload()
+            return await client.agenerate_text([ModelMessage(role="user", content="Continue")])
+
+        async_client = httpx.AsyncClient
+        tags = httpx.Response(200, request=httpx.Request("GET", profile.base_url + "/api/tags"), json={"models": [{
+            "name": profile.model, "size": 3000, "details": {"format": "gguf"}, "remote_host": "ollama.com",
+        }]})
+        with (patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
+                  transport=httpx.MockTransport(response), **kwargs)),
+              patch("app.llm.ollama.httpx.get", return_value=tags)):
+            self.assertEqual(asyncio.run(trial()).content, "Verified.")
+        self.assertEqual([[item["content"] for item in payload["messages"]] for payload in posted], [["Continue"]])
+
+    def test_voice_preload_keeps_automatic_placement_after_an_unrelated_cpu_load(self):
+        profile = ModelProfileDefinition(
+            name="Automatic voice fixture", provider="ollama", model="preload-placement:27b",
+            base_url="http://127.0.0.1:19543", parameters={"num_ctx": 12288},
+        )
+        posted = []
+
+        def response(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [{"name": profile.model, "size_vram": 0,
+                                                            "context_length": 12288}]})
+            posted.append(json.loads(request.content))
+            return httpx.Response(200, json={"message": {"content": "Verified."}})
+
+        async def trial():
+            client = OllamaModelClient(profile, LLMEnvironmentConfig())
+            client.start_voice_preload()
+            await client.agenerate_text([ModelMessage(role="user", content="Continue")])
+
+        async_client = httpx.AsyncClient
+        with (patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
+                  transport=httpx.MockTransport(response), **kwargs)),
+              patch.object(OllamaModelClient, "require_installed_model")):
+            asyncio.run(trial())
+        self.assertEqual(len(posted), 2)
+        self.assertEqual(posted[0]["messages"], [])
+        self.assertTrue(all(row["options"] == {"num_ctx": 12288} for row in posted))
+
+
+    @patch("app.llm.ollama.httpx.post")
+    def test_ollama_preserves_other_failures_and_explicit_runner_settings(self, post):
+        local = "http://127.0.0.1:11434"
+        cuda_error = "CUDA error: an illegal instruction was encountered"
+        scenarios = [
+            (local, {}, 500, "model failed for another reason", 1),
+            (local, {}, 429, cuda_error, 1),
+            (local, {"num_gpu": 0}, 500, cuda_error, 1),
+            (local, {"cpu_fallback_on_cuda_error": False}, 500, cuda_error, 1),
+            ("http://ollama.example.test:11434", {}, 500, cuda_error, 1),
+            (local, {}, 500, cuda_error, 2),
+        ]
+        for base_url, parameters, status, error, attempts in scenarios:
+            with self.subTest(base_url=base_url, parameters=parameters, status=status, error=error):
+                post.reset_mock()
+                post.return_value = httpx.Response(status, json={"error": error},
+                                                  request=httpx.Request("POST", base_url + "/api/chat"))
+                client = OllamaModelClient(ModelProfileDefinition(name="Fixture", provider="ollama", model="fixture",
+                                                                 base_url=base_url, parameters=parameters),
+                                           LLMEnvironmentConfig())
+                with self.assertRaises(httpx.HTTPStatusError):
+                    client.generate_text([ModelMessage(role="user", content="hello")])
+                self.assertEqual(post.call_count, attempts)
+
+    @patch("app.llm.ollama.httpx.post")
+    def test_ollama_passes_model_native_thinking_and_runner_retention(self, post):
+        post.return_value.json.return_value = {"message": {"content": "Verified"}}
+        profiles = (
+            ({"think": "low", "enable_thinking": True, "keep_alive": "20m"}, "low", "20m"),
+            ({"enable_thinking": False, "keep_alive": -1}, False, -1),
+            ({"think": False, "enable_thinking": True, "keep_alive": 0}, False, 0),
+        )
+        for parameters, think, keep_alive in profiles:
+            with self.subTest(parameters=parameters):
+                profile = ModelProfileDefinition(name="Model settings", provider="ollama", model="fixture",
+                                                 parameters=parameters)
+                OllamaModelClient(profile, LLMEnvironmentConfig()).generate_text(
+                    [ModelMessage(role="user", content="Check the result")])
+                payload = post.call_args.kwargs["json"]
+                self.assertEqual(payload["think"], think)
+                self.assertEqual(payload["keep_alive"], keep_alive)
+
+    @patch("app.llm.ollama.httpx.post")
+    def test_ollama_uses_native_tool_name_for_tool_results(self, post):
+        post.return_value.json.return_value = {"message": {"content": "Verified"}}
+        profile = ModelProfileDefinition(name="Local model", provider="ollama", model="fixture")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        client.generate_text([ModelMessage(role="tool", tool_call_id="call-1", name="agency_capability",
+                                           content='{"status":"ok"}')])
+        self.assertEqual(post.call_args.kwargs["json"]["messages"], [
+            {"role": "tool", "tool_call_id": "call-1", "tool_name": "agency_capability", "content": '{"status":"ok"}'}
+        ])
+
+    @patch("app.llm.ollama.httpx.post")
+    def test_ollama_keeps_malformed_arguments_repairable_and_anonymous_calls_distinct(self, post):
+        post.return_value.json.return_value = {"message": {"tool_calls": [
+            {"function": {"name": "run_command", "arguments": '["Get-Content notes.txt"]'}},
+            {"id": "provider-id", "function": {"name": "run_command", "arguments": '{"command":"Get-Location"}'}},
+        ]}}
+        profile = ModelProfileDefinition(name="Local model", provider="ollama", model="fixture")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        first, later = (client.generate_text([]).tool_calls for _ in range(2))
+        self.assertNotEqual(first[0].id, later[0].id)
+        self.assertEqual(first[0].arguments, {"raw": '["Get-Content notes.txt"]'})
+        self.assertEqual(first[1].id, "provider-id")
+        self.assertEqual(first[1].arguments, {"command": "Get-Location"})
 
 
 if __name__ == "__main__":

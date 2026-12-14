@@ -1,14 +1,20 @@
 """Shared paired-desktop dispatch; local consent remains in the bridge client."""
 import asyncio
 from contextlib import suppress
+from app.tools.consolidation import normalize_desktop_arguments
 
 DESKTOP_TOOL_IDS = {"agency.connector.desktop_browser", "agency.connector.desktop_apps"}
+_WINDOW_READ_GUIDANCE = (
+    "The title field names the application window. For a question about document text or a heading, "
+    "read the visible text from the returned elements. An editor element's value is its document text."
+)
 
 
 async def run_desktop_tool(context, *, owner_user_id, tool_id, arguments,
                            source_execution_id=None, workflow_id=None):
     if tool_id not in DESKTOP_TOOL_IDS or not owner_user_id:
         return {"status": "blocked", "message": "An authenticated desktop owner is required."}
+    arguments = normalize_desktop_arguments(tool_id, arguments)
     if tool_id == "agency.connector.desktop_browser":
         from app.services.desktop_browser import broker
     else:
@@ -42,7 +48,11 @@ async def run_desktop_tool(context, *, owner_user_id, tool_id, arguments,
                 with suppress(asyncio.CancelledError):
                     await command
                 return {"status": "stopped", "message": "Source execution or goal stopped desktop control."}
-        return await command
+        result = await command
+        if (tool_id == "agency.connector.desktop_apps" and arguments.get("action") == "read"
+                and result.get("status") == "ok"):
+            return {**result, "next_action": _WINDOW_READ_GUIDANCE}
+        return result
     except asyncio.CancelledError:
         # Chat Stop cancels the coroutine. Revoke pending local review as well;
         # clearing only the server future could leave a delivered action usable.

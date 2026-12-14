@@ -196,6 +196,8 @@ database_exports/*.json
 !/docs/main-agent-capability-trials.md
 
 !/docs/agent-harness.md
+!/docs/ollama-voice-assistant-uat.md
+!/docs/jarvis-learning.md
 
 # Local Windows companion dependencies
 .venv-desktop/

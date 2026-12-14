@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import mimetypes
 import os
 import shutil
@@ -133,29 +134,17 @@ def generate_voice(
 
 
 def _generate_with_system_tts(request: VoiceGenerateInput, *, storage_key: str) -> dict[str, Any]:
-    command = _system_tts_command()
-    if command is None:
-        return {
-            **_base_result(request, provider="system_tts", storage_key=storage_key),
-            "status": "setup_required",
-            "warnings": ["No local system TTS binary found. Install espeak/espeak-ng or use macOS say."],
-            "setup": _setup_instructions("system_tts"),
-        }
-
-    binary, output_suffix = command
-    storage_key = _replace_suffix(storage_key, output_suffix)
-    content_type = mimetypes.guess_type(f"output{output_suffix}")[0] or "audio/wav"
     with tempfile.TemporaryDirectory() as temp_dir:
-        output_path = Path(temp_dir) / f"agency-voice-{uuid4().hex}{output_suffix}"
-        # Run local TTS directly without shell expansion so text cannot alter the command boundary.
-        args = _system_tts_args(binary, output_path, request)
-        completed = subprocess.run(args, check=False, capture_output=True, text=True, timeout=90)
-        if completed.returncode != 0:
-            raise ToolExecutionError(
-                f"Local system TTS failed with exit code {completed.returncode}: {completed.stderr.strip()}"
-            )
-        if not output_path.exists() or output_path.stat().st_size == 0:
-            raise ToolExecutionError("Local system TTS did not produce an audio file.")
+        try:
+            output_path, content_type = render_system_speech(request.text, Path(temp_dir), voice=request.voice)
+        except LocalVoiceUnavailable as exc:
+            return {
+                **_base_result(request, provider="system_tts", storage_key=storage_key),
+                "status": "setup_required",
+                "warnings": [str(exc)],
+                "setup": _setup_instructions("system_tts"),
+            }
+        storage_key = _replace_suffix(storage_key, output_path.suffix)
         published = publish_media(
             file_path=str(output_path),
             storage_key=storage_key,
@@ -253,26 +242,69 @@ def _resolve_provider(request: VoiceGenerateInput) -> str:
     raise ToolExecutionError(f"Unsupported voice provider: {request.provider}")
 
 
+class LocalVoiceUnavailable(ToolExecutionError):
+    pass
+
+
+def render_system_speech(
+        text: str, directory: Path, *, voice: str | None = None,
+        espeak_pacing: tuple[int, int] | None = None,
+) -> tuple[Path, str]:
+    """Render local speech to a file owned by the caller's temporary directory."""
+    command = _system_tts_command()
+    if command is None:
+        raise LocalVoiceUnavailable("Install espeak-ng or use the built-in macOS or Windows speech engine.")
+    binary, suffix = command
+    output_path = directory / f"agency-voice-{uuid4().hex}{suffix}"
+    if binary == "powershell.exe":
+        # Pass text, voice name, and file path as data on stdin.
+        script = (
+            "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; "
+            "$inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json; "
+            "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            "try { if ($inputData.voice) { $synth.SelectVoice($inputData.voice) }; "
+            "$synth.SetOutputToWaveFile($inputData.path); $synth.Speak([string]$inputData.text) } "
+            "finally { $synth.Dispose() }"
+        )
+        completed = subprocess.run(
+            [binary, "-NoProfile", "-NonInteractive", "-Command", script],
+            input=json.dumps({"text": text, "path": str(output_path), "voice": voice}),
+            check=False, capture_output=True, text=True, timeout=90,
+        )
+    else:
+        args = _system_tts_args(binary, output_path, text=text, voice=voice)
+        if espeak_pacing is not None and binary in {"espeak-ng", "espeak"}:
+            rate, word_gap = espeak_pacing
+            args[1:1] = ["-s", str(rate), "-g", str(word_gap)]
+        completed = subprocess.run(args, check=False, capture_output=True, text=True, timeout=90)
+    if completed.returncode != 0:
+        raise ToolExecutionError(
+            f"Local system TTS failed with exit code {completed.returncode}: {completed.stderr.strip()}"
+        )
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise ToolExecutionError("Local system TTS did not produce an audio file.")
+    return output_path, mimetypes.guess_type(output_path.name)[0] or "audio/wav"
+
+
 def _system_tts_command() -> tuple[str, str] | None:
     if shutil.which("say"):
         return "say", ".aiff"
     for candidate in ("espeak-ng", "espeak"):
         if shutil.which(candidate):
             return candidate, ".wav"
+    if os.name == "nt" and shutil.which("powershell.exe"):
+        return "powershell.exe", ".wav"
     return None
 
 
-def _system_tts_args(binary: str, output_path: Path, request: VoiceGenerateInput) -> list[str]:
+def _system_tts_args(binary: str, output_path: Path, *, text: str, voice: str | None) -> list[str]:
     if binary == "say":
         args = [binary, "-o", str(output_path)]
-        if request.voice:
-            args.extend(["-v", request.voice])
-        args.append(request.text)
-        return args
-    args = [binary, "-w", str(output_path)]
-    if request.voice:
-        args.extend(["-v", request.voice])
-    args.append(request.text)
+    else:
+        args = [binary, "-w", str(output_path)]
+    if voice:
+        args.extend(["-v", voice])
+    args.append(text)
     return args
 
 
@@ -309,7 +341,7 @@ def _setup_instructions(provider: str) -> dict[str, Any]:
     if provider == "system_tts":
         return {
             "local_first": True,
-            "install_options": ["macOS say is built in", "brew install espeak-ng", "apt-get install espeak-ng"],
+            "install_options": ["macOS say", "Windows System.Speech", "brew install espeak-ng", "apt-get install espeak-ng"],
         }
     if provider == "openvoice_local":
         return {

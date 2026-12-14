@@ -146,6 +146,9 @@ class RuntimeAdapterRegistry:
             runtime_adapter_id: Optional[str] = None,
             goal_id: str | None = None,
             child_invocation_key: str | None = None,
+            *,
+            conversation_launch_approval_id: str | None = None,
+            conversation_voice_origin: bool = False,
     ) -> Execution:
         launch_identity = None
         child_id = None
@@ -167,6 +170,8 @@ class RuntimeAdapterRegistry:
         workflow = await self.workflow_repository.get_workflow(workflow_id)
         if workflow is None:
             raise WorkflowNotFoundError(f"Workflow '{workflow_id}' was not found")
+        if workflow.is_rejected_draft:
+            raise ValueError(f"Workflow '{workflow.name}' is a declined draft and requires owner activation before launch")
         requested_adapter_id = _normalized_runtime_adapter_id(runtime_adapter_id)
         adapter = await self._resolve_adapter_for_workflow(workflow, requested_adapter_id)
         agent_ids = [agent.id for agent in workflow.agent_definitions]
@@ -206,6 +211,14 @@ class RuntimeAdapterRegistry:
             include_workflow_member_maxima=True,
         )
         execution.metadata["runtime_policy"] = runtime_policy.model_dump()
+        if conversation_voice_origin:
+            execution.metadata["conversation_voice_origin"] = True
+        if execution.trigger_type == "conversation":
+            for key in ("conversation_id", "origin_message_id", "requested_by_profile_id", "turn_handoff"):
+                if key in trigger:
+                    execution.metadata[key] = trigger[key]
+            if conversation_launch_approval_id is not None:
+                execution.metadata["conversation_launch_approval_id"] = conversation_launch_approval_id
         if launch_identity is not None:
             prepare_once = getattr(adapter, "prepare_execution_once", None)
             if not callable(prepare_once):

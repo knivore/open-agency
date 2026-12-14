@@ -2281,9 +2281,12 @@ class ToolRuntimeExecutor:
         self._publish_policy_event(tool_name, policy_verdict, actor=actor)
         if self.context is None:
             return self._context_required_response(tool_name, actor=actor)
+        workflow_id = str(payload.get("workflow_id") or "")
         try:
+            await self._require_workflow_owner_for_tool(workflow_id, actor=actor)
             result = await WorkflowService(self.context).workflow_monitoring_events(
-                str(payload.get("workflow_id") or ""))
+                workflow_id, findings_limit=payload.get("findings_limit"),
+            )
         except WorkflowNotFoundError as exc:
             return build_tool_run_response(
                 verdict="warn",
@@ -2388,9 +2391,11 @@ class ToolRuntimeExecutor:
         self._publish_policy_event(tool_name, policy_verdict, actor=actor)
         if self.context is None:
             return self._context_required_response(tool_name, actor=actor)
+        workflow_id = str(payload.get("workflow_id") or "")
         try:
+            await self._require_workflow_owner_for_tool(workflow_id, actor=actor)
             result = await WorkflowService(self.context).create_workflow_improvement_proposal(
-                str(payload.get("workflow_id") or ""),
+                workflow_id,
                 payload,
             )
         except (WorkflowNotFoundError, ValueError) as exc:
@@ -2423,9 +2428,11 @@ class ToolRuntimeExecutor:
         self._publish_policy_event(tool_name, policy_verdict, actor=actor)
         if self.context is None:
             return self._context_required_response(tool_name, actor=actor)
+        workflow_id = str(payload.get("workflow_id") or "")
         try:
+            await self._require_workflow_owner_for_tool(workflow_id, actor=actor)
             result = await WorkflowService(self.context).update_workflow_improvement_proposal(
-                str(payload.get("workflow_id") or ""),
+                workflow_id,
                 str(payload.get("proposal_id") or ""),
                 payload.get("patch") if isinstance(payload.get("patch"), dict) else {},
             )
@@ -4811,6 +4818,17 @@ class ToolRuntimeExecutor:
         if self.context is None:
             return self._context_required_response(SYSTEM_MEMORY_LIST_TOOL_ID, actor=actor)
         current_user = await self._current_user(actor)
+        if lesson_workflow_id := _optional_string(payload.get("lesson_workflow_id")):
+            from app.services.workflow_reviews import WorkflowReviewService
+
+            lessons = await WorkflowReviewService(self.context).recall_lessons(
+                lesson_workflow_id, current_user=current_user,
+            ) if policy_verdict.outcome != "deny" else []
+            return build_tool_run_response(
+                verdict=policy_verdict.outcome, policy_verdict=policy_verdict,
+                result={"status": "ok", "validated_lessons": lessons[:int(payload.get("limit") or 20)]},
+                patch=None, dry_run=True, actor=actor,
+            )
         service = MemoryService(self.context)
         memories = await service.list_memories(
             scope=payload.get("scope") if isinstance(payload.get("scope"), str) else None,
@@ -4821,7 +4839,8 @@ class ToolRuntimeExecutor:
         return build_tool_run_response(
             verdict=policy_verdict.outcome,
             policy_verdict=policy_verdict,
-            result={"status": "ok", "memories": [item.model_dump(mode="json") for item in memories]},
+            result={"status": "ok", "memories": [item.model_dump(mode="json") for item in memories
+                                                  if item.memory_type != MemoryType.WORKFLOW_LESSON]},
             patch=None,
             dry_run=True,
             actor=actor,
@@ -5395,6 +5414,13 @@ class ToolRuntimeExecutor:
         if hasattr(self.context.user_repo, "get"):
             return await self.context.user_repo.get(actor)
         return None
+
+    async def _require_workflow_owner_for_tool(self, workflow_id: str, *, actor: str | None) -> None:
+        from app.services.execution_access import can_read_workflow
+
+        workflow = await self.context.workflow_repo.get(workflow_id)
+        if not can_read_workflow(workflow, await self._current_user(actor)):
+            raise WorkflowNotFoundError(f"Workflow '{workflow_id}' not found")
 
     async def _execution_for_actor(self, execution_id: str, *, actor: str | None):
         """Resolve an execution only when the authenticated actor owns it or is an admin."""

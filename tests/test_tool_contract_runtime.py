@@ -331,6 +331,7 @@ class ToolContractRuntimeTests(unittest.TestCase):
                     name="Workflow Navigation",
                     entrypoint="node-1",
                     metadata={
+                        "created_by": "user-contract",
                         "visible_to_main_agent": True,
                         "runtime_governance": {"token_budget": {"run_total_tokens": 1234}},
                     },

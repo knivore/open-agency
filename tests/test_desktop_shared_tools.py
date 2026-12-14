@@ -53,6 +53,13 @@ class SharedDesktopToolTests(unittest.IsolatedAsyncioTestCase):
         self.broker.finish("owner", command["id"], {"status": "ok", "tabs": tabs})
         self.assertEqual((await task)["tabs"], tabs)
 
+        read = asyncio.create_task(self.call({"action": "read", "tab_id": "7"}))
+        authorized = await self.pending(read)
+        self.assertEqual(authorized["action"], "read")
+        self.assertEqual(authorized["tab_id"], 7)
+        self.broker.finish("owner", authorized["id"], {"status": "ok", "text": "Fixture notes"})
+        self.assertEqual((await read)["text"], "Fixture notes")
+
     async def test_native_apps_share_the_same_workflow_owner_routing(self):
         broker = DesktopAppsBroker()
         broker.pair(broker.begin_pairing("owner")["pairing_code"])
@@ -60,7 +67,21 @@ class SharedDesktopToolTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.desktop_apps.broker", broker):
             result = await self.executor.aexecute(self.tools["agency.connector.desktop_apps"],
                                                   {"action": "status"}, self.execution_context)
-        self.assertEqual(result["status"], "connected")
+            self.assertEqual(result["status"], "connected")
+
+            read = asyncio.create_task(self.executor.aexecute(self.tools["agency.connector.desktop_apps"],
+                                                               {"action": "read_window", "window_id": "61"},
+                                                               self.execution_context))
+            async with asyncio.timeout(2):
+                while not broker.sessions["owner"]["command"]:
+                    await asyncio.sleep(0.01)
+            command = broker.poll("owner")["command"]
+            self.assertEqual((command["action"], command["window_id"]), ("read", 61))
+            broker.finish("owner", command["id"], {"status": "ok", "title": "Fixture - Notepad",
+                                                  "elements": [{"control_type": "Edit", "value": "Fixture heading"}]})
+            reading = await read
+        self.assertEqual(reading["elements"][0]["value"], "Fixture heading")
+        self.assertIn("title field names the application window", reading["next_action"])
 
     async def test_stopped_missing_and_mismatched_sources_cannot_pair_or_dispatch(self):
         for execution_id, workflow_id in (("missing", "workflow"), ("run", "other")):

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from uuid import uuid4
+
+from jsonschema import Draft202012Validator
 
 from app.core.time import utc_now
 from app.domain import Execution, ExecutionEventType, ExecutionStatus, ToolDefinition
@@ -38,7 +41,7 @@ class ToolService:
         return self.validation_service.validate(tool)
 
     async def test_tool(self, tool: ToolDefinition, arguments: dict, *, actor_user_id=None, goal_id=None,
-                        parent_execution_id=None, max_runtime_seconds=None):
+                        parent_execution_id=None, max_runtime_seconds=None, generated_case: dict | None = None):
         api_context = getattr(self.tool_registry.api_tool_runtime_executor, "context", None)
         if goal_id:
             from app.domain.goals import GoalStatus, TERMINAL_GOAL_STATUSES
@@ -138,17 +141,41 @@ class ToolService:
             execution.status = ExecutionStatus.COMPLETED
             execution.output_payload = output
             execution.completed_at = utc_now()
+            verdict = None
+            if generated_case is not None:
+                output_valid = Draft202012Validator(tool.output_schema).is_valid(output)
+                try:
+                    matches = json.dumps(output, sort_keys=True, allow_nan=False) == json.dumps(
+                        generated_case["expected_output"], sort_keys=True, allow_nan=False,
+                    )
+                except (TypeError, ValueError):
+                    matches = False
+                verdict = {**generated_case, "passed": output_valid and matches, "output_schema_valid": output_valid}
+                execution.metadata["generated_test_case"] = verdict
+                if not verdict["passed"]:
+                    execution.status = ExecutionStatus.FAILED
+                    execution.error = "Supplied test assertion or output schema did not pass"
             await self.execution_store.update_execution(execution)
             await self.emitter.emit(
                 state,
                 ExecutionEventType.TOOL_CALL_COMPLETED,
                 payload={"tool_id": tool.id, "tool_name": tool.name, "output": output, "audit": True},
             )
+            if verdict is not None:
+                # A callable can return normally and still fail the case. Keep both facts in the trail.
+                await self.emitter.emit(
+                    state, ExecutionEventType.EXECUTION_COMPLETED if verdict["passed"]
+                    else ExecutionEventType.EXECUTION_FAILED,
+                    payload={"mode": "tool_test", "tool_id": tool.id, "case_index": verdict["index"],
+                             "batch_id": verdict["batch_id"], "output_schema_valid": verdict["output_schema_valid"],
+                             **({"error": execution.error} if execution.error else {})},
+                )
             return {
                 "execution_id": execution.id,
                 "output": output,
                 "events": [event.model_dump(mode="json") for event in
                            await self.execution_store.list_events(execution.id)],
+                **({"case_verdict": verdict} if verdict is not None else {}),
             }
         except asyncio.CancelledError:
             execution = await self.execution_store.get_execution(execution.id) or execution
@@ -174,4 +201,10 @@ class ToolService:
                 ExecutionEventType.TOOL_CALL_FAILED,
                 payload={"tool_id": tool.id, "tool_name": tool.name, "error": message, "audit": True},
             )
+            if generated_case is not None:
+                await self.emitter.emit(
+                    state, ExecutionEventType.EXECUTION_CANCELLED if cancelled else ExecutionEventType.EXECUTION_FAILED,
+                    payload={"mode": "tool_test", "tool_id": tool.id, "case_index": generated_case["index"],
+                             "batch_id": generated_case["batch_id"], "error": message},
+                )
             raise ToolTestFailure(message, execution.id, cancelled=cancelled) from exc

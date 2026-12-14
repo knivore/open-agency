@@ -262,6 +262,91 @@ $env:ENABLE_DOCKER_INTEGRATION_TESTS = "1"
 .\.venv\Scripts\python.exe -m unittest tests.test_docker_worker_integration
 ```
 
+## Run a recorded conversation turn with local speech
+
+The focused route regression lives in `tests.conversations.test_api`. It checks that an uploaded
+transcript follows the normal main-agent turn and that only its owner can request the spoken reply.
+The [recorded turn API](frontend-api.md#recorded-conversation-turns) describes the upload and playback requests.
+
+On a native Windows backend, leave `AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR` empty to use an installed Windows
+language recognizer. Install FFmpeg on the backend's PATH for compressed formats such as WebM recordings.
+Playback uses a Windows system voice. On macOS or Linux, run
+`python -m pip install -r requirements-local-speech.txt` and point
+`AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR` at a local Faster Whisper CTranslate2 model directory. Install or download
+the speech model before submitting a request. The model directory must include its local `tokenizer.json` so
+inference can start offline. Playback uses `say` on macOS and `espeak-ng` or `espeak` on Linux.
+Final chat replies use a slower rate and wider word spacing with eSpeak. Progress and approval audio retain
+the system voice settings.
+
+For a Docker Compose backend, set `AGENCY_INSTALL_LOCAL_SPEECH=true` in the Compose environment and rebuild
+the backend. Set `AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR` to the model path inside the container. A model in the
+checkout's `local_storage/whisper-base` directory is visible at
+`/workspace/open-agency/local_storage/whisper-base` through the repository bind mount.
+The English recorded-turn fixture used Systran `base.en` with the model files and tokenizer staged together.
+[Faster Whisper base.en](https://huggingface.co/Systran/faster-whisper-base.en)
+
+For an isolated Ollama profile, `parameters.num_gpu=0` selects CPU execution and `parameters.num_ctx` sets
+the context length in tokens. Omit these parameters to use the Ollama server's runner defaults.
+
+## Verify the Windows desktop companion
+
+Run the companion check from the repository in an interactive Windows session with the desktop dependencies
+installed. It opens a disposable editor, checks that an unselected window is blocked, verifies protected-field
+exclusion and a literal edit, and closes its fixture when done.
+
+```powershell
+.\.venv-desktop\Scripts\python.exe -m desktop_companion.selftest
+```
+
+For the complete voice journey, select only a disposable inventory editor in Local Access. Follow the
+[app and terminal comparison](ollama-voice-assistant-uat.md#acceptance-runs-and-sign-off), then use Stop and
+verify that the connection is stopped. The [native Windows trial evidence](main-agent-capability-trials.md#native-windows-companion-and-powershell-by-voice-2026-12-08)
+records the exact authorized read and the independent checks for owner and window scope.
+
+## Verify the Chrome extension and Local Access pairing
+
+Run the extension's permission, consent, and Stop checks with Node:
+
+```bash
+node --test extensions/agency-chrome/background.test.cjs extensions/agency-chrome/connect.test.cjs
+```
+
+For the full pairing test, use an unpacked Agency extension in a disposable Chromium profile. Open one fixture
+page to allow and a second site to leave out. Start Connect Chrome from Local Access, deny the browser prompt
+once, then retry and allow just the selected fixture site. Ask Agency by voice for the tab's title and visible
+heading. Start a screenshot review and press Stop in the extension before approving the capture. Verify the
+browser receipt contains only the permitted tab, the spoken result matches its content, and the pending capture
+ends without an image. [Chrome extension trial](main-agent-capability-trials.md#chrome-extension-consent-and-spoken-tab-read-2026-12-08)
+
+## Verify the Main Agent's native terminal with local Ollama
+
+Run this on the host with the repository's Python dependencies installed and Ollama listening locally on port
+11434. The default model is `qwen3.5:9b`. Set `AGENCY_UAT_OLLAMA_MODEL` to select a different installed model.
+Agency accepts the standard Ollama URL `http://localhost:11434` or `http://127.0.0.1:11434` with the default
+settings. Configure `MODEL_PROVIDER_ALLOWED_HOSTS` when using an Ollama endpoint at a custom host or port.
+
+On macOS, run the following from the repository in a terminal on the Mac.
+
+```bash
+APP_ENV=test AGENCY_RUN_LOCAL_OLLAMA_UAT=1 \
+  python3 -m unittest tests.test_local_ollama_native_shell -v
+```
+
+On Windows, run the equivalent from PowerShell.
+
+```powershell
+$env:APP_ENV = 'test'
+$env:AGENCY_RUN_LOCAL_OLLAMA_UAT = '1'
+py -3.12 -m unittest tests.test_local_ollama_native_shell -v
+```
+
+The test uses an in-memory Agency conversation and a disposable directory. It saves an Ollama profile, discovers the
+installed model, and checks provider health. It then sends a request through the Main Agent and approves the exact
+scratch-file read and host probe. It checks the receipt's `host_os`, `shell`, `cwd`, and `exit_code` against the
+running host and the command output. It also checks that the final reply belongs to the original turn and contains
+the value from the file. Save the JSON result for each run. For macOS acceptance, verify `Darwin` and `bash` from
+a process started directly on the Mac.
+
 ## Notes
 
 - The legacy root tool folder has been removed. Architecture checks now enforce that app-owned modules do not

@@ -156,6 +156,23 @@ class WorkflowRevisionToolTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WorkflowHistoryContractUpgradeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_startup_exposes_procedure_binding_on_existing_agent_update_tool(self):
+        from copy import deepcopy
+
+        from app.services.agent_tools import agent_management_system_tool_definitions
+
+        context = create_test_api_context()
+        canonical = next(t for t in agent_management_system_tool_definitions() if t.id == "agency.agent.propose-update")
+        legacy = deepcopy(canonical.input_schema)
+        legacy["properties"].pop("procedure_binding")
+        saved = canonical.model_copy(update={"input_schema": legacy, "description": "Saved description"})
+        await context.tool_repo.save(saved)
+        await context.ensure_builtin_tool_seed_data()
+        upgraded = await context.tool_repo.get(saved.id)
+        self.assertEqual(upgraded.input_schema, canonical.input_schema)
+        self.assertEqual(upgraded.description, saved.description)
+        self.assertEqual(upgraded.security, saved.security)
+
     async def test_startup_upgrades_legacy_input_without_resetting_saved_policy(self):
         from copy import deepcopy
         context = create_test_api_context()

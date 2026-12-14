@@ -10,6 +10,7 @@ from app.api.context import ApiContext
 from app.core.config import get_settings
 from app.core.outbound_http import validate_model_provider_url
 from app.domain import ModelProfileDefinition, ModelProviderDefinition, ModelProviderType
+from app.llm.ollama import resolve_ollama_base_url
 
 CURATED_MODEL_OPTIONS: dict[str, list[dict[str, str]]] = {
     "openai": [
@@ -209,8 +210,8 @@ class ModelCatalogService:
         return f"{normalized}/models" if normalized.endswith("/v1") else f"{normalized}/v1/models"
 
     async def _list_ollama_models(self, provider: ModelProviderDefinition) -> dict[str, Any]:
-        base_url = self._provider_base_url(provider) or os.getenv("OLLAMA_BASE_URL") or "http://localhost:11434"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        base_url = resolve_ollama_base_url(self._provider_base_url(provider) or os.getenv("OLLAMA_BASE_URL"))
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
             response = await client.get(f"{base_url.rstrip('/')}/api/tags")
             response.raise_for_status()
         data = response.json()

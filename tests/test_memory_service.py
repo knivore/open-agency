@@ -29,6 +29,54 @@ class MemoryServiceTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.context.conversation_repo.create(self.conversation)
 
+    async def test_selective_recall_finds_older_matches_and_keeps_the_current_conversation(self) -> None:
+        now = datetime.now(timezone.utc)
+        await self.context.memory_repo.create(MemoryRecord(
+            id="older-match", scope="user", created_by_user_id=self.user.id,
+            content="The garden project binder is violet.",
+            updated_at=now - timedelta(days=30),
+        ))
+        for index in range(40):
+            await self.context.memory_repo.create(MemoryRecord(
+                id=f"recent-{index}", scope="user", created_by_user_id=self.user.id,
+                content=f"The workshop shelf label is number {index}.", updated_at=now,
+            ))
+        for item in (
+            MemoryRecord(id="another-owner", scope="user", created_by_user_id="different",
+                         content="The garden project binder is orange."),
+            MemoryRecord(id="archived", scope="user", created_by_user_id=self.user.id,
+                         content="The garden project binder is blue.", status="archived"),
+            MemoryRecord(id="sensitive", scope="user", created_by_user_id=self.user.id,
+                         content="The garden project binder is green.", sensitive=True),
+            MemoryRecord(id="local", scope="conversation", conversation_id=self.conversation.id,
+                         content="Use the side door today."),
+        ):
+            await self.context.memory_repo.create(item)
+
+        for query, expected in (
+            ("What color is my garden project binder?", {"older-match", "local"}),
+            ("What is six plus seven?", {"local"}),
+        ):
+            with self.subTest(query=query):
+                found = await self.service.retrieve_for_conversation(
+                    conversation=self.conversation, query=query, relevant_only=True,
+                )
+                self.assertEqual({item.id for item in found}, expected)
+        listed = await self.service.retrieve_for_conversation(conversation=self.conversation)
+        self.assertTrue(any(item.id.startswith("recent-") for item in listed))
+
+    def test_automatic_memory_prompt_caps_large_receipts(self) -> None:
+        memories = [MemoryRecord(scope="global", content=f"Important note {i}. " * 1000) for i in range(20)]
+        prompt = self.service.format_for_prompt(memories, max_chars=800)
+        self.assertIn("Important note 0", prompt)
+        self.assertNotIn("Important note 19", prompt)
+        self.assertLessEqual(len(prompt), 800)
+        layered = self.service.format_operational_context_for_prompt(
+            {"facts_and_preferences": memories}, max_chars=600,
+        )
+        self.assertIn("Facts and preferences", layered)
+        self.assertLessEqual(len(layered), 600)
+
     async def test_create_daily_summary_and_list_recent_summaries(self) -> None:
         now = datetime.now(timezone.utc)
         created = await self.service.create_daily_summary_memory(

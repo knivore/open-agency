@@ -30,6 +30,8 @@ def _memory_list_input_schema() -> dict[str, Any]:
         "type": "object",
         "properties": {
             "scope": {**MEMORY_SCOPE_SCHEMA, "description": "Optional memory scope filter."},
+            "lesson_workflow_id": {"type": "string", "minLength": 1,
+                                   "description": "Read only validated lessons for this exact workflow ID."},
             "query": {"type": ["string", "null"], "description": "Optional text filter."},
             "limit": {
                 "type": "integer",

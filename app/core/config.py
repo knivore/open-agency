@@ -59,7 +59,7 @@ class Settings(BaseSettings):
         alias="AGENCY_OPTIONAL_MODULE_ENTRY_POINTS_ENABLED",
     )
     agency_expected_optional_modules: str = Field(default="", alias="AGENCY_EXPECTED_OPTIONAL_MODULES")
-    workflow_scheduler_enabled: bool = Field(default=False, alias="WORKFLOW_SCHEDULER_ENABLED")
+    workflow_scheduler_enabled: bool = Field(default=True, alias="WORKFLOW_SCHEDULER_ENABLED")
     workflow_scheduler_interval_seconds: int = Field(default=30, alias="WORKFLOW_SCHEDULER_INTERVAL_SECONDS")
     # Durable waits are checked independently of the workflow scheduler so a
     # resumed execution does not need to wait for the scheduler's cadence.
@@ -204,6 +204,8 @@ class Settings(BaseSettings):
         alias="MAIN_AGENT_WORKFLOW_MUTATION_ENABLED",
     )
     main_agent_tool_mutation_enabled: bool = Field(default=True, alias="MAIN_AGENT_TOOL_MUTATION_ENABLED")
+    main_agent_delegated_approvals_enabled: bool = Field(default=True, alias="MAIN_AGENT_DELEGATED_APPROVALS_ENABLED")
+    main_agent_terminal_first: bool = Field(default=True, alias="MAIN_AGENT_TERMINAL_FIRST")
     # Router controls are opt-in and bounded so a missing rollout configuration
     # keeps the legacy main-agent path available while still supporting routing.
     main_agent_router_enabled: bool = Field(default=False, alias="MAIN_AGENT_ROUTER_ENABLED")
@@ -358,8 +360,8 @@ class Settings(BaseSettings):
         alias="AGENT_CONTEXT_COMPACTION_PERSIST_CONTEXT_PACK_DEFAULT",
     )
     llm_request_timeout_seconds: float = Field(default=15.0, alias="LLM_REQUEST_TIMEOUT_SECONDS")
-    # Local Ollama/OpenAI-compatible endpoints are intentionally opt-in by
-    # host, keeping provider URL validation fail-closed for arbitrary hosts.
+    # Custom model endpoints require an allowed host. The provider validator
+    # also accepts Ollama's standard local HTTP endpoint.
     model_provider_allowed_hosts: str = Field(
         default="host.docker.internal",
         alias="MODEL_PROVIDER_ALLOWED_HOSTS",
@@ -371,19 +373,19 @@ class Settings(BaseSettings):
         default=False,
         alias="MEMORY_EMBEDDING_WRITE_ERRORS_STRICT",
     )
-    memory_retrieval_v2_enabled: bool = Field(default=False, alias="MEMORY_RETRIEVAL_V2_ENABLED")
+    memory_retrieval_v2_enabled: bool = Field(default=True, alias="MEMORY_RETRIEVAL_V2_ENABLED")
     memory_context_pack_enabled: bool = Field(default=True, alias="MEMORY_CONTEXT_PACK_ENABLED")
     memory_context_pack_auto_create_enabled: bool = Field(
-        default=False,
+        default=True,
         alias="MEMORY_CONTEXT_PACK_AUTO_CREATE_ENABLED",
     )
     memory_context_pack_prompt_injection_enabled: bool = Field(
-        default=False,
+        default=True,
         alias="MEMORY_CONTEXT_PACK_PROMPT_INJECTION_ENABLED",
     )
     memory_context_pack_prompt_limit: int = Field(default=1, alias="MEMORY_CONTEXT_PACK_PROMPT_LIMIT")
     memory_context_pack_history_compaction_enabled: bool = Field(
-        default=False,
+        default=True,
         alias="MEMORY_CONTEXT_PACK_HISTORY_COMPACTION_ENABLED",
     )
     memory_context_pack_history_recent_messages: int = Field(
@@ -450,7 +452,10 @@ class Settings(BaseSettings):
         default=0,
         alias="PERSONA_FACTORY_LLM_RETRY_ATTEMPTS",
     )
-    memory_daily_summary_enabled: bool = Field(default=False, alias="MEMORY_DAILY_SUMMARY_ENABLED")
+    memory_daily_summary_enabled: bool = Field(default=True, alias="MEMORY_DAILY_SUMMARY_ENABLED")
+    memory_daily_learning_enabled: bool = Field(default=True, alias="MEMORY_DAILY_LEARNING_ENABLED")
+    memory_daily_learning_page_budget: int = Field(default=4, ge=1, le=32, alias="MEMORY_DAILY_LEARNING_PAGE_BUDGET")
+    memory_daily_learning_lookback_days: int = Field(default=3, ge=1, le=31, alias="MEMORY_DAILY_LEARNING_LOOKBACK_DAYS")
     memory_daily_summary_timezone: str = Field(default="UTC", alias="MEMORY_DAILY_SUMMARY_TIMEZONE")
     memory_daily_summary_interval_seconds: int = Field(
         default=3600,
@@ -458,7 +463,7 @@ class Settings(BaseSettings):
     )
     memory_daily_summary_target_hour: int = Field(default=0, alias="MEMORY_DAILY_SUMMARY_TARGET_HOUR")
     memory_daily_summary_target_minute: int = Field(default=15, alias="MEMORY_DAILY_SUMMARY_TARGET_MINUTE")
-    agent_persistent_run_summary_enabled: bool = Field(default=False, alias="AGENT_PERSISTENT_RUN_SUMMARY_ENABLED")
+    agent_persistent_run_summary_enabled: bool = Field(default=True, alias="AGENT_PERSISTENT_RUN_SUMMARY_ENABLED")
     agency_internal_api_key: str | None = Field(default=None, alias="AGENCY_INTERNAL_API_KEY")
     agency_vision_provider: str = Field(default="local", alias="AGENCY_VISION_PROVIDER")
     agency_vision_model: str | None = Field(default=None, alias="AGENCY_VISION_MODEL")
@@ -469,6 +474,10 @@ class Settings(BaseSettings):
         default="whisper-1",
         alias="OPENAI_REALTIME_TRANSCRIPTION_MODEL",
     )
+    agency_local_transcription_model_dir: str | None = Field(default=None, alias="AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR")
+    agency_local_piper_model: str | None = Field(default=None, alias="AGENCY_LOCAL_PIPER_MODEL")
+    agency_local_piper_executable: str = Field(default="piper", alias="AGENCY_LOCAL_PIPER_EXECUTABLE")
+    agency_voice_wake_assets_dir: str | None = Field(default=None, alias="AGENCY_VOICE_WAKE_ASSETS_DIR")
     baidu_ocr_api_key: str | None = Field(default=None, alias="BAIDU_OCR_API_KEY", repr=False)
     baidu_ocr_secret_key: str | None = Field(default=None, alias="BAIDU_OCR_SECRET_KEY", repr=False)
     sandbox_edit_allowed_repos: str = Field(

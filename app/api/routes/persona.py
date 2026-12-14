@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from typing import Any, Literal, Optional
 
@@ -15,6 +15,9 @@ from app.runtime.native.errors import WorkflowNotFoundError
 from app.services.persona_factory import PersonaDistillationError, PersonaFactoryService, PersonaPublishError
 from app.services.persona_graph_context import PersonaGraphContextService
 from app.services.personas import PersonaConflictError, PersonaNotFoundError, PersonaService
+from app.services.memory import MemoryPermissionError, MemoryPolicyError
+from app.services.skill_evaluation import SkillEvaluationRequest, SkillEvaluations
+from app.domain.personas import DAILY_LEARNING_ORIGIN
 from app.services.workflows import WorkflowService
 
 
@@ -97,6 +100,7 @@ class PersonaDistillationItemPatchRequest(BaseModel):
 
 class PersonaApproveRequest(BaseModel):
     version: str | None = None
+    evaluation_id: str | None = None
 
 
 class PersonaRejectItemRequest(BaseModel):
@@ -171,13 +175,32 @@ class PersonaFeedbackRequest(BaseModel):
 
 def create_persona_router(context: Optional[ApiContext] = None) -> APIRouter:
     context = context or get_default_api_context()
-    router = APIRouter(tags=["Personas"])
+    async def require_private_skill_owner(request: Request) -> None:
+        params = request.path_params
+        persona_id = params.get("persona_id")
+        if run_id := params.get("run_id"):
+            run = await context.persona_distillation_run_repo.get(run_id)
+            persona_id = run.persona_id if run else None
+        elif item_id := params.get("item_id"):
+            item = await context.persona_distillation_item_repo.get(item_id)
+            persona_id = item.persona_id if item else None
+        if not persona_id:
+            return
+        persona = await context.persona_repo.get(persona_id, include_deleted=True)
+        if persona is not None and DAILY_LEARNING_ORIGIN in persona.metadata:
+            user = await resolve_current_user_if_present(request, context)
+            if user is None or user.id != persona.created_by_user_id:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Persona not found.")
+
+    router = APIRouter(tags=["Personas"], dependencies=[Depends(require_private_skill_owner)])
 
     @router.get("/persona", summary="List Personas")
     async def list_personas(request: Request, include_archived: bool = False):
-        await resolve_current_user_if_present(request, context, required_scopes=["personas:read"])
+        user = await resolve_current_user_if_present(request, context, required_scopes=["personas:read"])
         items = await PersonaService(context).list_personas(include_archived=include_archived)
-        return {"items": [item.model_dump(mode="json") for item in items]}
+        return {"items": [item.model_dump(mode="json") for item in items
+                          if DAILY_LEARNING_ORIGIN not in item.metadata
+                          or (user is not None and item.created_by_user_id == user.id)]}
 
     @router.post("/persona", summary="Create Persona")
     async def create_persona(payload: PersonaCreateRequest, request: Request):
@@ -381,14 +404,18 @@ def create_persona_router(context: Optional[ApiContext] = None) -> APIRouter:
             created_by_user_id: str | None = None,
             workspace_id: str | None = None,
     ):
-        await resolve_current_user_if_present(request, context, required_scopes=["personas:read"])
+        user = await resolve_current_user_if_present(request, context, required_scopes=["personas:read"])
         try:
-            return await PersonaFactoryService(context).list_runs(
+            result = await PersonaFactoryService(context).list_runs(
                 persona_id=persona_id,
                 status=status_filter,
                 created_by_user_id=created_by_user_id,
                 workspace_id=workspace_id,
             )
+            private_ids = {item.id for item in await context.persona_repo.list(include_deleted=True)
+                           if DAILY_LEARNING_ORIGIN in item.metadata
+                           and (user is None or item.created_by_user_id != user.id)}
+            return {"items": [item for item in result["items"] if item["persona_id"] not in private_ids]}
         except PersonaDistillationError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
@@ -739,6 +766,21 @@ def create_persona_router(context: Optional[ApiContext] = None) -> APIRouter:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         return run.model_dump(mode="json")
 
+    @router.post("/persona-factory/runs/{run_id}/evaluate-skill", summary="Evaluate Learned Skill Draft")
+    async def evaluate_skill(run_id: str, payload: SkillEvaluationRequest, request: Request):
+        current_user = await resolve_current_user(request, context, required_scopes=["personas:write"])
+        try:
+            result = await SkillEvaluations(context).evaluate(run_id, payload, current_user)
+        except MemoryPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except MemoryPolicyError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Skill draft not found.")
+        return result
+
     @router.post("/persona-factory/runs/{run_id}/approve", summary="Approve Persona Draft")
     async def approve_persona_run(run_id: str, payload: PersonaApproveRequest, request: Request):
         current_user = await resolve_current_user(request, context, required_scopes=["personas:write"])
@@ -747,6 +789,7 @@ def create_persona_router(context: Optional[ApiContext] = None) -> APIRouter:
                 run_id,
                 current_user=current_user,
                 version=payload.version,
+                evaluation_id=payload.evaluation_id,
             )
         except (PersonaDistillationError, PersonaNotFoundError) as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc

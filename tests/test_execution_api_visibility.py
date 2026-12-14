@@ -184,7 +184,7 @@ class ExecutionApiVisibilityTests(unittest.TestCase):
         self.assertEqual(payload["replacement"]["replaces_execution"]["id"], "execution-old")
         self.assertEqual(payload["replacement"]["replaced_by_executions"][0]["id"], "execution-next")
 
-    def test_retry_failed_execution_task_queues_replacement_execution(self):
+    def test_retry_agent_node_uses_the_saved_structured_failure_receipt(self):
         workflow = WorkflowDefinition(
             id="workflow-retry-task",
             name="Retry Task Workflow",
@@ -200,7 +200,7 @@ class ExecutionApiVisibilityTests(unittest.TestCase):
                 WorkflowNodeDefinition(
                     id="node-task-retry",
                     name="Retry failed task",
-                    node_type="task",
+                    node_type="agent",
                     task_id="task-retry",
                 )
             ],
@@ -210,6 +210,7 @@ class ExecutionApiVisibilityTests(unittest.TestCase):
             workflow_id=workflow.id,
             runtime_adapter_id="native",
             status=ExecutionStatus.FAILED,
+            output_payload={"node_outputs": {"node-task-retry": {"status": "failed", "error": "Missing input"}}},
             input_payload={"topic": "retry"},
             trigger_payload={"type": "manual", "created_by": "user-executions"},
             created_by="user-executions",
@@ -221,10 +222,9 @@ class ExecutionApiVisibilityTests(unittest.TestCase):
                 ExecutionEvent(
                     execution_id=failed_execution.id,
                     workflow_id=workflow.id,
-                    task_id="task-retry",
-                    event_type=ExecutionEventType.AGENT_STEP_FAILED,
+                    event_type=ExecutionEventType.EXECUTION_FAILED,
                     sequence=1,
-                    payload={"error": "Task failed"},
+                    payload={"error": "Missing input", "node_errors": {"node-task-retry": "Missing input"}},
                 )
             )
         )

@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterator
+from itertools import chain
 from typing import Any, Optional
 
 from app.domain import ModelFallbackPolicy, ModelFallbackTarget, ModelProfileDefinition
-from app.llm.base import BaseModelClient, ModelMessage, ModelResponse, ModelStreamEvent
+from app.llm.base import BaseModelClient, ModelMessage, ModelResponse, ModelStreamEvent, ModelUnavailableError
 
 DEFAULT_AUTO_FALLBACK_MODELS: dict[str, tuple[str, str]] = {
     "openai": ("gpt-5-mini", "gpt-4o-mini"),
@@ -96,7 +97,11 @@ class ModelFallbackExhaustedError(RuntimeError):
 
 
 def fallback_error_category(exc: Exception) -> str | None:
+    if isinstance(exc, ModelUnavailableError):
+        return "service_unavailable"
     status_code = _exception_status_code(exc)
+    if status_code == 404:
+        return None
     if status_code in {401, 403}:
         return "auth"
     if status_code == 429 or "rate" in exc.__class__.__name__.lower():
@@ -126,7 +131,9 @@ def fallback_error_category(exc: Exception) -> str | None:
 def should_try_model_fallback(exc: Exception, policy: ModelFallbackPolicy | None = None) -> bool:
     category = fallback_error_category(exc)
     if category is None:
-        return any(marker in str(exc).lower() for marker in FALLBACK_ERROR_MARKERS)
+        return _exception_status_code(exc) != 404 and any(
+            marker in str(exc).lower() for marker in FALLBACK_ERROR_MARKERS
+        )
     if policy is not None and category not in set(policy.retry_on):
         return False
     return True
@@ -185,6 +192,18 @@ class FallbackModelClient:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.primary_client, name)
+
+    def local_voice_timeout(self) -> float | None:
+        timeout = self.profile.parameters.get("voice_primary_timeout_seconds")
+        if (type(timeout) not in {int, float} or not 0 < timeout < float("inf")
+                or self.provider_key != "ollama" or not getattr(self.primary_client, "local_inference_configured", False)
+                or "timeout" not in self.profile.fallback_policy.retry_on or not self.fallback_profiles):
+            return None
+        # A shorter deadline can only select a configured backup on the same local endpoint.
+        if any(target.provider != self.profile.provider or target.base_url != self.profile.base_url
+               or target.model.casefold().endswith((":cloud", "-cloud")) for target in self.fallback_profiles):
+            return None
+        return float(timeout)
 
     def generate_text(
             self,
@@ -387,28 +406,71 @@ class FallbackModelClient:
     async def _atry_call(self, sync_method_name: str, async_method_name: str, *args: Any, **kwargs: Any) -> Any:
         last_error: Exception | None = None
         attempts: list[dict[str, Any]] = []
-        for index, (profile, client) in enumerate(self._clients()):
+        primary_voice_timeout = kwargs.pop("primary_voice_timeout", None)
+        preferred = kwargs.pop("preferred_voice_fallback", None)
+        start_index = 0
+        selection_reason = None
+        if primary_voice_timeout is not None and self.local_voice_timeout() is not None:
+            start_index = self._voice_preference_index(preferred)
+            if start_index:
+                selection_reason = "same_voice_execution" if preferred.get("scope") == "execution" else "same_voice_turn"
+            else:
+                start_index = await self._resident_voice_backup_index()
+                if start_index:
+                    selection_reason = "resident_backup_during_preload"
+        candidates: Iterator[tuple[int, tuple[ModelProfileDefinition, BaseModelClient]]] = enumerate(self._clients())
+        if start_index:
+            target = self.fallback_profiles[start_index - 1]
+            candidates = chain(((start_index, (target, self._fallback_client(target))),),
+                               (entry for entry in candidates if entry[0] != start_index))
+        for index, (profile, client) in candidates:
             try:
                 async_method = getattr(client, async_method_name, None)
                 if async_method is not None:
-                    response = await async_method(*args, **kwargs)
+                    attempt_options = kwargs
+                    if index == 0 and primary_voice_timeout is not None:
+                        attempt_options = {**kwargs, "primary_voice_timeout": primary_voice_timeout}
+                    response = await async_method(*args, **attempt_options)
                 else:
                     sync_method = getattr(client, sync_method_name)
                     response = await asyncio.to_thread(sync_method, *args, **kwargs)
-                return self._annotate_response(response, profile, index=index, attempts=attempts)
+                response = self._annotate_response(response, profile, index=index, attempts=attempts)
+                if selection_reason and index == start_index and isinstance(response, ModelResponse):
+                    response.usage["model_fallback"]["selection_reason"] = selection_reason
+                return response
             except Exception as exc:
                 attempts.append(self._attempt_record(profile, index=index, exc=exc))
                 if not should_try_model_fallback(exc, self.profile.fallback_policy):
                     raise
                 last_error = exc
-                if index >= len(self.fallback_profiles):
-                    break
         if last_error is not None:
             raise ModelFallbackExhaustedError(
                 f"All model fallback attempts failed after {len(attempts)} attempt(s): {last_error}",
                 attempts=attempts,
                 last_error=last_error,
             ) from last_error
+
+    def _voice_preference_index(self, preferred: Any) -> int:
+        if not isinstance(preferred, dict) or preferred.get("primary_model") != self.profile.model:
+            return 0
+        index = preferred.get("fallback_index")
+        if type(index) is not int or not 1 <= index <= len(self.fallback_profiles):
+            return 0
+        target = self.fallback_profiles[index - 1]
+        if preferred.get("fallback_model") == target.model and preferred.get("fallback_provider") == target.provider:
+            return index
+        return 0
+
+    async def _resident_voice_backup_index(self) -> int:
+        from app.llm.ollama import OllamaModelClient
+
+        if not isinstance(self.primary_client, OllamaModelClient) or not self.primary_client.voice_preload_pending():
+            return 0
+        for index, profile in enumerate(self.fallback_profiles, start=1):
+            candidate = self._fallback_client(profile)
+            if isinstance(candidate, OllamaModelClient) and await candidate.voice_gpu_runner_resident():
+                return index
+        return 0
 
     def _clients(self, *, include_primary: bool = True) -> Iterator[tuple[ModelProfileDefinition, BaseModelClient]]:
         if include_primary:

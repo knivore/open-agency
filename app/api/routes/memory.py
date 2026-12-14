@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-from fastapi import APIRouter, HTTPException, Query, Request, status
-from pydantic import AliasChoices, BaseModel, Field, ValidationError
-from typing import Any, Optional
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, status
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
+from typing import Any, Literal, Optional
 
 from app.api.context import ApiContext, get_default_api_context
-from app.api.identity import resolve_current_user_if_present
+from app.api.identity import resolve_current_user, resolve_current_user_if_present
 from app.core.config import get_settings
 from app.domain import MemoryType, MemoryScope, MemoryStatus
 from app.services.conversation_compact import (
@@ -17,6 +17,10 @@ from app.services.conversation_compact import (
     SUPPORTED_COMPACT_SCOPES,
     SUPPORTED_COMPACT_SOURCE_RANGES,
     SUPPORTED_COMPACT_STRATEGIES,
+)
+from app.services.daily_learning_decisions import DailyLearningDecisions
+from app.services.daily_workflow_grants import (
+    active_daily_workflow_grant, owner_grant_conversation, set_daily_workflow_grant,
 )
 from app.services.memory import MemoryPermissionError, MemoryPolicyError, MemoryService
 from app.services.source_intelligence import SourceIntelligenceError, SourceIntelligenceService
@@ -33,6 +37,17 @@ class MemoryUpdateRequest(BaseModel):
     confirmed: bool = False
 
 
+class LearningCandidateDecisionRequest(BaseModel):
+    decision: Literal["save", "dismiss", "draft_skill"]
+    version: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class DailyWorkflowGrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workflow_id: str | None = Field(min_length=1, max_length=64)
+
+
 class MemoryEmbeddingBackfillRequest(BaseModel):
     limit: int = Field(default=100, ge=0, le=1000)
     force: bool = False
@@ -43,6 +58,14 @@ class DailySummaryRunRequest(BaseModel):
     timezone: str | None = None
     conversation_id: str | None = None
     dry_run: bool = False
+
+
+class WorkspaceDailyReviewControlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workspace_id: str | None = Field(max_length=255)
+    target_date: date
+    stopped: bool
 
 
 class DailySummaryBackfillRequest(BaseModel):
@@ -254,6 +277,30 @@ def create_memory_router(context: Optional[ApiContext] = None) -> APIRouter:
         except SourceIntelligenceError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
+    @router.get("/daily-summaries/workspace-review", summary="List Workspace Learning Receipts")
+    async def workspace_review(request: Request, target_date: date | None = None):
+        user = await resolve_current_user(request, context, required_scopes=["memory:read"])
+        from app.services.conversation_daily_summary import ConversationDailySummaryService
+
+        return await ConversationDailySummaryService(context).workspace_review_receipts(user.id, target_date=target_date)
+
+    @router.put("/daily-summaries/workspace-review", summary="Stop or Resume Workspace Learning")
+    async def control_workspace_review(payload: WorkspaceDailyReviewControlRequest, request: Request,
+                                       background: BackgroundTasks):
+        user = await resolve_current_user(request, context, required_scopes=["memory:write"])
+        from app.services.conversation_daily_summary import ConversationDailySummaryService
+
+        service = ConversationDailySummaryService(context)
+        try:
+            control = await service.set_workspace_review_stopped(
+                user.id, payload.workspace_id, payload.target_date, stopped=payload.stopped,
+            )
+        except MemoryPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        if not control.stopped:
+            background.add_task(service.resume_workspace_review, user.id, payload.workspace_id, payload.target_date, control)
+        return {"stopped": control.stopped, "revision": control.revision}
+
     @router.post("/daily-summaries/run", summary="Run Daily Conversation Summary")
     async def run_daily_summary(payload: DailySummaryRunRequest, request: Request):
         current_user = await resolve_current_user_if_present(request, context, required_scopes=["memory:write"])
@@ -284,6 +331,7 @@ def create_memory_router(context: Optional[ApiContext] = None) -> APIRouter:
         day = payload.start_date
         runs: list[dict[str, Any]] = []
         created = 0
+        updated = 0
         processed = 0
         skipped = 0
         failed = 0
@@ -296,6 +344,7 @@ def create_memory_router(context: Optional[ApiContext] = None) -> APIRouter:
             )
             runs.append(result)
             created += int(result.get("created", 0))
+            updated += int(result.get("updated", 0))
             processed += int(result.get("processed", 0))
             skipped += int(result.get("skipped", 0))
             failed += int(result.get("failed", 0))
@@ -305,6 +354,7 @@ def create_memory_router(context: Optional[ApiContext] = None) -> APIRouter:
             "start_date": payload.start_date.isoformat(),
             "end_date": payload.end_date.isoformat(),
             "created": created,
+            "updated": updated,
             "processed": processed,
             "skipped": skipped,
             "failed": failed,
@@ -708,6 +758,68 @@ def create_memory_router(context: Optional[ApiContext] = None) -> APIRouter:
         except SourceIntelligenceError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         return item.model_dump(mode="json")
+
+    @router.get("/learning-workflow-grants/{conversation_id}", summary="Inspect an owner's workflow learning grant")
+    async def get_learning_workflow_grant(conversation_id: str, request: Request):
+        user = await resolve_current_user(request, context, required_scopes=["memory:read"])
+        try:
+            conversation = await owner_grant_conversation(context, conversation_id, user)
+        except MemoryPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        grant = await active_daily_workflow_grant(context, conversation)
+        return {"grant": grant.model_dump(mode="json") if grant else None}
+
+    @router.put("/learning-workflow-grants/{conversation_id}", summary="Set an owner's workflow learning grant")
+    async def put_learning_workflow_grant(conversation_id: str, payload: DailyWorkflowGrantRequest, request: Request):
+        user = await resolve_current_user(request, context, required_scopes=["memory:write"])
+        token = getattr(request.state, "authenticated_api_token", None)
+        if token is not None and not (token.metadata.get("issued_by") == "local_auth"
+                                     and token.metadata.get("session") is True):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Use an owner session to change a grant.")
+        try:
+            grant = await set_daily_workflow_grant(context, conversation_id, user, payload.workflow_id)
+        except MemoryPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except MemoryPolicyError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        return {"grant": grant.model_dump(mode="json") if grant else None}
+
+    @router.get("/{memory_id}/learning-candidates", summary="Inspect daily learning suggestions")
+    async def list_learning_candidates(memory_id: str, request: Request):
+        user = await resolve_current_user(request, context, required_scopes=["memory:read"])
+        try:
+            result = await DailyLearningDecisions(context).list(memory_id, user)
+        except MemoryPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except MemoryPolicyError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Daily learning review not found.")
+        return result
+
+    @router.post("/{memory_id}/learning-candidates/{candidate_id}/decision", summary="Decide a daily learning suggestion")
+    async def decide_learning_candidate(
+            memory_id: str, candidate_id: str, payload: LearningCandidateDecisionRequest, request: Request,
+    ):
+        scopes = ["memory:write"]
+        if payload.decision == "draft_skill":
+            scopes.append("personas:write")
+        user = await resolve_current_user(request, context, required_scopes=scopes)
+        token = getattr(request.state, "authenticated_api_token", None)
+        if token is not None and not (token.metadata.get("issued_by") == "local_auth"
+                                     and token.metadata.get("session") is True):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Use an owner session to decide a suggestion.")
+        try:
+            result = await DailyLearningDecisions(context).decide(
+                memory_id, candidate_id, decision=payload.decision, version=payload.version, user=user,
+            )
+        except MemoryPermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except MemoryPolicyError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Learning suggestion not found.")
+        return result
 
     @router.get("/{memory_id}", summary="Get Memory By Id")
     async def get_memory(memory_id: str, request: Request):

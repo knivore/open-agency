@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -10,11 +11,15 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.domain import ToolDefinition, ToolType
-from app.runtime.native.errors import ToolExecutionError
+from app.runtime.native.errors import ExecutionCancelledError, ExecutionPausedError, ToolExecutionError
 from app.tools.policies.command import blocked_command_reason
 from app.tools.policies.paths import blocked_path_reason
 from app.tools.process_control import await_process_cleanup, shell_process_options, terminate_shell_process_tree
 from .base import ToolExecutionContext
+
+
+def _shell_unavailable(mode: str) -> ToolExecutionError:
+    return ToolExecutionError(f"Shell mode '{mode}' is unavailable on this host. Use mode='auto' or choose an installed shell.")
 
 
 class ShellCommandToolExecutor:
@@ -29,6 +34,7 @@ class ShellCommandToolExecutor:
     def execute(self, tool: ToolDefinition, arguments: dict[str, object], context: ToolExecutionContext) -> dict[
         str, object]:
         command, mode, executable, shell_label, timeout, cwd = self._prepare_execution(tool, arguments)
+        terminal = self._terminal_receipt(command, mode, shell_label, cwd)
         started_at = time.perf_counter()
         try:
             completed = subprocess.run(  # noqa: S603
@@ -40,9 +46,7 @@ class ShellCommandToolExecutor:
                 check=False,
             )
         except FileNotFoundError as exc:
-            raise ToolExecutionError(
-                f"Shell mode '{mode}' is not available. Use mode='auto', 'bash', 'sh', 'powershell', or 'cmd'."
-            ) from exc
+            raise _shell_unavailable(mode) from exc
         except subprocess.TimeoutExpired as exc:
             duration_ms = int((time.perf_counter() - started_at) * 1000)
             stderr = self._decode_bytes(exc.stderr or b"")
@@ -55,10 +59,8 @@ class ShellCommandToolExecutor:
                 context=context,
             )
             return {
+                **terminal,
                 "status": "error",
-                "command": str(command),
-                "mode": mode,
-                "shell": shell_label,
                 "stdout": self._truncate_for_return(stdout),
                 "stderr": self._truncate_for_return(stderr or f"Command timed out after {timeout}s"),
                 "returncode": 124,
@@ -69,7 +71,7 @@ class ShellCommandToolExecutor:
                 "overflow_path": presentation["overflow_path"],
             }
 
-        return self._completed_result(completed, command, mode, shell_label, started_at, context)
+        return self._completed_result(completed, terminal, started_at, context)
 
     def _prepare_execution(self, tool, arguments):
         if not tool.security.allow_shell:
@@ -85,12 +87,22 @@ class ShellCommandToolExecutor:
         self._enforce_command_policy(str(command))
 
         mode = str(arguments.get("mode") or tool.implementation.config.get("mode") or "auto").lower()
-        executable, shell_label = self._resolve_shell(mode)
+        try:
+            executable, shell_label = self._resolve_shell(mode)
+        except FileNotFoundError as exc:
+            raise _shell_unavailable(mode) from exc
         timeout = self._resolve_timeout(arguments, tool)
         cwd = self._resolve_cwd(arguments.get("cwd") or tool.implementation.config.get("cwd"), tool)
         return command, mode, executable, shell_label, timeout, cwd
 
-    def _completed_result(self, completed, command, mode, shell_label, started_at, context):
+    @staticmethod
+    def _terminal_receipt(command: object, mode: str, shell_label: str, cwd: Path) -> dict[str, str]:
+        # This is the process environment Agency selected, independent of what
+        # the script prints or where it changes directories after launch.
+        return {"command": str(command), "mode": mode, "shell": shell_label, "host_os": platform.system(),
+                "cwd": str(cwd)}
+
+    def _completed_result(self, completed, terminal, started_at, context):
         duration_ms = int((time.perf_counter() - started_at) * 1000)
         stdout_is_binary = self._is_binary(completed.stdout)
         stderr_is_binary = self._is_binary(completed.stderr)
@@ -116,10 +128,8 @@ class ShellCommandToolExecutor:
             context=context,
         )
         return {
+            **terminal,
             "status": "ok" if completed.returncode == 0 else "error",
-            "command": str(command),
-            "mode": mode,
-            "shell": shell_label,
             "stdout": self._truncate_for_return(stdout),
             "stderr": self._truncate_for_return(stderr),
             "returncode": completed.returncode,
@@ -133,6 +143,7 @@ class ShellCommandToolExecutor:
     async def aexecute(self, tool, arguments, context):
         command, mode, executable, shell_label, timeout, cwd = self._prepare_execution(tool, arguments)
         await self._require_execution_running(context)
+        terminal = self._terminal_receipt(command, mode, shell_label, cwd)
         started_at = time.perf_counter()
         options = shell_process_options()
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
@@ -147,7 +158,7 @@ class ShellCommandToolExecutor:
             await await_process_cleanup(self._terminate_process_tree(process))
             raise
         except FileNotFoundError as exc:
-            raise ToolExecutionError(f"Shell mode '{mode}' is not available") from exc
+            raise _shell_unavailable(mode) from exc
         reader = asyncio.create_task(process.communicate())
         watcher = asyncio.create_task(self._watch_execution(context))
         try:
@@ -165,7 +176,7 @@ class ShellCommandToolExecutor:
                 stderr = self._decode_bytes(stderr) or f"Command timed out after {timeout}s"
                 presentation = self._format_presentation(stdout=stdout, stderr=stderr, returncode=124,
                                                          duration_ms=duration_ms, context=context)
-                return {"status": "error", "command": str(command), "mode": mode, "shell": shell_label,
+                return {**terminal, "status": "error",
                         "stdout": self._truncate_for_return(stdout), "stderr": self._truncate_for_return(stderr),
                         "returncode": 124, "exit_code": 124, "duration_ms": duration_ms,
                         "output_text": presentation["text"], "truncated": presentation["truncated"],
@@ -173,7 +184,7 @@ class ShellCommandToolExecutor:
             stdout, stderr = await reader
             await self._require_execution_running(context)
             return self._completed_result(subprocess.CompletedProcess([], process.returncode, stdout, stderr),
-                                          command, mode, shell_label, started_at, context)
+                                          terminal, started_at, context)
         except BaseException:
             # Stop, shutdown cancellation, or a failed control read must not
             # leave the command running. Preserve cancellation for its caller.
@@ -196,9 +207,12 @@ class ShellCommandToolExecutor:
             return
         from app.domain import ExecutionStatus, GoalStatus
         from app.domain.goals import TERMINAL_GOAL_STATUSES
-        if execution.status in {ExecutionStatus.PAUSED, ExecutionStatus.CANCELLING, ExecutionStatus.CANCELLED,
-                                ExecutionStatus.COMPLETED, ExecutionStatus.FAILED}:
-            raise ToolExecutionError("Command execution was stopped or paused")
+        if execution.status in {ExecutionStatus.CANCELLING, ExecutionStatus.CANCELLED}:
+            raise ExecutionCancelledError("Command execution was stopped")
+        if execution.status == ExecutionStatus.PAUSED:
+            raise ExecutionPausedError("Command execution was paused")
+        if execution.status in {ExecutionStatus.COMPLETED, ExecutionStatus.FAILED}:
+            raise ToolExecutionError("Command execution has already ended")
         if context.workflow_id and execution.workflow_id != context.workflow_id:
             raise ToolExecutionError("Command execution belongs to another workflow")
         if execution.goal_id:
@@ -241,7 +255,7 @@ class ShellCommandToolExecutor:
             executable = shutil.which("pwsh") or shutil.which("powershell")
             if executable is None:
                 raise FileNotFoundError("powershell")
-            return executable, Path(executable).name
+            return executable, Path(executable).stem.lower()
         if normalized == "cmd":
             if os.name == "nt":
                 return None, "cmd"

@@ -9,6 +9,7 @@ from typing import Any
 
 from app.api.context import ApiContext
 from app.core.time import utc_now
+from app.domain.personas import DAILY_LEARNING_ORIGIN
 from app.domain import (
     AgentDefinition,
     MemorySettings,
@@ -45,6 +46,9 @@ class PersonaService:
 
     async def create_persona(self, payload: dict[str, Any], *,
                              current_user: UserDefinition | None) -> PersonaDefinition:
+        metadata = payload.get("metadata")
+        if isinstance(metadata, dict) and DAILY_LEARNING_ORIGIN in metadata:
+            raise PersonaConflictError("Daily learning lineage is assigned through suggestion review.")
         name = str(payload.get("name") or "").strip()
         slug = slugify_persona(str(payload.get("slug") or name))
         existing = await self.context.persona_repo.find_by_slug(slug)
@@ -63,6 +67,13 @@ class PersonaService:
 
     async def update_persona(self, persona_id: str, patch: dict[str, Any]) -> PersonaDefinition | None:
         normalized = dict(patch)
+        current = await self.context.persona_repo.get(persona_id, include_deleted=True)
+        if current is not None and DAILY_LEARNING_ORIGIN in current.metadata:
+            if normalized.keys() - {"name", "description"}:
+                raise PersonaConflictError("The learned procedure's source, scope and approved version are managed by review.")
+        metadata = normalized.get("metadata")
+        if isinstance(metadata, dict) and DAILY_LEARNING_ORIGIN in metadata:
+            raise PersonaConflictError("Daily learning lineage is assigned through suggestion review.")
         if "slug" in normalized and normalized["slug"] is not None:
             normalized["slug"] = slugify_persona(str(normalized["slug"]))
             existing = await self.context.persona_repo.find_by_slug(normalized["slug"])

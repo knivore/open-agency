@@ -1,0 +1,10 @@
+{
+    admin off
+    persist_config off
+}
+
+import /etc/caddy/voice-companion.Caddyfile
+
+http://:8092 {
+    import agency_voice_companion backend:8000
+}

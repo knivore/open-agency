@@ -196,7 +196,16 @@ class GeneratedToolWorkspaceService:
             ],
         }
 
-    async def publish_tool(
+    async def publish_tool(self, *, expected_fingerprint: str | None = None, **definition: Any) -> ToolDefinition:
+        tool = self.prepare_tool_definition(**definition)
+        if expected_fingerprint is not None:
+            from app.services.generated_tool_tools import generated_tool_contract_fingerprint
+
+            if generated_tool_contract_fingerprint(tool) != expected_fingerprint:
+                raise GeneratedToolWorkspaceError("Package source or contract changed; request fresh publication review")
+        return await self.context.tool_repo.save(tool)
+
+    def prepare_tool_definition(
             self,
             *,
             package_id: str,
@@ -252,7 +261,7 @@ class GeneratedToolWorkspaceService:
             security_payload["module_allowlist"] = [module_name]
             security_payload["function_allowlist"] = [callable_name]
 
-        tool = ToolDefinition(
+        return ToolDefinition(
             id=tool_id.strip(),
             name=name.strip(),
             display_name=(display_name or "").strip() or None,
@@ -281,7 +290,6 @@ class GeneratedToolWorkspaceService:
                 }
             ),
         )
-        return await self.context.tool_repo.save(tool)
 
     def _package_manifest(self, package_id: str) -> dict[str, Any]:
         slug = _slugify(package_id, fallback="generated-tool")

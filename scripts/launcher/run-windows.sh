@@ -76,6 +76,7 @@ Common environment overrides:
   AGENCY_FE_DIR                     Frontend repo path. Defaults to ../open-agency-fe.
   AGENCY_FRONTEND_ENABLED=false     Run backend/runtime only.
   AGENCY_FRONTEND_RUNTIME           Use auto, native, or container. Defaults to auto.
+  AGENCY_WORKSPACE_WIFI_AUTO_START=false  Skip paired Android Wi-Fi startup.
   AGENCY_NGROK_BIN / AGENCY_CLOUDFLARE_TUNNEL_BIN
                                     Verified tunnel executable paths when not on PATH.
   AGENCY_TUNNEL_AUTO_INSTALL       Install a selected provider with WinGet when missing.
@@ -1209,6 +1210,9 @@ start_background() {
   # up the full graph stack without racing database initialization.
   echo "Starting graph projector..."
   docker compose up -d graph-projector
+  if ! docker compose up -d --no-deps voice-companion-relay; then
+    echo "The voice companion relay did not start. Check docker compose logs voice-companion-relay." >&2
+  fi
 
   record_public_endpoint_if_present "${public_url}" docker compose exec backend python
 
@@ -1219,6 +1223,7 @@ start_background() {
 
   if [ "${has_frontend}" = "true" ]; then
     start_frontend
+    workspace_wifi_gateway start
   fi
 
   echo
@@ -1247,6 +1252,7 @@ stop_all() {
   ensure_run_dir
   cd "${ROOT_DIR}"
 
+  workspace_wifi_gateway stop
   stop_pid_file "frontend" "${RUN_DIR}/frontend.pid"
   stop_pid_file "tunnel supervisor" "$(tunnel_supervisor_pid_file)"
   stop_public_tunnel
@@ -1292,6 +1298,7 @@ show_status() {
     env_file="${RUN_DIR}/open-agency-fe.env.local"
   fi
   show_frontend_status
+  workspace_wifi_gateway status
 
   echo
   echo "Containers:"

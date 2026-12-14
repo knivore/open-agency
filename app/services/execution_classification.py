@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.core.time import ensure_utc, utc_now
-from app.domain import Execution, ExecutionStatus
+from app.domain import Execution, ExecutionStatus, ExecutionWaitKind
 from app.services.execution_activity import execution_last_activity_at
 
 STALE_EXECUTION_STATUSES = {
@@ -31,12 +31,28 @@ INTENTIONAL_WAIT_CHECKPOINT_STATUSES = {
 }
 
 
+def durable_approval_wait_id(execution: Execution) -> str | None:
+    if execution.status != ExecutionStatus.WAITING_FOR_APPROVAL:
+        return None
+    active = execution.metadata.get("active_wait")
+    pending = execution.metadata.get("pending_approval")
+    if not isinstance(active, dict) or not isinstance(pending, dict):
+        return None
+    wait_id = active.get("wait_id")
+    if (active.get("kind") == ExecutionWaitKind.APPROVAL.value and isinstance(wait_id, str) and wait_id
+            and pending.get("wait_id") == wait_id and isinstance(pending.get("request_id"), str)
+            and pending["request_id"] and isinstance(pending.get("tool_id"), str) and pending["tool_id"]):
+        return wait_id
+    return None
+
+
 def classify_execution_staleness(
         execution: Execution,
         *,
         stale_after_seconds: int,
         idle_timeout_seconds: int | None = None,
         run_timeout_seconds: int | None = None,
+        verify_approval_heartbeat: bool = False,
 ) -> dict[str, Any]:
     now = utc_now()
     heartbeat_at = ensure_utc(execution.last_heartbeat_at) if execution.last_heartbeat_at else None
@@ -55,9 +71,11 @@ def classify_execution_staleness(
     wait_state = intentional_execution_wait_state(execution)
     intentionally_waiting = wait_state is not None
     intentionally_long_running = intentional_long_running_execution(execution)
-    # A native approval wait owns a suspended continuation, so its worker must
-    # heartbeat. Other intentional pauses can remain durable without a worker.
-    approval_worker_wait = execution.status == ExecutionStatus.WAITING_FOR_APPROVAL
+    # Native approval waits with a persisted continuation release their worker while
+    # the owner decides. Repair additionally verifies the referenced wait and approval.
+    approval_worker_wait = execution.status == ExecutionStatus.WAITING_FOR_APPROVAL and (
+        verify_approval_heartbeat or durable_approval_wait_id(execution) is None
+    )
     heartbeat_stale = (
             eligible_status
             and (not intentionally_waiting or approval_worker_wait)

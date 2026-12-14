@@ -16,6 +16,7 @@ from typing import Iterable
 from app.api.context import ApiContext
 from app.core.config import get_settings
 from app.domain import API_TOKEN_SCOPE_DEFINITIONS, ApiTokenDefinition, UserDefinition
+from app.domain.api_tokens import VOICE_DEVICE_TOKEN_PREFIX, VOICE_PAIRING_CODE_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,28 @@ def is_expired(expires_at: datetime | None) -> bool:
     return expires_at <= now
 
 
+def is_voice_device_token(token: ApiTokenDefinition | None) -> bool:
+    return token is not None and token.prefix.startswith(VOICE_DEVICE_TOKEN_PREFIX)
+
+
+def _voice_device_route_allowed(request: Request, token: ApiTokenDefinition) -> bool:
+    conversation_id = token.metadata.get("voice_conversation_id")
+    parts = request.url.path.strip("/").split("/")
+    if not conversation_id:
+        return False
+    if request.method == "POST" and parts == ["conversations", "voice", "prepare"]:
+        return request.query_params.getlist("conversation_id") == [conversation_id]
+    if parts[:2] != ["conversations", conversation_id]:
+        return False
+    suffix = parts[2:]
+    if request.method == "GET":
+        return suffix == ["stream"] or len(suffix) == 3 and suffix[0] == "messages" and suffix[2] == "speech"
+    if request.method == "POST":
+        return (suffix == ["voice", "input"]
+                or len(suffix) == 3 and suffix[0] == "turns" and suffix[2] == "stop")
+    return False
+
+
 def _should_record_token_usage(token: ApiTokenDefinition, used_at: datetime) -> bool:
     last_used_at = token.last_used_at
     if last_used_at is None:
@@ -179,6 +202,8 @@ async def resolve_bearer_token_auth(
     raw_token = bearer_token(request)
     if raw_token is None or not hasattr(context, "api_token_repo"):
         return None
+    if raw_token.startswith(VOICE_PAIRING_CODE_PREFIX):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked API token")
     token = await context.api_token_repo.find_by_hash(hash_bearer_token(raw_token))
     if token is None or token.revoked_at is not None or is_expired(token.expires_at):
         _record_authorization_failure(
@@ -188,6 +213,11 @@ async def resolve_bearer_token_auth(
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked API token")
+
+    if raw_token.startswith(VOICE_DEVICE_TOKEN_PREFIX) and (
+            not is_voice_device_token(token) or not _voice_device_route_allowed(request, token)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="The paired device is limited to voice in its approved conversation.")
 
     if token.metadata.get("issued_by") == "local_auth" and token.metadata.get("session") is True:
         # Local UI sessions intentionally receive the complete catalog. Refresh them on use so

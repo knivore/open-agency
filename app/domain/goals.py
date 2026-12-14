@@ -60,3 +60,20 @@ class GoalDefinition(DomainModel):
         if self.completed_at is not None and self.status not in TERMINAL_GOAL_STATUSES:
             raise ValueError("completed_at can only be set on a terminal goal")
         return self
+
+
+class GoalMonitorObservation(DomainModel):
+    """The reviewable fields recorded by the monitor for a goal without a run."""
+
+    id: str
+    goal_id: str
+    owner_id: str
+    workspace_id: str | None = None
+    recorded_at: datetime
+    category: str
+    severity: str
+    status: str
+
+    def matches_goal(self, goal: GoalDefinition) -> bool:
+        return (goal.id == self.goal_id and goal.owner_actor == self.owner_id
+                and goal.metadata.get("workspace_id") == self.workspace_id and goal.status != GoalStatus.ABANDONED)

@@ -87,6 +87,28 @@ Catalog endpoints:
 - `POST /memories/embeddings/backfill`
 - `POST /memories/daily-summaries/run`
 - `POST /memories/daily-summaries/backfill`
+- `GET /memories/learning-workflow-grants/{conversation_id}`
+- `PUT /memories/learning-workflow-grants/{conversation_id}` accepts `{"workflow_id": "…"}` to grant access
+  to future runs from the owner, or `{"workflow_id": null}` to revoke access. Changes require an owner session.
+- `GET /memories/{memory_id}/learning-candidates` returns suggestions and scan progress for conversation
+  events and authorized workflow sources. `message_progress` reports the cumulative `scanned` count and
+  whether more events are `pending` for the conversation day. A late edit can add another scanned event.
+  Cited workflow evidence includes the run ID and can include a monitor classification. `workflow_finding`
+  represents an observation without a terminal outcome in the review window. Workflow scan progress can
+  include `findings_scanned` for the number of such observations seen so far.
+- `goal_finding` evidence cites a monitor-authored observation and carries a `goal_id`. Its `goal_progress`
+  reports scan and queue counts in the suggestion view. For a conversation carrying the goal stream, these
+  counts appear as `sources[].goal_monitor`. A stream that starts before the first eligible conversation
+  has its own `items[].goal_monitor` with `summary_id`, `scanned`, `pending`, and `pending_suggestions`.
+  Open that `summary_id` through the learning-candidates endpoint. It is scoped to the owner and date.
+- `GET /memories/daily-summaries/workspace-review` returns the signed-in owner's workspace learning receipts
+  for `target_date` or yesterday in the configured timezone. It includes the shared page budget, conversations
+  deferred from the last workspace pass, and scan counts and summary IDs for reviewed sources. The daily-run
+  endpoint reports `workspace_pages_queued` when a pass leaves conversations for another worker pass.
+- `PUT /memories/daily-summaries/workspace-review` requires `memory:write` and accepts `workspace_id`,
+  `target_date`, and `stopped`. Use `workspace_id: null` for a personal workspace. Stop persists a hold
+  and cancels active inference. Resume clears the hold and requests one scoped pass. The response reports
+  the persisted `stopped` flag and `revision`. Read `running` and `stopped` on the receipt for current status.
 - `PATCH /memories/{memory_id}`
 - `PATCH /memories/{memory_id}/source-intelligence`
 - `DELETE /memories/{memory_id}`
@@ -690,6 +712,14 @@ If a screen needs timeline reconstruction, event-level details should be preferr
 
 ## Approval Flow
 
+Conversation workflow-create reviews may include `proposed_payload.sample_trial`. Display the trial status with the
+review and make its supplied input, expected output, and actual output available for inspection. The receipt includes
+the definition hash, workflow revision, and model profile hashes for a completed trial. Use the trial ID to identify the
+isolated sample in diagnostic events. The approval endpoint returns HTTP 409 when the requested
+sample failed or when its tested definition or model profile changed.
+After approval of a sampled draft, the same endpoint returns the saved workflow and the speakable confirmation in
+`assistant_message`.
+
 Approval-aware tools and approval-gated supervisor steering expose security metadata in their definitions or approval
 payloads. The expected UI flow is:
 
@@ -835,6 +865,11 @@ Main-agent chat is LLM-first for plain user text. The frontend should submit nor
 `POST /conversations/{conversation_id}/messages` and let the backend resolve the active main-agent model profile. The
 configured model can be Codex, Ollama, or any registered provider.
 
+For local Ollama chat, a CUDA error before the provider returns model output can trigger one CPU retry of that model
+request. The transcript and saved tool receipts carry through the retry. The profile can set `parameters.num_gpu: 0`
+for CPU-only inference or `parameters.cpu_fallback_on_cuda_error: false` to disable the retry. The retry uses the
+time remaining in the model profile's request timeout.
+
 Browser chat should send `response_mode: "async"`. The backend returns `200 OK` after persisting the user message and
 includes a `stream_url`; the assistant response then arrives through `GET /conversations/{conversation_id}/stream`.
 Avoid long synchronous browser/proxy waits for LLM calls because model planning and tool use can exceed frontend reverse
@@ -866,6 +901,196 @@ If `reauthorization_required` is true, render a model re-auth action and call `a
 normal OAuth/device-flow request shape. Do not special-case all assistant failures as Codex failures; the backend
 supplies
 `provider_id`, `auth_action`, and `auth_endpoint` for the active model.
+
+## Recorded conversation turns
+
+Send a multipart `POST /conversations/{conversation_id}/messages/audio` with the recording in `audio` and an
+optional two- or three-letter lowercase `language` code. The backend accepts recordings up to 10 MiB. The default
+`response_mode=async` returns the saved user transcript and `stream_url` in the same response shape as a typed
+turn. The frontend can use its existing event stream, history backfill, and review flow. The user message
+metadata includes `transcription_provider` and `transcription_language`.
+
+Include a client-generated UUID in `recording_id` for each new clip. After a lost response, resend the same
+recording ID, audio bytes, language, Stop target, and `allow_followup` value. A repeated upload returns the existing transcript and
+stream cursor so chat can rejoin the turn. Reusing the ID with changed input returns `409`. The chat client
+automatically retries a connection failure once and offers Retry recording if the connection still fails.
+The transcript and pending dispatch are saved together. A retry or backend startup can dispatch a saved
+recording that no worker claimed. A turn that already has a worker claim keeps its existing receipt and
+history on retry. This also applies to the correction created by a combined spoken Stop and follow-up.
+
+For a spoken reply, request `GET /conversations/{conversation_id}/messages/{message_id}/speech` using the
+authenticated conversation client and the assistant message ID. Workflow queue and outcome notices use the
+same route with the linked execution message ID. A queued notice describes acceptance by the queue, and an
+outcome notice uses the persisted execution status. Assistant requests `format=pcm&verify_completion=true` and schedules local
+signed 16-bit mono audio as the authenticated response arrives. The returned content type selects streaming PCM
+or a playable audio file. If streaming fails or ends without its completion marker, Assistant clears queued audio
+and retries once with `format=file` for the same saved message. Stop playback aborts the request and clears queued
+audio, including during the retry. The text and action receipts remain available if playback still fails.
+Spoken turns ask the model for a brief, conversational reply. When the saved reply includes a Markdown table,
+playback reads the rows with their column labels. The conversation retains the original Markdown.
+When the listener needs to write down a name, Assistant can include its verified spelling in the first reply.
+Piper reads the phonetic code word before each spelled letter.
+Empty or unreadable audio returns `422` with `VOICE_INVALID_RECORDING`. A recording without detectable speech
+returns `VOICE_NO_SPEECH`. On Windows, a sustained tone, rejected dictation, or a low-confidence match returns
+`VOICE_UNCLEAR_SPEECH`.
+Both use `422`. Recordings over the limit return `413`. An unavailable transcriber returns `503` with
+`VOICE_TRANSCRIPTION_UNAVAILABLE`, and chat keeps the recording available for an explicit retry. These errors
+precede transcript persistence and model execution. Chat clears rejected attachments so a typed draft can be sent.
+In live voice, a `413` or `422` leaves a repeat notice for that clip while already queued recordings continue.
+A transcriber outage holds the queue during retry. Dismissing the failed upload clears its waiting recordings.
+In Assistant chat, record and send from the microphone control or attach an audio file with the composer.
+When the user enables hands-free capture, Assistant can call `POST /conversations/voice/prepare` with the
+optional `conversation_id` query parameter. The request is authenticated, has no audio body, and leaves
+the conversation unchanged. A `204` acknowledges the request. The local model may still be preparing.
+The native Android companion calls the same endpoint after opening the microphone. Its device token can
+only prepare the conversation specified by its pairing. The `conversation_id` is required for that token.
+
+In live microphone mode, Assistant requests transcript previews from `POST /conversations/voice/preview`
+while the person is speaking. Authenticate with the owner's conversation-write scope and send signed 16-bit
+little-endian mono PCM at 16 kHz as `application/octet-stream`. The recognizer returns `{"text": "..."}`
+when it has a preview, `204` when it has none, and `503` when local preview is unavailable. A preview can arrive
+before a conversation exists. It stays out of the transcript and does not dispatch a model turn.
+The microphone session clears previews when the user ends capture or the completed utterance is submitted.
+The saved transcript appears as the user message. Chat plays the assistant text for that specific turn when ready.
+It also reads a pending tool review request aloud and directs the user to the review in chat. If an accepted
+spoken turn is still working after about four seconds, chat can request a short local announcement from the
+same speech route. Pass the recorded user message ID and `progress=received`, `progress=waiting`, or
+`progress=tool`. These choices use fixed text, and the speech request starts no model work. Chat may speak one
+follow-up after about twenty seconds, including during a detached continuation after tool approval. A new
+review, queue receipt, or outcome takes priority over waiting audio. The user can mute automatic playback,
+stop playback, or replay a reply from the chat controls.
+
+Start live voice to keep the microphone open. The browser retains enough audio to capture the start of speech,
+then uploads a WAV utterance after a pause. Starting to speak interrupts current reply audio. Ending the session
+releases the microphone, clears unsent recordings, and stops playback. Assistant holds up to three waiting
+recordings and sends them in capture order as preceding upload receipts arrive. While a turn runs or a spoken
+request waits for review, live voice sends its user message ID in `stop_target` with `allow_followup=true`.
+Ordinary speech starts an independent turn and preserves earlier reviews and work. Saved replies from earlier
+voice turns have a **Play reply** action on the message. Explicit Stop cancels pending reviews for its target and returns an
+assistant acknowledgment and `stopped_turn_id`. The acknowledgement metadata includes
+`stopped_workflow_execution_ids` for active workflows linked to that turn. The explicit Stop endpoint returns
+those IDs in `workflow_execution_ids`. Execution status and child-run outcomes remain available in Monitor.
+Replaying the same Stop recording returns the same acknowledgment.
+When model turns overlap, Assistant keeps each pending request addressable through **Stop this turn**. Opening
+history restores pending recorded requests from their saved dispatch metadata. Spoken Stop targets the newest
+pending model turn, or the current voice review when it is waiting for approval.
+Speech such as “Stop. Read only the Oak rows” or “Stop, then read only the Oak rows” cancels the targeted turn,
+closes its pending reviews, and starts the correction as a fresh async turn. Its response contains the correction
+message and stream URL plus the old `stopped_turn_id`. Replaying the recording returns the same correction turn.
+With the default `allow_followup=false`, supplying `stop_target` makes the upload a Stop-only request.
+If the transcript contains ordinary speech in that mode, the API returns `409`.
+
+## Companion microphone stream
+
+In Assistant, open an existing conversation and select **Pair phone → Create pairing code**. Open
+`/voice-companion` on the private HTTPS origin from the phone and enter the code. The browser client keeps the
+pairing for the tab, requests microphone permission when the user selects **Record**, and streams PCM until
+**Finish recording**. When local preview is available, the browser updates the live transcript while recording.
+It displays the accepted transcript and can play a brief acknowledgment while the Main Agent works. It speaks a
+pending conversation approval and offers **Play approval request** while the review is open. Decide the review in
+Assistant. Use **New request** to speak another request while the selected one keeps working. **Requests** shows
+the active and recent finished requests from this tab and restores them after a reload. Switch requests to see their
+transcript, review status, or reply. Only the selected request can play automatically. Use **Play reply** to hear a
+result that arrived while another request was selected. **Forget device** clears that tab's pairing. Revoke the device using the owner's API Tokens
+controls. Local loopback can be used to try the page on the server itself. [Private HTTPS setup](runbook.md#connect-a-phone-to-the-companion-over-private-https)
+
+While the selected request or approval is pending, **Speak Stop** records a scoped interruption. Say “Stop” to end that
+request, or “Stop, then …” to end it and start a correction with its own turn and approvals. **Stop this request**
+interrupts the same selected turn directly. When a finished reply is playing, **Record** cuts playback and can
+send a new request or a Stop with a correction. The companion captures the target when recording starts and
+reuses it if the clip must be retried.
+
+The paired page also supports **Enable hands-free** after the operator [installs the local wake assets](runbook.md#enable-hands-free-voice-on-the-paired-companion).
+A same-origin worker detects “Hey” followed by the paired Main Agent name locally. Idle microphone samples
+and the wake phrase stay on the device. Post-wake speech uses the same authenticated WebSocket and turn receipt
+as a manual recording. The browser keeps a ten-second follow-up window after playback ends. It checks the
+start of a possible follow-up locally, so repeating the wake phrase opens request capture. A new wake during
+playback immediately cuts the audio. The next utterance can use spoken Stop for the originating turn. Hands-free
+mode disarms when the microphone is muted, the page becomes hidden, the user forgets the device, or the pairing
+fails authorization. A manual recording remains available if wake assets are missing or hands-free is off.
+
+To pair a device, the signed-in conversation owner posts `{"name":"My phone"}` to
+`POST /conversations/{conversation_id}/voice/pairing`. The response includes a `device_id`, a one-use `code`, and an
+`expires_at` five minutes out. Transfer the code to the companion and exchange it with
+`POST /conversations/voice/pair` and `{"code":"…"}`. The reply contains the bound `conversation_id`, the same
+`device_id`, the device `token`, its 30-day expiry and the nullable `wake_name` at pairing time.
+Older pairings default to JARVIS. Keep the token in device credential storage. Both responses
+use `Cache-Control: no-store`. An expired, used, or revoked code returns `404`.
+
+The device token works only for paired voice input, the event stream, speech playback, and Stop in the authorized
+conversation. The owner can revoke a pending invite or a paired device via `POST /api-tokens/{device_id}/revoke`.
+Revocation prevents new audio submissions and playback requests. The microphone socket checks authorization every
+two seconds while receiving audio or waiting for more frames. A revoked socket closes with code 1008 and drops
+uncommitted audio. Agency also rechecks authorization before sending the committed transcript receipt. The event
+stream closes at the next event or heartbeat. Work already accepted remains in the conversation and the owner can
+stop it independently.
+The device pairing and committed turns persist across backend restart.
+
+Native clients can stream microphone frames to `WS /conversations/{conversation_id}/voice/input`. Send the device
+token in `Authorization: Bearer`. Existing native integrations can also use the conversation owner's API token with
+`conversations:write` scope. Agency checks the credential on connect and before saving a committed transcript.
+Use a TLS-protected origin for access beyond loopback. The companion controls when its microphone starts and stops.
+
+The same-origin browser page negotiates the `agency.voice.browser.v1` WebSocket subprotocol and sends
+`{"type":"authenticate","token":"…"}` as its first frame. The server requires a paired device credential and
+the matching browser origin. The browser waits for `ready` before sending PCM. Native clients continue using the
+bearer header without the browser subprotocol.
+
+1. Wait for `{"type":"ready"}`. The frame advertises `pcm_s16le`, a 16,000 Hz sample rate, one channel, and its
+   byte and time limits. Send PCM in binary messages, with an even number of bytes in each message. A frame can
+   carry up to 64 KiB and the accumulated utterance can carry up to 60 seconds of audio. If the ready frame reports
+   `transcript_preview: true`, the client can send `{"type":"preview","language":"en"}` to request periodic local
+   `transcript_preview` frames containing `text`, `language`, `provider`, and the amount of audio decoded in `audio_ms`.
+   `language` is optional. Each preview replaces the previous one. Previews are transient and can change when the
+   full clip is transcribed. They create no conversation turn or model action.
+2. End an utterance with a JSON message such as `{"type":"commit","recording_id":"b2703d51-530a-47cf-82bc-f63f3356e766","language":"en"}`.
+   `language`, `stop_target`, and `allow_followup` have the same meaning as for recorded turns. The response
+   is `{"type":"accepted","recording_id":"…","result":{…}}` with the normal saved transcript and stream cursor,
+   or `{"type":"error","status":422,"code":"…","recording_id":"…"}`. Some errors include `detail` instead of
+   a `code`. Send `{"type":"discard"}` before commit to clear the current clip and receive `{"type":"discarded"}`.
+3. Use the returned conversation event stream and message speech API with the same device token, or use an owner
+   API token with `conversations:read`. The owner handles reviews in the usual Assistant conversation. The device
+   can use `POST /conversations/{conversation_id}/turns/{origin_message_id}/stop`. At commit, Agency transcribes
+   the full clip and accepts it through the standard turn path. Request speech for the accepted transcript with
+   `progress=received` to acknowledge receipt. This audio uses a fixed phrase and requires the saved voice transcript.
+   The browser plays it once for a new turn that is still working after a short delay, and cancels it on Stop or when
+   a final reply arrives. It resumes monitoring without repeating the acknowledgment after a reload. The speech
+   endpoint also accepts `pending_approval=true` for a saved approval message. The backend checks the linked review
+   before rendering, returns `409` after a decision, and stops streaming if the review closes during delivery. The
+   companion uses this mode for approval playback and clears the control when the turn receives its decision.
+   To hear a pending native workflow step review, subscribe with `voice_origin` set to the accepted voice-message ID.
+   A `voice.workflow_reviews` event supplies the current `approval_ids` for that turn. An empty list clears the prompt.
+   Use the original voice message's speech URL with `workflow_approval_id=<id>` to hear the cue. Agency checks the
+   owned conversation execution, each saved child wait and launch receipt, and the pending review. The cue directs
+   the user to **Runs** for the decision. It includes no tool arguments, and resolving the review closes audio access.
+   The endpoint can return final audio after the assistant message is saved. Pass `format=pcm` to ask for streaming speech.
+   When a streaming renderer is available, the response is `audio/pcm` with signed 16-bit little-endian mono
+   samples and an `X-Agency-Audio-Sample-Rate` header. Otherwise the route returns a playable audio file. With
+   `verify_completion=true`, a PCM response also declares `X-Agency-Audio-Completion: sentinel-v1`. Hold back the
+   last 16 bytes while playing. A completed stream ends with `00`, the ASCII bytes of `AGENCY_PCM_END`, and `FF`.
+   Discard those bytes after verifying them. If the marker is missing, retry the same speech URL with
+   `format=file` and the same message or approval ID. The browser and native Android companion do this once.
+4. Keep the clip and UUID until its receipt arrives. After a disconnect, send the same PCM and commit options
+   on a new socket. A committed recording returns its existing receipt. Reusing the UUID with different input
+   returns `409`. Disconnecting discards uncommitted audio. It leaves an accepted turn addressable by its turn ID.
+   Reopen the event stream with `after` set to the last received `message.created` ID, starting with the transcript
+   ID in the first receipt. Keep the message cursor when a heartbeat or transient progress event arrives.
+
+WS `1008` indicates authorization failure, `1009` an oversized message or utterance, `1003` an incomplete PCM
+sample, and `1001` a receive timeout. After a close, start with an empty buffer on a new connection.
+
+### A photo with a spoken request
+
+A client that sees `max_photo_bytes` in `ready` can attach one JPEG or PNG no larger than that limit or 2048 pixels
+on either side. Immediately before commit, send `{"type":"photo","size":N}` followed by a single binary frame of
+exactly `N` bytes. Keep PCM in separate frames. A missing or different-length photo frame closes the socket with
+`1003`. Discard clears both media buffers. For receipt replay, resend the same PCM, image and commit options.
+
+Agency sends the normalized photo to the configured local Ollama vision profile. The saved voice message includes
+the observation, model profile ID and SHA-256 of the received image. Raw image bytes are transient. A bad image
+returns `422` and unavailable local vision returns `503`. The receipt follows transcription and image analysis,
+so allow for both before retrying. If a valid spoken Stop targets an active turn, it takes precedence and the
+photo is discarded. Older clients can keep sending audio alone.
 
 ## Retired Runtime Namespaces
 

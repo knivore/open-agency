@@ -20,7 +20,11 @@ services:
     build:
       context: .
       dockerfile: docker/backend/Dockerfile
+      args:
+        AGENCY_INSTALL_LOCAL_SPEECH: ${AGENCY_INSTALL_LOCAL_SPEECH:-true}
+        AGENCY_INSTALL_LOCAL_PIPER: ${AGENCY_INSTALL_LOCAL_PIPER:-true}
     container_name: open-agency-backend
+    restart: unless-stopped
     # Use the current trusted-dev launcher rather than a stale image copy.
     command: [ "sh", "/workspace/open-agency/docker/backend/entrypoint.sh" ]
     extra_hosts:
@@ -50,11 +54,17 @@ services:
       OTEL_SDK_DISABLED: "true"
       BACKEND_RELOAD: ${BACKEND_RELOAD:-true}
       BACKEND_GRACEFUL_SHUTDOWN_SECONDS: ${BACKEND_GRACEFUL_SHUTDOWN_SECONDS:-30}
-      WORKFLOW_SCHEDULER_ENABLED: ${WORKFLOW_SCHEDULER_ENABLED:-false}
+      WORKFLOW_SCHEDULER_ENABLED: ${WORKFLOW_SCHEDULER_ENABLED:-true}
       WORKFLOW_SCHEDULER_INTERVAL_SECONDS: ${WORKFLOW_SCHEDULER_INTERVAL_SECONDS:-30}
       EXECUTION_WAIT_POLL_INTERVAL_SECONDS: ${EXECUTION_WAIT_POLL_INTERVAL_SECONDS:-1}
       APPROVAL_CONTINUATION_RECOVERY_ENABLED: ${APPROVAL_CONTINUATION_RECOVERY_ENABLED:-true}
       APPROVAL_CONTINUATION_RECOVERY_INTERVAL_SECONDS: ${APPROVAL_CONTINUATION_RECOVERY_INTERVAL_SECONDS:-10}
+      MAIN_AGENT_DELEGATED_APPROVALS_ENABLED: ${MAIN_AGENT_DELEGATED_APPROVALS_ENABLED:-true}
+      MAIN_AGENT_ROUTER_ENABLED: ${MAIN_AGENT_ROUTER_ENABLED:-false}
+      MAIN_AGENT_ROUTER_SHADOW_MODE: ${MAIN_AGENT_ROUTER_SHADOW_MODE:-true}
+      MAIN_AGENT_ROUTER_MODEL_PROFILE_ID: ${MAIN_AGENT_ROUTER_MODEL_PROFILE_ID:-}
+      MAIN_AGENT_ROUTER_TIMEOUT_MS: ${MAIN_AGENT_ROUTER_TIMEOUT_MS:-3000}
+      MAIN_AGENT_ROUTER_DIRECT_RESPONSE_ENABLED: ${MAIN_AGENT_ROUTER_DIRECT_RESPONSE_ENABLED:-false}
       MAIN_AGENT_WORKFLOW_MONITOR_ENABLED: ${MAIN_AGENT_WORKFLOW_MONITOR_ENABLED:-true}
       MAIN_AGENT_WORKFLOW_MONITOR_DEFAULT_ENABLED: ${MAIN_AGENT_WORKFLOW_MONITOR_DEFAULT_ENABLED:-true}
       MAIN_AGENT_WORKFLOW_MONITOR_INTERVAL_SECONDS: ${MAIN_AGENT_WORKFLOW_MONITOR_INTERVAL_SECONDS:-60}
@@ -62,6 +72,10 @@ services:
       MAIN_AGENT_WORKFLOW_MONITOR_TERMINAL_LOOKBACK_SECONDS: ${MAIN_AGENT_WORKFLOW_MONITOR_TERMINAL_LOOKBACK_SECONDS:-86400}
       MAIN_AGENT_WORKFLOW_MONITOR_FINDING_RETENTION_DAYS: ${MAIN_AGENT_WORKFLOW_MONITOR_FINDING_RETENTION_DAYS:-60}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR: ${AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR:-/app/data/local-speech/small.en}
+      AGENCY_LOCAL_PIPER_MODEL: ${AGENCY_LOCAL_PIPER_MODEL:-/app/data/local-speech/jarvis-medium/jarvis-medium.onnx}
+      AGENCY_LOCAL_PIPER_EXECUTABLE: ${AGENCY_LOCAL_PIPER_EXECUTABLE:-/opt/piper/bin/piper}
+      AGENCY_VOICE_WAKE_ASSETS_DIR: ${AGENCY_VOICE_WAKE_ASSETS_DIR:-}
       MODEL_PROVIDER_ALLOWED_HOSTS: ${MODEL_PROVIDER_ALLOWED_HOSTS:-host.docker.internal}
       TOOL_HTTP_ALLOWED_HOSTS: ${TOOL_HTTP_ALLOWED_HOSTS:-discord.com}
       LLM_REQUEST_TIMEOUT_SECONDS: ${LLM_REQUEST_TIMEOUT_SECONDS:-180}
@@ -79,7 +93,19 @@ services:
       EXECUTION_CONTAINER_NETWORK: ${EXECUTION_CONTAINER_NETWORK:-open-agency_default}
       EXECUTION_CONTAINER_WORKDIR: ${EXECUTION_CONTAINER_WORKDIR:-/app}
       TZ: ${AGENCY_TIMEZONE:-Asia/Singapore}
+      MEMORY_DAILY_SUMMARY_ENABLED: ${MEMORY_DAILY_SUMMARY_ENABLED:-true}
       MEMORY_DAILY_SUMMARY_TIMEZONE: ${MEMORY_DAILY_SUMMARY_TIMEZONE:-Asia/Singapore}
+      MEMORY_DAILY_SUMMARY_INTERVAL_SECONDS: ${MEMORY_DAILY_SUMMARY_INTERVAL_SECONDS:-3600}
+      MEMORY_DAILY_SUMMARY_TARGET_HOUR: ${MEMORY_DAILY_SUMMARY_TARGET_HOUR:-0}
+      MEMORY_DAILY_SUMMARY_TARGET_MINUTE: ${MEMORY_DAILY_SUMMARY_TARGET_MINUTE:-15}
+      MEMORY_DAILY_LEARNING_ENABLED: ${MEMORY_DAILY_LEARNING_ENABLED:-true}
+      MEMORY_DAILY_LEARNING_PAGE_BUDGET: ${MEMORY_DAILY_LEARNING_PAGE_BUDGET:-4}
+      MEMORY_RETRIEVAL_V2_ENABLED: ${MEMORY_RETRIEVAL_V2_ENABLED:-true}
+      MEMORY_CONTEXT_PACK_AUTO_CREATE_ENABLED: ${MEMORY_CONTEXT_PACK_AUTO_CREATE_ENABLED:-true}
+      MEMORY_CONTEXT_PACK_PROMPT_INJECTION_ENABLED: ${MEMORY_CONTEXT_PACK_PROMPT_INJECTION_ENABLED:-true}
+      MEMORY_CONTEXT_PACK_HISTORY_COMPACTION_ENABLED: ${MEMORY_CONTEXT_PACK_HISTORY_COMPACTION_ENABLED:-true}
+      AGENT_PERSISTENT_RUN_SUMMARY_ENABLED: ${AGENT_PERSISTENT_RUN_SUMMARY_ENABLED:-true}
+      MEMORY_DAILY_LEARNING_LOOKBACK_DAYS: ${MEMORY_DAILY_LEARNING_LOOKBACK_DAYS:-3}
       AGENCY_GRAPH_CONTEXT_TOOLS_ENABLED: ${AGENCY_GRAPH_CONTEXT_TOOLS_ENABLED:-true}
       GRAPH_CONTEXT_AUTO_RETRIEVAL_ENABLED: ${GRAPH_CONTEXT_AUTO_RETRIEVAL_ENABLED:-false}
       GRAPH_CONTEXT_SUBAGENT_STEERING_ENABLED: ${GRAPH_CONTEXT_SUBAGENT_STEERING_ENABLED:-false}
@@ -128,12 +154,15 @@ services:
       - ./app.py:/app/app.py:rw
       - ./alembic.ini:/app/alembic.ini:rw
       - ./docs:/app/docs:rw
+      - local_speech_models:/app/data/local-speech:ro
       # OneCLI owns this CA; the backend only needs a read-only view for TLS verification.
       - onecli_app_data:/app/data/onecli:ro
       # Local trusted-dev runtime control. Docker socket access is host-level authority.
       - /var/run/docker.sock:/var/run/docker.sock:rw
       - ${CODEX_HOME_SOURCE:-codex_home}:/codex:rw
     depends_on:
+      voice-setup:
+        condition: service_completed_successfully
       whatsapp-bridge:
         condition: service_healthy
       browser-runtime:
@@ -151,12 +180,48 @@ services:
       - default
       - onecli_worker_egress
 
+  voice-setup:
+    image: python:3.12-slim
+    # Only this one-shot service writes models. A failed optional download
+    # leaves text chat and system speech available on offline starts.
+    command: ["python", "/install/setup_local_speech.py", "/models", "--startup"]
+    environment:
+      AGENCY_INSTALL_LOCAL_SPEECH: ${AGENCY_INSTALL_LOCAL_SPEECH:-true}
+      AGENCY_INSTALL_LOCAL_PIPER: ${AGENCY_INSTALL_LOCAL_PIPER:-true}
+      AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR: ${AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR:-}
+      AGENCY_LOCAL_PIPER_MODEL: ${AGENCY_LOCAL_PIPER_MODEL:-}
+    volumes:
+      - ./scripts/setup_local_speech.py:/install/setup_local_speech.py:ro
+      - local_speech_models:/models
+
+  voice-companion-relay:
+    image: caddy:2-alpine
+    container_name: open-agency-voice-companion-relay
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /data
+    volumes:
+      - ./docker/voice-companion-relay.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./docker/voice-companion.Caddyfile:/etc/caddy/voice-companion.Caddyfile:ro
+    ports:
+      - "127.0.0.1:${AGENCY_VOICE_COMPANION_RELAY_PORT:-8092}:8092"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8092/voice-companion" ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
   browser-runtime:
     image: ${BROWSER_RUNTIME_IMAGE:-open-agency-browser-runtime:latest}
     build:
       context: .
       dockerfile: docker/browser-runtime/Dockerfile
     container_name: open-agency-browser-runtime
+    restart: unless-stopped
     environment:
       APP_ENV: development
       BROWSER_PROVIDER: ${BROWSER_PROVIDER:-playwright-mcp}
@@ -205,9 +270,14 @@ services:
   frontend:
     image: ${AGENCY_FRONTEND_NODE_IMAGE:-node:22.14.0-alpine3.21}
     container_name: open-agency-frontend
+    restart: unless-stopped
     profiles:
       - container-frontend
     working_dir: /workspace/open-agency-fe
+    # The voice worker and models are built on startup. Keep the checkout
+    # read-only and give only these generated files a writable location.
+    tmpfs:
+      - /workspace/open-agency-fe/public/agency/wake:size=67108864
     command:
       - sh
       - -c
@@ -261,6 +331,7 @@ services:
       context: .
       dockerfile: docker/postgres/Dockerfile
     container_name: open-agency-postgres
+    restart: unless-stopped
     # The schema spans enough relations that concurrent API, migration, and
     # projection work can exhaust PostgreSQL's default shared lock table.
     command: [ "postgres", "-c", "max_locks_per_transaction=${POSTGRES_MAX_LOCKS_PER_TRANSACTION:-256}" ]
@@ -286,6 +357,7 @@ services:
       context: .
       dockerfile: docker/redis/Dockerfile
     container_name: open-agency-redis
+    restart: unless-stopped
     ports:
       - "${REDIS_BIND_HOST:-127.0.0.1}:${REDIS_HOST_PORT:-6380}:6379"
     volumes:
@@ -302,6 +374,7 @@ services:
   neo4j:
     image: ${NEO4J_IMAGE:-neo4j:5-community}
     container_name: open-agency-neo4j
+    restart: unless-stopped
     environment:
       NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-agency-neo4j-password}
       NEO4J_server_memory_heap_initial__size: ${NEO4J_HEAP_INITIAL_SIZE:-512m}
@@ -325,6 +398,7 @@ services:
       context: .
       dockerfile: docker/backend/Dockerfile
     container_name: open-agency-graph-projector
+    restart: unless-stopped
     command: >
       python -m app.cli graph-projection project-neo4j-loop
       --ensure-schema
@@ -555,6 +629,7 @@ services:
       retries: 10
 
 volumes:
+  local_speech_models:
   whatsapp_sessions:
   browser_runtime_data:
   codex_home:

@@ -22,6 +22,7 @@ from app.llm.base import ModelResponse, ModelToolCall
 from app.runtime.containers import RuntimeContainerState
 from app.runtime.control_plane import ExecutionControlPlane
 from app.runtime.native.approvals import ApprovalManager
+from app.runtime.native.errors import ExecutionApprovalSuspendedError
 
 
 class ApprovalAwareModelClient:
@@ -292,6 +293,37 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertIn("execution.waiting", event_types)
         self.assertIn("execution.woken", event_types)
+
+    async def test_stop_wins_over_an_approval_waiting_to_dispatch(self):
+        controls = self.context.control_plane
+        execution = await self.context.runtime_registry.create_execution(
+            self.workflow.id, {"topic": "stop during approval"}, {"created_by": "tester"},
+            runtime_adapter_id="native",
+        )
+        await controls.queue_start(execution.id)
+        await self._wait_for_execution_status(execution.id, "waiting_for_approval")
+        about_to_dispatch = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold_approval_dispatch(_execution_id):
+            about_to_dispatch.set()
+            await release.wait()
+
+        with patch.object(controls, "_wait_for_approval_worker_release", new=hold_approval_dispatch):
+            approval = asyncio.create_task(controls.approve(execution.id, "tool-approval", "approved before Stop"))
+            try:
+                await asyncio.wait_for(about_to_dispatch.wait(), 3)
+                await controls.cancel(execution.id)
+            finally:
+                release.set()
+                await approval
+
+        simulated_outcome = await self.context.execution_store.get_execution(execution.id)
+        self.assertEqual(simulated_outcome.status, ExecutionStatus.CANCELLED)
+        events = await self.context.execution_store.list_events(execution.id)
+        self.assertFalse(any(event.event_type == ExecutionEventType.EXECUTION_WOKEN for event in events))
+        self.assertFalse(any(event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED and
+                             event.payload.get("tool_id") == "tool-approval" for event in events))
 
     async def test_low_risk_approval_can_be_delegated_to_main_agent(self):
         workflow = self.workflow.model_copy(
@@ -761,6 +793,39 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current.status.value, "queued")
         self.assertIsNone(current.worker_id)
 
+    async def test_durable_approval_survives_stale_worker_and_recovers_a_saved_decision(self):
+        store = self.context.execution_store
+        control = self.context.control_plane
+        execution = await self.context.runtime_registry.create_execution(
+            self.workflow.id, {"topic": "durable approval"}, {"created_by": "tester"}, runtime_adapter_id="native",
+        )
+        with self.assertRaises(ExecutionApprovalSuspendedError):
+            await control.approval_manager.request_approval(
+                execution_id=execution.id, tool_id="tool-approval", payload={"text": "approve me"},
+            )
+        suspended = await store.get_execution(execution.id)
+        pending = suspended.metadata["pending_approval"]
+        suspended.last_heartbeat_at = utc_now() - timedelta(seconds=control.stale_after_seconds + 10)
+        self.assertIsNone(suspended.worker_id)
+        await store.update_execution(suspended)
+
+        self.assertEqual(await control.repair_stale_executions(execution_id=execution.id), [])
+        self.assertEqual((await store.get_execution(execution.id)).status, ExecutionStatus.WAITING_FOR_APPROVAL)
+        self.assertEqual((await store.get_approval_request(pending["request_id"]))["status"], "pending")
+
+        # Reproduce a process interruption between persisting the vote and waking its continuation.
+        await store.resolve_pending_approval_request(
+            execution_id=execution.id, tool_id="tool-approval", status="approved",
+            response_payload={"granted": True}, responded_by="tester",
+        )
+        with patch.object(control, "dispatch_queued_continuation", new_callable=AsyncMock) as dispatch:
+            await control.repair_stale_executions(execution_id=execution.id)
+        self.assertEqual((await store.get_execution(execution.id)).status, ExecutionStatus.QUEUED)
+        wait = await store.get_execution_wait(pending["wait_id"])
+        self.assertEqual(wait.status, ExecutionWaitStatus.RESOLVED)
+        self.assertEqual(wait.resolution_key, f"approval:{pending['request_id']}:approved")
+        dispatch.assert_awaited_once_with(execution.id)
+
     async def test_stale_approval_wait_is_failed_and_its_request_is_expired(self):
         execution = await self.context.runtime_registry.create_execution(
             self.workflow.id,
@@ -918,6 +983,21 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
             current = await self.context.execution_store.get_execution(execution.id)
             self.assertEqual(current.status, execution.status)
             self.assertNotIn("stale_repair", current.metadata)
+
+    async def test_stale_repair_leaves_conversation_audit_records_in_place(self):
+        old = utc_now() - timedelta(minutes=1)
+        audit = Execution(
+            id="conversation-audit-fixture", workflow_id="conversation-main-agent",
+            runtime_adapter_id="conversation", status=ExecutionStatus.RUNNING,
+            trigger_type="conversation", started_at=old, last_heartbeat_at=old,
+            metadata={"mode": "conversation_audit"},
+        )
+        await self.context.execution_store.save_execution(audit)
+
+        self.assertEqual(await self.context.control_plane.repair_stale_executions(execution_id=audit.id), [])
+        current = await self.context.execution_store.get_execution(audit.id)
+        self.assertEqual(current.status, ExecutionStatus.RUNNING)
+        self.assertNotIn("stale_repair", current.metadata)
 
     async def test_stale_execution_repair_marks_completed_when_checkpoint_finished_terminal_nodes(self):
         agent = self.workflow.agent_definitions[0]
