@@ -4,6 +4,7 @@ import json
 import os
 import unittest
 from datetime import timedelta
+import httpx
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from types import SimpleNamespace
 from unittest.mock import patch, AsyncMock
@@ -23,7 +24,9 @@ from app.runtime.native.memory import SharedMemoryPromptBuilder
 from app.services.conversation_turn_control import run_stoppable
 from app.services.conversations.core import ConversationService
 from app.services.memory import MemoryPolicyError, MemoryService
-from app.services.workflow_reviews import WorkflowReviewService
+from app.services.workflow_reviews import (
+    WorkflowReviewRequestRejected, WorkflowReviewService, _fit_review, _review_evidence, _review_json,
+)
 from app.tools.cli_discovery import list_builtin_tool_definitions
 
 
@@ -161,6 +164,116 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         events = await self.context.execution_store.list_events(self.execution.id)
         recorded = next(event for event in events if event.event_type == ExecutionEventType.WORKFLOW_REVIEW_RECORDED)
         self.assertEqual(recorded.payload["conversation_launch_approval"], receipt)
+
+    async def test_local_review_uses_smaller_runner_and_does_not_learn_from_partial_evidence(self):
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="fake-profile", name="Local review", provider="ollama", model="fixture",
+            context_window=12288, parameters={"num_ctx": 4096}, fallback_strategy="disabled"))
+        generate = AsyncMock(return_value=ModelResponse(content=self.decision))
+        self.context.llm_provider_registry.register(
+            "ollama", lambda profile, env: SimpleNamespace(agenerate_structured=generate))
+        self.execution.output_payload = {"rows": [{"line": "row" * 50, "api_key": "private-value"}] * 1000}
+        await self.context.execution_store.save_execution(self.execution)
+        await self.service.reconcile()
+        result, = await self.service.process_once()
+        self.assertEqual(result["outcome"], "needs_review")
+        self.assertIsNone(result["lesson_id"])
+        self.assertEqual(result["improvement"]["status"], "no_change")
+        system, user = generate.call_args.args[0]
+        self.assertLessEqual(len(system.content.encode()) + len(user.content),
+                             2 * (4096 - 256 - generate.call_args.kwargs["max_tokens"]))
+        view = json.loads(user.content)
+        self.assertIn("partial_evidence", view)
+        self.assertNotIn("private-value", user.content)
+        self.assertIn("[REDACTED]", user.content)
+        self.assertEqual(view["execution"]["workflow_version_id"], self.execution.workflow_version_id)
+        self.assertEqual(view["events"][0]["id"], self.event.id)
+        saved = await self.context.execution_store.get_execution(self.execution.id)
+        self.assertEqual(saved.output_payload, self.execution.output_payload)
+        self.assertEqual(await self.service.lessons(self.workflow.id), [])
+
+    async def test_local_review_prioritizes_trigger_and_failure_and_checks_supplied_citations(self):
+        events = [{"id": str(i), "event_type": "tool.call.completed", "payload": {"items": list(range(600))}}
+                  for i in range(100)]
+        events[1]["event_type"] = "tool.call.failed"
+        approval = {"decision": "approved", "scope": "workflow_launch", "approval_request_id": "a"}
+        source = {"events": events, "trigger_event_id": "50", "conversation_launch_approval": approval}
+        view, partial = _fit_review(source, 3000)
+        self.assertTrue(partial)
+        self.assertLessEqual(len(_review_json(view)), 3000)
+        self.assertEqual(view["conversation_launch_approval"], approval)
+        ids = [int(row["id"]) for row in view["events"]]
+        self.assertEqual(ids, sorted(ids))
+        self.assertTrue({1, 50} <= set(ids))
+        self.assertEqual(len(source["events"]), 100)
+        with self.assertRaises(WorkflowReviewRequestRejected):
+            _fit_review(source, 100)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="fake-profile", name="Local review", provider="ollama", model="fixture",
+            context_window=4096, fallback_strategy="disabled"))
+        self.decision["evidence_event_ids"] = ["0"]
+        generate = AsyncMock(return_value=ModelResponse(content=self.decision))
+        self.context.llm_provider_registry.register(
+            "ollama", lambda profile, env: SimpleNamespace(agenerate_structured=generate))
+        with self.assertRaisesRegex(ValueError, "unavailable event"):
+            await self.service._generate(self.workflow.agent_definitions[0], "fake-profile", self.workflow, source)
+        self.assertNotIn("0", {row["id"] for row in json.loads(generate.call_args.args[0][1].content)["events"]})
+
+    def test_review_drops_history_before_sampling_the_current_run(self):
+        current = {"events": [{"id": "end", "event_type": "execution.completed"}], "trigger_event_id": "end"}
+        source = {**current, "prior_runs": [{"output": "x" * 2000}], "lessons": [{"text": "earlier"}]}
+        self.assertEqual(_fit_review(source, 5000), (source, False))
+        view, partial = _fit_review(source, 500)
+        self.assertFalse(partial)
+        self.assertEqual(view, {**current, "omitted_history": {"prior_runs": 1, "lessons": 1}})
+
+    def test_long_history_keeps_the_source_event_in_order_and_marks_omissions(self):
+        events = [self.event.model_copy(update={"id": str(i), "sequence": i}) for i in range(240)]
+        view = _review_evidence(self.workflow, self.execution, events, "121")
+        ids = [int(event["id"]) for event in view["events"]]
+        self.assertLessEqual(len(ids), 120)
+        self.assertEqual(ids, sorted(ids))
+        self.assertTrue({0, 121, 239} <= set(ids))
+        self.assertEqual(view["partial_evidence"]["event_count"], 240)
+        self.assertTrue(_fit_review(view, 1000000)[1])
+        short = _review_evidence(self.workflow, self.execution, events[:120], "50")
+        self.assertEqual(len(short["events"]), 120)
+        self.assertNotIn("partial_evidence", short)
+
+    async def test_only_rejected_ollama_chat_stops_automatic_retries(self):
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="fake-profile", name="Local review", provider="ollama", model="fixture",
+            fallback_strategy="disabled"))
+
+        def rejected(status, path):
+            request = httpx.Request("POST", "http://localhost:11434" + path)
+            return httpx.HTTPStatusError("private request detail", request=request,
+                                         response=httpx.Response(status, text="private response detail"))
+
+        generate = AsyncMock(side_effect=[
+            rejected(400, "/api/chat"), rejected(503, "/api/chat"), rejected(400, "/api/ps"),
+            ModelResponse(content=self.decision),
+        ])
+        self.context.llm_provider_registry.register(
+            "ollama", lambda profile, env: SimpleNamespace(agenerate_structured=generate))
+        await self.service.reconcile()
+        self.assertEqual(await self.service.process_once(), [])
+        job, = await self.service.queue_status()
+        self.assertEqual((job["status"], job["attempts"]), ("dead_letter", 1))
+        self.assertIn("HTTP 400", job["error"])
+        self.assertNotIn("private", job["error"])
+        self.assertTrue(job["recovery"]["retry_allowed"])
+        repo = self.context.workflow_review_repo
+        repo.jobs[job["id"]].available_at = utc_now() - timedelta(seconds=1)
+        await self.service.process_once()
+        self.assertEqual(generate.await_count, 1)
+        self.assertTrue(await repo.retry(job["id"]))
+        for attempts in (1, 2):
+            self.assertEqual(await self.service.process_once(), [])
+            queued, = await repo.list()
+            self.assertEqual((queued.status, queued.attempts), ("queued", attempts))
+            repo.jobs[queued.id].available_at = utc_now() - timedelta(seconds=1)
+        self.assertEqual((await self.service.process_once())[0]["status"], "reviewed")
 
     async def test_ollama_review_yields_to_a_conversation_and_can_be_reclaimed(self):
         await self.context.model_profile_repo.save(ModelProfileDefinition(

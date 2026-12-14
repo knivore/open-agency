@@ -547,16 +547,21 @@ app_tools:
   agency.repo.inspect:
     id: "agency.repo.inspect"
     name: "inspect_repo"
-    display_name: "Inspect Repo"
-    description: "Inspect an allowlisted git repository without using the approval-gated shell tool. Use this for recurring learning, architecture review, TODO discovery, docs inspection, and read-only product or engineering coaching. Required input: `repo`, using a repo alias like `agency` or `agency-fe`, or an allowlisted absolute path. Optional inputs narrow the scan with `query`, `focus_paths`, `include_patterns`, `exclude_patterns`, `max_files`, `max_hits`, and `excerpt_line_limit`. Output includes branch, status, recent commits, TODO hits, query hits, scanned files, and concise file excerpts. Side effect: reads files and git metadata from an allowlisted local repository."
+    display_name: "Inspect Repository or Folder"
+    description: "Read local Git repositories and folders. Use action=list to discover available sources before guessing a path. To inspect, pass repo with a listed alias, approved absolute path, or subfolder of an approved read root. Narrow results with query, focus_paths and excerpt_line_limit. Returns source excerpts and Git metadata when the target is a checkout. Use a granted browser or provider connector for hosted repository URLs."
     created_by: "agency"
     owned_by: "agency"
     parameters:
+      action:
+        mandatory: false
+        type: "string"
+        filled_by: "agent"
+        description: "List available sources or inspect a selected source. Inspect is the default."
       repo:
-        mandatory: true
+        mandatory: false
         type: "string"
         filled_by: "user"
-        description: "Repository alias or allowlisted absolute path."
+        description: "Required for inspect. The selected local repository or folder."
       query:
         mandatory: false
         type: "string"
@@ -592,6 +597,40 @@ app_tools:
         type: "integer"
         filled_by: "user_or_agent"
         description: "Maximum number of lines to include per file excerpt."
+
+  agency.github.read:
+    id: "agency.github.read"
+    name: "read_public_github_repository"
+    display_name: "Read Scoped Public GitHub Repository"
+    description: "Read a README, text file, or directory in an explicitly reviewed public GitHub repository for the acting agent and owner. Supply repo as owner/repository, omit path for the README, or use an empty path for the root directory. Optionally supply a Git branch, tag, or commit in ref. Uses an anonymous read and returns the source URL and observed revision."
+    created_by: "agency"
+    owned_by: "agency"
+    parameters:
+      repo:
+        mandatory: true
+        type: "string"
+        filled_by: "user_or_agent"
+        description: "The exact reviewed public GitHub repository as owner/repository."
+      path:
+        mandatory: false
+        type: "string"
+        filled_by: "user_or_agent"
+        description: "Repository-relative file or directory. Omit for the README or pass an empty string for the root."
+      ref:
+        mandatory: false
+        type: "string"
+        filled_by: "user_or_agent"
+        description: "Git branch, tag or commit. Defaults to the current default branch."
+    implementation:
+      implementation_type: "python_function"
+      module: "app.tools.implementations.github_repository_access"
+      function: "read_public_github_repository"
+    security:
+      sandbox_required: true
+      allow_network: true
+      allowlisted_domains: ["api.github.com"]
+      read_only: true
+    tags: ["agent_assignable", "read_only"]
 
   agency.excel.write-image:
     id: "agency.excel.write-image"
@@ -4157,10 +4196,47 @@ system_tools:
         - agent_management
         - agent_assignable
         - read_only
+    - id: agency.agent.models.list
+      name: list_agent_models
+      display_name: Find Agent Models
+      description: List saved model profiles and configured providers. Include installed tags from the Main Agent's Ollama provider or the sole configured Ollama provider by default. Supply a provider ID to query another provider. Only provider_models with source live are verified provider results. Assign agents using a saved profile ID.
+      tool_type: WORKFLOW_TOOL
+      input_schema:
+        type: object
+        properties:
+          query:
+            type: string
+            maxLength: 160
+            description: Filter by model tag, profile name, or ID.
+          provider_id:
+            type: string
+            description: A configured provider ID to look up models on.
+          offset:
+            type: integer
+            minimum: 0
+            description: Number of matching entries to skip. Use the returned next_offset for the next page.
+          limit:
+            type: integer
+            minimum: 1
+            maximum: 50
+            description: Maximum matching entries to return per list.
+        additionalProperties: false
+      output_schema_name: RESULT_OUTPUT_SCHEMA
+      implementation:
+        implementation_type: workflow_tool
+        target: agency.system.agent
+        callable_name: list_agent_models
+      security:
+        read_only: true
+      tags:
+        - system
+        - agent_management
+        - agent_assignable
+        - read_only
     - id: agency.agent.propose-update
       name: propose_agent_update
       display_name: Propose Agent Update
-      description: Propose updating an existing AgentDefinition. Provide either a complete updated agent payload, a partial patch, or a supported plain-language goal such as renaming the agent or changing its description, role, instructions, model profile, assigned tools, handoffs, memory, or metadata. This always creates a human approval request before changes are applied.
+      description: Propose updating an existing AgentDefinition. To change its model, first use Find Agent Models and supply patch.model_profile_id with a saved profile ID. Use the Main Agent ID from discovery when the user specifies JARVIS or Main Agent. All changes require review before applying.
       tool_type: WORKFLOW_TOOL
       input_schema:
         type: object
@@ -4214,6 +4290,7 @@ system_tools:
             description: Partial AgentDefinition patch. Put instruction-only changes in patch.instructions. Use a partial graph_context to preserve omitted settings. Use add_tool_ids to append tools or tool_ids to replace the list. Supply at most one of those tool fields. Unsupported fields are ignored.
             examples:
               - instructions: Updated instructions for this agent.
+              - model_profile_id: saved-profile-id
             additionalProperties: true
           agent:
             type: object

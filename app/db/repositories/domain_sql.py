@@ -187,7 +187,9 @@ class SQLAgentRepository(SQLDomainRepositoryBase):
             entity = await self._commit_and_refresh(session, entity)
             return self._to_domain(entity)
 
-    async def save_if_definition(self, item: AgentDefinition, expected_definition: dict) -> bool:
+    async def save_if_definition(
+            self, item: AgentDefinition, expected_definition: dict, *, main_profile: dict | None = None,
+    ) -> bool:
         """Atomically fence a reviewed agent update against every persisted field.
 
         Field predicates keep this safe across processes without relying on a
@@ -207,6 +209,34 @@ class SQLAgentRepository(SQLDomainRepositoryBase):
             if result.rowcount != 1:
                 await session.rollback()
                 return False
+            if main_profile is not None:
+                profile = await session.get(MainAgentProfileORM, main_profile["id"], with_for_update=True)
+                if (profile is None or not profile.enabled or profile.agent_id != item.id
+                        or profile.default_workflow_id != main_profile["default_workflow_id"]
+                        or profile.default_model_profile_id != main_profile["default_model_profile_id"]
+                        or not (profile.policy_json or {}).get("can_manage_agents", True)):
+                    await session.rollback()
+                    return False
+                workflow = await session.get(WorkflowORM, profile.default_workflow_id, with_for_update=True)
+                if workflow is None or not workflow.enabled:
+                    await session.rollback()
+                    return False
+                version = await session.scalar(select(WorkflowVersionORM).where(
+                    WorkflowVersionORM.workflow_id == workflow.id,
+                    WorkflowVersionORM.version == (workflow.current_version or 1),
+                ).with_for_update())
+                agents = (version.definition_json or {}).get("agent_definitions", []) if version else []
+                if not any(agent["id"] == item.id for agent in agents):
+                    await session.rollback()
+                    return False
+                version.definition_json = {
+                    **version.definition_json,
+                    "agent_definitions": [
+                        {**agent, "model_profile_id": item.model_profile_id} if agent["id"] == item.id else agent
+                        for agent in agents
+                    ],
+                }
+                profile.default_model_profile_id = item.model_profile_id
             await session.commit()
             return True
 

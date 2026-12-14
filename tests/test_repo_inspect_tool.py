@@ -45,6 +45,40 @@ class RepoInspectToolTest(unittest.TestCase):
         self.assertTrue(any(hit["path"] == "docs/architecture.md" for hit in result["query_hits"]))
         self.assertTrue(any(item["path"] == "README.md" for item in result["file_excerpts"]))
 
+    def test_list_read_roots_and_inspect_a_dynamic_folder_or_checkout(self) -> None:
+        root = self.temp_dir / "projects"
+        root.mkdir()
+        folder = root / "notes"
+        folder.mkdir()
+        (folder / "handoff.txt").write_text("The meeting is in Cedar Room.\n", encoding="utf-8")
+        (folder / ".env").write_text("DO_NOT_RETURN=hidden\n", encoding="utf-8")
+        excluded = root / "var" / "coding-worktrees" / "other-session"
+        excluded.mkdir(parents=True)
+        outside = self.temp_dir / "outside.txt"
+        outside.write_text("Private outside contents", encoding="utf-8")
+        if os.name != "nt":
+            (folder / "shortcut.txt").symlink_to(outside)
+        repo = root / "nested-repo"
+        repo.mkdir()
+        self._git(repo, "init")
+        (repo / "README.md").write_text("# Dynamic repo\n", encoding="utf-8")
+        settings = get_settings().model_copy(update={"repo_inspect_allowed_roots": str(root)})
+        with patch("app.tools.implementations.custom.repo_inspect.get_settings", return_value=settings):
+            listed = inspect_repo(action="list")
+            self.assertIn({"alias": "projects", "path": str(root.resolve()), "kind": "folder",
+                           "includes_subfolders": True}, listed["sources"])
+            notes = inspect_repo(repo="projects/notes", query="Cedar Room")
+            self.assertEqual(notes["source_kind"], "folder")
+            self.assertEqual(notes["branch"], "")
+            self.assertEqual(notes["scanned_files"], ["handoff.txt"])
+            self.assertEqual(notes["query_hits"][0]["text"], "The meeting is in Cedar Room.")
+            git_result = inspect_repo(repo=str(repo))
+            self.assertEqual(git_result["source_kind"], "git")
+            self.assertEqual(git_result["head_commit"], "")
+            for rejected in (str(excluded), str(self.temp_dir), "projects/../", "projects//etc"):
+                with self.assertRaises(ValueError):
+                    inspect_repo(repo=rejected)
+
     def test_inspect_repo_rejects_unknown_repo(self) -> None:
         repo = self._create_repo("agency")
         os.environ["SANDBOX_EDIT_ALLOWED_REPOS"] = str(repo)

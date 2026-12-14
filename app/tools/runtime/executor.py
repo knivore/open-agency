@@ -60,6 +60,7 @@ from app.services.agency_graph_context import AgencyGraphContextService
 from app.services.agent_tools import (
     SYSTEM_AGENT_GET_TOOL_ID,
     SYSTEM_AGENT_LIST_TOOL_ID,
+    SYSTEM_AGENT_MODEL_LIST_TOOL_ID,
     SYSTEM_AGENT_PROPOSE_UPDATE_TOOL_ID,
     SYSTEM_DOCUMENTS_DELETE_TOOL_ID,
     SYSTEM_DOCUMENTS_GET_TOOL_ID,
@@ -188,7 +189,7 @@ from app.tools.implementations.custom.files import write_text_file
 from app.tools.implementations.documents import save_markdown_to_word
 from app.tools.implementations.http_integrations import build_onecli_correlation_headers, execute_custom_api
 from app.tools.implementations.human_input import request_human_input
-from app.tools.implementations.spreadsheets import write_excel_image, write_excel_json, write_excel_text
+from app.tools.implementations.spreadsheets import SPREADSHEET_WRITERS
 from app.tools.policies.engine import PolicyEngine
 from app.tools.risk import risk_metadata_for_contract_run
 from app.tools.sandbox.git_sandbox import ensure_allowed_git_repo
@@ -322,7 +323,7 @@ class ToolRuntimeExecutor:
             response = self._context_required_response(tool_name, actor=actor)
         elif tool_name == SYSTEM_AGENT_LIST_TOOL_ID:
             response = self._context_required_response(tool_name, actor=actor)
-        elif tool_name == SYSTEM_AGENT_GET_TOOL_ID:
+        elif tool_name in {SYSTEM_AGENT_GET_TOOL_ID, SYSTEM_AGENT_MODEL_LIST_TOOL_ID}:
             response = self._context_required_response(tool_name, actor=actor)
         elif tool_name == "agency.tool.get":
             response = self._run_tool_get(payload, actor=actor)
@@ -352,7 +353,7 @@ class ToolRuntimeExecutor:
             response = self._run_file_write_text(payload, actor=actor)
         elif tool_name == "agency.document.markdown-to-word":
             response = self._run_markdown_to_word(payload, actor=actor)
-        elif tool_name in {"agency.excel.write-text", "agency.excel.write-json", "agency.excel.write-image"}:
+        elif tool_name in SPREADSHEET_WRITERS:
             response = self._run_spreadsheet_write(tool_name, payload, actor=actor)
         elif tool_name.startswith("agency.browser."):
             response = self._run_browser_tool(tool_name, payload, actor=actor)
@@ -431,6 +432,7 @@ class ToolRuntimeExecutor:
             SYSTEM_DOCUMENTS_DELETE_TOOL_ID,
             SYSTEM_AGENT_LIST_TOOL_ID,
             SYSTEM_AGENT_GET_TOOL_ID,
+            SYSTEM_AGENT_MODEL_LIST_TOOL_ID,
             SYSTEM_EXECUTION_LIST_TOOL_ID,
             "agency.execution.get",
             "agency.execution.events",
@@ -584,6 +586,8 @@ class ToolRuntimeExecutor:
             response = await self._run_agent_list(actor=actor)
         elif tool_name == SYSTEM_AGENT_GET_TOOL_ID:
             response = await self._run_agent_get(payload, actor=actor)
+        elif tool_name == SYSTEM_AGENT_MODEL_LIST_TOOL_ID:
+            response = await self._run_agent_model_list(payload, actor=actor)
         elif tool_name == SYSTEM_EXECUTION_LIST_TOOL_ID:
             response = await self._run_execution_list(payload, actor=actor)
         elif tool_name == SYSTEM_EXECUTION_GET_TOOL_ID:
@@ -1956,6 +1960,27 @@ class ToolRuntimeExecutor:
                 ],
             },
             patch=None,
+            dry_run=True,
+            actor=actor,
+        )
+
+    async def _run_agent_model_list(self, payload: dict[str, Any], *, actor: str | None) -> ToolRunResponse:
+        from app.services.main_agent_setup.service import MainAgentSetupService
+        from app.services.models import ModelCatalogService
+
+        tool_name = SYSTEM_AGENT_MODEL_LIST_TOOL_ID
+        policy_verdict = self.policy_engine.evaluate(tool_name, payload, actor=actor)
+        self._publish_policy_event(tool_name, policy_verdict, actor=actor)
+        if self.context is None:
+            return self._context_required_response(tool_name, actor=actor)
+        main = await MainAgentSetupService(self.context).get_active_main_agent_profile()
+        result = await ModelCatalogService(self.context).discover_agent_models(payload, main_agent=main)
+        return build_tool_run_response(
+            verdict=policy_verdict.outcome if result["status"] == "ok" else "warn",
+            policy_verdict=policy_verdict,
+            result=result,
+            patch=None,
+            errors=[result["error"]] if result.get("error") else [],
             dry_run=True,
             actor=actor,
         )
@@ -5683,41 +5708,21 @@ class ToolRuntimeExecutor:
             )
 
     def _execute_spreadsheet_tool(self, tool_name: str, payload: dict[str, Any]) -> Any:
-        if tool_name == "agency.excel.write-text":
-            return write_excel_text(
-                text_file_path=str(payload["text_file_path"]),
-                sheet_name=str(payload["sheet_name"]),
-                excel_file_path=str(payload["excel_file_path"]),
-                serial_number=int(payload["serial_number"]),
-                header_title=payload.get("header_title"),
-            )
-        if tool_name == "agency.excel.write-json":
-            return write_excel_json(
-                json_file_path=str(payload["json_file_path"]),
-                sheet_name=str(payload["sheet_name"]),
-                excel_file_path=str(payload["excel_file_path"]),
-                serial_number=int(payload["serial_number"]),
-            )
-        if tool_name == "agency.excel.write-image":
-            return write_excel_image(
-                sheet_name=str(payload["sheet_name"]),
-                excel_file_path=str(payload["excel_file_path"]),
-                image_path=str(payload["image_path"]),
-                serial_number=int(payload["serial_number"]),
-                header_title=payload.get("header_title"),
-            )
-        raise KeyError(f"Spreadsheet runtime '{tool_name}' is not implemented")
+        source_key, writer = SPREADSHEET_WRITERS[tool_name]
+        return writer(
+            sheet_name=str(payload["sheet_name"]),
+            excel_file_path=str(payload["excel_file_path"]),
+            serial_number=int(payload["serial_number"]),
+            header_title=payload.get("header_title"),
+            **{source_key: str(payload[source_key])},
+        )
 
 
 def _normalize_spreadsheet_result(tool_name: str, payload: dict[str, Any], raw_result: Any) -> dict[str, Any]:
     parsed = _parse_legacy_spreadsheet_result(raw_result)
     error_message = parsed.get("Error Message")
     success_message = parsed.get("Success Message")
-    source_key = {
-        "agency.excel.write-text": "text_file_path",
-        "agency.excel.write-json": "json_file_path",
-        "agency.excel.write-image": "image_path",
-    }[tool_name]
+    source_key, _ = SPREADSHEET_WRITERS[tool_name]
     return {
         "status": "error" if error_message else "success",
         "message": str(error_message or success_message or raw_result),

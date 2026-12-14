@@ -759,6 +759,8 @@ class ModelProviderRegistryTests(unittest.TestCase):
         seen = []
 
         async def response(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": []})
             payload = json.loads(request.content)
             seen.append((payload, request.extensions["timeout"]["read"]))
             if payload["model"] == profile.model and payload["messages"][0]["content"] == "Voice request":
@@ -778,6 +780,7 @@ class ModelProviderRegistryTests(unittest.TestCase):
                 transport=httpx.MockTransport(response), **kwargs)):
             result = asyncio.run(asyncio.wait_for(trial(), 2))
         self.assertEqual(result.usage["model_fallback"]["attempts"][0]["category"], "timeout")
+        self.assertGreater(result.provider_timing_ms["voice_failed_attempts_ms"], 0)
         self.assertEqual([(payload["model"], timeout) for payload, timeout in seen],
                          [("primary:27b", 0.02), ("backup:9b", 20), ("primary:27b", 10)])
         self.assertEqual(seen[0][0]["messages"], seen[1][0]["messages"])
@@ -797,9 +800,10 @@ class ModelProviderRegistryTests(unittest.TestCase):
 
             async def response(request):
                 if request.url.path == "/api/ps":
-                    return httpx.Response(200, json={"models": [
-                        {"name": "standby-backup:9b", "size_vram": vram_bytes, "context_length": 12288},
-                    ]})
+                    runners = [{"name": "standby-backup:9b", "size_vram": vram_bytes, "context_length": 12288}]
+                    if release.is_set():
+                        runners.append({"name": profile.model, "size_vram": 8000, "context_length": 12288})
+                    return httpx.Response(200, json={"models": runners})
                 payload = json.loads(request.content)
                 message = payload["messages"][0]["content"]
                 seen.append((payload["model"], message))
@@ -818,7 +822,8 @@ class ModelProviderRegistryTests(unittest.TestCase):
                 client = registry.resolve(profile)
                 client.start_voice_preload(standby=True)
                 await warming.wait()
-                self.assertFalse(await client._fallback_client(client.fallback_profiles[0]).voice_gpu_runner_resident())
+                backup = client._fallback_client(client.fallback_profiles[0])
+                self.assertIsNone(await client.primary_client.resident_voice_runner((backup,)))
                 vram_bytes = 4000
                 options = {"primary_voice_timeout": client.local_voice_timeout()}
                 first = await client.agenerate_text([ModelMessage(role="user", content="Review this")], **options)
@@ -991,6 +996,8 @@ class ModelProviderRegistryTests(unittest.TestCase):
         requests = []
 
         def response(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": []})
             payload = json.loads(request.content)
             requests.append(payload["model"])
             if len(requests) == 1:
@@ -1039,7 +1046,7 @@ class ModelProviderRegistryTests(unittest.TestCase):
             with patch("app.llm.ollama.httpx.AsyncClient", side_effect=lambda **kwargs: async_client(
                     transport=httpx.MockTransport(response), **kwargs)):
                 client = OllamaModelClient(profile, LLMEnvironmentConfig())
-                marker = SCHEDULED_INFERENCE.set(True)
+                marker = SCHEDULED_INFERENCE.set(lambda: None)
                 try:
                     scheduled = asyncio.create_task(client.agenerate_text([ModelMessage(role="user", content="Schedule")]))
                 finally:

@@ -170,7 +170,14 @@ def _input_schema_for(tool_id: str, parameters_metadata: dict[str, Any]) -> dict
         schema = {
             "type": "object",
             "properties": {
-                "repo": {"type": "string", "description": "Repository alias or allowlisted absolute path."},
+                "action": {
+                    "type": "string", "enum": ["inspect", "list"], "default": "inspect",
+                    "description": "List available local sources, or inspect one selected repository or folder.",
+                },
+                "repo": {
+                    "type": "string",
+                    "description": "Listed alias, allowed absolute path, or alias-relative subfolder under a listed read root.",
+                },
                 "query": {"type": ["string", "null"], "description": "Optional case-insensitive text search."},
                 "focus_paths": {
                     "type": "array",
@@ -214,7 +221,10 @@ def _input_schema_for(tool_id: str, parameters_metadata: dict[str, Any]) -> dict
                     "description": "Optional 1-based excerpt start. Omit for first query-hit context, or file headers when there is no hit.",
                 },
             },
-            "required": ["repo"],
+            "anyOf": [
+                {"required": ["repo"]},
+                {"required": ["action"], "properties": {"action": {"const": "list"}}},
+            ],
             "additionalProperties": False,
         }
     elif tool_id == "agency.browser.inspect":
@@ -488,6 +498,21 @@ def _output_schema_for(tool_id: str) -> dict[str, Any]:
                 "status": {"type": "string", "enum": ["ok"]},
                 "repo_id": {"type": "string"},
                 "repo_path": {"type": "string"},
+                "source_kind": {"type": "string", "enum": ["git", "folder"]},
+                "sources": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "alias": {"type": "string"},
+                            "path": {"type": "string"},
+                            "kind": {"type": "string", "enum": ["git", "folder"]},
+                            "includes_subfolders": {"type": "boolean"},
+                        },
+                        "required": ["alias", "path", "kind", "includes_subfolders"],
+                        "additionalProperties": False,
+                    },
+                },
                 "branch": {"type": "string"},
                 "head_commit": {"type": "string"},
                 "status_short": {"type": "array", "items": {"type": "string"}},
@@ -499,7 +524,11 @@ def _output_schema_for(tool_id: str) -> dict[str, Any]:
                 "query_hits": {"type": "array", "items": {"type": "object", "additionalProperties": True}},
                 "file_excerpts": {"type": "array", "items": {"type": "object", "additionalProperties": True}},
             },
-            "required": ["status", "repo_id", "repo_path", "branch", "head_commit"],
+            "required": ["status"],
+            "anyOf": [
+                {"required": ["sources"]},
+                {"required": ["repo_id", "repo_path", "branch", "head_commit"]},
+            ],
             "additionalProperties": True,
         },
         "agency.excel.write-image": spreadsheet_schema,

@@ -30,8 +30,10 @@ from app.domain import ApiTokenDefinition, ApprovalRequest, ApprovalTargetType, 
 from app.llm.base import ModelResponse, ModelToolCall
 from app.llm.registry import LLMEnvironmentConfig
 from app.runtime.registry import child_launch_identity
+from app.services.conversation_turn_control import conversation_turn_active
 from app.services.conversations.audit import ConversationAuditService
 from app.services.conversations.core import ConversationService
+from app.services.conversations.voice_submission import split_spoken_stop
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 from app.services.recorded_speech import NoSpeechDetected, RecordingTranscript, TranscriptionUnavailable, UnclearSpeech
 
@@ -164,6 +166,29 @@ class ConversationsApiTests(unittest.TestCase):
         answers = [row for row in messages if row["message_type"] == "assistant_text"]
         self.assertEqual([row["plain_text"] for row in answers], [f"Assistant reply: {transcript.text}"])
         self.assertEqual(answers[0]["metadata"]["turn_id"], f"turn:{origin}")
+
+    def test_idle_socket_and_discarded_or_failed_speech_do_not_reserve_inference(self):
+        headers, _ = self._voice_client_headers()
+        self.client.post("/conversations", json={"id": "voice-priority"}, headers=headers).raise_for_status()
+        observed = []
+
+        def reject_recording(*args, **kwargs):
+            observed.append(self.client.portal.call(conversation_turn_active))
+            raise NoSpeechDetected("No speech.")
+
+        with self.client, patch("app.api.routes.conversations.core.transcribe_recording", reject_recording):
+            with self.client.websocket_connect("/conversations/voice-priority/voice/input", headers=headers) as socket:
+                self.assertEqual(socket.receive_json()["type"], "ready")
+                self.assertFalse(self.client.portal.call(conversation_turn_active))
+                socket.send_bytes(b"\x01\x01")
+                socket.send_json({"type": "discard"})
+                self.assertEqual(socket.receive_json()["type"], "discarded")
+                self.assertFalse(self.client.portal.call(conversation_turn_active))
+                socket.send_bytes(b"\x01\x01")
+                socket.send_json({"type": "commit", "recording_id": str(uuid4()), "language": "en"})
+                self.assertEqual(socket.receive_json()["status"], 422)
+                self.assertEqual(observed, [True])
+                self.assertFalse(self.client.portal.call(conversation_turn_active))
 
     def test_voice_photo_replays_with_the_same_audio_and_never_enters_pcm(self):
         headers, _ = self._voice_client_headers()
@@ -600,8 +625,46 @@ class ConversationsApiTests(unittest.TestCase):
         self.assertEqual(audio.headers["content-type"], "audio/pcm")
         self.assertEqual(audio.headers["x-agency-audio-sample-rate"], "22050")
         self.assertEqual(audio.content, b"\x02\x01")
-        start.assert_awaited_with("Speak this answer.", pace_reply=True)
+        start.assert_awaited_with("Speak this answer.", pace_reply=True, standby=None)
         self.assertEqual(stream.close.await_count, 3)
+
+    def test_spell_saved_reply_uses_paired_scope_and_keeps_normal_replay(self):
+        owner, _ = self._voice_client_headers()
+        chat = "spelling-replay"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        invite = self.client.post(path + "/voice/pairing", json={"name": "Phone"}, headers=owner).json()
+        paired = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+        device = {"authorization": f"Bearer {paired['token']}"}
+
+        def save(text, user=False):
+            message = self._run(self.context.conversation_message_repo.create(ConversationMessage(
+                conversation_id=chat, role=ConversationRole.USER if user else ConversationRole.ASSISTANT,
+                message_type=ConversationMessageType.USER_TEXT if user else ConversationMessageType.ASSISTANT_TEXT,
+                plain_text=text,
+            )))
+            return f"{path}/messages/{message.id}/speech"
+
+        endpoint = save("Amber Lantern")
+        self.assertEqual(self.client.post("/conversations", json={"id": "other"}, headers=owner).status_code, 200)
+        with (
+            patch("app.api.routes.conversations.core.start_pcm_reply", return_value=None) as stream,
+            patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFF", "audio/wav")) as file,
+        ):
+            audio = self.client.get(endpoint + "?spell=true&format=pcm", headers=device)
+            self.assertEqual(audio.content, b"RIFF")
+            spelling = "The letters are A-M-B-E-R- -L-A-N-T-E-R-N."
+            stream.assert_awaited_once_with(spelling, pace_reply=True, standby=None)
+            file.assert_called_once_with(spelling, pace_reply=True)
+            self.assertEqual(self.client.get(endpoint, headers=device).content, b"RIFF")
+            file.assert_called_with("Amber Lantern", pace_reply=True)
+            for option in ("&progress=received", "&pending_approval=true"):
+                self.assertEqual(self.client.get(endpoint + "?spell=true" + option, headers=device).status_code, 404)
+            self.assertEqual(self.client.get(save("My input", user=True) + "?spell=true", headers=device).status_code, 404)
+            self.assertEqual(self.client.get(save("42") + "?spell=true", headers=device).status_code, 422)
+            self.assertEqual(self.client.get(endpoint.replace(chat, "other") + "?spell=true", headers=device).status_code, 403)
+            self.assertEqual(file.call_count, 2)
+        self.assertEqual(_FakeModelClient.seen_message_contents, [])
 
     def test_pcm_request_falls_back_to_the_existing_reply_file(self):
         chat = "fallback-reply-audio"
@@ -670,7 +733,8 @@ class ConversationsApiTests(unittest.TestCase):
             self.assertEqual(audio.content, b"\x02\x01")
             self.assertEqual(self.client.get(speech_path + "?format=pcm&pending_approval=true",
                                              headers=device).status_code, 409)
-        speak.assert_awaited_once_with("Approval requested. Read the schedule.\nReview the request in chat.", pace_reply=False)
+        speak.assert_awaited_once_with("Approval requested. Read the schedule.\nReview the request in chat.",
+                                       pace_reply=False, standby=None)
         stream.close.assert_awaited_once()
 
         with patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFFreview", "audio/wav")) as file:
@@ -752,7 +816,7 @@ class ConversationsApiTests(unittest.TestCase):
             self.assertEqual(self.client.get(speech, headers=device).status_code, 409)
         speak.assert_awaited_once_with(
             "Approval requested. Inventory Check is waiting for a terminal command in Read Supply List. "
-            "Open Workflow Runs to review it.", pace_reply=False,
+            "Open Workflow Runs to review it.", pace_reply=False, standby=None,
         )
         stream.close.assert_awaited_once()
         self.assertEqual(snapshot(voice), [])
@@ -815,6 +879,24 @@ class ConversationsApiTests(unittest.TestCase):
 
         self._run(run())
 
+    def test_spoken_stop_boundaries_keep_commands_separate_from_ordinary_speech(self):
+        for phrase in ("Stop, stop.", "Stop. Stop. Stop.", "Stop stop", "Stop. Please.", "Stop, please stop.",
+                       "Please stop. Please.", "Stop this task!", "Stop working, please."):
+            self.assertEqual(split_spoken_stop(phrase), (phrase, None))
+        for phrase, expected in (
+            ("Please stop, I meant the other file.", "I meant the other file."),
+            ("Stop and use the schedule instead.", "use the schedule instead."),
+            ("Stop, then use the schedule.", "use the schedule."),
+            ("Stop. Stop. Please read the file.", "Please read the file."),
+            ("Stop working and then read it.", "read it."),
+            ("Stop, please read the file.", "please read the file."),
+            ("Stop. Stop signs are red.", "Stop signs are red."),
+        ):
+            self.assertEqual(split_spoken_stop(phrase)[1], expected)
+        for phrase in ("Where is the bus stop, please?", "Stop signs are red.", "Stopping now.",
+                       "Stopwatch and timer", "Stop reading the introduction.", "Please stop by the store."):
+            self.assertIsNone(split_spoken_stop(phrase))
+
     def test_voice_input_stop_closes_only_the_target_review(self):
         headers, _ = self._voice_client_headers()
         path = "/conversations/device-voice-stop"
@@ -832,9 +914,19 @@ class ConversationsApiTests(unittest.TestCase):
             self.assertEqual(result.status_code, 200, result.text)
             reviews.append(result.json()["approval_request"]["id"])
 
+        messages = self.client.get(path + "/messages", headers=headers).json()["items"]
+        prompt = next(m for m in messages if m["approval_request_id"] == reviews[0])
+        speech_path = f"{path}/messages/{prompt['id']}/speech?pending_approval=true"
+        with patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"review", "audio/wav")) as speak:
+            self.assertEqual(self.client.get(speech_path, headers=headers).content, b"review")
+            speak.assert_called_once_with(
+                "A terminal command needs approval. Check it in chat, or say stop and give a correction.",
+                pace_reply=False,
+            )
         commit = {"type": "commit", "recording_id": str(uuid4()), "stop_target": "first", "allow_followup": True}
+        calls_before = len(_FakeModelClient.seen_profile_ids)
         with patch("app.api.routes.conversations.core.transcribe_recording",
-                   return_value=RecordingTranscript("Stop.", "en", "fixture")) as transcribe:
+                   return_value=RecordingTranscript("Stop. Stop, please.", "en", "fixture")) as transcribe:
             with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
                 self.assertEqual(socket.receive_json()["type"], "ready")
                 socket.send_bytes(b"\x02\x09")
@@ -842,10 +934,17 @@ class ConversationsApiTests(unittest.TestCase):
                 stopped = socket.receive_json()
                 self.assertEqual(stopped["type"], "accepted")
                 self.assertEqual(stopped["result"]["stopped_turn_id"], "turn:first")
+                self.assertNotIn("stream_url", stopped["result"])
+                self.assertEqual(stopped["result"]["message"]["plain_text"], "Stop. Stop, please.")
                 socket.send_bytes(b"\x02\x09")
                 socket.send_json(commit)
                 self.assertEqual(socket.receive_json(), stopped)
         transcribe.assert_called_once()
+        self.assertEqual(len(_FakeModelClient.seen_profile_ids), calls_before)
+        self.assertEqual(self.client.get(speech_path, headers=headers).status_code, 409)
+        late = self.client.post(f"/conversations/approval-requests/{reviews[0]}/approve", headers=headers,
+                                json={"user_id": "voice-device-owner"})
+        self.assertEqual(late.status_code, 409)
         updated = self.client.get(path + "/approval-requests", headers=headers).json()["items"]
         self.assertEqual({row["id"]: row["status"] for row in updated},
                          {reviews[0]: "cancelled", reviews[1]: "pending"})

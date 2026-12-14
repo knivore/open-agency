@@ -99,6 +99,36 @@ assigned schemas. Existing registry IDs and workflow grants still identify the u
 
 ### Capability discovery and consolidation
 
+Keep reusable operating guidance in bundled `SKILL.md` files. Browser access, browser vision review,
+execution evidence, workflow readback, and connector setup read their procedures from [bundled skills](../app/tools/skills). The existing
+capability search supplies those instructions when the caller can discover the matching operation.
+The explicit catalog mode also uses the same text in its combined contract. The operation registry
+continues to own request schemas, actual execution, authorization, and receipts.
+
+In terminal-first Main Agent chat, use `agency_capability` with `action="search"` and `query="skills"`
+to list eligible procedures. A keyword search returns matching owner-reviewed titles alongside operation
+results. If only one procedure matches and two distinct query words match two title words, the result
+includes its verified steps. Longer words can match with a suffix, as in “invoice” and “invoices”.
+Single-word, trigger-only and ambiguous matches return titles. Search a returned `query` to fetch its
+steps separately. Both paths check the current owner, workspace, review and version before returning
+steps. For example, `skill:workflow-readback`
+can return `skill:workflow-readback/references/revision-checks.md` as an optional follow-up query.
+The reference is read separately. Only explicitly linked Markdown under a registered bundled skill's
+`references/` directory can resolve, with a 6,144-byte limit. Skill lookup cannot run scripts.
+
+An exact operation ID or name wins a collision. Operation browsing, groups and paging retain their
+usual results. The existing automatic trigger path still avoids a search for an unambiguous match.
+The final text reply records the selected queries and hashes in `metadata.loaded_skills` for on-demand
+reads, plus review and version IDs for private procedures. A lookup supplies guidance for this turn.
+Any claim about completed work still needs evidence from the operation.
+
+Workflow planning and generated-tool management are candidates for the same move. Review each procedure alongside
+the operation that enforces persistence, credentials, or review. Keep enforcement in that operation and
+move model-facing steps when the existing capability already performs the work. Use the
+[Markdown import review](agents-md-import.md) for owner-supplied files and the
+[learning design](jarvis-learning.md#choosing-between-an-existing-capability-a-skill-and-a-tool) to decide
+when a procedure warrants a new operation.
+
 The frontend Capabilities tab groups each operation into one primary family using canonical `agency.*` namespaces.
 External tools can declare `routing.group`; unclassified tools stay visible under Other capabilities. Prose and
 cross-cutting tags remain searchable but do not create duplicate directory entries. The same family helper drives

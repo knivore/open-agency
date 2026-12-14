@@ -43,6 +43,7 @@ public final class VoiceService extends Service {
     private static final String STOP = "org.openagency.voice.STOP";
     static final String LISTEN_NOW = "org.openagency.voice.LISTEN_NOW";
     static final String REPLAY = "org.openagency.voice.REPLAY";
+    static final String SPELL = "org.openagency.voice.SPELL";
     private static final String RETRY = "org.openagency.voice.RETRY";
     private static final String RETRY_LABEL = "Retry recording";
     private static final int NOTIFICATION = 1;
@@ -59,6 +60,7 @@ public final class VoiceService extends Service {
     static volatile String transcript = "";
     static volatile String reply = "";
     static volatile String replayLabel = "";
+    static volatile String spellableReplyId;
     static volatile String microphoneRoute = "";
     static volatile String replyRoute = "";
     static volatile boolean listenNowAvailable;
@@ -130,6 +132,10 @@ public final class VoiceService extends Service {
             replay();
             return START_NOT_STICKY;
         }
+        if (SPELL.equals(intent.getAction())) {
+            spellReply(intent.getStringExtra("message"));
+            return START_NOT_STICKY;
+        }
         if (RETRY.equals(intent.getAction())) {
             retry(intent.getData());
             return START_NOT_STICKY;
@@ -161,6 +167,7 @@ public final class VoiceService extends Service {
         transcript = "";
         reply = "";
         replayLabel = "";
+        spellableReplyId = null;
         microphoneRoute = "";
         replyRoute = "";
         status = "Loading the local wake detector";
@@ -216,6 +223,7 @@ public final class VoiceService extends Service {
             notice != null ? notice : playbackNotice != null ? playbackNotice :
             selected != null && selected.stage != null ? selected.stage : ARMED;
         replayLabel = replayLabel();
+        spellableReplyId = spellableReply();
         listenNowAvailable = canListenNow();
         getSystemService(NotificationManager.class).notify(NOTIFICATION, notification());
     }
@@ -245,6 +253,19 @@ public final class VoiceService extends Service {
         if (selected == null || playing != null || awaitingReceipt || captureStage != null) return "";
         if (selected.pending) return selected.reviewId() == null ? "" : "Play approval request";
         return selected.replyId == null ? "" : "Play reply";
+    }
+
+    private String spellableReply() {
+        if (selected == null || selected.pending || !selected.spellable || canRetry() || replayLabel().isEmpty()) return null;
+        return selected.replyId;
+    }
+
+    private synchronized void spellReply(String message) {
+        // A new request can replace the displayed turn while the tap is in flight.
+        if (message == null || closing || failed || !message.equals(spellableReply())) return;
+        notice = null;
+        play(selected, message, "spell", null, true);
+        publish();
     }
 
     private synchronized void replay() {
@@ -703,6 +724,10 @@ public final class VoiceService extends Service {
         turn.stage = null;
         turn.reply = message == null ? "Stop requested." : message.optString("plain_text");
         turn.replyId = message == null ? null : message.optString("id");
+        String phrase = turn.reply.trim();
+        turn.spellable = message != null && "assistant_text".equals(message.optString("message_type"))
+            && phrase.length() <= 24 && phrase.matches("[A-Za-z]+( [A-Za-z]+)*[.!?]?")
+            && phrase.replaceAll("[.!?]$", "").length() >= 2;
         checkpoint();
         if (selected != turn) return;
         stopOutput();
@@ -728,6 +753,7 @@ public final class VoiceService extends Service {
         if (closing || failed || (!turn.audible && !manual) || selected != turn || captureStage != null || awaitingReceipt) return;
         stopOutput();
         if (mode == null) turn.stage = "Speaking reply";
+        if ("spell".equals(mode)) turn.stage = "Spelling reply";
         var sound = new Playing(turn, cue, new VoiceOutput(getCacheDir(), audioRoute, this::reportReplyRoute));
         playing = sound;
         sound.output.attach(speaker.submit(() -> speak(sound, message, mode)));
@@ -765,6 +791,7 @@ public final class VoiceService extends Service {
         }
         if (!played && !sound.output.cancelled()) {
             if (mode == null) playbackNotice = "Could not play the reply. Use Play reply to try again.";
+            else if ("spell".equals(mode)) playbackNotice = "Could not spell the reply. Try Play reply.";
             else if ("review".equals(mode) || "workflow".equals(mode)) {
                 playbackNotice = "Could not play the approval request. Use Play approval request to try again.";
             }
@@ -819,6 +846,7 @@ public final class VoiceService extends Service {
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (!failed) status = "Microphone muted";
         replayLabel = "";
+        spellableReplyId = null;
         attachPhoto(null);
         microphoneRoute = "";
         replyRoute = "";

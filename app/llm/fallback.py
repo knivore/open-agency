@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable, Iterator
 from itertools import chain
 from typing import Any, Optional
@@ -204,6 +205,21 @@ class FallbackModelClient:
                or target.model.casefold().endswith((":cloud", "-cloud")) for target in self.fallback_profiles):
             return None
         return float(timeout)
+
+    def start_voice_preload(self, *, standby: bool = False) -> None:
+        from app.llm.ollama import OllamaModelClient
+
+        primary = self.primary_client
+        if not isinstance(primary, OllamaModelClient):
+            preload = getattr(primary, "start_voice_preload", None)
+            if preload is not None:
+                preload(standby=standby)
+            return
+        backups = ()
+        if not standby and self.local_voice_timeout() is not None:
+            backups = tuple(candidate for target in self.fallback_profiles
+                            if isinstance(candidate := self._fallback_client(target), OllamaModelClient))
+        primary.start_voice_preload(standby=standby, backups=backups)
 
     def generate_text(
             self,
@@ -410,26 +426,34 @@ class FallbackModelClient:
         preferred = kwargs.pop("preferred_voice_fallback", None)
         start_index = 0
         selection_reason = None
-        if primary_voice_timeout is not None and self.local_voice_timeout() is not None:
+        voice = primary_voice_timeout is not None and self.local_voice_timeout() is not None
+        if voice:
+            selection_started = time.perf_counter()
             start_index = self._voice_preference_index(preferred)
             if start_index:
                 selection_reason = "same_voice_execution" if preferred.get("scope") == "execution" else "same_voice_turn"
             else:
-                start_index = await self._resident_voice_backup_index()
-                if start_index:
-                    selection_reason = "resident_backup_during_preload"
+                start_index, selection_reason = await self._resident_voice_backup()
+            selection_ms = (time.perf_counter() - selection_started) * 1000
+            failed_ms = 0.0
         candidates: Iterator[tuple[int, tuple[ModelProfileDefinition, BaseModelClient]]] = enumerate(self._clients())
         if start_index:
             target = self.fallback_profiles[start_index - 1]
             candidates = chain(((start_index, (target, self._fallback_client(target))),),
                                (entry for entry in candidates if entry[0] != start_index))
         for index, (profile, client) in candidates:
+            if voice:
+                attempt_started = time.perf_counter()
             try:
                 async_method = getattr(client, async_method_name, None)
                 if async_method is not None:
                     attempt_options = kwargs
                     if index == 0 and primary_voice_timeout is not None:
                         attempt_options = {**kwargs, "primary_voice_timeout": primary_voice_timeout}
+                    elif index and voice and "service_unavailable" in self.profile.fallback_policy.retry_on:
+                        from app.llm.ollama import OllamaModelClient
+                        if isinstance(client, OllamaModelClient):
+                            attempt_options = {**kwargs, "voice_backup": True}
                     response = await async_method(*args, **attempt_options)
                 else:
                     sync_method = getattr(client, sync_method_name)
@@ -437,8 +461,14 @@ class FallbackModelClient:
                 response = self._annotate_response(response, profile, index=index, attempts=attempts)
                 if selection_reason and index == start_index and isinstance(response, ModelResponse):
                     response.usage["model_fallback"]["selection_reason"] = selection_reason
+                if voice and isinstance(response, ModelResponse):
+                    response.provider_timing_ms["voice_selection_ms"] = selection_ms
+                    if attempts:
+                        response.provider_timing_ms["voice_failed_attempts_ms"] = failed_ms
                 return response
             except Exception as exc:
+                if voice:
+                    failed_ms += (time.perf_counter() - attempt_started) * 1000
                 attempts.append(self._attempt_record(profile, index=index, exc=exc))
                 if not should_try_model_fallback(exc, self.profile.fallback_policy):
                     raise
@@ -461,16 +491,22 @@ class FallbackModelClient:
             return index
         return 0
 
-    async def _resident_voice_backup_index(self) -> int:
+    async def _resident_voice_backup(self) -> tuple[int, str | None]:
         from app.llm.ollama import OllamaModelClient
 
-        if not isinstance(self.primary_client, OllamaModelClient) or not self.primary_client.voice_preload_pending():
-            return 0
-        for index, profile in enumerate(self.fallback_profiles, start=1):
-            candidate = self._fallback_client(profile)
-            if isinstance(candidate, OllamaModelClient) and await candidate.voice_gpu_runner_resident():
-                return index
-        return 0
+        primary = self.primary_client
+        if not isinstance(primary, OllamaModelClient):
+            return 0, None
+        reason = primary.voice_preload_status()
+        if reason is None:
+            return 0, None
+        # A primary observed during capture can be replaced before recognition finishes.
+        # The preload cooldown suppresses repeat loads, not a fresh placement check.
+        backups = tuple(self._fallback_client(target) for target in self.fallback_profiles)
+        selected = await primary.resident_voice_runner(tuple(c for c in backups if isinstance(c, OllamaModelClient)))
+        if selected is not None and selected is not primary:
+            return backups.index(selected) + 1, reason
+        return 0, None
 
     def _clients(self, *, include_primary: bool = True) -> Iterator[tuple[ModelProfileDefinition, BaseModelClient]]:
         if include_primary:

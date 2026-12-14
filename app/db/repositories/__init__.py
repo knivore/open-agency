@@ -6,6 +6,7 @@ from .api_tokens import InMemoryApiTokenRepository
 from .catalog import (
     BaseCatalogRepository,
     BUILTIN_RUNTIME_ADAPTERS,
+    InMemoryAgentCatalogRepository,
     InMemoryCatalogRepository,
     InMemoryModelProfileCatalogRepository,
     InMemoryRuntimeRevisionRepository,
@@ -95,6 +96,7 @@ __all__ = [
     "InMemoryAgentRepository",
     "InMemoryAmbientActionRepository",
     "InMemoryApiTokenRepository",
+    "InMemoryAgentCatalogRepository",
     "InMemoryCatalogRepository",
     "InMemoryConversationApprovalRequestRepository",
     "InMemoryConversationMessageRepository",

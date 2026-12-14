@@ -40,6 +40,7 @@ class _RunnerPreload:
     next_attempt: float = 0
     waiters: int = 0
     cuda_retry_after: float = 0
+    deferred_to_backup: bool = False
 
 
 class OllamaVoiceRunnerCoolingDown(RuntimeError):
@@ -216,6 +217,7 @@ class OllamaModelClient:
     def _recovery_hint(self, payload: dict[str, Any]) -> Event | None:
         options = payload["options"]
         if (options.get("num_gpu") == 0
+                or self.profile.parameters.get("cuda_recovery") == "retry"
                 or self.profile.parameters.get("cpu_fallback_on_cuda_error", True) is not True
                 or urlparse(self.base_url).hostname not in _LOCAL_OLLAMA_HOSTS
                 or any(message.get("images") for message in payload["messages"])):
@@ -231,7 +233,28 @@ class OllamaModelClient:
             error = response.json()
         except ValueError:
             return False
-        return isinstance(error, dict) and "cuda error" in str(error.get("error", "")).casefold()
+        return (isinstance(error, dict) and set(error) == {"error"} and isinstance(error["error"], str)
+                and "cuda error" in error["error"].casefold())
+
+    def _cuda_retry(self, response: httpx.Response, payload: dict[str, Any], hint: Event | None,
+                    *, allow_same_device: bool = True, voice_backup: bool = False) -> dict[str, Any] | None:
+        """Retry only inference. No model output has been delivered and tool receipts stay in place."""
+        if payload["options"].get("num_gpu") == 0 or not self._is_cuda_error(response):
+            return None
+        recovery = self.profile.parameters.get("cuda_recovery")
+        retry_first = voice_backup and hint is not None and recovery is None
+        if (allow_same_device and (retry_first or recovery == "retry")
+                and self.local_inference_configured and payload["messages"] and not payload["stream"]
+                and not any(message.get("images") for message in payload["messages"])
+                and "service_unavailable" in self.profile.fallback_policy.retry_on):
+            # Ollama can replace a crashed runner on the next request. Leave device placement to the profile.
+            logger.warning("Local Ollama returned a CUDA error for %s. Retrying with unchanged settings.",
+                           self.profile.model)
+            return payload
+        if hint is not None:
+            logger.warning("Local Ollama returned a CUDA error for %s. Retrying on CPU.", self.profile.model)
+            return {**payload, "options": {**payload["options"], "num_gpu": 0}}
+        return None
 
     def _has_resident_cpu_runner(self, response: httpx.Response, payload: dict[str, Any]) -> bool:
         return any(row.get("size_vram") == 0 for row in self._resident_runners(response, payload))
@@ -261,23 +284,42 @@ class OllamaModelClient:
         task = self._preload_state(payload).task
         return bool(task and task.get_loop() is asyncio.get_running_loop() and not task.done() and not task.cancelling())
 
-    async def voice_gpu_runner_resident(self) -> bool:
+    def voice_preload_status(self) -> str | None:
+        """Describe the preparation stage for the fallback audit, independent of placement."""
+        if self.profile.parameters.get("voice_preload", True) is not True:
+            return None
+        if self.voice_preload_pending():
+            return "resident_backup_during_preload"
+        payload = self._payload([], temperature=None, max_tokens=None, stream=False)
+        state = self._preload_state(payload)
+        if time.monotonic() < state.next_attempt:
+            return "resident_backup_before_preload" if state.deferred_to_backup else "resident_backup_after_preload"
+        # A long transcription or workflow handoff can outlast the preload cooldown.
+        return "resident_backup_at_dispatch"
+
+    def _gpu_runner_in(self, listing: httpx.Response) -> bool:
         if not self.local_inference_configured:
             return False
         payload = self._payload([], temperature=None, max_tokens=None, stream=False)
         hint = self._recovery_hint(payload)
         if payload["options"].get("num_gpu") == 0 or (hint is not None and hint.is_set()):
             return False
-        try:
-            async with httpx.AsyncClient(trust_env=False) as client:
-                response = await client.get(self.base_url.rstrip("/") + "/api/ps", timeout=0.5)
-            # A loaded CPU backup can still take longer than the primary's remaining preload.
-            return any(type(row.get("size_vram")) is int and row["size_vram"] > 0
-                       for row in self._resident_runners(response, payload))
-        except (httpx.HTTPError, ValueError):
-            return False
+        return any(type(row.get("size_vram")) is int and row["size_vram"] > 0
+                   for row in self._resident_runners(listing, payload))
 
-    def start_voice_preload(self, *, standby: bool = False) -> None:
+    async def resident_voice_runner(self, backups: tuple[OllamaModelClient, ...]) -> OllamaModelClient | None:
+        """Choose from one live placement snapshot, in profile order, without starting a model."""
+        if not self.local_inference_configured:
+            return None
+        try:
+            async with asyncio.timeout(0.5), httpx.AsyncClient(trust_env=False) as client:
+                response = await client.get(self.base_url.rstrip("/") + "/api/ps", timeout=0.5)
+            return next((model for model in (self, *backups)
+                         if model.base_url == self.base_url and model._gpu_runner_in(response)), None)
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            return None
+
+    def start_voice_preload(self, *, standby: bool = False, backups: tuple[OllamaModelClient, ...] = ()) -> None:
         if (not self.local_inference_configured or self.profile.parameters.get("voice_preload", True) is not True
                 or background_inference_active()):
             return
@@ -287,12 +329,16 @@ class OllamaModelClient:
         payload["options"] = {name: value for name, value in payload["options"].items()
                               if name in {"num_ctx", "num_gpu"} or standby and name == "num_predict"}
         state = self._preload_state(payload)
-        if ((state.task is not None and not state.task.done())
-                or time.monotonic() < max(state.next_attempt, state.cuda_retry_after)):
+        now = time.monotonic()
+        # A speech preview may yield to a hot backup. A later idle standby can still prepare the primary.
+        if ((state.task is not None and not state.task.done()) or now < state.cuda_retry_after
+                or (now < state.next_attempt and not (standby and state.deferred_to_backup))):
             return
-        state.task = asyncio.create_task(self._preload_voice_runner(payload, state, standby=standby))
+        state.deferred_to_backup = False
+        state.task = asyncio.create_task(self._preload_voice_runner(payload, state, standby=standby, backups=backups))
 
-    async def _preload_voice_runner(self, payload: dict[str, Any], state: _RunnerPreload, *, standby: bool) -> None:
+    async def _preload_voice_runner(self, payload: dict[str, Any], state: _RunnerPreload, *, standby: bool,
+                                    backups: tuple[OllamaModelClient, ...]) -> None:
         started_at = time.perf_counter()
         timeout = max(self.timeout_seconds, _VOICE_STANDBY_PRELOAD_SECONDS) if standby else self.timeout_seconds
         try:
@@ -302,6 +348,12 @@ class OllamaModelClient:
                     try:
                         listing = await client.get(base_url + "/api/ps", timeout=min(2, self.timeout_seconds))
                         runners = self._resident_runners(listing, payload)
+                        # Loading a cold primary can evict the only ready runner before speech is transcribed.
+                        # Share a short-lived hint only. Each turn rechecks its own configured candidates.
+                        if (backups and not self._gpu_runner_in(listing)
+                                and any(model._gpu_runner_in(listing) for model in backups)):
+                            state.deferred_to_backup = True
+                            return
                     except (httpx.HTTPError, ValueError):
                         runners = []
                     hint = self._recovery_hint(payload)
@@ -349,22 +401,20 @@ class OllamaModelClient:
             except (httpx.HTTPError, ValueError):
                 hint.clear()
         response = httpx.post(url, json=payload, timeout=self.timeout_seconds, trust_env=False)
-        remaining = self.timeout_seconds - (time.perf_counter() - started_at)
-        if remaining > 0 and hint is not None and payload["options"].get("num_gpu") != 0 and self._is_cuda_error(response):
-            # Ollama failed before returning any model output. Retry inference
-            # with the same transcript, including receipts from earlier actions.
-            logger.warning("Local Ollama returned a CUDA error for %s. Retrying the model request on CPU.",
-                           self.profile.model)
-            cpu_payload = {**payload, "options": {**payload["options"], "num_gpu": 0}}
-            response = httpx.post(url, json=cpu_payload, timeout=remaining, trust_env=False)
-            if response.is_success:
+        elapsed = time.perf_counter() - started_at
+        remaining = self.timeout_seconds - elapsed
+        retry = self._cuda_retry(response, payload, hint) if remaining > 0 else None
+        if retry is not None:
+            response = httpx.post(url, json=retry, timeout=remaining, trust_env=False)
+            if hint is not None and response.is_success:
                 hint.set()
         if hint is not None and payload["options"].get("num_gpu") == 0 and not response.is_success:
             hint.clear()
         self._raise_chat_error(response, payload["model"])
-        return self._chat_response(response.json(), started_at)
+        return self._chat_response(response.json(), started_at, elapsed if retry is not None else None)
 
-    def _chat_response(self, data: dict[str, Any], started_at: float) -> ModelResponse:
+    def _chat_response(self, data: dict[str, Any], started_at: float,
+                       cuda_failure_seconds: float | None = None) -> ModelResponse:
         message = data.get("message", {})
         content = message.get("content")
         if isinstance(content, str):
@@ -420,6 +470,9 @@ class OllamaModelClient:
             )
             if remainder >= 0:
                 timing_ns["provider_unattributed_ms"] = remainder
+        timing_ms = {key: value / 1_000_000 for key, value in timing_ns.items()}
+        if cuda_failure_seconds is not None:
+            timing_ms["cuda_failed_attempt_ms"] = cuda_failure_seconds * 1000
         return ModelResponse(
             content=content,
             tool_calls=tool_calls,
@@ -428,7 +481,7 @@ class OllamaModelClient:
             provider=self.profile.provider,
             model=self.profile.model,
             latency_ms=(time.perf_counter() - started_at) * 1000,
-            provider_timing_ms={key: value / 1_000_000 for key, value in timing_ns.items()},
+            provider_timing_ms=timing_ms,
         )
 
     def generate_structured(
@@ -477,10 +530,11 @@ class OllamaModelClient:
         async def request() -> ModelResponse:
             return await self._agenerate_chat(messages, temperature=temperature, max_tokens=max_tokens, **kwargs)
 
-        if SCHEDULED_INFERENCE.get() and self.local_inference_configured:
+        check_running = SCHEDULED_INFERENCE.get()
+        if check_running is not None and self.local_inference_configured:
             # Apply priority at the local provider, including through a fallback wrapper.
             # Retrying inference preserves the workflow's prior tool receipts.
-            return await run_when_foreground_idle(request)
+            return await run_when_foreground_idle(request, check_running=check_running)
         return await request()
 
     async def _agenerate_chat(
@@ -496,8 +550,12 @@ class OllamaModelClient:
             min(voice_timeout, self.timeout_seconds)
             if type(voice_timeout) in {int, float} and voice_timeout > 0 else None
         )
+        voice_backup = kwargs.get("voice_backup") is True and voice_budget is None
         payload = self._payload(messages, temperature=temperature, max_tokens=max_tokens,
                                 stream=False, format_schema=kwargs.get("format"), tools=kwargs.get("tools"))
+        # Use the existing empty-answer retry for the visible reply within the same output limit.
+        if kwargs.get("retry_without_thinking") and payload.get("think") is True:
+            payload["think"] = False
         has_images = any(message.get("images") for message in payload["messages"])
         state = self._preload_state(payload) if self.local_inference_configured and not has_images else None
         can_skip_cuda = (
@@ -509,21 +567,27 @@ class OllamaModelClient:
 
         preload = state.task if state is not None else None
         joined_preload = False
+        preload_ms = None
         try:
-            async with asyncio.timeout(voice_budget):
+            async with asyncio.timeout(self.timeout_seconds if voice_backup else voice_budget):
                 if has_images:
                     await asyncio.to_thread(self.require_installed_vision_model)
                 elif (preload is not None and preload.get_loop() is asyncio.get_running_loop()
                       and not preload.done() and not preload.cancelling()):
                     joined_preload = True
                     state.waiters += 1
+                    waiting = time.perf_counter()
                     try:
                         await asyncio.shield(preload)
                     finally:
                         state.waiters -= 1
+                        preload_ms = (time.perf_counter() - waiting) * 1000
                 async with httpx.AsyncClient(trust_env=False) as client:
                     started_at = time.perf_counter()
-                    response = await self._apost_chat(client, payload, started_at, timeout=voice_budget)
+                    response, failed_attempt = await self._apost_chat(
+                        client, payload, started_at, timeout=voice_budget, allow_same_device=voice_budget is None,
+                        voice_backup=voice_backup,
+                    )
         except TimeoutError:
             # The accepted turn spent its budget waiting. Release an abandoned
             # speculative load without interrupting any other attached turn.
@@ -537,10 +601,16 @@ class OllamaModelClient:
             raise
         if state is not None and payload["options"].get("num_gpu") != 0:
             state.cuda_retry_after = 0
-        return self._chat_response(response.json(), started_at)
+        result = self._chat_response(response.json(), started_at, failed_attempt)
+        if preload_ms is not None:
+            result.provider_timing_ms["voice_preload_wait_ms"] = preload_ms
+        return result
 
     async def _apost_chat(self, client: httpx.AsyncClient, payload: dict[str, Any],
-                          started_at: float, *, timeout: float | None = None) -> httpx.Response:
+                          started_at: float, *, timeout: float | None = None,
+                          allow_same_device: bool = False,
+                          voice_backup: bool = False) -> tuple[httpx.Response, float | None]:
+        # Speculative preloads and deadline-bound voice primaries yield to the real turn or backup.
         url = self.base_url.rstrip("/") + "/api/chat"
         if timeout is None:
             timeout = self.timeout_seconds
@@ -560,18 +630,30 @@ class OllamaModelClient:
             if hint is not None and payload["options"].get("num_gpu") == 0:
                 hint.clear()
             raise
-        remaining = timeout - (time.perf_counter() - started_at)
-        if remaining > 0 and hint is not None and payload["options"].get("num_gpu") != 0 and self._is_cuda_error(response):
-            logger.warning("Local Ollama returned a CUDA error for %s. Retrying the model request on CPU.",
-                           self.profile.model)
-            payload["options"]["num_gpu"] = 0
-            response = await client.post(url, json=payload, timeout=remaining)
-            if response.is_success:
-                hint.set()
+        # A replacement GPU runner can finish several reviewed rounds before a CPU runner
+        # evaluates its first prompt. Retry inference only, inside the original backup budget.
+        failed_seconds = None
+        for attempt in range(2):
+            elapsed = time.perf_counter() - started_at
+            remaining = timeout - elapsed
+            if remaining <= 0:
+                break
+            retry = self._cuda_retry(response, payload, hint, allow_same_device=allow_same_device and attempt == 0,
+                                     voice_backup=voice_backup)
+            if retry is None:
+                break
+            failed_seconds = elapsed
+            async with asyncio.timeout(remaining):
+                response = await client.post(url, json=retry, timeout=remaining)
+            if retry["options"].get("num_gpu") == 0:
+                if hint is not None and response.is_success:
+                    hint.set()
+                    payload["options"]["num_gpu"] = 0
+                break
         if hint is not None and payload["options"].get("num_gpu") == 0 and not response.is_success:
             hint.clear()
         self._raise_chat_error(response, payload["model"])
-        return response
+        return response, failed_seconds
 
     @staticmethod
     def _raise_chat_error(response: httpx.Response, model: str) -> None:

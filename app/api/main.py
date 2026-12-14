@@ -48,6 +48,7 @@ from app.services.recorded_speech import (
     local_transcript_preview_available,
     warm_local_transcription_model,
 )
+from app.services.streamed_speech import PiperStandby, warm_speech_cues
 
 logger = logging.getLogger(__name__)
 
@@ -414,6 +415,10 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                 try:
                     await asyncio.to_thread(warm_local_transcription_model)
                     logger.info("Local speech model ready.")
+                    app.state.piper_standby = PiperStandby()
+                    async with asyncio.TaskGroup() as speech:
+                        speech.create_task(warm_speech_cues())
+                        speech.create_task(app.state.piper_standby.maintain())
                 except TranscriptionUnavailable:
                     # Voice requests retain their normal retry and error handling.
                     logger.warning("Could not warm the configured local speech model.", exc_info=True)

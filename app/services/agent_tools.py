@@ -37,21 +37,51 @@ def optional_module_tool_profile_ids(module_key: str, profile: str) -> list[str]
 BUILTIN_OPTIONAL_INPUT_UPGRADES = {
     "agency.workflow.get": "revision",
     "agency.agent.propose-update": "procedure_binding",
+    "agency.repo.inspect": "action",
 }
+
+_LEGACY_REPO_INSPECT_DESCRIPTION = (
+    "Inspect an allowlisted git repository without using the approval-gated shell tool. "
+    "Use this for recurring learning, architecture review, TODO discovery, docs inspection, and read-only product or "
+    "engineering coaching. Required input: `repo`, using a repo alias like `agency` or `agency-fe`, or an allowlisted "
+    "absolute path. Optional inputs narrow the scan with `query`, `focus_paths`, `include_patterns`, "
+    "`exclude_patterns`, `max_files`, `max_hits`, and `excerpt_line_limit`. Output includes branch, status, recent "
+    "commits, TODO hits, query hits, scanned files, and concise file excerpts. Side effect: reads files and git "
+    "metadata from an allowlisted local repository."
+)
 
 
 def upgrade_builtin_input_contract(existing: ToolDefinition, canonical: ToolDefinition) -> ToolDefinition | None:
-    """Add the optional input only to the recognized previous builtin schema."""
+    """Extend recognized previous builtin schemas while preserving customized tools."""
     from copy import deepcopy
     optional_field = BUILTIN_OPTIONAL_INPUT_UPGRADES.get(existing.id)
     if optional_field is None or existing.implementation != canonical.implementation:
         return None
     legacy_schema = deepcopy(canonical.input_schema)
     legacy_schema.get("properties", {}).pop(optional_field, None)
+    changes = {"input_schema": canonical.input_schema}
+    if existing.id == "agency.repo.inspect":
+        legacy_schema.pop("anyOf", None)
+        legacy_schema["required"] = ["repo"]
+        legacy_schema["properties"]["repo"]["description"] = "Repository alias or allowlisted absolute path."
+        # Older persisted catalogs can also predate excerpt offsets.
+        if "excerpt_start_line" not in existing.input_schema.get("properties", {}):
+            legacy_schema["properties"].pop("excerpt_start_line", None)
+        legacy_output = deepcopy(canonical.output_schema)
+        legacy_output.pop("anyOf", None)
+        legacy_output["required"] = ["status", "repo_id", "repo_path", "branch", "head_commit"]
+        for field in ("source_kind", "sources"):
+            legacy_output["properties"].pop(field, None)
+        if existing.output_schema != legacy_output:
+            return None
+        changes["output_schema"] = canonical.output_schema
+        if existing.description == _LEGACY_REPO_INSPECT_DESCRIPTION:
+            changes["description"] = canonical.description
+        if existing.display_name == "Inspect Repo":
+            changes["display_name"] = canonical.display_name
     if existing.input_schema != legacy_schema:
         return None  # Custom or already-upgraded contracts need no silent rewrite.
-    # Security, ownership metadata, names and custom descriptions remain saved.
-    return existing.model_copy(update={"input_schema": canonical.input_schema})
+    return existing.model_copy(update=changes)
 
 
 SYSTEM_WORKFLOW_LIST_TOOL_ID = "agency.workflow.list"
@@ -128,6 +158,7 @@ SYSTEM_TOOL_WORKSPACE_PUBLISH_TOOL_ID = "agency.tool.workspace.publish"
 SYSTEM_TOOL_MANAGEMENT_TARGET = "agency.system.tool"
 SYSTEM_AGENT_LIST_TOOL_ID = "agency.agent.list"
 SYSTEM_AGENT_GET_TOOL_ID = "agency.agent.get"
+SYSTEM_AGENT_MODEL_LIST_TOOL_ID = "agency.agent.models.list"
 SYSTEM_AGENT_PROPOSE_UPDATE_TOOL_ID = "agency.agent.propose-update"
 SYSTEM_AGENT_MANAGEMENT_TARGET = "agency.system.agent"
 SYSTEM_CONNECTOR_INSTALLATIONS_TOOL_ID = "agency.connector.installations"
@@ -1303,6 +1334,7 @@ def is_system_agent_management_tool(tool: ToolDefinition) -> bool:
             in {
                 SYSTEM_AGENT_LIST_TOOL_ID,
                 SYSTEM_AGENT_GET_TOOL_ID,
+                SYSTEM_AGENT_MODEL_LIST_TOOL_ID,
                 SYSTEM_AGENT_PROPOSE_UPDATE_TOOL_ID,
             }
     )

@@ -21,20 +21,25 @@ def estimate_text_tokens(value: Any) -> int:
     return max(1, len(text) // 4)
 
 
-def estimate_model_messages_tokens(messages: list[ModelMessage]) -> int:
-    if not messages:
-        return 0
-    total = 2
+def prompt_token_breakdown(
+        messages: list[ModelMessage], tools: list[dict[str, Any]] | None = None,
+) -> dict[str, int]:
+    """Use the same estimate as context health. No message text or tool arguments enter the audit."""
+    parts = {"framing": 2 if messages else 0, "schemas": estimate_text_tokens(tools) if tools else 0,
+             "instructions": 0, "control": 0, "user": 0, "assistant": 0, "tool": 0, "calls": 0}
     for message in messages:
-        total += 4
-        if message.name:
-            total += 1
-        if message.tool_call_id:
-            total += 1
+        parts["framing"] += 4 + bool(message.name) + bool(message.tool_call_id)
         for call in message.tool_calls:
-            total += estimate_text_tokens({"name": call.name, "arguments": call.arguments})
-        total += estimate_text_tokens(message.content)
-    return total
+            parts["calls"] += estimate_text_tokens({"name": call.name, "arguments": call.arguments})
+        key = message.role
+        if key == "system":
+            key = "control" if message.name else "instructions"
+        parts[key] += estimate_text_tokens(message.content)
+    return parts
+
+
+def estimate_model_messages_tokens(messages: list[ModelMessage]) -> int:
+    return sum(prompt_token_breakdown(messages).values())
 
 
 def resolve_model_context_window(model_profile: ModelProfileDefinition | None) -> int | None:
@@ -84,10 +89,12 @@ def estimate_context_health(
         model_profile: ModelProfileDefinition | None,
         reserved_completion_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
+        breakdown: dict[str, int] | None = None,
 ) -> ContextHealth:
-    prompt_tokens = estimate_model_messages_tokens(messages)
-    if tools:
-        prompt_tokens += estimate_text_tokens(tools)
+    parts = prompt_token_breakdown(messages, tools)
+    if breakdown is not None:
+        breakdown.update(parts)
+    prompt_tokens = sum(parts.values())
     reserved = max(int(reserved_completion_tokens or model_profile.max_tokens or 0), 0) if model_profile else 0
     total = prompt_tokens + reserved
     context_window = resolve_model_context_window(model_profile)

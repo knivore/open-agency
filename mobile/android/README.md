@@ -38,7 +38,8 @@ The APK runs on Android 9 or later. Find `apksigner` in the SDK's Build Tools di
 3. With the app visible, tap **Enable hands-free** and grant microphone and notification permissions.
    Wait for **Listening for “Hey JARVIS”**, say the wake phrase, then speak the request. Review tool
    approvals in Assistant. You can say “Hey JARVIS” again while a request is running or a reply is
-   playing, then say “Stop” or “Stop, then …” for a correction.
+   playing, then say “Stop” to cancel or “Stop and read the schedule instead” to correct the request.
+   Review the replacement command separately in Assistant.
 4. Use **Mute microphone** in the notification or app to end the microphone session. **Stop request** in the
    notification targets the accepted request. **Forget device** removes the local credential. Revoke it in
    Assistant to end access from the server.
@@ -57,6 +58,8 @@ pairing.
 
 If reply audio fails, the companion keeps the saved answer visible. Use **Play reply** to retry its audio in
 the same conversation. **Play approval request** retries audio for a review that is still pending.
+For short replies made up of English words, use **Spell reply** to hear each letter with a phonetic
+cue. **Play reply** reads the original words again. Neither option repeats the task.
 
 ## Route voice through a headset or glasses
 

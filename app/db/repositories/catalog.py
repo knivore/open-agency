@@ -7,6 +7,7 @@ from typing import Any, Dict, Generic, List, Optional, Type, TypeVar
 from app.core.time import utc_now
 from app.db.mongo import get_mongodb_db_name, mongo_db_connect
 from app.domain import (
+    AgentDefinition,
     ModelProfileDefinition,
     RuntimeAdapterDefinition,
     RuntimeAdapterType,
@@ -136,6 +137,34 @@ class InMemoryCatalogRepository(BaseCatalogRepository[T]):
             return False
         existing["_deleted_at"] = None
         existing["_updated_at"] = utc_now().isoformat()
+        return True
+
+
+class InMemoryAgentCatalogRepository(InMemoryCatalogRepository[AgentDefinition]):
+    def __init__(self, main_agent_profile_repo, workflow_repo):
+        super().__init__(AgentDefinition)
+        self.main_agent_profile_repo = main_agent_profile_repo
+        self.workflow_repo = workflow_repo
+
+    async def save_if_definition(self, item, expected_definition, *, main_profile=None):
+        if main_profile is None:
+            return await super().save_if_definition(item, expected_definition)
+        profile = await self.main_agent_profile_repo.get(main_profile["id"])
+        if (profile is None or not profile.enabled or profile.agent_id != item.id
+                or profile.default_workflow_id != main_profile["default_workflow_id"]
+                or profile.default_model_profile_id != main_profile["default_model_profile_id"]
+                or not profile.policy.get("can_manage_agents", True)):
+            return False
+        workflow = await self.workflow_repo.get(profile.default_workflow_id)
+        if workflow is None or not any(agent.id == item.id for agent in workflow.agent_definitions):
+            return False
+        if not await super().save_if_definition(item, expected_definition):
+            return False
+        await self.main_agent_profile_repo.update(profile.id, {"default_model_profile_id": item.model_profile_id})
+        await self.workflow_repo.save(workflow.model_copy(update={"agent_definitions": [
+            agent.model_copy(update={"model_profile_id": item.model_profile_id}) if agent.id == item.id else agent
+            for agent in workflow.agent_definitions
+        ]}))
         return True
 
 

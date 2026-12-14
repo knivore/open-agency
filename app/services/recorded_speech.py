@@ -23,7 +23,7 @@ from markdown_it import MarkdownIt
 
 from app.core.config import get_settings
 from app.services.piper_speech import configured_piper_voice
-from app.tools.implementations.voice import render_system_speech
+from app.tools.implementations.voice import LocalVoiceUnavailable, render_system_speech
 
 if TYPE_CHECKING:
     from faster_whisper import WhisperModel
@@ -35,6 +35,11 @@ _PREVIEW_SLOT = BoundedSemaphore(1)
 _MODEL_LOAD_LOCK = Lock()
 _COMPOSE_SPEECH_MODEL_DIR = Path("/app/data/local-speech/small.en")
 _SPOKEN_FILE_EXTENSION = re.compile(r"([\w][\w.-]*)\.(ics|csv|tsv)", re.IGNORECASE)
+_WHOLE_DOLLARS = re.compile(
+    r'(?<![^\s("“])\$(0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})'
+    r'(?=$|\s|[.,!?;:)"”](?!\w))(?!\s+(?:hundred|thousand|million|billion|trillion|[kmbt]|dollars?)\b)',
+    re.IGNORECASE,
+)
 _DUPLICATE_CLOCK_TIME = re.compile(
     r"\b([01]?\d|2[0-3]):([0-5]\d)\s*\((0?[1-9]|1[0-2]):\2\s*([ap])\.?m\.?\)(?:\.(?!\.))?",
     re.IGNORECASE,
@@ -311,10 +316,23 @@ def _speak_letters(match: re.Match[str], *, code_words_first: bool) -> str:
     return match["cue"] + separator + ". Space. ".join(spoken_words)
 
 
-def speakable_reply(text: str, *, code_words_first: bool = False) -> str:
+def spell_saved_reply(text: str) -> str | None:
+    """Render a short saved name through the same letter cues as a spoken spelling request."""
+    phrase = text.strip()
+    if not 2 <= len(phrase) <= 24 or not re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+)*[.!?]?", phrase):
+        return None
+    letters = phrase.rstrip(".!?").upper()
+    if len(letters) < 2:
+        return None
+    return "The letters are " + "-".join(letters) + "."
+
+
+def speakable_reply(text: str, *, code_words_first: bool = False, whole_dollars: bool = False) -> str:
     html = MarkdownIt("commonmark", {"html": False}).enable("table").render(text)
     document = BeautifulSoup(html, "html.parser")
     for code in document.find_all("code"):
+        if "$" in code.get_text():
+            whole_dollars = False  # Preserve shell arguments and other literal syntax.
         filename = _SPOKEN_FILE_EXTENSION.fullmatch(code.get_text()) if code.parent.name != "pre" else None
         if filename:
             letters = " ".join(filename[2].upper())
@@ -341,22 +359,44 @@ def speakable_reply(text: str, *, code_words_first: bool = False) -> str:
         if phrase[-1] not in ".!?":
             phrases[index] = phrase.rstrip(",:;") + "."
     spoken = _DUPLICATE_CLOCK_TIME.sub(_speak_clock_once, " ".join(phrases))
+    if whole_dollars:
+        # English Piper says "$19" as "dollar nineteen", easily confused with $1.19.
+        spoken = _WHOLE_DOLLARS.sub(lambda m: m[1] + (" dollar" if m[1] == "1" else " dollars"), spoken)
     return _SPOKEN_SPELLING.sub(lambda match: _speak_letters(match, code_words_first=code_words_first), spoken) or text
+
+
+def _validate_reply_wav(audio: bytes, *, piper_rate: int | None = None) -> None:
+    with wave.open(BytesIO(audio), "rb") as reply:
+        if piper_rate is not None and (reply.getframerate() != piper_rate or reply.getnchannels() != 1
+                                       or reply.getsampwidth() != 2):
+            raise ValueError("Unexpected Piper WAV format")
+        width = reply.getsampwidth()
+        stride = width * reply.getnchannels()
+        remaining = reply.getnframes()
+        audible = False
+        while remaining:
+            count = min(remaining, 16384)
+            frames = reply.readframes(count)
+            if len(frames) != stride * count:
+                raise ValueError("Truncated WAV audio")
+            # In unsigned 8-bit PCM the midpoint is 128. Other PCM widths use signed samples.
+            if not audible:
+                audible = bool(frames.strip(b"\x80")) if width == 1 else any(frames)
+            remaining -= count
+        if not audible:
+            raise ValueError("Empty or silent WAV audio")
 
 
 def synthesize_reply(text: str, *, pace_reply: bool = False) -> tuple[bytes, str]:
     if piper := configured_piper_voice():
         # Piper can blur short letters before “as in”. Lead with the full code word.
-        speakable = speakable_reply(text, code_words_first=True)
+        speakable = speakable_reply(text, code_words_first=True, whole_dollars=pace_reply and piper.english)
         try:
             wav = subprocess.run(
                 [*piper.command, "--output-file", "-"], input=speakable.encode("utf-8"),
                 capture_output=True, timeout=30, check=True,
             ).stdout
-            with wave.open(BytesIO(wav), "rb") as reply:
-                if (reply.getframerate() != piper.sample_rate or reply.getnchannels() != 1
-                        or reply.getsampwidth() != 2 or len(reply.readframes(1)) != 2):
-                    raise ValueError("Piper returned unusable WAV audio")
+            _validate_reply_wav(wav, piper_rate=piper.sample_rate)
             return wav, "audio/wav"
         except (OSError, subprocess.SubprocessError, EOFError, ValueError, wave.Error):
             logger.warning("Piper reply synthesis failed. Using system speech.")
@@ -365,4 +405,10 @@ def synthesize_reply(text: str, *, pace_reply: bool = False) -> tuple[bytes, str
         # A slower rate and longer word gap make short names easier to distinguish on eSpeak.
         pacing = (150, 4) if pace_reply else None
         path, media_type = render_system_speech(speakable, Path(directory), espeak_pacing=pacing)
-        return path.read_bytes(), media_type
+        audio = path.read_bytes()
+        if media_type in {"audio/wav", "audio/x-wav"}:
+            try:
+                _validate_reply_wav(audio)
+            except (EOFError, ValueError, wave.Error) as exc:
+                raise LocalVoiceUnavailable("The system voice produced unusable WAV audio.") from exc
+        return audio, media_type

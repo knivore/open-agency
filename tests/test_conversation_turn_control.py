@@ -15,10 +15,13 @@ from app.domain import (Conversation, ConversationMessage, ConversationMessageTy
                         ApprovalType, ApprovalTargetType, MainAgentProfile, WorkflowDefinition)
 from app.runtime.native.state import SQLExecutionStore
 from app.services.approval_continuations import ApprovalContinuationRecovery
-from app.services.conversation_turn_control import (ConversationTurnStopped, run_stoppable, run_when_foreground_idle,
-                                                    stop_turn, turn_stopped)
+from app.services.conversation_turn_control import (
+    BackgroundInferenceDeferred, ConversationTurnStopped, background_inference_active, conversation_turn_active,
+    foreground_input, run_background_inference, run_stoppable, run_when_foreground_idle, stop_turn, turn_stopped,
+)
 from app.services.conversations.core import ConversationService, ConversationApprovalStateError
 from app.services.conversations.transcript import build_model_messages
+from app.services.conversations.voice_submission import VOICE_INPUT_PREFIX, queue_voice_dispatch
 from app.services.goal_tools import run_goal_tool
 
 
@@ -30,6 +33,44 @@ class TurnControlTests(unittest.IsolatedAsyncioTestCase):
         self.origin = await self.context.conversation_message_repo.create(ConversationMessage(
             id="origin", conversation_id="chat", role=ConversationRole.USER,
             message_type=ConversationMessageType.USER_TEXT, content={"text": "Inspect fixture"}))
+
+    async def test_input_priority_ends_on_failed_recognition_even_on_a_reused_socket(self):
+        infer = AsyncMock(return_value="ready")
+        with self.assertRaisesRegex(ValueError, "invalid recording"):
+            with foreground_input():
+                with foreground_input():
+                    self.assertTrue(conversation_turn_active())
+                with self.assertRaises(BackgroundInferenceDeferred):
+                    await run_background_inference(infer)
+                infer.assert_not_awaited()
+                raise ValueError("invalid recording")
+        self.assertFalse(conversation_turn_active())
+        self.assertEqual(await run_background_inference(infer), "ready")
+
+    async def test_queued_voice_keeps_priority_during_claim_and_releases_on_cancellation(self):
+        service = ConversationService(self.context)
+        started = asyncio.Event()
+
+        async def claim(_):
+            started.set()
+            await asyncio.Event().wait()
+
+        async def other_loop_active():
+            return conversation_turn_active()
+
+        origin = queue_voice_dispatch(self.origin.model_copy(update={"id": VOICE_INPUT_PREFIX + "test"}))
+        with patch.object(self.context.conversation_message_repo, "claim_queued_voice_dispatch", claim):
+            with foreground_input():
+                task = service._schedule_queued_voice_response(origin)
+            try:
+                self.assertTrue(conversation_turn_active())
+                await asyncio.wait_for(started.wait(), 2)
+                self.assertTrue(conversation_turn_active())
+                self.assertFalse(await asyncio.to_thread(asyncio.run, other_loop_active()))
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertFalse(conversation_turn_active())
 
     async def test_approval_inference_yields_and_retries_after_a_user_turn(self):
         entered, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -61,6 +102,31 @@ class TurnControlTests(unittest.IsolatedAsyncioTestCase):
             release.set()
             background.cancel()
             await asyncio.gather(foreground, background, return_exceptions=True)
+
+    async def test_schedule_stop_closes_provider_and_rejects_a_racing_reply(self):
+        for finish in (False, True):
+            with self.subTest(reply_already_returned=finish):
+                stopped, closed = asyncio.Event(), asyncio.Event()
+
+                def check_running():
+                    if stopped.is_set():
+                        raise ConversationTurnStopped()
+
+                async def infer():
+                    try:
+                        stopped.set()
+                        if finish:
+                            return "Late proposal"
+                        await asyncio.Event().wait()
+                    finally:
+                        closed.set()
+
+                request = AsyncMock(side_effect=infer)
+                with self.assertRaises(ConversationTurnStopped):
+                    await asyncio.wait_for(run_when_foreground_idle(request, check_running=check_running), 2)
+                request.assert_awaited_once()
+                self.assertTrue(closed.is_set())
+                self.assertFalse(background_inference_active())
 
     async def test_stop_cancels_only_active_workflow_for_the_exact_turn_owner(self):
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")

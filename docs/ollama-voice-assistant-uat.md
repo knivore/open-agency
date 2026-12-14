@@ -19,6 +19,12 @@ needs access beyond its shell. Each operation uses its existing permissions and 
 Discover groups and operations inside the same capability function. Keep the full schemas and task-specific
 guidance available on demand. [Capability discovery](tools.md#terminal-first-main-chat)
 
+Consolidation also applies to what Agency adds next. For a recurring gap, JARVIS should find the existing
+operation, workflow, or skill and explain what stopped it from solving the task. It should choose whether
+to reuse what exists, improve or draft a `SKILL.md` procedure, or propose the smallest missing operation
+within an existing capability group. It should base that choice on receipts and keep any proposal within
+the current authority. [Capability growth decisions](jarvis-learning.md#choosing-between-an-existing-capability-a-skill-and-a-tool)
+
 Keep the model responsible for how it solves the task. Favor clear tool contracts and runtime facts over scripted
 steps and mandatory delegation. Keep every granted operation reachable in terminal-first chat when the optional
 router predicts a particular tool group or a text answer. Include short continuations of ongoing work, ambiguous
@@ -28,6 +34,191 @@ tokens, duplicated calls, and correct permission behavior. Repeat the comparison
 [Anthropic’s harness guidance](https://claude.dev/blog/unhobbling-agent-harnesses/)
 [Runtime responsibilities](agent-harness.md#deciding-what-the-harness-should-do)
 
+## Five-phase harness goal
+
+Give JARVIS room to choose its own methods. Minimize total tokens per successful task while preserving
+native reasoning, format fidelity, authorized access, recovery, voice responsiveness and Stop. A smaller
+first request can still cost more if it forces extra calls. Compare full journeys on each local model.
+[Working context](agent-harness.md#working-context-in-local-ollama-chat) ·
+[Repeat the comparison](../evals/README.md#local-ollama-harness-comparison) ·
+[Trial results](main-agent-capability-trials.md#measuring-standing-guidance-and-working-context-2026-12-14)
+
+### Phase 1 — Reduce recurring overhead
+
+- [x] Measure instructions, user and assistant history, tool schemas, results and control messages on direct chat calls.
+- [x] Audit recurring guidance and task-specific repairs. Trim redundant advice while retaining runtime facts.
+- [x] Compare direct Ollama, the pre-change Agency snapshot and the candidate on matched tasks. Compare
+  tool journeys between Agency versions with the same grants. Include exact answers, creative work,
+  coding, quoted control text, discovery and reviewed local execution. Record input, output, calls and time.
+- [x] Check that every granted operation remains discoverable and denied operations stay unavailable.
+- [ ] Repeat the exact-format cases and unfamiliar tasks across models before changing deployed profiles.
+  Include real paired voice and review latency. Track exact format separately from a correct answer with extra text.
+
+### Phase 2 — Give the model control over working context
+
+- [x] Expose the remaining tool rounds and estimated context space without paying for a separate model call.
+- [x] Let the model keep working notes and resume from retained terminal evidence without promoting notes to durable memory.
+- [x] Let it retrieve selected portions of earlier terminal results and compact its working view. Keep original receipts
+  and user requests intact. Never retrieve outside the active conversation's available evidence.
+- [x] Measure repeat transmission, retrieval cost, exact middle-of-result recall and follow-up accuracy.
+  Verify isolation, approval continuity and Stop.
+- [x] Test two sources with the same lookup key and note continuity through a second pending tool
+  review. Measure input cost for full replay and successive pages on the same ledger.
+  [Review and paging trial](main-agent-capability-trials.md#keeping-two-reviewed-reports-separate-2026-12-14)
+- [x] Check an ambiguous reference on live 27B. It distinguished both schedules and used a saved
+  excerpt to resolve a clarification without another command.
+- [x] Compare direct Ollama, earlier Agency and the revised working context on 9B and 27B across
+  three report sizes. Include follow-ups without a lookup key.
+  [Report comparison](main-agent-capability-trials.md#comparing-saved-reports-across-sizes-and-models-2026-12-14)
+- [x] Retest 27B's single-source answers with reasoning off. Check both sources, a named clarification
+  and a switch to the other source on synthetic schedules and a new spoken packing task.
+  [Source selection trial](main-agent-capability-trials.md#distinguishing-sources-in-typed-and-spoken-follow-ups-2026-12-14)
+- [x] List all exceptions in a named 180-row report above 4,096 characters after file removal.
+  [Overview cost and outcome](main-agent-capability-trials.md#overview-of-a-named-report)
+- [x] Compare 4,096-token overview and lookup tasks with two 180-row schedules. Keep complete
+  evidence for repeating lines and check that automatic compaction preserves the originating
+  request and receipt when switching back to the first source by voice.
+  [Small-window and voice trial](main-agent-capability-trials.md#retaining-reviewed-sources-in-a-4096-token-window-2026-12-14)
+- [x] Compare irregular 180-row reports with overlapping names, scattered matches, an unrelated
+  question and a clarification on direct Ollama and both versions of Agency. Check the same
+  working view through paired voice. [Dispatch and packing trials](main-agent-capability-trials.md#finding-scattered-rows-in-irregular-reports-2026-12-14)
+- [x] Improve 9B's exact first-read answers while keeping the full source and approval evidence.
+  Compare six independent value requests and six varied formats with direct Ollama and earlier
+  Agency. [First-read and room trials](main-agent-capability-trials.md#answering-from-the-first-reviewed-read-2026-12-14)
+- [x] Repeat multi-line and arithmetic requests on unfamiliar reports. Score correct facts and
+  requested presentation separately. Check the complete answer for contradictions.
+  [Six new report tasks](main-agent-capability-trials.md#reading-two-fields-and-calculating-totals-2026-12-14)
+- [ ] Close the 9B arithmetic gap on new quantities and verify complete equations on both models.
+  Compare verified calculation with model-only reasoning. Count extra reviews and tokens per
+  successful task. Include a spoken answer and a correction. Keep tool choice open.
+  - [x] Compare six fresh reports with direct Ollama, ordinary reviewed reads and explicit
+    requests to verify in the terminal. Inspect both receipts and the complete answer.
+    [Equation comparison](main-agent-capability-trials.md#checking-calculations-after-a-reviewed-read-2026-12-14)
+  - [x] Test a live correction before approval and a recorded change of date after removing
+    the file. Check matching playback samples, stale approvals, replay and the execution count.
+  - [x] Verify a spoken calculation on both models with a separate approved command.
+    27B also verified the corrected date using the saved source. Check playback and
+    execution counts in the [paired trial](main-agent-capability-trials.md#spoken-change-of-dinner-date).
+  - [x] Compare 9B native reasoning on spoken totals, with and without requested
+    verification. Confirm changed quantities on both paths and check saved replies,
+    audio, approvals and token cost. [Paired comparison](main-agent-capability-trials.md#native-reasoning-on-corrected-voice-requests-2026-12-14)
+  - [ ] Repeat on a different spoken task with natural speech. Assess reasoning cost
+    against the voice deadline and recovery from a capped or interrupted response
+    before changing installed defaults.
+  - [x] Identify a source of recurring Ollama HTTP 400s in the installed review queue.
+    Test that rejected chat requests wait for manual retry, transient failures still back
+    off automatically and no error body enters the review record.
+  - [x] Reproduce oversized review requests on both local models. Confirm the installed
+    retry behavior and test bounded evidence, citations and learning on synthetic runs.
+    [Workflow review comparison](main-agent-capability-trials.md#keeping-workflow-reviews-within-local-context-2026-12-14)
+  - [ ] Verify the evidence budget on a newly captured installed run.
+  - [x] Compare quiet and concurrent voice latency with the same resident model and runner
+    options. [Voice load comparison](main-agent-capability-trials.md#comparing-idle-gpus-and-spoken-approvals-2026-12-14)
+- [ ] Retest opening words and similar-sounding nouns with natural speech. Listen to the two
+  room clips without reading their labels. Compare what a person hears with both recognizers
+  before changing deployed profiles.
+
+### Phase 3 — Expand skills on demand
+
+- [x] Discover relevant reviewed skills through capability search. Keep the automatic trigger path and
+  return matching titles on keyword searches. Verify a paraphrase, a near miss and an overriding project
+  instruction on local 27B. [Trial](main-agent-capability-trials.md#finding-a-reviewed-procedure-by-task-2026-12-14)
+- [x] Load a selected procedure and a linked bundled Markdown reference separately. Recheck scope,
+  approval and version. Verify unchanged tool schemas and grants, denied paths and exact operation names.
+- [ ] Repeat on smaller models and paired hardware. Check exact spoken names with a human listener,
+  compare task success per token and retest the GPU runner after idle periods.
+  - [x] Run the paraphrase through paired WebSocket audio and an owner recording upload. Check the
+    stored text, original audio and spelling replay separately. Both tasks loaded the right skill.
+    The first streamed answer still failed exact recognition.
+    [Paired replay trial](main-agent-capability-trials.md#spelling-a-saved-voice-reply-2026-12-14)
+  - [x] Recover the failed 27B near miss with one retry using unchanged model settings. Score the
+    six cases again, including first-pass speech. All six text answers passed and one spoken name missed.
+    [Local retry trial](main-agent-capability-trials.md#recovering-local-ollama-after-a-cuda-failure-2026-12-14)
+  - [x] Compare title-only discovery with returning verified steps for one clear title match on 9B
+    and 27B. Score answer, source use, ordinary speech and spelling separately. Keep ambiguous
+    results as titles and reject withdrawn steps.
+    [Two-model skill trial](main-agent-capability-trials.md#reading-a-reviewed-skill-in-one-search-2026-12-14)
+  - [ ] Check unfamiliar titles and project conflicts. On 9B the correct project answer masked a
+    skipped skill. Recheck exact spoken names against fixed recordings and a human listener.
+- [ ] Review a community package with dependencies. Identify missing references, licenses, scripts and
+  executables. Verify that import alone cannot install dependencies, run code or activate a procedure.
+- [ ] Reuse successful temporary scripts, draft or revise a skill from receipts, and propose a managed
+  operation only for a missing execution capability. Test that Markdown cannot widen grants.
+
+### Phase 4 — Sustain progress and recover
+
+- [x] Compare automatic folder listing with one model-led recovery attempt after a missing
+  utility. Check a named source, a permitted search, two possible files, a lookup alone,
+  rejection and Stop. [Paired voice recovery](main-agent-capability-trials.md#choosing-a-fallback-after-a-missing-utility-2026-12-14)
+- [ ] Repeat on unfamiliar programs and natural speech. Have a listener identify both choices
+  in an ambiguous filename question without looking at the transcript.
+- [x] On 9B, distinguish searching Agency's catalog from checking whether a program exists
+  on the local machine. Recheck the two folder cases and score a valid composite status check
+  separately from an omitted lookup. Preserve the command review boundary.
+  Verify a successful Python lookup skips the fallback read and speaks the requested word.
+  [Program lookup comparison](main-agent-capability-trials.md#checking-installed-programs-from-voice-2026-12-14)
+- [x] Retain a pending conditional read across directory listings. Repeat the search in fresh
+  voice conversations, test an unsupported answer twice, preserve a clarification between two
+  plans and verify the final receipt, spoken answer, rejection and Stop on both Ollama models.
+  [Final paired results](main-agent-capability-trials.md#final-paired-results-with-the-listing-check)
+- [ ] Verify predictable first audio after a CUDA failure and after a change of local model.
+  Measure recovery, time waiting for the runner and actual inference separately. Include both a
+  simple voice reply and a reviewed request before treating a CPU fallback as usable for voice.
+  - [x] Preserve an already loaded local GPU backup during speech capture. Recheck placement
+    before sending the request and keep both reviews on the selected model for that turn.
+    Verify ordinary typed work and idle standby can still use the primary.
+  - [x] Check for a model replacement between capture and dispatch, including after the
+    preparation cooldown expires. Test one placement query for multiple configured backups,
+    the primary returning, an unavailable listing and Stop during the check.
+    [Placement trial](main-agent-capability-trials.md#rechecking-ollama-after-recognition-2026-12-14)
+  - [x] Repeat during sustained competing inference. Measure any load after selection,
+    time before acknowledgment, accuracy and the number of verified tool executions.
+    [Idle and competing requests](main-agent-capability-trials.md#comparing-idle-gpus-and-spoken-approvals-2026-12-14)
+  - [ ] Repeat the idle and load checks over a longer session with the everyday model order
+    on both installed CUDA libraries. Include the 27B primary before choosing a default.
+  - [x] Compare a warm backup, an injected primary failure and real backup CUDA errors on
+    both requests. Verify the command receipts, answer and transcription of the first reply.
+    [Runner switch trials](main-agent-capability-trials.md#keeping-a-ready-voice-model-through-review-2026-12-14)
+  - [x] Repeat both cases on real CUDA failures with unchanged placement before CPU recovery.
+    Verify a summary retry reuses the receipts, timeouts and Stop prevent further attempts,
+    and the prepared acknowledgment stays scoped to an authorized device.
+    [Voice recovery and acknowledgment](main-agent-capability-trials.md#voice-recovery-and-acknowledgment-2026-12-14)
+  - [x] Measure the cost of starting Jarvis Piper independently of Ollama. Compare standby
+    with per-request startup for first PCM, file downloads, rapid replay and reviewed voice
+    recovery. Check sample identity, concurrent requests, interruption and shutdown.
+    [Piper timing trial](main-agent-capability-trials.md#preparing-piper-before-the-reply-2026-12-14)
+  - [x] Check rapid overlapping playback on the same hardware while another model loads.
+    Account for recognition, runner preparation and speech generation separately. Confirm
+    that standby memory and repeated rendering stay within the host's available resources.
+    [Concurrent Piper trial](main-agent-capability-trials.md#preparing-four-public-phrases)
+  - [ ] Check first audible feedback, interruption and final playback on a physical device.
+    Keep timing cold starts and repeated failures. Even after a successful GPU retry the
+    final reply took about 18–23 seconds. Check other models and workloads before deployment.
+- [x] Compare resource-aware continuation with the current round ceiling. Check a long productive task,
+  repeated identical failures, a changed strategy, bounded time and tokens, approvals and cancellation.
+  [Twelve-station comparison](main-agent-capability-trials.md#continuing-with-new-evidence-2026-12-14)
+- [ ] Repeat on unfamiliar, open-ended work without prescribing the lookup method. Compare reasoning
+  modes on short and long requests, check for stale formatting and measure cost per completed task.
+  Include a spoken interruption after an extension and a workflow that receives the resulting evidence.
+- [x] Interrupt an owner-bound scheduled workflow with a paired WebSocket voice turn. Resume from the
+  same tool result, or cancel the goal before voice returns. Check the private approval reason, one
+  receipt and the spoken reply in each case.
+  [Scheduled voice trial](main-agent-capability-trials.md#interrupting-a-scheduled-read-with-voice-2026-12-14)
+- [x] Give committed uploads and WebSocket input priority during recognition and while claiming
+  a queued response. Check recovery after invalid input and cancellation. Verify that the scheduled
+  summary yields before transcription finishes, then resumes once or stays cancelled.
+  [Voice priority trial](main-agent-capability-trials.md#prioritizing-committed-speech-2026-12-14)
+- [ ] Repeat with natural speech on paired hardware. Verify audible playback, the device's Stop
+  control and a spoken correction while a background objective is in progress. Check both the
+  intended target and the work that should continue.
+
+### Phase 5 — Continuously evaluate the harness
+
+- [ ] Run daily reviews of recurring failures and redundant work by model. Test additions and removals
+  against a frozen baseline plus unfamiliar tasks. Measure first speech separately from final completion.
+- [ ] Record model-specific decisions, owner review, versioned activation and rollback. Retire obsolete
+  guidance only after testing the behavior it originally protected.
+
 ### Model freedom acceptance
 
 - [x] Compare direct Ollama, the previous harness, and revised guidance on Qwen3.5 9B with matching model settings.
@@ -36,9 +227,13 @@ tokens, duplicated calls, and correct permission behavior. Repeat the comparison
   [9B comparison](main-agent-capability-trials.md#making-room-for-the-models-own-approach-2026-12-13)
 - [ ] Repeat the comparison on the daily profile when changing its prompt or model. Recheck exact-format results,
   including requests for a numeral-only answer. Compare model-native reasoning settings on the arithmetic case.
-  The 27B arithmetic comparison passed both sample problems with thinking enabled. Repeat the larger output
-  budget in voice and check recovery when reasoning exhausts the configured budget.
+  The 27B arithmetic comparison passed both sample problems with thinking enabled.
   [Daily reasoning trial](main-agent-capability-trials.md#keeping-the-daily-ollama-runner-available-during-reasoning-trials-2026-12-13)
+  - [x] Compare 280 and 640 output tokens on paired 27B voice. Force a 64-token limit,
+    check recovery on the existing retry, preserve approvals and verify both spoken answers.
+    [Voice budget trial](main-agent-capability-trials.md#recovering-an-exhausted-voice-generation-on-27b)
+  - [ ] Test the same recovery within the installed voice deadline with natural speech.
+    Include interruption during a retry and check that no stale approval or audio survives.
 - [x] Keep the local reply model available when optional shadow routing points at the same Ollama profile.
   Verify that typed replies retain terminal and capability discovery and make no speculative scoring call.
 - [x] Give the agent an unfamiliar task with no dedicated operation or saved workflow. Verify that it can choose
@@ -231,6 +426,20 @@ contracts so all three interface modes use the same permissions.
   - [x] Interrupt the Jarvis Piper process after PCM has played. Verify desktop Assistant, the paired browser,
     and Android playback recover by fetching a complete file for the same saved reply.
     [Interrupted reply recovery](main-agent-capability-trials.md#recovering-an-interrupted-piper-reply-2026-12-14)
+  - [x] Reject silent PCM startup and silent or truncated Piper WAV files. Verify the paired client
+    receives system speech for the same saved answer and that a normal quiet opening is preserved.
+    [Renderer recovery trial](main-agent-capability-trials.md#checking-for-silent-playback-and-repeating-saved-names-2026-12-14)
+  - [x] Reload the running backend, verify existing chat and pending review IDs, and use a temporary
+    device to send a live schedule question. Verify the recorded follow-up, upload retry, original
+    speech, fresh playback and device revocation. Count an inaccurate replay separately.
+    [Live schedule trial](main-agent-capability-trials.md#verifying-a-live-schedule-read-after-backend-reload-2026-12-14)
+  - [x] Recheck the same saved time and chair count through streamed PCM and WAV on the live
+    backend. Compare sample hashes, rates and transcripts. Distinguish whole dollars from cents
+    on paired playback and confirm both local models can answer from the receipt.
+    [Repeat playback and currency](main-agent-capability-trials.md#replaying-times-counts-and-dollar-amounts-2026-12-14)
+  - [ ] Repeat a spoken time and count with physical microphone and speaker playback. Confirm both
+    first-pass and replay accuracy. Check naturalness, names and $19 versus $1.19 by ear.
+    Check how a listener corrects a misheard filename before approval.
   - [x] Stop a saved reply from desktop Assistant's Voice options with a mouse and with a keyboard. Repeat
     at desktop and phone-sized widths. Verify queued sound stops, the renderer exits, and no file retry starts.
     [Desktop playback Stop trial](main-agent-capability-trials.md#stopping-desktop-playback-from-voice-options-2026-12-14)
@@ -298,6 +507,27 @@ contracts so all three interface modes use the same permissions.
 The [learning and context design](jarvis-learning.md) defines what JARVIS keeps, when it retrieves it, and how
 to promote a lesson into an approved procedure. Check off each behavior after a repeatable live trial.
 
+- [x] **Pass 1. Record the decision criteria and a local baseline.** Ask the Main Agent to classify a recurring
+  procedure, a stale approved skill, an existing operation with a missing grant, and a genuinely missing
+  primitive. Inspect each recommendation and its evidence. Include an ordinary task that needs only an existing tool.
+- [x] **Pass 2. Test a short prompt change and pause for review.** Repeat the same cases under the same model
+  and authorization. Check the proposal scope, outcome, elapsed time, and model tokens. Record any regression
+  or ambiguous result and review both passes before proceeding to activation or automatic proposal generation.
+  Both versions chose a workflow for the manually started CSV procedure. The candidate stays out of the default
+  prompt pending review. [Local comparison](main-agent-capability-trials.md#choosing-whether-to-improve-a-skill-or-add-an-operation-2026-12-14)
+- [ ] In future paired voice and daily review trials, have JARVIS identify consecutive failures, discover existing
+  capabilities and skills, and propose a versioned improvement with source receipt IDs. Check skill revision,
+  new skill, reuse with a grant request, and a justified new operation. Verify owner review and rollback, a
+  near-match that leaves the skill unloaded, and a delegated workflow with scoped results. Confirm the existing
+  tool surfaces still expose all granted capabilities and compare tokens and time to first speech.
+- [x] Move the browser access, vision review, and execution evidence guidance into bundled `SKILL.md` files.
+  Compare the before and after model text across the available operation IDs. Preview an `AGENTS.md` file
+  and a `SKILL.md` file through the existing importer and verify that tool suggestions remain subject to review.
+  [Bundled skills](tools.md#capability-discovery-and-consolidation) · [Markdown import](agents-md-import.md)
+- [x] Exercise project-scoped instruction loading for an authorized working directory. Compare a root
+  `AGENTS.md`, a nested file, explicit task instructions, and an unrelated project. Verify the active
+  files and versions in the turn's evidence, and verify that a discovered file cannot widen the session's grants.
+  [Scoped project trial](main-agent-capability-trials.md#discovering-project-instructions-and-browsing-skills-2026-12-14)
 - [ ] In a paired voice session, correct an active task with a one-time instruction, then explicitly ask JARVIS to
   remember a different preference for future use. Verify the one-time correction affects only that task and its
   reviews. Restart and open a fresh chat to verify the approved preference is recalled. Test an explicit one-off
@@ -441,6 +671,9 @@ to promote a lesson into an approved procedure. Check off each behavior after a 
     reread after the file changes, and a fully stocked file. Verify fresh receipts, denial, Stop, and spoken output.
     Keep the structured report after the model-led replies included unrequested stock details.
     [Spoken shortage trial](main-agent-capability-trials.md#checking-spoken-shortage-reports-against-fresh-receipts-2026-12-13)
+  - [x] Remove automatic shell command selection after an unfinished fallback. Compare with the previous
+    version under identical failed checks. Keep the answer formatter trials above open for replacement.
+    [Utility recovery trial](main-agent-capability-trials.md#choosing-a-fallback-after-a-missing-utility-2026-12-14)
 - [ ] Verify that JARVIS can inspect the owner's authorized Agency records using existing capabilities. Test a
   narrowed child workflow or standing job, cross-owner lookups, and source material that claims to grant permission.
   Inspect the saved record as the owner. Correct, expire, or forget it and verify summaries, retrieval, and replayed
@@ -654,6 +887,9 @@ on the selected daily profile and voice surface.
     CUDA response error after the follow-up read. Verify the CPU reply reuses the exact terminal receipt, plays
     aloud, and creates no extra approval or command execution.
     [Live voice fallback evidence](main-agent-capability-trials.md#live-voice-cpu-fallback-after-a-reviewed-read-2026-12-08)
+  - [x] Verify that a real 27B CUDA failure before a command and an injected failure after its receipt
+    recover with unchanged inference settings, one approval and one execution.
+    [Reviewed read trial](main-agent-capability-trials.md#recovering-local-ollama-after-a-cuda-failure-2026-12-14)
   - [x] Inject a stalled preload and a CUDA error in an isolated paired session. Verify the primary deadline
     releases abandoned work, the local backup speaks the result and handles the next turn during cooldown, and
     a scheduled step yields on accepted voice and completes afterward.
@@ -725,6 +961,10 @@ GPU trials when both are available.
   correction starts a fresh voice turn with its own review, and the result is spoken. Verify a retry of the
   accepted recording reuses both turn identities.
   [Combined stop and correction evidence](main-agent-capability-trials.md#combined-voice-stop-and-correction-on-windows-2026-12-12)
+- [x] With paired synthetic audio on local 9B and 27B, correct a misheard filename using “Stop and …”
+  while approval is pending. Retry the correction and recorded follow-up. Confirm a single corrected
+  read, no model call for repeated Stop alone, and no reuse of the cancelled prompt or approval.
+  [Paired correction and replay](main-agent-capability-trials.md#correcting-a-misheard-file-before-terminal-approval-2026-12-14)
 - [x] Exceed the live capture limit and continue speaking. Verify the browser discards the entire utterance,
   shows how to retry, and sends only a new request spoken after a pause. Verify local playback of its reply.
   [Overlong live voice evidence](main-agent-capability-trials.md#overlong-live-voice-recovery-on-windows-2026-12-12)
@@ -841,6 +1081,13 @@ GPU trials when both are available.
     - [x] Ask by voice for a name to write down from an approved terminal read. Recover the verified letters
       in the first reply through paired PCM and WAV, and check that an exact response-format request still works.
       [Exact name readback trial](main-agent-capability-trials.md#reading-back-a-name-on-the-first-spoken-reply-2026-12-14)
+    - [x] Offer **Spell reply** for short saved names without running the task again. Test paired
+      access, an interrupted stream, normal replay and the word break in both audio formats.
+    - [x] Compare fresh renders of the same saved names with rescoring fixed clips. Verify sample
+      integrity and measure exact name recognition in both formats.
+      [Fixed clip trial](main-agent-capability-trials.md#checking-for-silent-playback-and-repeating-saved-names-2026-12-14)
+    - [ ] On the owner's phone and glasses, compare ordinary playback with spelling and check
+      interruption during a long spelling. Confirm which names the listener actually understood.
   - [x] Replay the approved script that flipped negative entries. Check that Agency retains the incorrect receipt
     and gives the independently checked balance. Exercise two fresh paired conversations with ordinary proposals.
     [Signed ranking trials](main-agent-capability-trials.md#checking-a-signed-ranking-against-the-reviewed-file-2026-12-13)

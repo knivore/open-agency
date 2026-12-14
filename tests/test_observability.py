@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import chdir
 from datetime import timedelta
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -140,6 +141,16 @@ class ObservabilityTests(unittest.IsolatedAsyncioTestCase):
         set_default_event_bus(None)
         reset_settings_cache()
         self.tempdir.cleanup()
+
+    def test_relative_export_destination_survives_a_project_directory_change(self):
+        event = ExecutionEvent(execution_id="voice", event_type=ExecutionEventType.LLM_RESPONSE_CREATED)
+        with chdir(self.tempdir.name):
+            exporter = JSONLExporter("logs/audit.jsonl")
+            with tempfile.TemporaryDirectory() as project, chdir(project):
+                exporter.export_event(event)
+                self.assertFalse(os.path.exists("logs"))
+            with open("logs/audit.jsonl", encoding="utf-8") as audit:
+                self.assertEqual(json.load(audit)["id"], event.id)
 
     async def _create_main_agent_conversation_service(self) -> ConversationService:
         self.context.llm_provider_registry.register(

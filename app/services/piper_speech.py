@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 class PiperReplyVoice:
     command: tuple[str, ...]
     sample_rate: int
+    english: bool = False
+    bundled_revision: tuple[int, ...] | None = None
 
 
 def configured_piper_voice() -> PiperReplyVoice | None:
@@ -26,11 +28,22 @@ def configured_piper_voice() -> PiperReplyVoice | None:
     try:
         if not executable or not model.is_file():
             raise ValueError("Piper executable or model is missing")
-        config = json.loads(Path(f"{model}.json").read_text(encoding="utf-8"))
+        sidecar = Path(f"{model}.json")
+        revision = None
+        if executable == "/opt/piper/bin/piper":
+            # Invalidate prepared speech even when a model is replaced at the same path.
+            revision = tuple(value for info in (model.stat(), sidecar.stat())
+                             for value in (info.st_ino, info.st_size, info.st_mtime_ns))
+        config = json.loads(sidecar.read_text(encoding="utf-8"))
         rate = config["audio"]["sample_rate"]
         if type(rate) is not int or not 8000 <= rate <= 96000:
             raise ValueError("Unsupported Piper sample rate")
     except (OSError, TypeError, KeyError, ValueError):
         logger.warning("The configured local Piper voice is unavailable. Using system speech.")
         return None
-    return PiperReplyVoice((executable, "--model", str(model)), rate)
+    # The bundled CLI supports both switches. Re-render the same samples for
+    # PCM and WAV without retaining private audio or changing custom runners.
+    options = ("--noise-scale", "0", "--noise-w-scale", "0") if revision is not None else ()
+    language = config.get("language")
+    english = isinstance(language, dict) and language.get("family") == "en"
+    return PiperReplyVoice((executable, *options, "--model", str(model)), rate, english, revision)

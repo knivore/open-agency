@@ -1319,7 +1319,7 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(reviewed_column_total(request, {**receipt, "command": "head -n 2 scores.csv"}))
         self.assertIsNone(reviewed_column_total(request, {**receipt, "stdout": "team,points\nOak,11\nPine,\n"}))
 
-    async def test_spoken_group_comparison_keeps_its_reviewed_computation(self) -> None:
+    async def test_group_comparison_keeps_its_reviewed_computation(self) -> None:
         self.context.llm_provider_registry.register("ollama", _FakeModelClient)
         await self.context.model_profile_repo.save(ModelProfileDefinition(
             id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
@@ -1341,10 +1341,10 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         receipts = [{"status": "ok", "exit_code": 0, "command": command, "stdout": stdout}
                     for command, stdout in zip(commands, [source, result])]
 
-        async def speak(chat, request):
+        async def submit(chat, request, *, voice=True):
             return await self.service.post_message(chat.id, {"message": {
                 "role": "user", "message_type": "user_text", "plain_text": request,
-                "content": {"text": request}, "metadata": {"input_modality": "voice"},
+                "content": {"text": request}, "metadata": {"input_modality": "voice"} if voice else {},
             }})
 
         async def approve(review_id):
@@ -1353,20 +1353,26 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                                                reason="Review the fixture command.", background_tasks=tasks)
             await tasks()
 
-        for request, calculate in (
-            (explicit_request, True),
-            (ranking_question, True),
-            (ranking_question + " Don't run any more commands after reading it.", False),
+        verify = "Read the ledger. Then verify the calculation in the terminal. Which station leads?"
+        for request, calculate, voice in (
+            (explicit_request, True, True),
+            (verify, True, True),
+            (ranking_question, True, True),
+            (ranking_question + " Don't run any more commands after reading it.", False, True),
+            (explicit_request, True, False),
+            (verify, True, False),
+            (verify + " Don't run any more commands after reading it.", False, False),
+            ("Read the ledger. Which station leads?", False, False),
         ):
-            with self.subTest(request=request):
+            with self.subTest(request=request, voice=voice):
                 chat = await self.service.create_conversation({"created_by_user_id": "user-1"})
-                if request == ranking_question:
+                if voice and calculate:
                     proposals = [ModelResponse(content={"command": command}, provider="ollama", model="fixture")
                                  for command in (None, commands[1])]
                 else:
                     proposals = [steps[1]]
                 _FakeModelClient.responses = [steps[0], wrong_answer, *proposals, answer] if calculate else [steps[0], answer]
-                submitted = await speak(chat, request)
+                submitted = await submit(chat, request, voice=voice)
                 with patch.object(self.context.tool_service.tool_registry, "execute",
                                   new_callable=AsyncMock, side_effect=receipts) as execute:
                     await approve(submitted["approval_request"]["id"])
@@ -1385,7 +1391,7 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(any(name == "terminal_calculation_check" and request in body
                                         for _, body, name in repair_prompt))
                     self.assertFalse(any(wrong_answer.content == body for _, body, _ in repair_prompt))
-                    if request == ranking_question:
+                    if voice:
                         preview_prompt = _FakeModelClient.seen_messages[-3]
                         preview = next(body for _, body, name in preview_prompt if name == "terminal_calculation_check")
                         self.assertIn("Sample begins\nAlder +14\nMoss +28\n", preview)
@@ -1399,7 +1405,7 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                                  [answer.content])
 
         _FakeModelClient.responses = [wrong_answer, wrong_answer]
-        retry = await speak(chat, explicit_request)
+        retry = await submit(chat, explicit_request)
         self.assertEqual(retry["assistant_message"]["plain_text"],
                          "I couldn’t verify the requested calculation in the terminal.")
         self.assertNotIn("approval_request", retry)
@@ -1883,9 +1889,11 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
             return {"message": {"role": "user", "message_type": "user_text", "plain_text": text,
                                 "content": {"text": text}, "metadata": {"input_modality": "voice"}}}
 
+        async def resident(primary, backups):
+            return primary if models else backups[0]
+
         with (patch.object(OllamaModelClient, "agenerate_text", new=generate),
-              patch.object(OllamaModelClient, "voice_preload_pending", side_effect=[True, False]),
-              patch.object(OllamaModelClient, "voice_gpu_runner_resident", new_callable=AsyncMock, return_value=True)):
+              patch.object(OllamaModelClient, "resident_voice_runner", new=resident)):
             submitted = await self.service.post_message(chat.id, message("Read answer.txt and tell me the room name."))
             self.assertIn("approval_request", submitted, (models, submitted))
             continuation = BackgroundTasks()
@@ -1905,6 +1913,16 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fresh["assistant_message"]["plain_text"], "Hello.")
 
     async def test_spoken_fallback_read_continues_after_missing_terminal_utility(self) -> None:
+        await self._review_spoken_fallback(locate={"command": "ls -1 *.ics", "cwd": "/workshop", "mode": "auto"})
+
+    async def test_spoken_fallback_can_read_a_named_file_without_listing(self) -> None:
+        await self._review_spoken_fallback(locate=None)
+
+    async def test_spoken_fallback_does_not_publish_a_repeated_guess_from_a_listing(self) -> None:
+        await self._review_spoken_fallback(locate={"command": "ls -1 ."}, repeated_guess=True)
+
+    async def _review_spoken_fallback(self, locate: dict[str, str] | None, *, repeated_guess: bool = False) -> None:
+        self.enterContext(patch("app.services.conversations.core.uses_local_project_model", return_value=True))
         self.context.llm_provider_registry.register("ollama", _FakeModelClient)
         await self.context.model_profile_repo.save(ModelProfileDefinition(
             id="profile-local", name="Local fallback fixture", provider="ollama", model="fixture"))
@@ -1914,7 +1932,7 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         chat = await self.service.create_conversation({"id": "voice-calendar-fallback", "created_by_user_id": "user-1"})
 
         check = 'which iCalTool || echo "iCalTool not found"'
-        read = "cat workshop.ics"
+        read = "cat workshop.ics" if locate else "cat workshop"
         draft = "iCalTool was not found. Please confirm the path to the workshop calendar file."
         answer = "Design Review starts at 10:20 Singapore time in Maple Room."
         _FakeModelClient.responses = [
@@ -1925,8 +1943,16 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                 id="calendar-fallback-read", name="run_command", arguments={"command": read})]),
             ModelResponse(content=answer, provider="ollama", model="fixture"),
         ]
-        request = ("Check for iCalTool. If it's missing, read the workshop calendar file and tell me the "
-                   "Design Review time in Singapore and its room.")
+        if locate:
+            _FakeModelClient.responses.insert(2, ModelResponse(content=None, provider="ollama", model="fixture",
+                tool_calls=[ModelToolCall(id="calendar-locate", name="run_command", arguments=locate)]))
+            _FakeModelClient.responses.insert(3, ModelResponse(
+                content="Design Review is at noon in Oak Room.", provider="ollama", model="fixture"))
+            if repeated_guess:
+                _FakeModelClient.responses[4:] = [_FakeModelClient.responses[3]]
+        source = "the workshop calendar file" if locate else "the file named workshop. Do not list the folder"
+        request = (f"Check for iCalTool. If it's missing, read {source}. "
+                   "Tell me the Design Review time in Singapore and its room.")
         submitted = await self.service.post_message(chat.id, {"message": {
             "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
             "metadata": {"input_modality": "voice"},
@@ -1941,20 +1967,35 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
             await after_check()
         execute.assert_awaited_once()
 
-        approvals = (await self.service.list_approval_requests(chat.id))["items"]
-        listing, = [item for item in approvals if item["status"] == "pending"]
-        self.assertEqual(listing["proposed_payload"]["arguments"],
-                         {"command": "ls -1", "cwd": "/workshop", "mode": "auto"})
-        self.assertEqual(listing["metadata"]["turn_id"], f"turn:{submitted['message']['id']}")
-        self.assertEqual(len(_FakeModelClient.seen_messages), 2)
-        after_listing = BackgroundTasks()
-        with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
-                          return_value={**receipt, "command": "ls -1", "stdout": "notes.txt\nworkshop.ics\n"}):
-            await self.service.approve_request(listing["id"], actor_user_id="user-1",
-                                               reason="Review the fixture directory listing.", background_tasks=after_listing)
-            await after_listing()
+        self.assertEqual(len(_FakeModelClient.seen_messages), 3)
+        lookup_turns = [index for index, messages in enumerate(_FakeModelClient.seen_messages)
+                        if any("program lookup command" in (content or "") for _, content, _ in messages)]
+        self.assertEqual(lookup_turns, [0])
+        repair = _FakeModelClient.seen_messages[-1]
+        self.assertTrue(any(name == "unperformed_tool_step" for _, _, name in repair))
+        self.assertFalse(any(content == draft for _, content, _ in repair))
+        if locate:
+            approvals = (await self.service.list_approval_requests(chat.id))["items"]
+            listing, = [item for item in approvals if item["status"] == "pending"]
+            self.assertEqual(listing["proposed_payload"]["arguments"], locate)
+            self.assertEqual(listing["metadata"]["turn_id"], f"turn:{submitted['message']['id']}")
+            after_listing = BackgroundTasks()
+            with patch.object(self.context.tool_service.tool_registry, "execute", new_callable=AsyncMock,
+                              return_value={**receipt, "command": locate["command"], "stdout": "workshop.ics\n"}):
+                await self.service.approve_request(listing["id"], actor_user_id="user-1",
+                                                   reason="Review the fixture directory listing.", background_tasks=after_listing)
+                await after_listing()
+            self.assertEqual(len(_FakeModelClient.seen_messages), 5)
+            self.assertFalse(any("Oak Room" in (content or "") for _, content, _ in _FakeModelClient.seen_messages[-1]))
 
         approvals = (await self.service.list_approval_requests(chat.id))["items"]
+        if repeated_guess:
+            self.assertFalse(any(item["status"] == "pending" for item in approvals))
+            saved = (await self.service.list_messages(chat.id))["items"]
+            reply, = [item["plain_text"] for item in saved if item["message_type"] == "assistant_text"]
+            self.assertIn("read was not performed", reply)
+            self.assertNotIn("Oak Room", reply)
+            return
         pending, = [item for item in approvals if item["status"] == "pending"]
         self.assertEqual(pending["proposed_payload"]["arguments"], {"command": read})
         self.assertEqual(pending["metadata"]["turn_id"], f"turn:{submitted['message']['id']}")
@@ -1976,7 +2017,7 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["plain_text"] for item in final if item["message_type"] == "assistant_text"], [answer])
 
     def test_terminal_fallback_only_follows_an_unresolved_utility_probe(self) -> None:
-        from app.services.conversations.core import _terminal_fallback_listing, _terminal_fallback_pending
+        from app.services.conversations.core import _terminal_fallback_pending
 
         request = "Check for the utility. If it's missing, read the workshop calendar file."
         result = {"status": "error", "exit_code": 2,
@@ -1992,10 +2033,28 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                         "command": 'which iCalTool; find /usr/bin -name "iCalTool" 2>/dev/null | head -5', "stdout": ""}))
         self.assertFalse(_terminal_fallback_pending(request, {**result, "status": "ok", "exit_code": 0,
                          "command": "which iCalTool >/dev/null", "stdout": ""}))
-        windows = {"cwd": r"C:\Workshops", "mode": "auto", "shell": "powershell"}
-        self.assertEqual(_terminal_fallback_listing(request, windows),
-                         {"command": "Get-ChildItem -Name", "cwd": r"C:\Workshops", "mode": "auto"})
-        self.assertIsNone(_terminal_fallback_listing("If it is missing, read workshop.ics.", windows))
+        for command in ("Get-Command -Name iCalTool", "where.exe iCalTool", "command -v iCalTool"):
+            with self.subTest(command=command):
+                self.assertTrue(_terminal_fallback_pending(request, {**result, "command": command, "stdout": ""}))
+
+    def test_directory_names_do_not_verify_conditional_file_contents(self) -> None:
+        from app.services.conversations.core import _pending_fallback_read
+
+        request = "Check the utility. If it is missing, read the project plan file."
+        probe = {"command": "which planner", "status": "error", "stdout": ""}
+        masked = {"command": 'which planner || echo "planner not found in PATH"', "status": "ok",
+                  "stdout": "planner not found in PATH"}
+        claim = "The meeting starts at noon."
+        for command in ("ls -la /tmp/project/ | grep -i plan", "ls -1 *.txt", "dir /b", "Get-ChildItem -Name"):
+            with self.subTest(command=command):
+                listing = {"command": command, "stdout": "plan.txt", "status": "ok", "exit_code": 0}
+                self.assertTrue(_pending_fallback_read(request, [masked, listing], claim))
+                self.assertTrue(_pending_fallback_read(request, [probe, listing, listing], claim))
+                self.assertFalse(_pending_fallback_read(request, [listing], claim))
+                self.assertFalse(_pending_fallback_read(request, [probe, listing], "Which file should I read?"))
+                self.assertFalse(_pending_fallback_read("List the folder.", [probe, listing], claim))
+                self.assertFalse(_pending_fallback_read(request, [probe, listing, {"command": "cat plan.txt"}], claim))
+                self.assertFalse(_pending_fallback_read(request, [probe, {"command": "ls && cat plan.txt"}], claim))
 
     def test_reviewed_calendar_converts_the_exact_event_start_and_preserves_scope(self) -> None:
         from app.services.conversations.calendar_evidence import reviewed_calendar_answer

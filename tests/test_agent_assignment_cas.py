@@ -3,11 +3,46 @@ import unittest
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
 from app.db.models.agents import AgentORM
-from app.db.repositories.domain_sql import SQLAgentRepository
-from app.domain import AgentDefinition
+from app.db.models import MainAgentProfileORM, WorkflowORM, WorkflowVersionORM
+from app.db.repositories.domain_sql import SQLAgentRepository, SQLMainAgentProfileRepository, SQLWorkflowRepository
+from app.domain import AgentDefinition, MainAgentProfile, WorkflowDefinition
 
 
 class AgentAssignmentCASTests(unittest.IsolatedAsyncioTestCase):
+    async def test_main_agent_model_review_updates_all_three_records_or_none(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with engine.begin() as connection:
+                for table in (AgentORM, MainAgentProfileORM, WorkflowORM, WorkflowVersionORM):
+                    await connection.run_sync(table.__table__.create)
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            agents = SQLAgentRepository(factory)
+            profiles = SQLMainAgentProfileRepository(factory)
+            workflows = SQLWorkflowRepository(factory)
+            agent = await agents.create(AgentDefinition(id="jarvis", name="JARVIS", model_profile_id="daily"))
+            await workflows.create(WorkflowDefinition(
+                id="main-workflow", name="Main Agent workflow", entrypoint="reply", agent_definitions=[agent],
+            ))
+            profile = await profiles.create(MainAgentProfile(
+                id="main-profile", name="JARVIS", agent_id=agent.id,
+                default_workflow_id="main-workflow", default_model_profile_id="daily",
+            ))
+            selection = {key: getattr(profile, key) for key in (
+                "id", "default_workflow_id", "default_model_profile_id",
+            )}
+            candidate = agent.model_copy(update={"model_profile_id": "trial"})
+            baseline = agent.model_dump(mode="json")
+            self.assertFalse(await agents.save_if_definition(
+                candidate, baseline, main_profile={**selection, "default_model_profile_id": "stale"},
+            ))
+            self.assertEqual((await agents.get(agent.id)).model_profile_id, "daily")
+            self.assertTrue(await agents.save_if_definition(candidate, baseline, main_profile=selection))
+            self.assertEqual((await agents.get(agent.id)).model_profile_id, "trial")
+            self.assertEqual((await profiles.get(profile.id)).default_model_profile_id, "trial")
+            self.assertEqual((await workflows.get("main-workflow")).agent_definitions[0].model_profile_id, "trial")
+        finally:
+            await engine.dispose()
+
     async def test_only_one_reviewed_update_wins_and_deleted_agent_stays_disabled(self):
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         try:

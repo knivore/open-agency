@@ -332,6 +332,33 @@ to derived summaries, context packs, search indexes, and pending candidates. Kee
 replay and revalidate an active skill's link to withdrawn evidence before loading it. Expose the decision
 to the owner while preserving audit evidence under the applicable retention policy.
 
+### Choosing between an existing capability, a skill, and a tool
+
+JARVIS should begin with the outcome the owner wants and the evidence from the attempt. Discover relevant
+operations through the consolidated terminal and capability surfaces. Look for an approved skill or workflow
+that already covers the work. A routine task that succeeds can end with the result. Consider an improvement
+when a recurring need or repeated failure warrants one.
+
+| What the evidence shows | What JARVIS should propose |
+| --- | --- |
+| An existing shell command, managed operation, or workflow can do the job | Reuse it. If the current assignment lacks a grant or dependency, report the specific requirement and use the existing request or recovery path. |
+| The authorized operations work and a reviewed procedure already covers the task | Update the smallest relevant section of the existing skill when its steps or evidence checks are stale or incomplete. Preserve the previous version and identify what changed. |
+| The authorized operations work and a repeatable method has no home | Draft a scoped `SKILL.md` with when to use it, prerequisites, the minimal useful procedure, evidence of success, and when to stop or ask. Use a workflow when the job requires a schedule, durable execution, or an explicit handoff. |
+| Discovery and representative attempts establish a missing execution primitive | Prefer extending a suitable operation or adding one operation to an existing capability group. Define its minimal inputs, outputs, access, expected errors, evidence and cancellation behavior. Explain why the existing shell, managed operations, or MCP cannot supply the primitive within policy. |
+| The scope or cause is still uncertain | Record the gap and the next narrow check. Ask the owner if a specific missing decision or permission blocks that check. |
+
+Use a proposal to preserve the decision, alternatives examined, scope and source receipt IDs. Include the test
+that would falsify the recommendation. A procedure describes how to use capabilities and carries no authority
+to grant access. An operation executes under the existing runtime and review rules. Prepare a draft through
+the existing skill, workflow, tool, or owner decision path when the session allows it. If the current path
+supports only advice, describe the recommendation and its evidence for the owner.
+
+The first two passes compare recommendations from a local Main Agent with and without short guidance.
+Later acceptance covers proposal creation, review, activation and rollback, alongside scoped discovery and
+retrieval in paired voice, daily learning and delegated workflows. Test matching cases, a near match and
+an ordinary one-off task. Compare result quality, prompt tokens, tool calls and latency before widening
+the guidance. [Two-pass acceptance checklist](ollama-voice-assistant-uat.md#observe-learn-and-verify-improvements)
+
 ### Remove task-specific code with a measured replacement
 
 Start the audit with the calendar, column-total, and shortage response paths in the current conversation

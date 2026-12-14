@@ -5,13 +5,14 @@ from collections.abc import Awaitable, Callable
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from app.services.streamed_speech import PcmReply
+from app.services.streamed_speech import PcmReply, PreparedCue
 
 PCM_COMPLETION_MARKER = b"\x00AGENCY_PCM_END\xff"
 
 
 class PcmSpeechResponse(StreamingResponse):
-    def __init__(self, speech: PcmReply, can_send: Callable[[], Awaitable[bool]], *, verify_completion: bool = False) -> None:
+    def __init__(self, speech: PcmReply | PreparedCue, can_send: Callable[[], Awaitable[bool]],
+                 *, verify_completion: bool = False) -> None:
         self.speech = speech
 
         async def audio_chunks():

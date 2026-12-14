@@ -92,7 +92,7 @@ class ShellCommandToolExecutor:
         except FileNotFoundError as exc:
             raise _shell_unavailable(mode) from exc
         timeout = self._resolve_timeout(arguments, tool)
-        cwd = self._resolve_cwd(arguments.get("cwd") or tool.implementation.config.get("cwd"), tool)
+        cwd = self.resolve_cwd(arguments.get("cwd") or tool.implementation.config.get("cwd"), tool)
         return command, mode, executable, shell_label, timeout, cwd
 
     @staticmethod
@@ -299,10 +299,19 @@ class ShellCommandToolExecutor:
         return timeout
 
     @staticmethod
-    def _resolve_cwd(value: object, tool: ToolDefinition) -> Path:
+    def resolve_cwd(value: object, tool: ToolDefinition) -> Path:
         try:
             cwd = Path(str(value)).expanduser().resolve() if value else Path.cwd().resolve()
-            roots = [Path(item).expanduser().resolve() for item in (tool.security.allowed_paths or [str(Path.cwd())])]
+            roots = [Path(item).expanduser().resolve() for item in tool.security.allowed_paths]
+            if not roots:
+                roots = [Path.cwd().resolve()]
+                if tool.id == "agency.command.run" and tool.implementation.target == "agency.system.command":
+                    for key in ("AGENCY_BACKEND_WORKSPACE", "AGENCY_FRONTEND_WORKSPACE"):
+                        workspace = Path(os.environ.get(key, ""))
+                        if workspace.is_absolute():
+                            root = workspace.resolve()
+                            if root != Path(root.anchor) and root.is_dir():
+                                roots.append(root)
         except (OSError, RuntimeError) as exc:
             raise ToolExecutionError("Shell command cwd is invalid") from exc
         blocked_reason = blocked_path_reason(str(cwd))

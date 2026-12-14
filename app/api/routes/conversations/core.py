@@ -36,7 +36,8 @@ from app.services.conversation_compact import (
     SUPPORTED_COMPACT_SOURCE_RANGES,
     SUPPORTED_COMPACT_STRATEGIES,
 )
-from app.services.conversation_turn_control import conversation_turn_active
+from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID
+from app.services.conversation_turn_control import conversation_turn_active, foreground_input
 from app.services.conversations.core import (
     ConversationApprovalNotFoundError,
     ConversationApprovalPermissionError,
@@ -62,9 +63,9 @@ from app.services.main_agent_setup.service import (
 from app.services.memory import MemoryPolicyError
 from app.services.recorded_speech import (
     InvalidRecording, MAX_RECORDING_BYTES, TranscriptionUnavailable, local_transcript_preview_available,
-    preview_recording, synthesize_reply, transcribe_recording,
+    preview_recording, spell_saved_reply, synthesize_reply, transcribe_recording,
 )
-from app.services.streamed_speech import start_pcm_reply
+from app.services.streamed_speech import PROGRESS_CUES, TERMINAL_APPROVAL_CUE, start_pcm_reply
 from .._crud import serializable_validation_errors
 
 
@@ -413,65 +414,66 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                 return replay
         if not stop_target and photo is None:
             await prepare_voice_model(conversation_id)
-        hotwords = None
-        if not stop_target and photo is None and local_transcript_preview_available():
+        with foreground_input():
+            hotwords = None
+            if not stop_target and photo is None and local_transcript_preview_available():
+                try:
+                    hotwords = await service.recent_voice_transcription_terms(conversation_id)
+                except Exception:
+                    logger.debug("Could not read the conversation's transcription vocabulary.")
             try:
-                hotwords = await service.recent_voice_transcription_terms(conversation_id)
-            except Exception:
-                logger.debug("Could not read the conversation's transcription vocabulary.")
-        try:
-            transcript = await run_in_threadpool(transcribe_recording, recording, language=language,
-                                                 **({"hotwords": hotwords} if hotwords else {}))
-        except InvalidRecording as exc:
-            return JSONResponse(status_code=422, content={"code": exc.code, "detail": str(exc)})
-        except TranscriptionUnavailable as exc:
-            return JSONResponse(status_code=503, content={"code": exc.code, "detail": str(exc)})
-        if authorize is not None:
-            await authorize()
-        message = {
-            "role": "user",
-            "message_type": "user_text",
-            "plain_text": transcript.text,
-            "content": {"text": transcript.text},
-            "metadata": {"input_modality": "voice", "transcription_provider": transcript.provider,
-                         "transcription_language": transcript.language},
-        }
-        if page_context:
-            message["metadata"]["page_context"] = page_context
-        command = split_spoken_stop(transcript.text) if stop_target else None
-        if stop_target and command:
-            # Stop always targets the supplied turn, even in a live session that accepts other requests.
-            stop_text, followup = command
-            if followup:
-                message["plain_text"] = stop_text
-                message["content"] = {"text": stop_text}
-                message["metadata"][VOICE_STOP_FOLLOWUP] = followup
-            try:
-                return await service.post_voice_stop(conversation_id, stop_target, message, voice_submission=submission)
-            except VoiceSubmissionConflict as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            except ValueError as exc:
-                raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if stop_target and not allow_followup:
-            raise HTTPException(status_code=409, detail="The assistant is still working. Say “stop” to end it, "
-                                                        "or repeat your request when the turn finishes.")
-        if photo is not None:
-            try:
-                message["metadata"][VOICE_PHOTO_EVIDENCE] = await observe_voice_photo(
-                    context, conversation_id, photo, transcript.text,
-                )
-            except InvalidVoicePhoto as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            except VoicePhotoUnavailable as exc:
-                raise HTTPException(status_code=503, detail=str(exc)) from exc
+                transcript = await run_in_threadpool(transcribe_recording, recording, language=language,
+                                                     **({"hotwords": hotwords} if hotwords else {}))
+            except InvalidRecording as exc:
+                return JSONResponse(status_code=422, content={"code": exc.code, "detail": str(exc)})
+            except TranscriptionUnavailable as exc:
+                return JSONResponse(status_code=503, content={"code": exc.code, "detail": str(exc)})
             if authorize is not None:
                 await authorize()
-        try:
-            return await post_conversation_message(
-                conversation_id, {"response_mode": response_mode, "message": message}, voice_submission=submission,
-            )
-        except VoiceSubmissionConflict as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            message = {
+                "role": "user",
+                "message_type": "user_text",
+                "plain_text": transcript.text,
+                "content": {"text": transcript.text},
+                "metadata": {"input_modality": "voice", "transcription_provider": transcript.provider,
+                             "transcription_language": transcript.language},
+            }
+            if page_context:
+                message["metadata"]["page_context"] = page_context
+            command = split_spoken_stop(transcript.text) if stop_target else None
+            if stop_target and command:
+                # Stop always targets the supplied turn, even in a live session that accepts other requests.
+                stop_text, followup = command
+                if followup:
+                    message["plain_text"] = stop_text
+                    message["content"] = {"text": stop_text}
+                    message["metadata"][VOICE_STOP_FOLLOWUP] = followup
+                try:
+                    return await service.post_voice_stop(conversation_id, stop_target, message, voice_submission=submission)
+                except VoiceSubmissionConflict as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+                except ValueError as exc:
+                    raise HTTPException(status_code=404, detail=str(exc)) from exc
+            if stop_target and not allow_followup:
+                raise HTTPException(status_code=409, detail="The assistant is still working. Say “stop” to end it, "
+                                                            "or repeat your request when the turn finishes.")
+            if photo is not None:
+                try:
+                    message["metadata"][VOICE_PHOTO_EVIDENCE] = await observe_voice_photo(
+                        context, conversation_id, photo, transcript.text,
+                    )
+                except InvalidVoicePhoto as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
+                except VoicePhotoUnavailable as exc:
+                    raise HTTPException(status_code=503, detail=str(exc)) from exc
+                if authorize is not None:
+                    await authorize()
+            try:
+                return await post_conversation_message(
+                    conversation_id, {"response_mode": response_mode, "message": message}, voice_submission=submission,
+                )
+            except VoiceSubmissionConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.get("/{conversation_id}/messages/{message_id}/speech", summary="Play Conversation Speech")
     async def get_message_speech(
@@ -479,6 +481,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             progress: Literal["received", "waiting", "tool"] | None = None,
             format: Literal["file", "pcm"] = "file",
             verify_completion: bool = False,
+            spell: bool = False,
             pending_approval: bool = False,
             workflow_approval_id: UUID | None = None,
     ):
@@ -486,6 +489,10 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
         message = await context.conversation_message_repo.get(message_id)
         if message is None or message.conversation_id != conversation_id:
             raise HTTPException(status_code=404, detail="Speakable assistant message not found.")
+        if spell and (progress or pending_approval or workflow_approval_id
+                      or message.role != ConversationRole.ASSISTANT
+                      or message.message_type != ConversationMessageType.ASSISTANT_TEXT):
+            raise HTTPException(status_code=404, detail="Spellable assistant reply not found.")
         approval_id = message.approval_request_id
         review_message = message.message_type in {
             ConversationMessageType.APPROVAL_REQUEST,
@@ -530,11 +537,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             if not is_voice_origin(message, conversation_id):
                 raise HTTPException(status_code=404, detail="Recorded voice request not found.")
             # These brief client-timed prompts never read out traces or run another model call.
-            text = {
-                "received": "I got your request. I'll let you know when I have an update.",
-                "waiting": "I'm still waiting for an update.",
-                "tool": "A tool is still running. I'll let you know when I have the result.",
-            }[progress]
+            text = PROGRESS_CUES[progress]
         else:
             speakable = message.role == ConversationRole.ASSISTANT
             if (message.role == ConversationRole.SYSTEM and message.execution_id and message.message_type in
@@ -546,11 +549,21 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             if not speakable or not message.plain_text or not message.plain_text.strip():
                 raise HTTPException(status_code=404, detail="Speakable assistant message not found.")
             text = message.plain_text
-            if pending_approval or message.message_type == ConversationMessageType.APPROVAL_REQUEST:
+            if spell:
+                text = spell_saved_reply(text)
+                if not text:
+                    raise HTTPException(status_code=422, detail="Choose a short reply containing only words.")
+            target = message.content.get("target")
+            if (pending_approval and message.message_type == ConversationMessageType.APPROVAL_REQUEST
+                    and isinstance(target, dict) and target.get("id") == SYSTEM_COMMAND_RUN_TOOL_ID):
+                # Give the listener a way to correct the request without speaking command arguments.
+                text = TERMINAL_APPROVAL_CUE
+            elif pending_approval or message.message_type == ConversationMessageType.APPROVAL_REQUEST:
                 text = f"Approval requested. {text}\nReview the request in chat."
         pace_reply = progress is None and message.message_type == ConversationMessageType.ASSISTANT_TEXT
+        standby = getattr(request.app.state, "piper_standby", None)
         if format == "pcm":
-            stream = await start_pcm_reply(text, pace_reply=pace_reply)
+            stream = await start_pcm_reply(text, pace_reply=pace_reply, standby=standby)
             if stream is not None:
                 try:
                     await ensure_speech_allowed()
@@ -562,6 +575,11 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                     return await device_access_still_active(request) and await approval_is_pending()
 
                 return PcmSpeechResponse(stream, can_send, verify_completion=verify_completion)
+        elif standby is not None:
+            wav = await standby.wav(text, pace_reply=pace_reply)
+            if wav is not None:
+                await ensure_speech_allowed()
+                return Response(wav, media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
 
         try:
             audio_bytes, media_type = await run_in_threadpool(synthesize_reply, text, pace_reply=pace_reply)

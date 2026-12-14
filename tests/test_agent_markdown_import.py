@@ -307,6 +307,51 @@ class AgentMarkdownImportApiTests(unittest.TestCase):
                 self.assertEqual(body["detected_format"], expected_format)
                 self.assertEqual(body["agent"]["framework_hints"]["metadata"]["source_agent_format"], expected_format)
 
+    def test_project_instructions_preserve_source_and_require_an_explicit_import(self):
+        markdown = "# Workshop Project\n\nKeep handoff notes with the work.\n\n## Tools\n- Safe Tool"
+        filename = r"workshop\src\AGENTS.md"
+        response = self.client.post("/agents/import/preview", json={
+            "markdown_text": markdown, "source_filename": filename,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        proposal = response.json()
+        self.assertEqual(proposal["detected_format"], "agents_md")
+        self.assertEqual(proposal["source"]["filename"], filename)
+        self.assertEqual(proposal["agent"]["metadata"]["agent_kind"], "project_instructions")
+        self.assertEqual(proposal["agent"]["instructions"], markdown)
+        self.assertTrue(proposal["requires_review"])
+        self.assertIsNone(asyncio.run(self.context.agent_repo.get("workshop-project")))
+        self.assertEqual([item["tool_id"] for item in proposal["suggested_tool_ids"]], ["safe-tool"])
+
+        committed = self.client.post("/agents/import/commit", json={"proposal": proposal})
+        self.assertEqual(committed.status_code, 200, committed.text)
+        self.assertEqual(committed.json()["agent"]["tool_ids"], [])
+        self.assertEqual(committed.json()["agent"]["instructions"], markdown)
+
+    def test_skill_bare_agency_tool_ids_are_review_only_suggestions(self):
+        asyncio.run(self.context.ensure_builtin_tool_seed_data())
+        for declaration, expected in (
+                ("agency.execution.list agency.execution.get", ["agency.execution.list", "agency.execution.get"]),
+                ("[agency.execution.list, Read]", ["agency.execution.list"]),
+                ('"Bash(echo agency.execution.list state) Read"', []),
+        ):
+            with self.subTest(declaration=declaration):
+                markdown = (
+                    f"---\nname: Run Review\nallowed-tools: {declaration}\n---\n\n"
+                    "Review the saved run before a handoff."
+                )
+                response = self.client.post("/agents/import/preview", json={
+                    "markdown_text": markdown, "source_filename": "procedures/run-review/SKILL.md",
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                proposal = response.json()
+                self.assertEqual(proposal["detected_format"], "skill_md")
+                self.assertEqual(proposal["agent"]["metadata"]["agent_kind"], "skill")
+                self.assertEqual(proposal["agent"]["tool_ids"], [])
+                suggestions = proposal["suggested_tool_ids"]
+                self.assertEqual([item["tool_id"] for item in suggestions], expected)
+                self.assertTrue(all(item["exists"] and item["requires_review"] for item in suggestions))
+
     def test_unknown_frontmatter_is_preserved_in_import_metadata(self):
         response = self.client.post(
             "/agents/import/preview",
@@ -641,9 +686,15 @@ class AgentMarkdownImportApiTests(unittest.TestCase):
         response = self.client.get("/agents/import/formats")
 
         self.assertEqual(response.status_code, 200, response.text)
-        format_ids = {item["id"] for item in response.json()["items"]}
+        catalog = response.json()
+        format_ids = {item["id"] for item in catalog["items"]}
         self.assertIn("agency_agents_markdown", format_ids)
-        self.assertTrue({"claude", "opencode", "copilot", "antigravity"}.issubset(format_ids))
+        self.assertTrue({"agents_md", "skill_md", "claude", "opencode", "copilot", "antigravity"}.issubset(format_ids))
+        self.assertTrue({"execution-evidence", "workflow-readback", "connector-setup"}.issubset(
+            {item["name"] for item in catalog["bundled_skills"]}
+        ))
+        self.assertTrue(catalog["community_skills"])
+        self.assertTrue(all(item["url"].startswith("https://") for item in catalog["community_skills"]))
 
     def test_import_routes_enforce_api_token_scopes_when_bearer_token_is_used(self):
         asyncio.run(

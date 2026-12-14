@@ -14,6 +14,7 @@ from app.domain import (
     ConversationRole,
     CredentialDefinition,
     ModelProfileDefinition,
+    ModelProviderDefinition,
     PersonaDefinition,
     PersonaVersion,
     UserDefinition,
@@ -37,6 +38,7 @@ from app.services.agent_tools import (
     SYSTEM_EXECUTION_PAUSE_TOOL_ID,
 )
 from app.services.conversations.core import ConversationApprovalStateError, ConversationService
+from app.services.conversations.skill_discovery import SkillDiscovery
 from app.services.conversations.transcript import build_model_messages, history_for_active_turn
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 from app.services.reviewed_procedures import ReviewedProcedures
@@ -1598,6 +1600,7 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         pending = await propose()
         self.assertEqual(pending["proposed_payload"]["procedure_review"]["section"], "Check the total and list shortages.")
         self.assertEqual(await reader.for_turn(await get_active(), chat, "Make a dispatch report."), ("", {}))
+        self.assertEqual(await reader.discover(await get_active(), chat, "skills"), ({"skills": []}, {}))
         updated = version.model_copy(update={"package": {"workflows": [
             {"title": "Dispatch", "description": "List exceptions before the total."},
             {"title": "Other", "description": "Unrelated procedure contents."},
@@ -1616,6 +1619,25 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
         self.assertIn("List exceptions before the total.", prompt)
         self.assertNotIn("Unrelated procedure", prompt)
         self.assertEqual(evidence["approval_id"], freshly_reviewed["id"])
+        index, _ = await reader.discover(active, chat, "skills")
+        [entry] = index["skills"]
+        key = entry["query"]
+        self.assertTrue(key.startswith("skill:reviewed-"))
+        self.assertEqual(entry, {"query": key, "title": "Dispatch", "triggers": ["dispatch report"]})
+        details, receipt = await reader.discover(active, chat, key)
+        self.assertEqual(details, {"query": key, "title": "Dispatch", "steps": "List exceptions before the total."})
+        self.assertEqual(receipt["approval_id"], freshly_reviewed["id"])
+        self.assertEqual(receipt["version_id"], version.id)
+        lookup = SkillDiscovery(self.context, chat, active)
+        operations = {"status": "ok", "items": [{"tool_id": "example"}]}
+        found = await lookup.augment("dispatch total", {}, operations)
+        self.assertEqual(found["skills"], [entry])
+        self.assertEqual(found["items"], operations["items"])
+        self.assertEqual(lookup.loaded, {})
+        for unrelated in ("arithmetic", "agency", "*", "agency.workflow dispatch"):
+            self.assertIs(await lookup.augment(unrelated, {}, operations), operations)
+        self.assertEqual((await lookup.augment(key, {}, operations))["steps"], details["steps"])
+        self.assertEqual(lookup.loaded, {key: receipt})
         reply = AsyncMock(return_value={"text": "Report ready."})
         with patch.object(ConversationService, "_call_direct_reply_model", reply):
             sent = await self.service.post_message(chat.id, {"message": {
@@ -1638,8 +1660,72 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
             (chat.model_copy(update={"workspace_id": "other-workspace"}), "Make a dispatch report."),
         ):
             self.assertEqual(await reader.for_turn(active, other_chat, query), ("", {}))
+            if other_chat != chat:
+                self.assertEqual(await reader.discover(active, other_chat, "skills"), ({"skills": []}, {}))
+                self.assertEqual(await reader.discover(active, other_chat, key), ({}, {}))
         await self.context.persona_version_repo.save(version)
         self.assertEqual(await reader.for_turn(active, chat, "Make a dispatch report."), ("", {}))
+        self.assertEqual((await lookup.augment(key, {}, operations))["status"], "unavailable")
+        self.assertIs(await lookup.augment("dispatch total", {}, operations), operations)
+        self.assertEqual(await reader.discover(active, chat, key), ({}, {}))
+        self.assertEqual(await reader.discover(active, chat, "skills"), ({"skills": []}, {}))
+
+    async def test_keyword_search_includes_steps_only_for_one_clear_reviewed_title(self):
+        owner = await self.context.user_repo.save(UserDefinition(id="user-1", email="owner@example.net"))
+        chat = await self.context.conversation_repo.get("conversation-1")
+        operations = {"status": "ok", "items": [{"tool_id": "example"}], "next_offset": 5}
+
+        async def activate(title, trigger):
+            persona = await self.context.persona_repo.create(PersonaDefinition(
+                slug=title.lower().replace(" ", "-"), name=title, created_by_user_id=owner.id,
+            ))
+            version = await self.context.persona_version_repo.create(PersonaVersion(
+                persona_id=persona.id, status="approved", approved_by_user_id=owner.id,
+                package={"workflows": [{"title": title, "description": "List exceptions before the total."}]},
+            ))
+            turn = await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": "Review this procedure.",
+                "content": {"agent_update_proposal": {"agent_id": "main-agent", "procedure_binding": {
+                    "persona_id": persona.id, "version_id": version.id, "title": title, "triggers": [trigger],
+                }}},
+            }})
+            review = turn["approval_request"]["id"]
+            await self.service.approve_request(review, actor_user_id=owner.id, reason="Reviewed",
+                                               background_tasks=BackgroundTasks())
+            return review, version
+
+        review, version = await activate("Dispatch invoice", "morning shipment")
+        agent = await self.context.agent_repo.get("main-agent")
+        for other in (chat.model_copy(update={"workspace_id": "elsewhere"}),
+                      chat.model_copy(update={"created_by_user_id": "different"})):
+            self.assertIs(await SkillDiscovery(self.context, other, agent).augment(
+                "dispatch invoices", {}, operations), operations)
+        lookup = SkillDiscovery(self.context, chat, agent)
+        for query in ("dispatch", "dispatch totals", "morning shipment", "invoice invoice"):
+            match = await lookup.augment(query, {}, operations)
+            self.assertNotIn("steps", match["skills"][0])
+            self.assertFalse(lookup.loaded)
+        for query in ("invoice dispatch", "dispatch invoices", "dispatching invoices"):
+            match = await lookup.augment(query, {}, operations)
+            self.assertEqual(match["items"], operations["items"])
+            self.assertEqual(match["next_offset"], 5)
+            [skill] = match["skills"]
+            self.assertEqual(skill["steps"], "List exceptions before the total.")
+            self.assertEqual(lookup.loaded[skill["query"]]["approval_id"], review)
+        # A section can disappear between the catalog read and the subsequent detail lookup.
+        catalog, _ = await lookup._reviewed("skills")
+        fresh = SkillDiscovery(self.context, chat, agent)
+        with patch.object(fresh, "_reviewed", side_effect=[(catalog, {}), ({}, {})]):
+            self.assertIs(await fresh.augment("dispatch invoices", {}, operations), operations)
+            self.assertFalse(fresh.loaded)
+        await activate("Dispatch contacts", "contacts list")
+        lookup = SkillDiscovery(self.context, chat, await self.context.agent_repo.get("main-agent"))
+        ambiguous = await lookup.augment("dispatch invoices", {}, operations)
+        self.assertEqual(len(ambiguous["skills"]), 2)
+        self.assertNotIn("steps", str(ambiguous))
+        self.assertFalse(lookup.loaded)
+        await self.context.persona_version_repo.save(version.model_copy(update={"package": {}}))
+        self.assertIs(await lookup.augment("invoice invoices", {}, operations), operations)
 
     async def test_structured_agent_update_uses_page_context_agent_id(self) -> None:
         await self.context.agent_repo.save(
@@ -1854,6 +1940,57 @@ class ConversationWorkflowProposalsServiceTests(unittest.IsolatedAsyncioTestCase
             approval["proposed_payload"]["agent"]["description"],
             "Updated via agent tool",
         )
+
+    async def test_reviewed_main_agent_model_change_keeps_setup_and_workflow_in_sync(self):
+        candidate = ModelProfileDefinition(
+            id="trial-model", name="Trial model", provider="fake", model="trial:small", api_key_ref="private-key-ref",
+        )
+        await self.context.model_profile_repo.save(candidate)
+        await self.context.model_provider_repo.save(
+            ModelProviderDefinition(id="local-provider", name="Local provider", provider_type="ollama")
+        )
+        tool = await self.context.tool_repo.get("agency.agent.models.list")
+        profile = await self.setup_service.require_active_main_agent_profile()
+        # An exact tag is discoverable without including provider credentials.
+        with patch("app.services.models.ModelCatalogService._list_ollama_models",
+                   return_value={"source": "live", "models": [{"id": candidate.model, "name": candidate.model}]}
+                   ) as discover:
+            result = await self.service._execute_conversation_agent_management_tool(
+                profile=profile, conversation_id="conversation-1", tool=tool,
+                arguments={"query": "trial:small"}, origin_message_id="unused",
+            )
+        discover.assert_awaited_once()
+        self.assertEqual(result["result"]["profiles"][0]["model"], "trial:small")
+        self.assertEqual(result["result"]["provider_models"]["provider_id"], "local-provider")
+        self.assertEqual(result["result"]["provider_models"]["source"], "live")
+        self.assertEqual(result["result"]["provider_models"]["models"][0]["id"], candidate.model)
+        self.assertNotIn("private-key-ref", str(result))
+        self.assertEqual(result["result"]["main_agent"]["agent_id"], "main-agent")
+
+        request = {"role": "user", "message_type": "user_text", "plain_text": "Switch the Main Agent's model.",
+                   "content": {"agent_update_proposal": {
+                       "agent_id": "main-agent", "patch": {"model_profile_id": candidate.id},
+                   }}}
+        await self.context.user_repo.create(UserDefinition(
+            id="user-1", email="owner@example.com", display_name="Owner", roles=["user"],
+        ))
+        denied = await self.service.post_message("conversation-1", request)
+        self.assertIn("administrator", denied["assistant_message"]["plain_text"])
+        await self.context.user_repo.update("user-1", {"roles": ["admin"]})
+        first = (await self.service.post_message("conversation-1", request))["approval_request"]
+        self.assertEqual(first["proposed_payload"]["model_review"]["selected"], candidate.model)
+        self.assertEqual((await self.context.agent_repo.get("main-agent")).model_profile_id, "profile-fake")
+
+        await self.context.model_profile_repo.update(candidate.id, {"model": "trial:medium"})
+        with self.assertRaisesRegex(ConversationApprovalStateError, "selected model changed"):
+            await self.service.approve_request(first["id"], actor_user_id="user-1", reason=None)
+        second = (await self.service.post_message("conversation-1", request))["approval_request"]
+        await self.service.approve_request(second["id"], actor_user_id="user-1", reason=None)
+        self.assertEqual((await self.setup_service.require_active_main_agent_profile()).default_model_profile_id,
+                         candidate.id)
+        self.assertEqual((await self.context.agent_repo.get("main-agent")).model_profile_id, candidate.id)
+        workflow = await self.context.workflow_repo.get("main-workflow")
+        self.assertEqual(workflow.agent_definitions[0].model_profile_id, candidate.id)
 
     async def test_tool_context_resolves_selected_tool_entity(self) -> None:
         origin = await self.context.conversation_message_repo.create(

@@ -75,6 +75,13 @@ and rebuild with `docker compose up -d --build backend`. An existing custom
 `AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR` or `AGENCY_LOCAL_PIPER_MODEL` skips that model's download.
 Leave the paths blank for Compose defaults.
 
+When local speech warms up, Agency prepares the fixed receipt, waiting, tool
+and terminal approval phrases for PCM playback. The standby Piper process
+remains available for the next answer. Only the four public phrases are
+cached. Conversation replies and workflow details are rendered on demand.
+If the microphone animates but you hear no reply, [check the voice request
+from capture through playback](voice.md#local-assistant-and-companions).
+
 If a name is hard to make out, say “Spell the name you just said.” The reply uses the spelling from the
 conversation when available. Playback uses letter cues such as “D as in Delta.”
 
@@ -161,6 +168,14 @@ actual inference after a successful preload. When a local CUDA failure recovers 
 runner while Ollama confirms the same model and context are still loaded on CPU.
 [Windows GPU voice trials](main-agent-capability-trials.md#windows-gpu-voice-response-and-runner-recovery-2026-12-12)
 
+If local requests fail after a period of inactivity, compare real responses
+after an idle interval with back-to-back requests. Check the server log for
+the actual CUDA library and any runner exit. On the tested Windows host,
+Ollama 0.40.22 could load both `cuda_v12` and `cuda_v13`. CUDA 12 passed
+the short 9B idle comparison where CUDA 13 failed twice. This is a
+host-specific result. [Reproduce on an isolated port](../evals/README.md#compare-cold-idle-and-competing-voice-requests)
+before changing the daily service.
+
 The Main Agent and native workflow logs record provider timing on each completed Ollama chat call. In the
 `llm.response.created` event, compare `latency_ms` with `provider_total_ms`, `provider_load_ms`,
 `provider_prompt_eval_ms`, and `provider_eval_ms`. When all four phases are available and the difference is
@@ -244,6 +259,14 @@ After the reply finishes playing, ask a follow-up within ten seconds. Repeat the
 the audio, then say “Stop” to stop the originating turn. **Mute microphone** or leaving the page releases
 the microphone. The browser disarms when the page goes into the background, so return to the page and re-enable
 hands-free mode. [Companion voice API](frontend-api.md#companion-microphone-stream)
+
+If the transcript shows the wrong file while a terminal command awaits approval, wake the companion
+and say “Stop and read the schedule instead.” Check the new command in Assistant. The original review
+closes, and the new request needs its own review. Say “Stop” by itself to cancel without replacing it.
+
+If a short name sounds unclear, use **Spell reply** in Assistant's voice controls or on the companion.
+The same saved reply plays letter by letter with phonetic cues. **Play reply** returns to normal speech.
+For a longer answer, ask JARVIS to spell the specific name.
 
 Launcher shortcuts:
 

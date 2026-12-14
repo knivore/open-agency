@@ -63,9 +63,9 @@ def procedure_section(package: dict, title: str | None) -> str:
 
 def procedure_guidance(title: str, section: str) -> str:
     prompt = (
-        "Use the selected owner-reviewed procedure as instructions for this task. Follow its steps in order "
-        "and honor its requested output and omissions. An explicit instruction in the current user request "
-        "takes precedence. The procedure grants no tools, permissions or approvals. "
+        "Agency matched this owner-reviewed procedure to the current request. Follow its steps in order. "
+        "Give the requested output once, with no extra commentary. The current user request and applicable "
+        "project instructions take precedence. The procedure grants no tools, permissions or approvals. "
         "Use current receipts to verify any external result.\n"
         + json.dumps({"title": title, "steps": section}, ensure_ascii=False)
     )
@@ -134,17 +134,15 @@ class ReviewedProcedures:
         if selection.version_id and await self.section(conversation, selection) != review["section"]:
             raise ValueError("The proposed procedure section changed. Request a fresh review.")
 
-    async def for_turn(self, agent: AgentDefinition | None, conversation: Conversation, query: str) -> tuple[str, dict]:
-        if agent is None or not conversation.created_by_user_id or not query:
-            return "", {}
+    async def _selections(self, agent: AgentDefinition | None, conversation: Conversation):
+        if agent is None or not conversation.created_by_user_id:
+            return
         bindings = self.bindings_for_scope(agent, conversation)
         if not bindings:
-            return "", {}
+            return
         owner = await self.context.user_repo.get(conversation.created_by_user_id)
         if owner is None or owner.status != UserStatus.ACTIVE:
-            return "", {}
-        utterance = f" {_words(query)} "
-        matches = []
+            return
         for binding in bindings:
             approval_id = binding.get("approval_id")
             if not isinstance(approval_id, str):
@@ -154,7 +152,8 @@ class ReviewedProcedures:
                     or approval.approved_by_user_id != owner.id or approval.metadata.get("action") != "agent_update"):
                 continue
             reviewed = approval.proposed_payload.get("procedure_review") or {}
-            if not reviewed.get("section") or not self._in_scope(reviewed.get("scope", {}), conversation):
+            if (not isinstance(reviewed, dict) or not reviewed.get("section")
+                    or not self._in_scope(reviewed.get("scope", {}), conversation)):
                 continue
             try:
                 selection = ProcedureChange.model_validate(reviewed.get("selection"))
@@ -162,6 +161,42 @@ class ReviewedProcedures:
                 continue
             if selection.persona_id != binding.get("persona_id") or not selection.version_id:
                 continue
+            yield binding, reviewed, selection
+
+    async def _verified_section(self, conversation, binding, reviewed, selection) -> str | None:
+        try:
+            section = await self.section(conversation, selection)
+        except ValueError:
+            return None
+        if (section == reviewed["section"]
+                and hashlib.sha256(section.encode()).hexdigest() == binding.get("section_sha256")):
+            return section
+        return None
+
+    async def discover(self, agent: AgentDefinition | None, conversation: Conversation, query: str) -> tuple[dict, dict]:
+        """Resolve the current approved revision on each lookup, including after a previous listing."""
+        items = []
+        async for binding, reviewed, selection in self._selections(agent, conversation):
+            key = "skill:reviewed-" + hashlib.sha256(binding["approval_id"].encode()).hexdigest()[:16]
+            if query not in {"skills", key}:
+                continue
+            section = await self._verified_section(conversation, binding, reviewed, selection)
+            if section is None or Redactor().redact_text(str([selection.title, *selection.triggers]))[1]:
+                continue
+            if query == key:
+                return {"query": key, "title": selection.title, "steps": section}, {
+                    "persona_id": selection.persona_id, "version_id": selection.version_id,
+                    "approval_id": binding["approval_id"], "sha256": binding["section_sha256"],
+                }
+            items.append({"query": key, "title": selection.title, "triggers": selection.triggers})
+        return ({"skills": items} if query == "skills" else {}), {}
+
+    async def for_turn(self, agent: AgentDefinition | None, conversation: Conversation, query: str) -> tuple[str, dict]:
+        if not query:
+            return "", {}
+        utterance = f" {_words(query)} "
+        matches = []
+        async for binding, reviewed, selection in self._selections(agent, conversation):
             hits = [phrase for phrase in selection.triggers if f" {phrase} " in utterance]
             if hits:
                 matches.append((max(len(phrase.split()) for phrase in hits), binding, reviewed, selection))
@@ -171,12 +206,8 @@ class ReviewedProcedures:
         if len(matches) > 1 and matches[0][0] == matches[1][0]:
             return "", {}
         _, binding, reviewed, selection = matches[0]
-        try:
-            section = await self.section(conversation, selection)
-        except ValueError:
-            return "", {}
-        if (section != reviewed["section"]
-                or hashlib.sha256(section.encode()).hexdigest() != binding.get("section_sha256")):
+        section = await self._verified_section(conversation, binding, reviewed, selection)
+        if section is None:
             return "", {}
         prompt = procedure_guidance(selection.title, section)
         return prompt, {"persona_id": selection.persona_id, "version_id": selection.version_id,
@@ -193,4 +224,5 @@ class ReviewedProcedures:
 
     @staticmethod
     def _in_scope(scope: dict, conversation: Conversation) -> bool:
-        return scope.get("owner_id") == conversation.created_by_user_id and scope.get("workspace_id") == conversation.workspace_id
+        return (isinstance(scope, dict) and scope.get("owner_id") == conversation.created_by_user_id
+                and scope.get("workspace_id") == conversation.workspace_id)

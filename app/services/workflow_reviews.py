@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import NAMESPACE_URL, uuid5
 
+import httpx
+
 from app.core.config import get_settings
 from app.core.time import utc_now
 from app.domain import (
@@ -37,15 +39,99 @@ class WorkflowReviewEvidenceUnavailable(ValueError):
     """A run cannot be attributed to a known definition without operator evidence."""
 
 
-def _review_evidence(workflow: WorkflowDefinition, execution: Execution, events: list[ExecutionEvent]) -> dict:
+class WorkflowReviewRequestRejected(ValueError):
+    """The local model rejected the review request itself."""
+
+
+def _review_json(value):
+    return json.dumps(value, default=str, separators=(",", ":"))
+
+
+def _fit_review(evidence: dict, budget: int) -> tuple[dict, bool]:
+    """Fit redacted evidence. Report when the current run itself had to be sampled."""
+    sampled = "partial_evidence" in evidence
+    if len(_review_json(evidence)) <= budget:
+        return evidence, sampled
+    current = {k: v for k, v in evidence.items() if k not in {"prior_runs", "lessons"}}
+    current["omitted_history"] = {key: len(evidence[key]) for key in ("prior_runs", "lessons") if evidence.get(key)}
+    if len(_review_json(current)) <= budget:
+        return current, sampled
+
+    events = current.pop("events", [])
+    trigger = current.get("trigger_event_id")
+    current["partial_evidence"] = {"event_count": len(events), **current.get("partial_evidence", {}),
+                                   "artifacts_omitted": len(current.pop("artifacts", []))}
+    current["events"] = []
+
+    def excerpt(value, size):
+        text = _review_json(value)
+        if len(text) <= size:
+            return value
+        half = max(1, size // 2)
+        return {"excerpt": text[:half] + " ... " + text[-half:], "original_chars": len(text)}
+
+    # Preserve revision and approval identity even when output or the graph alone exceeds the window.
+    for key, fields in (
+        ("execution", ("id", "workflow_id", "workflow_version_id", "status", "error")),
+        ("workflow", ("id", "name", "versioning", "task_definitions")),
+    ):
+        item = current.get(key, {})
+        if len(_review_json(item)) > budget // 3:
+            current[key] = {k: item[k] for k in fields if k in item}
+            if key == "execution":
+                current[key]["output_payload"] = excerpt(item.get("output_payload"), budget // 8)
+                if "error" in item:
+                    current[key]["error"] = excerpt(item["error"], budget // 12)
+            else:
+                current[key]["task_definitions"] = excerpt(item.get("task_definitions"), budget // 5)
+    if "main_agent_review" in current:
+        current["main_agent_review"] = excerpt(current["main_agent_review"], budget // 8)
+
+    # Prefer the source event, earliest failures and recent outcomes. Send selected events in run order.
+    def priority(index):
+        event = events[index]
+        if event["id"] == trigger:
+            return 0, index
+        if "failed" in event["event_type"]:
+            return 1, index
+        return 2, -index
+
+    remaining = budget - len(_review_json(current))
+    selected = {}
+    for index in sorted(range(len(events)), key=priority):
+        event = events[index]
+        row = {k: event[k] for k in ("id", "event_type", "task_id", "sequence", "status") if k in event}
+        if event.get("payload"):
+            row["payload"] = excerpt(event["payload"], min(1200, max(0, remaining // 3)))
+        cost = len(_review_json(row)) + 1
+        if cost <= remaining:
+            selected[index] = row
+            remaining -= cost
+    current["events"] = [selected[i] for i in sorted(selected)]
+    if not selected or (trigger and not any(e["id"] == trigger for e in current["events"])):
+        raise WorkflowReviewRequestRejected(
+            "The review context cannot fit the workflow identity and source event. Check the model context size.")
+    return current, True
+
+
+def _review_evidence(workflow: WorkflowDefinition, execution: Execution, events: list[ExecutionEvent],
+                     source_event_id: str) -> dict:
     run = execution.model_dump(mode="json", exclude_none=True)
     metadata = run["metadata"]
     metadata.pop("workflow_snapshot", None)  # The resolved immutable definition is supplied separately.
     metadata.pop("conversation_launch_approval_id", None)  # Only pass the verified receipt to the model.
     if metadata.get("trigger") == run["trigger_payload"]:
         metadata.pop("trigger", None)
-    return {"workflow": workflow.model_dump(mode="json", exclude_none=True), "execution": run,
-            "events": [event.model_dump(mode="json", exclude_none=True, exclude_defaults=True) for event in events]}
+    evidence = {"workflow": workflow.model_dump(mode="json", exclude_none=True), "execution": run,
+                "trigger_event_id": source_event_id}
+    if len(events) > 120:
+        evidence["partial_evidence"] = {"event_count": len(events)}
+        keep = {e.id for e in events[:20] + events[-69:]}
+        keep.update(e.id for e in [e for e in events if "failed" in e.event_type.value][:30])
+        keep.add(source_event_id)
+        events = [event for event in events if event.id in keep]
+    evidence["events"] = [e.model_dump(mode="json", exclude_none=True, exclude_defaults=True) for e in events]
+    return evidence
 
 
 @dataclass
@@ -147,13 +233,14 @@ class WorkflowReviewService:
                 break  # The review loop can reclaim this job on its next tick.
             except Exception as exc:
                 error, _ = Redactor(enabled=True).redact_value(str(exc))
-                await self.context.workflow_review_repo.finish(job,
-                                                               status=("needs_review" if isinstance(exc,
-                                                                                                    WorkflowReviewEvidenceUnavailable)
-                                                                       else "dead_letter" if job.attempts >= 5 else "queued"),
-                                                               error=str(error)[:1000],
-                                                               available_at=utc_now() + timedelta(
-                                                                   seconds=min(3600, 30 * 2 ** job.attempts)))
+                status = "queued"
+                if isinstance(exc, WorkflowReviewEvidenceUnavailable):
+                    status = "needs_review"
+                elif isinstance(exc, WorkflowReviewRequestRejected) or job.attempts >= 5:
+                    status = "dead_letter"
+                await self.context.workflow_review_repo.finish(
+                    job, status=status, error=str(error)[:1000],
+                    available_at=utc_now() + timedelta(seconds=min(3600, 30 * 2 ** job.attempts)))
                 self.context.runtime_operations.record_action("workflow_review.failed", job_id=job.id,
                                                               attempts=job.attempts, error=str(error)[:1000])
         return results
@@ -268,7 +355,6 @@ class WorkflowReviewService:
         if profile is None:
             raise ValueError("Workflow review model profile is unavailable")
         client = self.context.llm_provider_registry.resolve(profile)
-        evidence, _ = Redactor(enabled=True).redact_value(evidence)
 
         def bounded(value):
             if isinstance(value, str):
@@ -279,8 +365,7 @@ class WorkflowReviewService:
                 return [bounded(item) for item in value[:120]]
             return value
 
-        evidence = bounded(evidence)
-        messages = [ModelMessage(role="system", content=(
+        instructions = (
             f"You are {agent.name}, Agency's workflow supervisor. "
             f"Configured agent guidance: {(agent.instructions or agent.system_prompt or '')[:8000]}\n"
             "Investigate the supplied workflow revision and run evidence. Find the earliest actionable cause. "
@@ -291,8 +376,29 @@ class WorkflowReviewService:
             "Propose only necessary edits to the responsible task ids, preserving permissions and approval boundaries. "
             "Do not recommend weakening verification or bypassing approval. "
             "A lesson describes an evidence-backed pattern and applicability, not a claim that an untested repair works. "
-            "Use needs_review and low confidence if evidence is incomplete. Return the requested JSON schema.")),
-                    ModelMessage(role="user", content=json.dumps(evidence, default=str, separators=(",", ":")))]
+            "Judge the observed result against the task criteria. Use failed for a demonstrated violation, "
+            "passed for verified success and needs_review for an unresolved outcome. "
+            "Reflect uncertainty about the cause in confidence. Return the requested JSON schema.")
+        partial = "partial_evidence" in evidence
+        max_tokens = 5000
+        redactor = Redactor(enabled=True)
+        if profile.provider == "ollama":
+            # Dense JSON costs more than prose. Leave room for framing and the structured answer.
+            window = min((n for n in (profile.context_window, profile.parameters.get("num_ctx"))
+                          if type(n) is int and n > 0), default=4096)
+            max_tokens = min(max_tokens, window // 3)
+            budget = 2 * (window - max_tokens - 256) - len(instructions.encode())
+            # Large run histories should not stall interactive turns on the event loop.
+            def prepare():
+                redacted, _ = redactor.redact_value(evidence)
+                return _fit_review(redacted, budget)
+
+            evidence, partial = await asyncio.to_thread(prepare)
+        else:
+            evidence, _ = redactor.redact_value(evidence)
+            evidence = bounded(evidence)
+        messages = [ModelMessage(role="system", content=instructions),
+                    ModelMessage(role="user", content=_review_json(evidence))]
         schema = WorkflowReviewDecision.model_json_schema()
         if workflow.task_definitions:
             schema["$defs"]["TaskImprovement"]["properties"]["task_id"]["enum"] = [
@@ -302,9 +408,19 @@ class WorkflowReviewService:
             # A graph with only subworkflows or direct operations has no local tasks to edit.
             schema["properties"].pop("task_changes")
             schema["$defs"].pop("TaskImprovement")
-        kwargs = dict(schema=schema, temperature=0, max_tokens=5000)
+        kwargs = dict(schema=schema, temperature=0, max_tokens=max_tokens)
         if profile.provider == "ollama" and hasattr(client, "agenerate_structured"):
-            response = await run_background_inference(lambda: client.agenerate_structured(messages, **kwargs))
+            try:
+                response = await run_background_inference(lambda: client.agenerate_structured(messages, **kwargs))
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 400 or not exc.request.url.path.endswith("/api/chat"):
+                    raise
+                # Replaying a rejected payload can repeatedly displace a live voice model.
+                # The response body may echo private run evidence.
+                raise WorkflowReviewRequestRejected(
+                    "Ollama rejected the workflow review (HTTP 400). Check the model, context size "
+                    "and structured output settings before retrying."
+                ) from None
         elif hasattr(client, "agenerate_structured"):
             response = await client.agenerate_structured(messages, **kwargs)
         else:
@@ -312,7 +428,17 @@ class WorkflowReviewService:
         content = response.content
         if isinstance(content, str):
             content = json.loads(content)
-        return WorkflowReviewDecision.model_validate(content)
+        decision = WorkflowReviewDecision.model_validate(content)
+        if "events" in evidence and not set(decision.evidence_event_ids).issubset(
+                event["id"] for event in evidence["events"]):
+            raise ValueError("Review cited unavailable event evidence")
+        if partial:
+            # Preserve a useful diagnosis, without learning, editing or validating from incomplete evidence.
+            decision = decision.model_copy(update={
+                "outcome": "needs_review", "confidence": "low", "task_changes": [], "lesson": "",
+                "diagnosis": ("Partial run evidence. " + decision.diagnosis)[:4000],
+            })
+        return decision
 
     async def _event(self, job, kind, payload, *, agent_id=None):
         identity = stable_id(kind.value, job.id)
@@ -352,15 +478,13 @@ class WorkflowReviewService:
         if recorded:
             decision = WorkflowReviewDecision.model_validate(recorded.payload["decision"])
         else:
-            prior = [e.model_dump(mode="json", exclude={"metadata": {"conversation_launch_approval_id"}})
-                     for e in await self.context.execution_store.list_executions()
-                     if e.workflow_id == workflow.id and e.id != execution.id][-8:]
+            previous = [e for e in await self.context.execution_store.list_executions()
+                        if e.workflow_id == workflow.id and e.id != execution.id][-8:]
+            prior = [e.model_dump(mode="json", exclude_none=True,
+                                  exclude={"metadata": {"conversation_launch_approval_id", "workflow_snapshot"}})
+                     for e in previous]
             lessons = await self.lessons(workflow.id)
-            selected = list({event.id: event for event in (
-                events[:20] + [event for event in events if "failed" in event.event_type.value][:30]
-                + events[-70:])}.values())
-            evidence = {**_review_evidence(workflow, execution, selected), **launch_evidence,
-                        "trigger_event_id": job.source_event_id,
+            evidence = {**_review_evidence(workflow, execution, events, job.source_event_id), **launch_evidence,
                         "artifacts": [a.model_dump(mode="json") for a in
                                       await self.context.execution_store.list_artifacts(execution.id)],
                         "prior_runs": prior, "lessons": [m.model_dump(mode="json") for m in lessons]}
@@ -536,7 +660,7 @@ class WorkflowReviewService:
         if judge is None or not monitor._evaluation_agent_safety(judge)["safe"] or not judge.model_profile_id:
             return {"status": "unavailable"}
         evaluation = await self._generate(judge, judge.model_profile_id, workflow, {
-            **_review_evidence(workflow, execution, events[-120:]), **launch_evidence,
+            **_review_evidence(workflow, execution, events, job.source_event_id), **launch_evidence,
             "main_agent_review": decision.model_dump(),
             "instruction": "Independently check the output against task success criteria and the recorded validation plan."})
         if not set(evaluation.evidence_event_ids).issubset({event.id for event in events}):

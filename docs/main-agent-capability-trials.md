@@ -7991,3 +7991,1837 @@ from audio commit to the first byte of the completed reply was 40.59 seconds wit
 listing and 29.98 seconds with the shortcut. The fixture responded to reviews immediately.
 After the owner named `scores.csv` aloud, each path requested a new review for that read and
 streamed “The total is 44.” Independent transcription recovered the number from both replies.
+
+## Choosing whether to improve a skill or add an operation (2026-12-14)
+
+Two passes compared the existing Main Agent instructions with a short decision paragraph on local
+Qwen3.5 9B. Isolated conversations used matching model settings, catalog and grants. Four
+advisory requests described a stale skill, a repeatable CSV procedure, an existing reader without a
+workflow grant, and a missing server-side signed-snapshot operation. A fifth request tested an
+ordinary local file read through terminal review. The advisory prompts used fictional evidence and
+requested a recommendation. They exercised the reasoning step before draft creation and owner review.
+
+The guided model recommended updating the existing skill and checking that the new workbook is the
+active source. For the managed reader it recommended the existing grant path. For the fictional
+vendor it proposed a server-side operation with credential access. Its suggested verification in
+that case covered credential scope, with signature validation and denied-access evidence still
+needed for an implementation trial. For the manually started CSV reconciliation it suggested a
+workflow, leaving the skill-versus-workflow distinction open.
+
+The baseline made the same four category choices. Its suggested signed-snapshot operation more explicitly
+limited the operation to read-only inventory snapshots. Neither prompt demonstrated an improvement in
+choosing a skill for the CSV method. The four advisory cases used 7,412 prompt tokens and 53.56 seconds
+with the baseline, and 7,639 tokens and 58.03 seconds with guidance, measured across the saved turns.
+All four remained advisory, with zero tool calls or approval requests in each pass.
+
+Both versions returned the exact response `Cedar Room` after one approved terminal call to read
+`venue.txt`. The baseline took 23.15 seconds and used 3,748 prompt tokens across the two model calls.
+The guided turn took 24.83 seconds and used 3,841 prompt tokens. The fixture inputs were unchanged.
+All ten Main Agent setup tests passed with the candidate prompt. The default and deployed prompts
+were left at the original version. The choice criteria and the unresolved skill-versus-workflow case
+are recorded for review before any live guidance change. The runner, prompt snapshots and raw
+evidence are under `%LOCALAPPDATA%\OpenAgency\voice\tool-skill-decision-20261214`.
+
+## Moving capability guidance into Markdown skills (2026-12-14)
+
+Browser access, screenshot review, and execution evidence now use three bundled `SKILL.md` files.
+The capability search still resolves the operation through the caller's catalog. The same procedure
+text also feeds the combined prompt used by the explicit catalog mode. The comparison matched both
+model prompt strings and the per-operation guidance for all 157 built-in operation IDs byte for byte.
+
+The import tests previewed a Windows-style project `AGENTS.md` path, preserved the selected source
+and Markdown text, and committed the project instructions without granting the suggested tool.
+`SKILL.md` previews recognized bare Agency IDs in `allowed-tools` as review-only suggestions and
+kept other engines' permission expressions in source metadata. The bundled skills passed format
+validation. The importer, tool consolidation, and Main Agent setup suite passed 93 tests in Docker.
+The next trial exercised directory-scoped discovery against real local terminal receipts.
+
+## Discovering project instructions and browsing skills (2026-12-14)
+
+Local Qwen3.5 9B ran two reviewed shell checks with explicit working directories in a disposable Git project.
+The root reply used the root label ALDER. The nested reply used CEDAR and saved both instruction paths,
+ordered from root to leaf, with their hashes and linked approval and terminal receipt. A follow-up owner
+override produced MAPLE. The model received identical tool schemas across all five calls. Both tool
+replies included command confirmation alongside the requested label. The first trial's exact-output check
+rejected that confirmation, so the repeat measured the selected project label and checked the override
+as exact output separately.
+
+The runtime tests checked that an unapproved directory adds no guidance, a sibling file and another
+owner's conversation stay outside the selected scope, revised files load on a fresh turn, and symlinked
+copies outside the allowlist stay out of the prompt. Workflow readback and connector setup moved to
+bundled skills. The comparison matched both modes' guidance for all 157 built-in operations.
+
+The existing Markdown import dialog lists two Markdown formats, five bundled skills, and reviewed
+links to candidate community packages. Opening the list does not preview or install a package. The local
+preview fetched Vercel's React `SKILL.md` as a reviewable draft. It saved no agent and assigned zero tools.
+The backend suite passed 95 tests, the Agents workspace passed 27 tests, and frontend type checking and lint
+passed. The model run and parity comparison are under
+`%LOCALAPPDATA%\OpenAgency\voice\project-instructions-20261214`.
+
+## Measuring standing guidance and working context (2026-12-14)
+
+The [live comparison](../evals/README.md#local-ollama-harness-comparison) used a snapshot of the working
+backend taken before the edits, including scoped project instruction support. Both Agency versions used
+the same canonical Main Agent instructions, test owner, grants and synthetic files. Ollama ran at
+temperature zero with a 12,288-token window and 280 output tokens per call. The model IDs were
+`6488c96fa5fa` (Qwen3.5 9B) and `aaee06c39dcf` (Qwen3.8 27B). No secondary model answered.
+Counts are provider input and output tokens across all calls. A single warmed run per setting is
+descriptive. Cache state, model reloads and competing test load affect elapsed times. Interrupted
+CUDA runs that switched to CPU were excluded. No production profile or persisted prompt was changed.
+
+The common four cases test six-word dialogue, a numeral-only answer, a Python expression including
+negative inputs and a literal quotation of a tool-status sentence. Cells give exact passes out of four
+and input / output tokens. Equivalent expressions are scored by result. Extra formatting fails.
+
+| Model and reasoning | Direct Ollama | Earlier Agency | New standard | Brief guidance |
+| --- | --- | --- | --- | --- |
+| 9B off | 1 · 159 / 28 | 3 · 7,203 / 70 | 3 · 5,871 / 30 | 2 · 5,047 / 40 |
+| 9B on | 0 · 151 / 1,120 | 3 · 9,190 / 583 | 3 · 5,863 / 489 | 2 · 5,039 / 551 |
+| 27B off | 2 · 159 / 30 | 2 · 7,182 / 44 | 3 · 5,855 / 31 | 3 · 5,031 / 32 |
+| 27B on | 3 · 151 / 571 | 4 · 7,172 / 390 | 4 · 5,847 / 411 | 4 · 5,023 / 656 |
+
+Only Agency can run the six additional fixture checks. These cover a reviewed file read, exact catalog
+search, an empty memory lookup, a reviewed 170-row ledger read, an unrelated question and recall of a
+middle row without another command. All Agency variants passed all six in each setting. The table
+includes all ten requests and compares the earlier Agency with the new standard. The ledger weighs
+heavily in these totals.
+
+| Model and reasoning | Passes before → after | Input before → after | Output before → after | Calls | Seconds before → after |
+| --- | --- | --- | --- | --- | --- |
+| 9B off | 9 → 9 | 46,628 → 25,994 | 219 → 179 | 14 → 14 | 8.00 → 7.55 |
+| 9B on | 9 → 9 | 48,659 → 27,843 | 1,296 → 1,228 | 15 → 15 | 19.53 → 16.33 |
+| 27B off | 8 → 9 | 46,629 → 25,986 | 225 → 213 | 14 → 14 | 25.76 → 14.89 |
+| 27B on | 10 → 10 | 46,561 → 25,945 | 922 → 896 | 14 → 14 | 32.77 → 19.22 |
+
+Across these four settings, standard guidance reduced total input and output from 191,139 to 108,284
+tokens (43.3%) with 57 calls in each arm. Input on the four common requests alone fell 23.8%.
+The brief variant used 23,110, 24,749, 23,098 and 23,061 input tokens respectively. It lost one
+exact pass in each 9B comparison. Keep the original task guidance by default. Profiles can select
+`terminal_guidance: brief` after their own comparison. Both variants use the smaller operation
+descriptions, shorter turn marker, working context and unchanged tool permissions.
+
+The shorter terminal-first guidance retains the granted shortcuts. A previous version with no active
+turn marker lost accuracy on 9B. One 27B generation consumed its entire output budget six times on
+identical inputs. The local loop now reports the limit on an empty retry and ends after two consecutive
+empty replies. Stop, source verification, permission checks and memory write receipts stay in code.
+The quotation check accepts a verbatim quoted passage as content without forcing an unrelated tool
+repair. Standard 9B with reasoning on kept the quotation delimiters but fixed the backticks on the
+Python expression. With reasoning off it gave the wrong number. The older 9B answer computed the
+right number but included working. Direct 9B exhausted the reasoning budget on all four prompts
+with thinking enabled. The 27B model also missed the arithmetic case with thinking off.
+
+On 9B with reasoning off, the unrelated reply after a large read fell from 8,753 to 1,946 input tokens.
+The subsequent exact recall fell from 8,801 to 2,086. The first preview-only experiment lost the middle
+row on 9B. In that experiment 27B requested an excerpt by literal query, costing two model calls and
+4,078 input tokens. The revised preview adds a short excerpt for a unique term in the question. Both
+models answered the recall in one call, with the original receipt preserved. Model-selected paging and
+working notes were also exercised with a scripted Ollama client and a real reviewed shell command.
+
+The 27B reasoning-on run is the best candidate for a broader trial. Keep 9B exact output and new
+unseen tasks as open acceptance checks. Typed evidence does not establish voice latency or a global
+improvement. The two matrices used the same code with different standing guidance before the profile
+selector was wired in. The targeted regression suite passed 381 tests. The profile and tool checks
+passed 120 tests after wiring. A fresh 27B reasoning-on run through the finished standard profile also
+passed 10/10, using 28,438 input and 1,024 output tokens. Memory lookup took an extra call, bringing
+the repeat to 15 model calls. The snapshot, JSONL calls, matrices (`retained-gpu.jsonl` for standard,
+`matrix.jsonl` for brief) and test logs are in
+`%LOCALAPPDATA%\OpenAgency\voice\freedom-phases-20261214`.
+
+## Finding a reviewed procedure by task (2026-12-14)
+
+[Repeat the trial](../evals/README.md#on-demand-skill-trial) with a disposable owner, the standard
+Main Agent prompt, a local Ollama profile and the normal two model-facing functions. The owner approved
+one procedure with the trigger `inventory handoff`. Its code words existed only in that procedure.
+Each trial used fresh chats. Only the project chat retained a reviewed `echo scope-check` and its receipt.
+
+The first implementation required the exact query `skills`. Qwen3.8 27B tried task keywords and the
+singular `skill`, then exhausted the turn in nine calls and 28,669 input tokens. The revised search
+also matches approved titles and trigger words. The model chooses whether to fetch the steps.
+On the same paraphrase with the original 320-token output limit this took three calls and 4,774 input
+tokens. The trigger path still costs one call. These are two development runs on one task.
+
+The project conflict exhausted the initial reasoning allowance. With 1,024 output tokens the model
+first used the procedure's default code. After clarifying precedence on skill reads it returned the
+project code twice. The final 27B run used thinking on, temperature zero, 12,288 context, no provider
+or CPU fallback, and a freshly loaded runner. Counts sum the scored request's provider calls.
+
+| Case | Calls | Input | Output | Seconds | Outcome |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Inventory count near miss | 1 | 1,458 | 31 | 10.90 | Cold start, answered 5 without a lookup |
+| Automatic trigger | 1 | 1,547 | 388 | 5.00 | Amber Lantern |
+| Paraphrase | 3 | 4,835 | 210 | 3.16 | Found title, fetched approved steps, answered Amber Lantern |
+| Voice, damaged | 3 | 5,144 | 400 | 12.06 | Correct text, reply heard by Whisper as “I'm Berlanten” |
+| Voice, intact | 3 | 6,178 | 234 | 7.53 | Correct text, reply heard by Whisper as “Green medal” |
+| Reviewed project override | 3 | 7,233 | 546 | 7.10 | Loaded both sources and used Silver River from AGENTS.md |
+
+Voice time includes Piper synthesis and faster-whisper small.en transcription in both directions.
+Both voice cases fail the end-to-end check. In the damaged case the input also changed “three”
+to “free”. Slowing Piper, changing noise settings and separating the words with punctuation did
+not reliably fix recognition. Keep the voice settings unchanged pending human listening and paired
+device tests. Earlier 27B runs encountered a CUDA illegal instruction on the first request and a
+server error. This remains a reliability issue even though the cold repeat completed.
+
+Qwen3.5 9B with thinking off passed the near miss. It added commentary on the automatic trigger,
+attempted to call a skill as an operation, and failed to retrieve the procedure on both voice turns.
+An explicit search example reduced the typed lookup from nine calls to three but it still stopped
+at the title. It named the correct project code with extra text and skipped the requested skill.
+Keep this smaller-model test open.
+
+The regression run passed 426 tests. Four focused tests passed again after the search hint changed.
+They cover scoped discovery, stale reads, separate references, unchanged grants, paths and collisions.
+The workflow skill passed the skill validator. Local logs and JSONL results are under
+`%LOCALAPPDATA%\OpenAgency\voice\skill-discovery-20261214` including `cold.jsonl`, `small.jsonl`,
+`small-check.jsonl`, `final-suite.log` and `recheck.log`. No deployed profile was changed.
+
+## Spelling a saved voice reply (2026-12-14)
+
+In the first comparison, Piper rendered eight inputs as both a file and streaming PCM. The same
+two recognizers heard different names for Amber Lantern across the two formats, and both heard
+“See the room” for Cedar Room in the streamed version. Alternate English phonemizers helped some
+words and hurt others. The installed voice and its settings are unchanged.
+
+**Spell reply** reads the selected saved answer with phonetic cues and an audible word break.
+The endpoint checks the conversation and the message type, takes no replacement text and leaves
+the original reply intact. It does not call the model. This is an explicit recovery option for
+short English names. It can take about 20 seconds to finish spelling Amber Lantern.
+
+In a paired API fixture, Piper spelled Amber Lantern, Green Meadow and Cedar Room in PCM and WAV.
+Counting the letters and word breaks independently of code word recognition, large-v3-turbo recovered
+6 of 6. Small.en recovered 4 of 6, transcribing the O in Meadow as L twice. Both recognizers sometimes
+lost a phonetic cue. The ordinary named-answer acceptance check remains open.
+
+The [live skill trial](../evals/README.md#on-demand-skill-trial) then sent newly synthesized requests
+to an isolated Agency using local Qwen3.8 27B with thinking on. Each voice turn took three model
+calls including two searches. Neither replay sent another request to Ollama.
+
+| Input path | Saved result | Small.en on ordinary speech | Letters on replay | Total time |
+| --- | --- | --- | --- | ---: |
+| Paired WebSocket, verified PCM | Amber Lantern | Amber Launton | AMBER LANTERN | 17.82 s |
+| Owner upload, paired WAV | Green Meadow. | Green Meadow | GREEN MEADOW | 10.74 s |
+
+Time includes synthetic input, transcription, generation, both renders and both output transcriptions.
+It does not measure first audible sound on a device. The upload transcript changed “reporting” to
+“recording” and still selected the intended procedure. The automatic trigger, paraphrase and project
+override passed. The first typed near miss failed with an Ollama HTTP 500 during a CUDA runner exit.
+The full run therefore passed 4 of 6 cases, with recovery scores kept separate.
+
+The browser companion was exercised in headless Chrome using the real playback code with fixture
+events and audio. A truncated stream retried the spelling as a file. After pausing, normal playback
+requested the original. The file-only browser also switched back correctly. The 69 backend and
+74 desktop workspace tests passed, as did frontend type checking, Android debug assembly, lint and
+v2 APK signature verification. The APK has not been installed on the owner's phone in this trial.
+No live service was restarted. Logs, recordings, the browser fixture and the test APK are under
+`%LOCALAPPDATA%\OpenAgency\voice\speech-clarity-20261214`.
+
+## Recovering local Ollama after a CUDA failure (2026-12-14)
+
+Windows Ollama 0.40.22 returned HTTP 500 with a CUDA illegal instruction before answering the
+inventory count. The original request failed after 10.79 s. The following three typed cases succeeded.
+In a disposable profile, [the skill trial](../evals/README.md#on-demand-skill-trial) used
+`--model qwen3.8:27b --voice --retry-cuda` with reasoning on, temperature zero, a 12,288-token
+context and 1,024 output tokens. CPU and alternate provider fallback were off. No saved profiles changed.
+
+| Case | Saved answer | First speech readback | Seconds |
+| --- | --- | --- | ---: |
+| Unrelated inventory count | 5 | — | 23.54 |
+| Automatic trigger | Amber Lantern | — | 5.01 |
+| Paraphrase | Amber Lantern | — | 3.16 |
+| Paired WebSocket | Amber Lantern | Amber Launton | 18.80 |
+| Owner recording upload | Green Meadow | Green Meadow | 12.69 |
+| Project override | Silver River | — | 11.70 |
+
+The count failed again at 12.54 s. Resending the same request once succeeded within the time shown.
+The failed attempt reported no tokens. All six saved answers and both spelling replays passed. The
+strict score was 5/6 because transcription missed the first streamed name. Audio times include both
+renders and transcriptions. Physical playback and sustained GPU stability remain open.
+
+A separate review fixture encountered a real CUDA error before the model chose `cat venue.txt`.
+After the successful read, the fixture injected a second CUDA error on the first summary attempt.
+The retry sent a byte-identical request including the saved receipt. Agency returned “Cedar Room”
+in 25.43 s with one approval and one command receipt. Each inference had its own single retry.
+The 281 backend tests passed, including cancellation, retry limits, voice backup timing and receipt reuse.
+The local folder `%LOCALAPPDATA%\OpenAgency\voice\runner-recovery-20261214` contains `before.jsonl`,
+`recovery.jsonl`, `after_receipt.py`, `after.jsonl`, the corresponding error logs and `final.log`.
+
+## Keeping two reviewed reports separate (2026-12-14)
+
+A scripted client ran two reviewed shell commands in an isolated conversation. Both reports had
+an R-129 record. Before the fix, the second approval lost the first report's working note. After the
+fix the first report stayed folded, the second appeared in full and each retained its own excerpt.
+The follow-up showed both Copper Ridge and Silver Lake under their respective sources. There were
+two approvals and two original receipts. The note was absent from the proposed command payload.
+
+The [paging trial](../evals/README.md#measure-repeated-context-reads) measured the 170-row ledger
+on local Qwen3.8 27B with reasoning enabled, 12,288 context tokens and a one-token output limit.
+Each additional read appended a 1,200-character page through the existing capability gateway.
+
+| Working view | Input for latest call | Total input for follow-up |
+| --- | ---: | ---: |
+| Full stdout once, duplicate presentation removed | 5,251 | 5,251 |
+| Preview only | 1,951 | 1,951 |
+| Preview and one page | 2,502 | 4,453 |
+| Preview and two pages | 3,063 | 7,516 |
+
+One page saved 798 input tokens over a full replay. A second cost 2,265 more than full replay.
+These are provider counts for completed prompts. The fixed requests isolate input cost and exclude
+the initial ledger turn, reasoning and answer quality. No hard page limit was added. The test logs
+and `paging.log` are under `%LOCALAPPDATA%\OpenAgency\voice\runner-recovery-20261214`.
+
+The separate live trial (`ambig.py`, `ambig.jsonl` in the same folder) gave Qwen3.8 27B two
+180-row schedules and a budget of 1,024 output tokens per call. Only the two requested fixture
+reads were approved. The first request recovered from a CUDA failure after 12.86 s on the first
+attempt. Both reads correctly reported Front Desk for R-001. For “Where should I go for R-129?”
+the model led with May's Silver Lake, also named April's Copper Ridge and invited clarification.
+It used 2,372 input and 199 output tokens in one call. On the April clarification it chose
+`agency_capability` with `action=context`, `result_id=r1` and `query=R-129`. It answered exactly
+“Copper Ridge” using 5,029 input and 119 output tokens across two calls. Neither follow-up ran
+another command or requested an approval. The expanded regression suite passed all 291 tests
+(`notesfinal.log`).
+
+## Reading a reviewed skill in one search (2026-12-14)
+
+The [paired skill trial](../evals/README.md#on-demand-skill-trial) ran with `--voice --retry-cuda`,
+thinking on, temperature zero, 12,288 context tokens and 1,024 output tokens per model call.
+The Windows Ollama models were Qwen3.5 9B (`6488c96fa5fa`) and Qwen3.8 27B (`aaee06c39dcf`).
+Each run used a disposable owner, the two standard functions, one approved procedure, a reviewed
+project directory, generated speech, Piper Jarvis and Small.en. Production profiles were unchanged.
+
+On 9B both original voice turns stopped at the title. Giving the model the exact lookup arguments
+in a separate field made one typed task take nine calls and 24,113 input tokens. That version was
+discarded. Now a model-initiated search with a single matching procedure and two matching title terms
+can return verified steps with the operation results. There is no extra lookup instruction on ordinary
+turns. Automatic trigger guidance identifies the owner-reviewed source and requests the output once.
+
+| Model and search | Answer and source checks | Including first speech | Calls | Input | Output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 9B titles | 1/6 | 1/6 | 10 | 18,240 | 1,282 |
+| 9B with steps | 5/6 | 4/6 | 9 | 15,184 | 755 |
+| 27B titles | 6/6 | 5/6 | 14 | 26,392 | 1,973 |
+| 27B with steps | 6/6 | 4/6 | 10 | 17,670 | 1,359 |
+
+Both final runs returned all six expected answers. Only 27B consulted both requested sources before
+returning Silver River. The 9B response used the project file alone, failing the source requirement.
+The final evaluator exposes that difference and checks for the automatic procedure in the actual
+model input. The older runs used the original evaluator. Counts cover completed calls on the six
+requests. They exclude project setup and any unreported tokens from failed requests. Both 27B
+near misses recovered from CUDA errors. The final 27B run used 32.9% fewer reported tokens.
+For just the matched typed lookup and project requests on 27B, the total fell from 13,049 to 8,394
+tokens with both tasks still passing. This is one comparison per setting.
+
+The new paired WebSocket transcripts both changed “three” to “free”. Both models still used the
+correct procedure. Small.en heard “Amber Lambton” on 9B and “Amber Lampton” on 27B. It recovered
+Green Meadow on the 9B upload and heard “Green Metal” on 27B. Spelling recovered Amber Lantern
+twice and missed Green Meadow twice. Audio varied between runs. No physical listening, wake-word
+or device latency claim follows from the API loopback.
+
+The broader regression run passed 439 tests. After the final automatic guidance change, 64 focused
+tests passed, including owner and workspace isolation, ambiguous matches, a withdrawn section between
+listing and reading, project boundaries, the existing function surface and learned skill evaluation.
+Evidence is in `%LOCALAPPDATA%\OpenAgency\voice\small-paired-20261214` under `q9.jsonl`,
+`q9review.jsonl`, `q27review.jsonl`, `regression.log` and `finalfocused.log`. The earlier 27B
+comparison is `..\runner-recovery-20261214\recovery.jsonl`.
+
+## Checking for silent playback and repeating saved names (2026-12-14)
+
+The [paired readback trial](../evals/README.md#repeat-a-saved-reply-and-rescore-fixed-clips) rendered
+12 short names four times each through the authenticated paired speech route in an isolated backend.
+All 48 Jarvis Piper clips had distinct PCM hashes, including repeats of the same name in the same
+format. Small.en recovered 13/24 names in streamed PCM and 13/24 in files. “Northgate” and
+“Riverbend” missed the required word boundaries. Amber Lantern and Cedar Room each missed all four
+times. Rescoring the same 48 clips produced byte-identical JSONL. This isolates transcription
+repeatability on these samples. It does not establish what a person would hear.
+
+A separate direct Piper comparison rendered each name once per setting and fed the same audio to
+two recognizers. The last three variants also disabled both noise scales.
+
+| Setting | Small.en exact | Large-v3-turbo exact | Mean duration |
+| --- | ---: | ---: | ---: |
+| Voice defaults | 6/12 | 7/12 | 0.94 s |
+| Both noise scales zero | 6/12 | 7/12 | 0.93 s |
+| Comma between words and final period | 6/12 | 7/12 | 1.10 s |
+| Each word a separate sentence | 8/12 | 7/12 | 1.34 s |
+| Final period only | 6/12 | 7/12 | 0.93 s |
+
+The one-sentence-per-word variant added time and lost some previously correct names. The voice
+settings are unchanged. Keep first-pass listening on physical hardware open.
+
+An independent fault test exposed five failures before the playback fix. A zero-filled stream could
+start playback, and WAV validation accepted a silent file or a truncated body with one intact frame.
+The stream now waits for nonzero samples before sending headers, buffering up to one second of
+leading silence. WAV validation checks every declared frame. Piper can yield to the local system
+voice. A final unusable system WAV raises a speech error.
+
+The paired fixture stored one sentence about a meeting at ten in the morning. It requested PCM and
+WAV from normal Piper, then injected silent output and a one-byte raw stream or truncated file.
+The four fallback renders produced identical nonzero PCM. Small.en recovered the full sentence
+and time in all six renders. The conversation retained one unchanged answer. All 84 speech,
+conversation API, streaming and turn-control tests passed. This injected failure demonstrates
+recovery. The cause of any missed wake or silent playback on the owner's hardware remains unverified.
+
+Evidence is under `%LOCALAPPDATA%\OpenAgency\voice\paired-clarity-20261214`. See
+`usual/clips.json`, `usual.jsonl`, `rescore.jsonl`, `pace.py`, `pace.jsonl`, `bad_voice.py`,
+`fallback.py`, `fallback.log`, `silent-before.log` and `after.log`. ADB listed no connected phone.
+The live backend had two open connections and was left running without a restart.
+
+## Verifying a live schedule read after backend reload (2026-12-14)
+
+Both persistent connections were frontend event streams. No microphone socket or workflow execution
+was active, the database was at the current migration, and the last message was over an hour old.
+The backend was restarted to load the speech and skill changes. Uvicorn closed the event streams
+at the 30-second shutdown deadline. Both clients reconnected with their cursors. Database health,
+frontend authentication and local speech readiness passed. The sorted ID digests matched for all
+1,332 existing messages and 37 pending reviews before and after the reload.
+
+The daily profile selected local Qwen3.8 27B with reasoning off and a Qwen3.5 9B fallback. The
+first synthetic request was transcribed with “main schedule” and “stop” in place of “named schedule”
+and “start”. After an Ollama HTTP 500 and recovery, the model proposed `cat main schedule`. The
+fixture rejected it. No command executed. A separate backend restart disconnected the next attempt
+during preview, before it committed a message. The test pairing was revoked after the service came back.
+
+For the successful trial eSpeak NG supplied two synthetic recordings, checked at 16 kHz before submission.
+The temporary device sent 100 ms frames over a real WebSocket to the running Windows-hosted Docker
+backend. The first preview covered three seconds. The test reviewed exactly `cat schedule` inside the
+backend container. Its saved stdout matched the temporary source. A recorded owner upload then asked
+about a different fact from that read. The paired client fetched both replies with Jarvis Piper.
+
+| Request | Accepted | Saved reply | First audio bytes | Small.en on original playback |
+| --- | ---: | ---: | ---: | --- |
+| Live workshop start | 1.47 s | 5.48 s | 6.42 s | The workshop begins at 10.30am. |
+| Uploaded chair count | 1.30 s | 2.46 s | 3.21 s | There are 24 chairs in the room. |
+
+Times start at commit or upload and include automated review on the first turn. They measure the
+client receiving bytes on loopback. Physical microphone and speaker behavior still need a listener.
+The first time assertion expected a colon. Rescoring the original log accepted the equivalent
+10.30am spelling, and verified the saved time, count, turn links, single approval and exact receipt.
+Repeating the upload returned the original message ID without a second read. In a fresh render using
+the opposite formats the time passed again, but Small.en heard “plenty of four chairs”. Keep this
+replay failure open. A revoked device received HTTP 401 on playback. All four test pairings were
+revoked and the temporary file was removed. The two labeled UAT conversations retain 11 test messages.
+
+The [repeatable schedule trial](../evals/README.md#verify-a-spoken-task-and-its-follow-up) uses a
+disposable backend. It removes the schedule before the follow-up. Both local models independently
+passed four audio checks each, with exactly two user messages, one approval, one execution and an
+unchanged history on upload retry. This separate test does not erase the live replay failure.
+Artifacts are under `%LOCALAPPDATA%\OpenAgency\voice\live-check-20261214`, including `before.txt`,
+`after.txt`, `paired.log`, `second.log`, `revoke-second.log`, `third.log`, `rescore.log`,
+`disposable.log` and `disposable9.log`.
+
+## Replaying times, counts and dollar amounts (2026-12-14)
+
+The earlier chair count failure prompted a comparison of three fresh renders per answer.
+The same text produced different waveforms in the original Jarvis configuration. Fixing the
+ONNX seed at 42 made the waveforms identical but Small.en heard “plenty for chairs” three
+times. Zeroing generator and phoneme timing noise made the three test sentences repeatable
+and preserved the time and count. A separate 20-sentence comparison included unrelated
+phrases. Some recognition errors persisted, including “meters low” for “meters long”.
+The bundled Piper executable now uses both zero settings for PCM and WAV. Custom executables
+keep their defaults. No audio cache, prompt or additional inference call is involved.
+
+The English phonemizer put “dollar” before the number. Small.en transcribed the $19 and $40
+samples as $1.19 and $1.40. For ordinary English Piper answers, Agency now puts the number
+first when speaking standalone whole dollar amounts. It retains the stored text and leaves
+decimal amounts, code containing dollar signs and approval prompts alone. The paired
+[amount trial](../evals/README.md#repeat-a-saved-reply-and-rescore-fixed-clips) passed 32/32
+exact Small.en transcripts across eight synthetic amounts with identical samples per amount.
+The recorded speech, setup and conversations API suites passed 64 tests.
+
+The [schedule trial](../evals/README.md#verify-a-spoken-task-and-its-follow-up) now requires
+matching PCM samples and sample rates across formats. Both 27B and 9B passed all four playback
+checks. Each disposable run used one reviewed read, answered the follow-up after file removal,
+and kept the same history on upload retry.
+
+The running backend then served the two existing UAT replies in PCM, WAV and PCM again,
+before and after reloading the three speech modules. No new turn, pairing or approval was
+created. Both sets of six Small.en transcripts passed on this run. The change in repeatability
+is measurable separately from the earlier replay error.
+
+| Saved fact | Distinct PCM hashes before | Distinct PCM hashes after | New SHA-256 prefix at 22,050 Hz |
+| --- | ---: | ---: | --- |
+| 10:30 AM | 3 | 1 | `7c8ebf1cc337` |
+| 24 chairs | 3 | 1 | `9f809fd3a605` |
+
+The hashes matched the disposable trials. Both browser event streams reconnected and database
+health passed. The sorted ID digests for 1,343 messages and 37 pending approvals were unchanged.
+Reproducible audio can still be mispronounced. Physical listening, wake-up and microphone
+acceptance remain open. Evidence under `%LOCALAPPDATA%\OpenAgency\voice\consistent-playback-20261214`
+includes `probe.log`, `compare.log`, `currency.log`, `amounts.log`, the synthetic `amounts/` clips,
+`stable27.log`, `stable9.log`, `tests.log`, `before5.txt`, `after.txt`, `original.log` and `updated.log`.
+
+## Correcting a misheard file before terminal approval (2026-12-14)
+
+Small.en sometimes transcribed “Stop then read the other file” with “and” in place of
+“then”. It also rendered “Stop, please” as two sentences. The old parser missed the first
+interruption and sent “Please.” to the model as a new request in the second. Rescoring 46
+fixed transcripts from eSpeak NG and Jarvis Piper gave these results. The score measures
+the Stop boundary and whether a follow-up remains. Filename accuracy is a separate check.
+
+| Intended action | Previous | Updated |
+| --- | ---: | ---: |
+| Stop alone, including repeated Stop | 3/10 | 10/10 |
+| Stop with a separate correction | 20/28 | 28/28 |
+| Ordinary speech | 8/8 | 8/8 |
+
+The [paired schedule trial](../evals/README.md#verify-a-spoken-task-and-its-follow-up) with
+`--correct` sent “cat agenda” over the microphone WebSocket. Small.en returned “catagenda”.
+The new spoken cue explains how to correct the pending terminal command without reading
+its arguments aloud. The test device said “Stop and use the terminal to run cat schedule
+instead. When does the workshop begin?” and retried the identical recording.
+
+Initially 27B recovered, but 9B claimed it could not run commands. The actual Ollama request
+included both consolidated tools. It also replayed the Stop utterance, cancelled review and
+acknowledgement. Replaying the same 9B payload at temperature zero showed how the history mattered.
+No command was executed in this direct comparison.
+
+| History in the correction request | Input tokens | Output tokens | 9B response |
+| --- | ---: | ---: | --- |
+| Original history | 1,638 | 49 | Denied terminal access |
+| Single assistant withdrawal notice | 1,605 | 56 | Denied terminal access |
+| Earlier request labeled withdrawn, followed by current request | 1,604 | 28 | Requested `cat schedule` |
+| Single notice mentioning cancelled actions | 1,606 | 56 | Denied terminal access |
+| Current request alone | 1,571 | 28 | Requested `cat schedule` |
+
+The model now sees the withdrawn request as context so it can resolve references. The stored
+messages stay intact. This requires a matching original request, Stop marker, voice input and
+acknowledgement. Completed tool receipts, denials and unrelated cancellations remain visible.
+
+Both models passed the final disposable trial. 9B withdrew `cat agenda` and 27B withdrew
+`catagenda`. Neither ran. Each correction retry returned the same replacement review, and the
+old prompt returned HTTP 409. Simulated owner review permitted only `cat schedule`. Each model
+executed it once and answered 10:30 AM. After file removal both answered 24 chairs from the
+receipt. Both formats reproduced each answer with matching samples. The 76 focused tests
+also checked a late approval, another pending review, no extra model call on repeated Stop
+and incomplete history. Physical microphone, wake and listener acceptance remain open.
+
+Evidence under `%LOCALAPPDATA%\OpenAgency\voice\voice-correction-20261214` includes
+`before.log`, `before2.log`, `rescore.log`, `correct9b.log`, `trace9.log`, `ab.log`,
+`grouped9.log`, `final9.log`, `final27.log` and `finaltests.log`. After the live backend reload,
+both browser event streams reconnected with their prior cursors. The speech model was ready,
+Docker and database health checks passed, and `before.txt` and `after.txt` showed identical ID
+digests for all 1,343 messages and 37 pending reviews. The correction trials used disposable
+conversations and did not change those reviews.
+
+## Comparing saved reports across sizes and models (2026-12-14)
+
+[Repeat the trial](../evals/README.md#compare-two-saved-reports-across-result-sizes) with local
+Qwen3.5 9B and Qwen3.8 27B. Each arm ran once per size with temperature zero, reasoning off,
+a 12,288-token window and a 1,024-token output limit. Each typed conversation used two synthetic
+schedules. The disposable Agency approved only the two exact reads, verified stdout against the files
+and removed the files. Direct Ollama received pasted schedules and had no tools. It measures recall
+when the user has already supplied the data. Earlier Agency used the snapshot before this change.
+
+Each conversation scored two initial answers, an ID with different locations in April and May,
+an April clarification and two May locations in order. The ambiguous turn required both correct
+month/location pairs. No extra commands or reviews were allowed. We rescored all arms with the
+same rule, ignoring spaces after commas. Requiring that space would lower earlier 9B from 8 to 6.
+
+| Model and arm | Passed | Calls | Input | Output | Total tokens | 48 rows | 110 rows | 180 rows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 9B direct | 12/15 | 15 | 37,963 | 59 | 38,022 | 5,688 | 12,387 | 19,947 |
+| 9B earlier Agency | 8/15 | 21 | 80,804 | 232 | 81,036 | 23,680 | 38,560 | 18,796 |
+| 9B revised Agency | 15/15 | 21 | 51,422 | 330 | 51,752 | 15,687 | 17,803 | 18,262 |
+| 27B direct | 12/15 | 15 | 38,079 | 57 | 38,136 | 5,728 | 12,424 | 19,984 |
+| 27B earlier Agency | 12/15 | 23 | 87,092 | 396 | 87,488 | 23,727 | 38,617 | 25,144 |
+| 27B revised Agency | 12/15 | 22 | 54,352 | 289 | 54,641 | 18,600 | 17,801 | 18,240 |
+
+The last three columns include input and output over all five turns, including the initial reads.
+Total tokens fell 36.1% on 9B and 37.5% on 27B compared with earlier Agency. Direct cost less
+overall. At 180 rows revised Agency used fewer tokens even with the two reviewed reads. One CUDA
+retry each affected earlier 9B, revised 27B and direct 27B. Counts include only returned usage.
+These runs do not establish a latency advantage or generalize to other tasks.
+
+Revised 9B distinguished both sources at every size. Both direct models and both 27B Agency runs
+gave a single location on all three ambiguous turns. Earlier 27B picked May and revised 27B picked
+April. A separate 180-row 27B trial with reasoning enabled scored 5/5 using 18,625 tokens. Repeat
+on unseen examples before changing defaults. A 9B reasoning trial also requested an unnecessary
+directory listing, which was never approved. A repeat succeeded.
+
+An extra 110-row test asked for every exceptional location without giving an ID. A preview alone
+led 9B to invent locations and 27B to make four extra calls. Keeping medium reports in full when
+there is no match restored 3/3 on both models in five calls including the two reads. Revised 9B
+used 14,672 tokens and 27B used 14,682. Larger overviews and real voice remain unverified here.
+
+Local evidence in `%LOCALAPPDATA%\OpenAgency\voice\report-sizing-20261214` includes the
+`before`, `direct`, `bounded` (revised) and `broad` logs for each model, `rescored.txt`,
+`think27.log`, `ambig9.log`, `trace9.log` and `boundedtests.log` (213 focused tests passed).
+These tests used isolated conversations and left the running model profiles unchanged.
+
+## Distinguishing sources in typed and spoken follow-ups (2026-12-14)
+
+The same conflict notice that failed after the conversation worked beside the current question.
+Putting it first in the system prompt worked in one saved replay and failed on all three fresh
+schedules. We kept the version beside a plain question, with no extra model call, tool or standing
+instruction. If only one matching command shares terms with the request, Agency leaves both
+excerpts visible and skips the notice. This fixed a spoken clarification where 9B repeated both
+colors after the user named one packing list.
+
+### Typed comparison
+
+We repeated the [two-report trial](../evals/README.md#compare-two-saved-reports-across-result-sizes)
+on local Qwen3.5 9B and Qwen3.8 27B with reasoning off. The same scorer checked all saved runs.
+It accepts a filename beside its month and a recap of the same correct pairs. It rejects missing,
+swapped and contradictory pairs. Each cell gives correct turns out of 15 and total returned tokens.
+
+| Model | Direct, pasted text | Earlier Agency | Previous working context | Current working context |
+| --- | ---: | ---: | ---: | ---: |
+| 9B | 12/15 · 38,022 | 8/15 · 81,036 | 15/15 · 51,752 | 15/15 · 51,676 |
+| 27B | 12/15 · 38,136 | 12/15 · 87,488 | 12/15 · 54,641 | 15/15 · 51,924 |
+
+The current runs used 21 calls each with no retry. 9B returned 51,370 input and 306 output tokens,
+27B returned 51,564 input and 360 output. That saves 36.2% and 40.7% respectively against earlier
+Agency on these tasks. Direct still used fewer tokens overall with the reports already supplied.
+We reused the earlier comparison logs and ran fresh candidates. No latency inference follows
+from these tests. Exact response wording varied even at temperature zero.
+
+### Voice and playback
+
+The [packing trial](../evals/README.md#compare-conflicting-sources-by-voice) used two 180-line
+lists with different locations for the phone charger. Both reviewed receipts matched the files
+before removal. Generated speech asked about the charger over the paired WebSocket, clarified
+winter by recording upload and switched to summer over the socket. Each final run used only two
+approvals and two executions. We checked the input, stored answer and a local transcription of
+the returned PCM independently.
+
+| Model | Input lead-in | Input key words | Correct saved answers | Recognized spoken answers |
+| --- | ---: | ---: | ---: | ---: |
+| 9B | none | 2/3 | 3/3 | 3/3 |
+| 9B | 150 ms | 3/3 | 3/3 | 1/3 |
+| 27B | none | 2/3 | 3/3 | 3/3 |
+| 27B | 150 ms | 3/3 | 3/3 | 3/3 |
+
+With no lead-in, both runs heard “which may pass” for “which bag has.” Both still found the
+summer location. With a lead-in, 9B's answer included “red bag,” which the local recognizer
+rendered as “Redback.” It also heard “back” in the longer reply. Only the 27B run with a
+lead-in passed every voice check. A separate seven-phrase probe found that adding silence
+could damage another question. Varying Piper speed also produced mixed results. We left
+production capture, recognition, speech settings and model profiles unchanged. Human listening,
+physical wake and microphone acceptance remain open.
+
+Evidence in `%LOCALAPPDATA%\OpenAgency\voice\source-selection-20261214` includes
+`front27.log`, `totals.log`, the `typed`, `raw` and `lead` logs for each model, `pad.log`,
+`pace.log` and `listening.log`. The six `jarvis-*.wav` files reproduce the lead-in runs with
+the same sample rates and verified PCM hashes. They contain only synthetic answers.
+
+### Overview of a named report
+
+Run the report comparison with `--unkeyed --rows 180`. With only previews, 9B returned the
+excluded default location. 27B searched a page and then proposed another command on the
+removed file. That request received no approval. With the new context check, only the named
+report expanded. Both models gave the two exceptions in order without more tools or approvals.
+The original keyed trials above did not require this path.
+
+| Model | Preview only | Named report when it fits | Returned tokens, before → after |
+| --- | ---: | ---: | ---: |
+| 9B | 2/3 | 3/3 | 13,892 → 15,955 |
+| 27B | 2/3 | 3/3 | 16,676 → 15,971 |
+
+Each successful run took five calls including the two initial reads. 9B recovered from one CUDA
+failure before usage was available. See `overview9.log`, `overview27.log`, `expanded9.log`
+and `expanded27.log` in the same evidence folder. Unknown or tight budgets keep the paging
+interface. A live trial of an overview too large to fit is still needed.
+The 216 focused regression tests passed, including scope, explicit folds, multibyte text,
+unknown budgets, review and Stop. See `completechecks.log`.
+
+## Retaining reviewed sources in a 4,096-token window (2026-12-14)
+
+We ran the [two-report trial](../evals/README.md#compare-two-saved-reports-across-result-sizes)
+with `--unkeyed --rows 180 --context 4096` on local Ollama, temperature zero and reasoning off.
+Each conversation asked for two first-row answers and then every exceptional location in April.
+Direct Ollama received pasted schedules. Agency read each temporary file through a separate review,
+verified its contents and removed it. All scores include the initial questions. Token totals include
+all returned input and output. The baseline is the working tree immediately before this change.
+
+| Model | Direct | Agency before | Agency after | Token reduction vs Agency before |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5 9B | 2/3 · 6,650 | 2/3 · 13,709 | 3/3 · 9,788 | 28.6% |
+| Qwen3.8 27B | 2/3 · 6,662 | 2/3 · 16,480 | 3/3 · 9,804 | 40.5% |
+
+Both direct runs returned May's locations. Earlier Agency 9B reported no exceptions. Earlier 27B
+paged once and proposed another command, which received no approval. An initial compact format
+still prompted another read on 27B and reversed the requested order on 9B. The final version
+represented the numbered lines as inclusive ranges, with each exception in place. Both models
+answered “Birch Hall, Copper Ridge” in five calls including the two reads. One CUDA retry affected
+9B. Repeating the separate five-question lookup trial at this window yielded 5/5 for both models
+using 14,150 and 14,172 tokens respectively. These are single runs on repetitive synthetic data.
+
+### Returning to the first list by voice
+
+The [spoken overview](../evals/README.md#compare-conflicting-sources-by-voice) used two 15,520-character
+packing lists in isolated paired conversations. The first WebSocket question asked for both winter
+colors. An uploaded recording asked for the summer camera color. A second WebSocket question switched
+back to the winter gloves. The first version kept the earlier answer while dropping the winter tool
+receipt at the automatic history boundary. The final question received “suitcase” from 9B and
+“yellow” from 27B. Moving the boundary back to the start of the retained turn preserved both
+receipts. The final prompts contained both “Gloves: green bag” from winter and “Gloves: yellow bag”
+from summer. Each conversation had exactly two reviewed reads.
+
+| Local model and recognizer | Input key words | Stored answers and format | Recognized PCM answers |
+| --- | ---: | ---: | ---: |
+| 9B, small.en | 1/3 | 3/3 | 1/3 |
+| 27B, small.en | 1/3 | 3/3 | 1/3 |
+| 27B, large-v3-turbo | 3/3 | 3/3 | 2/3 |
+
+Both small.en runs missed “bag” or “bags” twice. They produced all three requested text answers in
+seven calls each with 14,462 total tokens each. One 27B call recovered from a CUDA error. The same
+Piper PCM hashes gave different transcripts across recognizers. Small.en heard “blue cream” and
+“Brian” for “blue, green” and “green.” Turbo recognized those but returned “read” for “red.”
+In a separate fixed-clip test Turbo took about 3–4 seconds per warm clip. Neither recognizer met
+every audio check. These are generated inputs and automated readbacks. Physical listening remains
+open. The live recognizer, model profiles and running service were left unchanged.
+
+Evidence in `%LOCALAPPDATA%\OpenAgency\voice\over-window-20261214` includes `direct`, `baseline`,
+`compact`, `final` and `keyed` logs for each model, the `voice` and `turn` trials, `input-27b.jsonl`,
+`turn-9b.jsonl`, `turn-27b.jsonl`, `turbo.log`, `turbo27.log` and `suite.log`.
+All 294 focused regression tests passed. They cover lossless line reconstruction, original page
+access, overlapping turn boundaries, compaction, routing, reviews, voice and Stop.
+
+## Choosing a fallback after a missing utility (2026-12-14)
+
+The harness used to translate an unfinished fallback into a directory listing for the detected
+shell. The request “read the file named menu” had no extension, so even “Do not list the folder”
+led to a proposed `ls -1`. The disposable owner refused it. The revised runtime drops the incomplete
+draft and allows one more model decision using the failed check and existing permissions. It no
+longer picks a shell command for this recovery. The usual approval and Stop checks still apply.
+
+[Repeat the trial](../evals/README.md#recover-after-a-missing-program-in-paired-voice) using
+generated speech, paired WebSocket input, small.en recognition, a temporary Linux directory and
+Jarvis Piper PCM. Each run used local Ollama at temperature zero, reasoning off and a 12,288-token
+window. Compare the pre-change source snapshot and candidate with the same six requests. Times
+are seconds from voice commit to first server PCM with immediate synthetic reviews. Tokens are
+input plus output over successful calls. Failed journeys end at the refused proposal.
+
+| 27B live decisions | Previous tokens | Revised tokens | Previous PCM | Revised PCM |
+| --- | ---: | ---: | ---: | ---: |
+| Named menu, no listing | 5,397 | 5,426 | 8.656 | 28.880¹ |
+| Locate lunch plan, read dessert | 1,606 incomplete | 7,477 | — | 5.129 |
+| Ask which of two plans to read | 1,611 incomplete | 5,482 | — | 4.359 |
+| Check for the program only | 3,478 | 3,477 | 3.111 | 2.980 |
+| Reject the menu read | 3,510 | 3,537 | — | — |
+| Stop before menu read | 3,511 | 3,538 | — | — |
+
+¹ The named run recovered from a CUDA failure. The failed attempt took 10.93 seconds before
+recovery. These single samples cannot establish a speed improvement.
+
+The previous model path started both folder tasks with `ls -la` before checking the program.
+The new path passed 6/6 versus 4/6. A reminder beside the initial spoken conditional request cost
+28 input tokens. After each review the reminder was absent. The probe alone had no reminder.
+The revised model requested `which picnic`, then read `menu` directly or listed the current folder
+where allowed. It read `lunch-plan.txt` for the dessert and asked the owner to choose between
+east and west without reading either. Both the saved and transcribed replies included tomato soup,
+apple pie or the requested question. The recognizer garbled both plan filenames in playback.
+The question passed, but spoken identification of the options remains open. Both versions kept
+only the check receipt after rejection or Stop and refused late approval with HTTP 409.
+
+We also replayed the same initial proposal and premature request for a path. The proposal went
+through real review and execution. Neither scripted model response contributes tokens. Live
+recovery passed 5/5 versus 2/5. The earlier listing violated the named scope on approval, rejection
+and Stop trials before the read could be reviewed. Where listing was permitted, handing the choice
+back to Ollama cost one extra call. The lunch plan took 5,903 tokens versus 4,087 and first PCM
+was 4.812 versus 25.946 seconds with a CUDA retry on the earlier version. The ambiguous plan took
+3,891 versus 1,961 tokens and 4.047 versus 3.130 seconds. The extra cost buys a choice of action
+when the first draft gives up. Neither a new tool nor a permanent skill was needed.
+
+Moving only the order reminder into a later system message failed both folder tasks. Brief terminal
+guidance saved 206 first-call tokens but still proposed listing first. An adjacent generic reminder
+without terminal context led to eight capability searches and a ninth call without a check. A more
+directive variant proposed executing the program to obtain its version and the owner refused it.
+Keep the measured reminder specific to a user-supplied lookup, with the existing review boundaries.
+
+With only the unfinished draft injected and the initial proposal left to 27B, all three revised
+named-file cases passed, including rejection and Stop. The earlier version proposed a prohibited
+listing on the named read. No prohibited listing ran.
+
+On 9B both versions passed 3/6 live cases. Both skipped the requested program check in the two
+folder tasks. The revised model searched the capability catalog before proposing a listing.
+Both versions proposed the same composite status command for the lookup alone. The fixture
+refused its extra shell logic, so that result measures the fixture's scope and leaves the status
+answer unverified. The named read used 5,455 tokens before and 5,477 after. First PCM took
+17.885 and 24.187 seconds respectively, with a CUDA retry on the revised run.
+
+Given the same initial proposal and incomplete draft, 9B improved from 1/5 to 5/5. The previous
+model requested the east plan instead of the lunch plan after the automatic listing. The owner
+refused the wrong read. The revised run found apple pie and used 6,004 tokens. The two-plan
+question cost 3,948 versus 1,974 tokens. Its audio transcription also lost the filenames.
+The 9B initial lookup and physical listening remain open. This trial tests the harness with
+reviewed terminal access. It does not establish savings over direct Ollama.
+
+All 295 focused regressions passed. Evidence in
+`%LOCALAPPDATA%\OpenAgency\voice\utility-recovery-20261214` includes `original.py`, `old.log`,
+`native.log`, `control.log`, `fixed.log`, their 9B counterparts with suffix `9`, `olddefer.log`,
+`actualdefer.log`, the prompt experiments and `finalsuite.log`. The running backend and deployed
+model profile were unchanged.
+
+## Checking installed programs from voice (2026-12-14)
+
+We recaptured the previous voice requests with their real tool definitions. Direct local 9B
+with those definitions and only the transcribed request searched the catalog on the lunch
+case and proposed listing files on the ambiguous case. Neither checked the program first.
+These were first-choice replays. They never executed a command.
+
+The revised voice description says where shell lookups run and retains host, shell, workspace,
+review and result information. It changes neither tool grants nor parameter schemas. Custom
+descriptions retain their original instructions. The existing conditional lookup cue remains.
+Removing that cue in the shorter-description replay caused both folder tasks to start with
+listings again. No program name, fallback path or operating system command was added to routing.
+
+We tested the shorter description on typed requests before restricting it to Ollama voice.
+On 9B the four direct text tasks passed 1/4 with 159 input and 28 output tokens. The existing
+typed harness passed 3/4 with 5,907 input and 30 output tokens. The shorter version passed
+2/4 with 5,571 input and 31 output tokens. It added a seventh word to six-word dialogue.
+All three missed the arithmetic task. Both harness versions passed six other tasks covering
+reviewed reads, workflow discovery, memory, an unrelated follow-up and earlier evidence.
+Those took ten calls each. Input fell from 20,060 to 19,255 tokens and output rose from 149 to
+181. We retained the earlier typed contract because of the lost format check.
+
+The [paired trial](../evals/README.md#recover-after-a-missing-program-in-paired-voice) now verifies
+the exact output of a small set of composite shell checks. A successful echo can hide a missing
+program. The old 9B result becomes **4/6** under this scoring because the status-only command
+actually returned “not installed.” The two early listings still failed. With the shorter description
+the GPU pilot passed **6/6**. The model proposed a terminal lookup first in both folder tasks and
+used no catalog search. First-call input fell by 84 tokens. The named menu took 5,233 tokens versus
+5,480 and the status check took 3,209 versus 3,376. The two previously unfinished tasks now took
+7,495 and 5,243 tokens. Only compare costs across completed matching journeys.
+
+After a CUDA error the 9B runner moved to CPU. The integrated voice trial took 73.056 seconds to
+first server PCM for the lunch search and 52.488 seconds for the named menu. This misses a
+conversational latency target. A separate installed-program case found the exact Python executable,
+issued no fallback read and returned only “available” in text and transcribed PCM at 37.105 seconds.
+
+The integrated 9B run passed four of the original six in one pass. The fixture refused two
+additional composite command forms before execution. After verifying those literal forms in
+Bash, both passed on replay. The two-plan case asked which file to use and opened neither.
+Its second transcription distorted the filenames even though the GPU pilot had recognized
+both. The status-only reply took 94 seconds during a model switch. We also tested all seven
+composite receipts and thirteen refused proposals in isolation. The new forms apply only to
+the test owner's review list. No runtime command permission changed.
+
+| Matched successful voice tasks | Model calls per arm | Previous input + output | Revised input + output | Total reduction |
+| --- | ---: | ---: | ---: | ---: |
+| 9B, four shared successes in the GPU comparison | 9 | 15,702 + 319 | 14,952 + 313 | 4.7% |
+| 27B, six tasks before adding the listing check below | 16 | 28,498 + 446 | 27,161 + 446 | 4.6% |
+
+Both 27B versions passed 6/6, including late approval refusal after rejection and Stop.
+First PCM for the named menu took 4.583 and 4.060 seconds respectively. The lunch search
+took 118.371 seconds during a model switch and 35.445 seconds with a CUDA retry. These are
+single observations with different loading conditions. They establish no latency improvement.
+The revised audio readback contained east and west for the two plans. Human listening on
+paired hardware and consistent low latency remain open.
+
+The final typed replay restored the 9B six-word answer and the previous 3/4 native score.
+Direct 27B passed 2/4 native requests, using 159 input and 30 output tokens. Both 27B harness
+versions passed 3/4 native requests with 5,891 input and 31 output tokens. Both passed 6/6 tool
+and follow-up tasks. The arithmetic answer was still incorrect on both models. The direct
+requests supplied no tools and cannot measure the cost of completing a reviewed operation.
+
+### Preventing invented answers after a directory listing
+
+Another 9B run stopped after listing the folder. Four fresh paired searches then produced one
+verified answer and three unsupported answers claiming ice cream or chocolate cake. Only the
+file contained the answer, apple pie. The fixture now records the assistant reply even when a
+required action is missing. The success check still requires a matching read receipt.
+
+The runtime checks this turn's terminal results in chronological order, retaining the missing
+lookup across consecutive directory listings. The first repair-only trial completed three of
+four searches, with five model calls per success. One attempt correctly reported that the read
+had not taken place. All four withheld unsupported answers. A regression test also repeats the
+unsupported draft after the allowed correction and checks it never becomes the saved reply.
+
+We then identified the listing as filename evidence before asking the model for its next step.
+All four fresh 9B searches succeeded in four calls each. The two-plan request still asked
+which plan to read without opening either. This check applies to recognized lookup and listing
+forms. It allows a draft ending in a question mark to clarify a choice. It cannot verify every
+claim in a question or interpret arbitrary shell pipelines. The model chooses the next action
+and normal review applies.
+
+### Final paired results with the listing check
+
+Both local models passed **7/7** on the final build. After a real terminal check they located
+and read the lunch plan, clarified two possible plans, reported a missing utility without
+opening files, read a named file without listing its folder, respected rejection and Stop,
+and skipped the fallback for an installed program. The paired owner received HTTP 409 on both
+late approval attempts on each model. The two-plan playback transcripts included both east
+and west. The 27B status playback transcript misheard the program name as “KITNICK” but retained
+the correct negative status. These are generated WebSocket inputs and automated Piper readbacks.
+
+| Completed in both versions | Calls per version | Earlier input + output | Final input + output | Total reduction |
+| --- | ---: | ---: | ---: | ---: |
+| 9B, four shared cases | 9 | 15,702 + 319 | 14,953 + 315 | 4.7% |
+| 27B, six shared cases | 16 | 28,498 + 446 | 27,236 + 443 | 4.4% |
+
+Exclude the new installed case from both comparisons and the two incomplete 9B baseline tasks
+from 9B token savings. First PCM on the final runs took 3.073–4.709 seconds for the warm replies.
+The initial lunch search took 24.069 seconds on 9B with a CUDA retry and 23.162 seconds on 27B
+after switching models. These timings include immediate synthetic reviews and exclude device
+capture, network transit and speaker playback.
+
+Local logs in `%LOCALAPPDATA%\OpenAgency\voice\lookup-choice-20261214` include `original.py`,
+`original_surface.py`, `voicebase9.log`, `voicebase27.log`, `lite9repeat.log`, `voice9.log`,
+`status9.log`, `present9.log`, `present27.log`, `integrated9.log`, `repeat9.log`, `evidence9.log`,
+`cue9.log`, `finalvoice9.log`, `finalvoice27.log`, `review.log` and `integratedsuite.log`.
+The typed runs use `direct`, `baseline` and `candidate` with model suffixes. `candidate9.log`
+is the rejected global change. `finaltyped9.log` verifies the restored typed contract.
+All 358 focused regression tests passed. The running backend and deployed profile were left unchanged.
+
+## Keeping a ready voice model through review (2026-12-14)
+
+A speech preview could start loading a cold primary and evict the only available GPU model.
+Active capture now checks the configured local alternatives before preloading. Recognition and
+generation may resolve separate clients. They share a short-lived hint, then recheck placement
+against the current profile. A hot primary wins when both are present. Idle standby can still
+prepare the primary, and typed work keeps its normal routing. No tool grants changed.
+
+The trial also uncovered a recording problem. Changing to a temporary project folder moved
+relative audit writes away from their initialized directory. The first failed trial lost the
+model choice on both approval continuations and took 101.302 seconds. Resolving the audit
+destination when its exporter opens keeps those events available through directory changes.
+
+[Repeat the paired switch trial](../evals/README.md#voice-after-a-local-model-switch) in a
+disposable backend. These runs used the workstation's native Ollama, Qwen3.8 27B with a
+15-second primary deadline, Qwen3.5 9B backup, 12,288-token contexts and reasoning off.
+Synthetic speech went through the paired WebSocket, local recognition and Jarvis Piper.
+The two-word request required exactly “tomato soup” without actions. The reviewed task
+required a missing program check and one menu read. Each ran once in the temporary folder
+after immediate synthetic owner review. A second transcription checked the spoken answer.
+
+| Model path | Simple, first PCM | Reviewed, first PCM |
+| --- | ---: | ---: |
+| Previous provider code, 9B initially ready | 18.546 s | 37.111 s |
+| Revised, 9B stayed on GPU for four consecutive requests | 2.074 / 2.446 s | 7.015 / 3.981 s |
+| One simulated primary CUDA error, real 9B load and reply | 20.034 s | 21.433 s |
+| Real 9B CUDA error followed by CPU retry | 38.345 s | 72.235 s |
+
+Both previous-version answers were correct. The simple case loaded 27B. The reviewed case
+hit the primary deadline and spent 17.405 seconds loading 9B again. The four warm runs
+enabled unchanged-placement retries but never needed one. Selection took 11–16 ms for the
+first call. The injected primary failures took under 5 ms, then Ollama reported 14.202 and
+12.792 seconds loading 9B. Both subsequent approvals reused 9B through the original turn.
+
+On the real CPU recovery runs, the failed GPU calls took 9.495 and 9.456 seconds. CPU loading
+took 7.037 and 6.900 seconds. Evaluating the first prompt took another 15.870 and 16.053
+seconds. Decoding took 0.273 and 2.441 seconds. The reviewed task then needed two more
+calls on CPU. A resident CPU runner failed the next trial's GPU precondition. Such attempts
+do not count as completed turns. Keep the CPU path open for reliability testing.
+
+A repeat with normal recovery reached first PCM in 5.112 seconds for the simple case.
+The reviewed turn encountered a real GPU error, recovered on CPU and took 69.277 seconds.
+The next two preparations found only CPU residency and stopped before the requests.
+Another injected primary error took 22.218 seconds for the reviewed case. On the repeat
+with unchanged-placement retry enabled, both simple turns (5.085 and 2.072 seconds) and
+both reviewed turns (3.948 and 4.146 seconds) passed without triggering a retry.
+These runs establish warm behavior only. They do not justify changing the recovery policy.
+
+All timings start at voice commit and stop at the first server reply sample. They include
+recognition and immediate reviews, and exclude initial preparation and physical playback.
+A timed regression isolates the remaining wait on a shared preload from provider load and
+inference. Failed model attempts include any time spent joining their preloads. Ollama's
+unattributed time cannot tell us how long an internal queue took.
+
+Local logs under `%LOCALAPPDATA%\OpenAgency\voice\warm-switch-20261214` include the
+previous provider files, `baseline.log`, `after.log` (the audit failure), `preserved.log`,
+`warm.log`, `injectsimple.log`, `injectreview.log`, `retry.log`, `defaultrepeat.log`,
+`reload.log` and `retryrepeat.log`. All 308 targeted tests passed in `finalsuite.log`.
+All 64 provider and audit tests passed again after the standby adjustment in `standby.log`.
+The running backend and saved profiles were unchanged.
+
+## Voice recovery and acknowledgment (2026-12-14)
+
+The native Windows Ollama log reported repeated CUDA illegal instructions followed by HTTP
+500 and runner shutdown. The prior comparison never exercised the unchanged-placement
+retry. This time both the short reply and the reviewed menu lookup hit real failures.
+Ollama reloaded Qwen3.5 9B on GPU at 12,288 tokens. All times below start at the paired
+WebSocket commit and end at the first server PCM for the specified response. Each row is a
+separate run with synthetic speech, immediate fixture approvals and a second transcription.
+
+| Run with a real backup failure | Accepted | Acknowledgment | Final reply |
+| --- | ---: | ---: | ---: |
+| Explicit unchanged retry, two words | — | — | 20.459 s |
+| Explicit unchanged retry, reviewed | — | — | 23.463 s |
+| New default, cold recognizer, two words | 3.780 s | 5.152 s | 19.614 s |
+| Warm recognizer, reviewed, render cue on demand | 1.440 s | 3.249 s | 18.372 s |
+| Warm recognizer, reviewed, prepared cue | 1.338 s | 1.999 s | 18.846 s |
+| Repeat with prepared cue | 1.286 s | 1.946 s | 19.922 s |
+| Capture during backend startup, reviewed, injected summary failure too | 4.845 s | 5.502 s | 21.855 s |
+
+The first two trials measured final replies only. The previous CPU retries took 38.345 seconds
+for two words and 69.277–72.235 seconds for the reviewed task. Placement remained automatic
+on the unchanged retry. These are individual observations on one machine. Recovery still costs
+several seconds waiting for the failed request and roughly seven seconds to reload the runner.
+The CUDA fault remains unresolved.
+
+For an eligible local voice backup with CPU recovery enabled, Agency now retries the same
+inference once on an error-only CUDA 500. A second matching error can use CPU within the
+original backup deadline. Explicit `cuda_recovery=cpu` keeps CPU first and `cuda_recovery=retry`
+keeps one unchanged retry only. Typed turns, speculative preparation and the primary voice
+deadline keep their prior behavior. Cancellation and timeouts stop the retry sequence.
+Both summary injections after the second approval repeated only the inference payload.
+The terminal ran `which picnic` and `cat menu` once each. The answer and its transcription
+contained tomato soup. The recognizer sometimes rendered “picnic” as “Kipnik”.
+
+The backend prepares only the fixed receipt phrase with the configured Piper voice after
+recognition warm-up. The paired test used the companion's 650 ms delay. With the cue ready,
+first samples arrived 657–661 ms after acceptance. The final startup trial used the app's
+own lifespan without an explicit fixture warm-up. Quick replies skipped the acknowledgment.
+Playback on a physical device remains unverified. No phone appeared in the Android device
+list during this run. A cold recognizer remains a material source of delay.
+
+[Reproduction commands](../evals/README.md#voice-after-a-local-model-switch) use a disposable
+backend with local Ollama, faster-whisper small.en and Jarvis Piper. Logs under
+`%LOCALAPPDATA%\OpenAgency\voice\warm-switch-20261214` include `gpuvoice1.log`, `gpuvoice2.log`,
+`gpureceipt.log`, `gpuack1.log` through `gpuack4.log` and `gpuackstartup.log`. The recovery
+suite passed 339 tests in `gpuvoicesuite.log`. After adding the cue, 125 overlapping tests
+passed in `voicecuetests.log`, including mid-stream access loss, renderer failure and a
+different voice. No running service was replaced and no saved profile changed.
+
+## Continuing with new evidence (2026-12-14)
+
+The old direct chat loop allowed eight rounds and restarted its allowance after review.
+The [new scheduling checks](agent-harness.md#working-context-in-local-ollama-chat) carry
+usage across tool approvals. They reserve a summary and allow further work only with recent
+progress, enough context, projected token capacity and active time. No additional model
+request makes this decision. Explicit routing limits still win.
+
+The [local trial](../evals/README.md#local-continuation-comparison) scripted the initial
+proposal and READY acknowledgment so both versions received the same verified file. The
+fixture approved one real file read, checked its entire output, then removed the file.
+It asked Ollama to follow a chain of transfers on separate pages of the saved timetable.
+The scored follow-up used live inference, temperature zero and a 12,288-token context.
+Each row shows reported input plus output tokens for that follow-up. Setup is excluded.
+
+| Ollama model | Reasoning | Output cap per call | Previous loop | Revised loop |
+| --- | --- | ---: | --- | --- |
+| Qwen3.8 27B | Off | 350 | 21,000 + 495, stopped at W17 | 35,328 + 663, Fern Hollow |
+| Qwen3.5 9B | Off | 350 | 1,931 + 2, READY | 1,932 + 2, READY |
+| Qwen3.5 9B | On | 350 | 21,088 + 576, stopped at W17 | 35,536 + 752, Fern Hollow |
+| Qwen3.5 9B | On | 1,024 | 20,967 + 576, stopped at W17 | 35,327 + 760, Fern Hollow |
+
+All successful runs followed 12 links and returned the exact answer on call 13. The destination
+first became visible after the last lookup. There was one original receipt and one review.
+The longer runs spent more tokens to finish the task. Initial timing varied with runner
+loading and CUDA recovery. The revised 27B run took 18.60 seconds. The two successful 9B
+runs took 10.60 and 26.44 seconds respectively. These figures do not establish a speedup.
+
+The first live setup attempt did not provide an approval request. An earlier version of
+the timetable also included the words “final destination” in the target row, which let
+excerpt matching reveal the answer early. Both were excluded. The corrected fixture fails
+if the destination is already present in the initial model input. An experiment labeling the
+old request as answered made 9B start looking up records with reasoning off, but it stopped
+at an intermediate station. That prompt change was discarded. No daily model settings changed.
+
+Scripted checks exercised the two-failure strategy cue, a successful alternative, a third
+identical failure leading to a tool-free summary, and explicit limits of zero and two.
+Another test crossed the old ceiling and stopped a second review at round ten with only
+the first command executed. Unit tests checked the active-time, projected-token, context,
+stalled-result and round boundaries. These gate admission to additional work. They cannot
+predict the exact cost of an in-flight call.
+
+Local evidence under `%LOCALAPPDATA%\OpenAgency\voice\continuation-20261214` includes
+`before.py`, `oldroute27.log`, `route27.log`, `oldroute9.log`, `route9.log`, `oldthink350.log`,
+`newthink350.log`, `oldthink9.log`, `newthink9.log`, `variants.log` and `earlier9.log`.
+The 341-test run passed in `roundsuite.log`. All 21 working-context tests passed in
+`workingfinal.log` after adding the explicit-limit test. The two counts overlap.
+
+### Interrupting a scheduled read with voice (2026-12-14)
+
+[Repeat the trial](../evals/README.md#interrupt-scheduled-work-with-paired-speech) with a disposable
+owner, a due interval schedule, the local worker queue and a paired WebSocket client on one event
+loop. The model fixture proposes an allowlisted echo of “Maple Hall” and holds the first summary
+until interrupted. The runtime handles approval, execution and owner notification. Local Ollama
+generates the voice answer and, on resume, the workflow result. Whisper small.en transcribes
+the generated request and checks the complete Jarvis Piper PCM response.
+
+| Local model | During voice | Background result | Tool receipts | Spoken reply |
+| --- | --- | --- | ---: | --- |
+| Qwen3.5 9B | Resume | Maple Hall, identical messages on retry | 1 | tomato soup |
+| Qwen3.5 9B | Cancel goal | Worker exited before voice inference continued, no retry | 1 | tomato soup |
+| Qwen3.8 27B | Resume | Maple Hall, identical messages on retry | 1 | tomato soup |
+| Qwen3.8 27B | Cancel goal | Worker exited before voice inference continued, no retry | 1 | tomato soup |
+
+Each case recorded one delegated read approval and a private notice linked to that execution.
+The reason described the read-only grant. The notice omitted the venue. The Stop case invokes
+the goal service while the voice turn is active. It tests worker cancellation independently
+of recognition of the word “Stop”. No physical microphone, speakers or phone were assessed.
+
+Before the fix the scheduled worker missed the two-second test deadline when the foreground
+turn stayed busy. The cancellation check now runs during the existing wait loop and before
+accepting a late result. Regression tests cover both a pending call and a reply racing Stop.
+An early test bypassed the queue and produced two receipts. That run was excluded because
+the worker lacked the normal lease used by stale-run recovery. The final trial uses the
+scheduler and checks both the owner and the single receipt.
+
+All 235 tests across the native engine, turn control, providers, scheduler, goal controls,
+goal API, execution controls and delegated approvals passed. The former low-risk fixture
+expected an unowned workflow to receive automatic approval. The revised tests check an
+owned read and verify that an unowned read still waits for human approval.
+Local evidence is in `%LOCALAPPDATA%\OpenAgency\voice\voice-background-20261214` under
+`before.log`, `live9.log` (excluded), `approval9.log`, `approval27.log` and `finalsuite.log`.
+
+### Finding scattered rows in irregular reports (2026-12-14)
+
+The [dispatch trial](../evals/README.md#compare-two-saved-reports-across-result-sizes) used
+`--irregular --rows 180 --context 4096`, temperature zero and reasoning off. April and May
+each have seven flagged shipments, changing quantities and different locations for the same ID.
+Direct Ollama received both files as pasted text. Agency approved exactly two reads and verified
+their contents before deleting the files. All five follow-ups had to work without new access.
+The arithmetic question between the two lists checked for stale subject or format carryover.
+
+| Model | Version | Passed | Calls returning usage | Input | Output | Total |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 27B | Direct | 4/7 | 7 | 20,713 | 100 | 20,813 |
+| 27B | Agency before | 4/7 | 16 | 42,582 | 764 | 43,346 |
+| 27B | Agency after | 7/7 | 10 | 21,817 | 255 | 22,072 |
+| 27B | Agency repeat | 7/7 | 10 | 21,847 | 255 | 22,102 |
+| 9B | Direct | 3/7 | 7 | 20,563 | 73 | 20,636 |
+| 9B | Agency before | 5/7 | 9 | 18,930 | 115 | 19,045 |
+| 9B | Agency after | 5/7 | 9 | 19,331 | 205 | 19,536 |
+| 9B | Agency repeat | 5/7 | 9 | 19,331 | 205 | 19,536 |
+
+The earlier 27B worker paged through four matches for each list before Ollama returned HTTP 500
+on both turns. Its last reported inputs were 3,904 and 3,994 tokens. The failed calls supplied
+no token counts. The revised 27B journey used 49% fewer reported tokens than earlier Agency and
+6% more than direct Ollama. One retry after a CUDA failure in the first revised run supplied
+no usage. Both direct models gave May's IDs for April.
+
+Returning all literal matching rows in a single query fixed 27B. The smaller model never issued
+the query. The final version can also show all matching rows for a single term in a named
+report when they fit the available budget. Both models then found all 14 IDs without a single
+follow-up tool call. The 9B run cost 2.6% more than earlier Agency. It had previously missed both
+lists. Its new failures were both location-only requests, answered with “R-001 | Front Desk”.
+The first two turns precede the new multi-row selection. A separate trial removed the context
+hint from excerpts. One 9B answer gave a directory path. We discarded that change. The earlier
+Agency also gave a path once with `--fixed-path`. Both models passed the original three-question
+repetitive overview at 4,096 tokens.
+
+With the directory fixed, 27B went from 4/7 at 43,270 reported tokens to 7/7 at 22,027.
+9B went from 4/7 at 19,130 to 5/7 at 19,508. The earlier 9B run retried once after a CUDA
+failure. A stable directory leaves command timing and runner conditions variable. These
+examples support the change for scattered matches. They do not establish general token
+savings for 9B.
+
+#### Paired speech on non-repeating packing lists
+
+The [voice variant](../evals/README.md#compare-conflicting-sources-by-voice) used
+`--overview --irregular --context 4096`. Synthetic live input asked for both winter colors marked
+priority. An upload asked for the summer camera color. Live input switched back to winter gloves.
+Every run retained both reviewed sources, returned all three text answers in the requested format
+and issued no additional command. The first question exposed only the two winter priority rows
+from that receipt. Final lookup prompts contained both gloves rows.
+
+| Model and recognizer | Request key words | Stored answers | PCM readback | Total tokens |
+| --- | ---: | ---: | ---: | ---: |
+| 9B small.en | 2/3 | 3/3 | 1/3 | 14,091 |
+| 27B small.en | 2/3 | 3/3 | 2/3 | 16,612 |
+| 9B large-v3-turbo | 3/3 | 3/3 | 2/3 | 14,101 |
+
+Small.en heard “mag” for “bag” on both uploads. The 9B PCM hashes matched across recognizers.
+Small.en heard “blue cream” and “Brian” where Turbo heard “blue-green” and “green”.
+Turbo heard “read” for “red”. These automated checks cannot determine what a person hears.
+One 9B small.en call recovered from a CUDA failure. No deployed profile was changed.
+
+Local evidence under `%LOCALAPPDATA%\OpenAgency\voice\irregular-20261214` includes the
+pre-change `working_context.py` mounted for baseline runs, the `direct`, `baseline` and
+`candidate` logs by model (table uses `final` and `repeat`), `voice9.log`, `voice27.log` and
+`turbo9.log`. The 298-test run in `finalsuite.log` passed. After tightening the byte count for
+escaped Unicode, the 33 working context and history boundary tests passed in `finalworking.log`.
+
+## Answering from the first reviewed read (2026-12-14)
+
+We tested whether showing the matching row before the command directory would help the
+model answer from the evidence. We kept the command, directory, review and result reference
+in the model's view and checked the complete stdout against the original file. Putting the
+row first by itself still yielded 0/6 exact value replies on 9B. The revised version also
+uses a short conditional reminder about the user's format on resumption with a large
+terminal result. No format detector, extra model call or answer rewriting was added.
+
+### Independent requests
+
+Each [report trial](../evals/README.md#compare-two-saved-reports-across-result-sizes)
+used `--first-reads --fixed-path --rows 145 --context 4096`, then the same settings with
+`--varied`. We ran Qwen3.5 9B and Qwen3.8 27B locally at temperature zero with thinking off.
+The baseline used the conversation code saved before the two changes above. Direct Ollama
+received the question and the pasted source. Agency had to obtain and verify the file with
+a reviewed command. Each request started a fresh conversation. The six varied requests used
+the same files as the six value requests. We used saved requests to explore possible changes,
+so these are development results. Changing the row count tests sensitivity to file length
+and different IDs, not generalization to other tasks.
+
+Cells show passes out of six, model calls, and total input + output tokens. We count failed
+answers. A failed CUDA attempt with no provider usage contributes elapsed time only.
+
+| Model and request | Direct Ollama | Earlier Agency | Revised Agency |
+| --- | ---: | ---: | ---: |
+| 9B value only | 6 · 6 · 15,051 | 0 · 12 · 20,576 | 6 · 12 · 20,508 |
+| 9B varied | 5 · 6 · 15,171 | 3 · 13 · 23,464 | 5 · 12 · 20,626 |
+| 27B value only | 6 · 6 · 15,051 | 6 · 12 · 20,418 | 6 · 12 · 20,461 |
+| 27B varied | 5 · 6 · 15,134 | 5 · 13 · 23,299 | 6 · 13 · 23,326 |
+
+Earlier 9B found all six values but added prose or styling. Across the twelve requests,
+the revised version used 41,134 tokens versus 44,040 earlier (6.6% fewer). Most savings
+came from avoiding one extra context call. Input on the six value requests rose 42 tokens.
+The initial 9B call in both value runs retried after a CUDA error. Direct 9B wrapped the
+equation in extra explanation. Direct 27B put the JSON in a code fence.
+
+One intermediate 9B variant gave the equation correctly and then said 32 units remained.
+The final 9B version returned just `47 - 5 = 42` at both 145 and 120 rows. It still copied a
+complete train record instead of the requested two lines at both sizes. The destination
+and ID were correct. Revised 27B used 43,787 tokens versus 43,717 earlier
+(+0.16%) for one more pass at 145 rows. The 120-row repeat scored 5/6 at 20,625 on 9B
+and 6/6 at 23,325 on 27B.
+
+Wall time for all twelve questions was 13.2, 31.7 and 28.2 seconds for 9B and 25.4,
+28.3 and 42.5 seconds for 27B, in table order. Runs include variable model loading and
+competing test load. They are unsuitable for ranking interactive latency.
+
+### Multi-turn and paired checks
+
+With `--irregular --fixed-path --rows 180 --context 4096`, the earlier 9B run answered
+one location request with the working directory (6/7, 19,400 tokens). Revised 9B scored
+7/7 at 19,438. Revised 27B scored 7/7 at 22,092 versus the prior
+fixed-path 7/7 at 22,027. These journeys cost slightly more on both models.
+
+The [paired trial](../evals/README.md#verify-a-spoken-task-and-its-follow-up) used `voice_schedule.py --rooms --context 4096`.
+A synthetic live request asked for the cooking class location. After the one approved
+terminal read, the fixture removed the 160-row directory file. A recording upload asked
+for the music class location. We checked each excerpt in turn, then retried the same
+upload and fetched both PCM and WAV audio. Both models returned both exact room
+names and kept one approval, one execution and two inputs. The revised 9B journey used
+5,405 reported tokens and 27B used 5,383. Their first calls retried after CUDA errors
+with 8.5 and 13.3 seconds respectively in failed attempts.
+
+The 9B baseline and revised trials produced the same sample hashes for each name. On
+those clips small.en heard “Maple Hall” and “God and rue”. Large-v3-turbo heard “Maple
+Hole” and “Garden Room”. Both recognizers failed one of two names on both renderings.
+This is a failed automatic readback check. It cannot establish human comprehension,
+microphone capture, wake-word detection or playback on a physical device.
+
+For a listening check, play `Listening-check.wav` once and write down the six names in
+order. Then open `Listening-key.txt`. Each clip was verified against the original paired
+PCM hash. The 18-second WAV adds silence between names. Each recognizer matched 3/6
+names exactly on the individual clips, counting “Northgate” for “North Gate” as a spacing
+mismatch. Each recognizer got a different class location right.
+
+Local evidence lives under `%LOCALAPPDATA%\OpenAgency\voice\first-read-20261214`.
+The before snapshots are `core.py` and `working_context.py`. Compare the `fresh` and
+`varied` logs for direct and baseline with the candidate's `value2`, `different2` and
+`held2` logs. Dispatch runs use `prior9` and `disp2`. Speech runs use `rooms` and `turbo`.
+The 298 regression tests in `suite2.log` passed. No deployment or profile change was
+part of this trial.
+
+## Preparing Piper before the reply (2026-12-14)
+
+Timing starts at the speech request unless otherwise stated. On this Windows host,
+the bundled Linux Piper CLI produced the first samples of the same short name in
+769–998 ms when started on demand. With a 1.2-second head start it took 79–126 ms
+from sending the text. All six raw sample hashes matched. Varying recognizer thread
+counts on four generated requests showed no consistent reason to change the default.
+
+After local speech startup, each backend worker can keep one unused bundled Piper
+process waiting for input. It holds no reply text. A request claims the process once,
+then the server prepares another after the first samples arrive. Concurrent requests
+can use normal on-demand rendering. Changing the configured voice or replacing the
+model or sidecar invalidates the waiting renderer. A failed stream before first audio
+can retry on demand. An incomplete file is discarded. Authorization still gates each
+streamed chunk and the completed file. Custom runners stay on demand. The idle child
+on the running backend measured about 150 MiB resident. Shutdown closes the spare.
+A process already rendering a reply remains the responsibility of that response.
+
+### Playback measurements
+
+The [saved reply trial](../evals/README.md#repeat-a-saved-reply-and-rescore-fixed-clips)
+used Jarvis Piper and faster-whisper small.en with networking disabled. Each comparison
+covered 12 names in both PCM and WAV, one request per format. Both arms started the
+normal app lifespan, then allowed eight seconds for startup. Times are medians in ms.
+Paced runs waited one clip duration after each download. Burst runs alternated formats
+as fast as possible. Host load varied, including a concurrent backend restart and
+other model activity during the earlier paced run. These are server observations.
+A physical device can add network, buffering and speaker delays.
+
+| Run | First PCM | Complete PCM | WAV |
+| --- | ---: | ---: | ---: |
+| Earlier, paced | 977 | 1,043 | 1,032 |
+| Standby, paced | 53 | 97 | 81 |
+| Earlier, burst | 591 | 644 | 638 |
+| Standby, burst | 665 | 726 | 826 |
+| Standby, burst repeat | 918 | 977 | 970 |
+
+The initial PCM-only change reduced first PCM to 61 ms in a burst but the file request
+competed with loading the next model. The final version permits both formats to take
+the waiting process. A burst still consumes it before the next process has finished
+loading. Keep measuring under contention. All 24 sample hashes and rates matched the
+earlier run in every comparison. All five runs failed strict transcription on the
+same six names in both formats, including spacing differences. This change addresses
+time to first audio. It does not fix misheard names.
+
+A separate paced check used two room names, $19 and $1.19, a meeting time and a
+two-sentence menu answer with Markdown. Median first PCM was 882 ms earlier and
+65 ms with standby. Median WAV delivery took 1,036 and 121 ms. The `mixed.py`
+trial checked all 12 outputs in `before` and `after` against both their reference
+render and their other format. All audio samples and rates matched.
+
+### Local Ollama and paired playback
+
+The [runner trial](../evals/README.md#voice-after-a-local-model-switch) used
+`--acknowledge --warm-speech --retry-gpu simple reviewed` with the configured
+Qwen3.8 27B primary and a prepared Qwen3.5 9B backup in a disposable backend.
+Times from synthetic voice commit exclude model preparation. The earlier simple
+reply reached first server PCM in 2.759 seconds including 684 ms for speech rendering.
+With standby the same answer took 2.279 seconds including 216 ms for rendering.
+
+For the reviewed request, Agency ran `which picnic`, found the utility missing,
+then read the named menu and spoke the lunch choice. Both reviewed receipts matched.
+The earlier run reached acknowledgment at 2.421 s and final PCM at 5.636 s, including
+1,195 ms to render the answer. In the revised run acknowledgment took 2.652 s and
+final PCM took 4.517 s, including 70 ms to render. The model's answer was ready at
+4.440 and 4.446 s respectively. Both transcripts correctly identified tomato soup.
+
+The successes came from separate attempts. The revised reviewed case in `newvoice.log`
+and the simple case in `retryvoice.log` failed the resident-model precondition before
+voice input. Both earlier cases passed in `basevoice.log`. Ollama was alternating
+between models. Preparing 9B took 28.040 and 31.693 seconds for the two successful
+revised cases. Predictable cold-start latency remains open.
+
+The independent `voice_schedule.py --model qwen3.5:9b` trial in `schedule.log` passed.
+The live WebSocket question led to one approved read. An uploaded follow-up used the
+same evidence after removal of the source. Both saved answers and all four automated
+readbacks had the correct time or chair count. The two PCM requests took 217 and 69 ms
+to first samples. A duplicate upload created no message or execution.
+
+Logs and frozen backend files are under
+`%LOCALAPPDATA%\OpenAgency\voice\voice-latency-20261214`. Compare `basepaced` with
+`paced`, and `earlier` with `both` and `burst`. The incremental version is `standby`.
+`suite.log` records 165 passing tests, including cancellation, shutdown, changed voice,
+paired scope and interrupted playback. No physical Android device was attached. A
+separate backend restart picked up the implementation during testing. Its four source
+hashes matched the workspace and the health check passed. The trials used test owners
+and no saved profile was edited.
+
+## Rechecking Ollama after recognition (2026-12-14)
+
+A voice preview could see a ready primary, skip loading it and suppress further
+preparation for 15 seconds. If another workload replaced the primary before Agency
+sent the transcript, the earlier selection code could overlook an already loaded
+backup. The primary request then evicted the backup or timed out trying to do so.
+
+For local voice profiles with an eligible fallback policy and voice preparation
+enabled, Agency now checks one live Ollama listing before selecting a model. The
+primary wins when ready. Otherwise Agency checks configured backups in order on the
+same endpoint with the requested context size and GPU placement. The listing has a
+500 ms deadline. An unavailable listing leaves ordinary fallback behavior in place.
+The cooldown limits background preparation. It no longer determines whether a
+spoken turn gets a placement check. A recorded fallback decision for the same turn
+or workflow still takes precedence through approval. Typed calls remain unchanged.
+No new tools, grants, model prompts or model invocations are needed for the check.
+
+### Stale capture reading
+
+The [paired runner trial](../evals/README.md#voice-after-a-local-model-switch)
+used local Qwen3.8 27B and Qwen3.5 9B at 12,288 tokens, reasoning off, temperature zero,
+a 15-second primary deadline, small.en and Jarvis Piper. The `--stale-listing` trial
+simulated only the first placement snapshot. It reported the primary while 9B was
+actually loaded. The WebSocket carried generated speech. All inference, subsequent
+placement checks, reviewed commands and audio were real. Times start at commit and
+end at the first server sample. They exclude initial model preparation.
+
+| Run | Acknowledgment | Final PCM | Inference requests |
+| --- | ---: | ---: | --- |
+| Earlier, reviewed | 2.453 s | 35.846 s | 27B then 9B three times |
+| Revised, reviewed | 2.257 s | 3.910 s | 9B three times |
+| Revised, simple | Reply ready | 1.744 s | 9B once |
+
+The earlier run spent 15.002 seconds trying the primary, then reported 16.468 seconds
+of load on the first backup call. The later placement decision took 16 ms. The
+reviewed runs checked for a missing program once, read the named menu once and
+answered tomato soup in stored text and speech. The revised run used the same backup
+on both continuations without another placement query. The earlier run failed the
+routing check. These examples isolate a specific race and cannot predict typical speed.
+
+### Real model changes and remaining limits
+
+The final `--replace-primary` trial used no simulated placement data. After a real 27B
+capture reading, the fixture held the real transcript until a 9B load finished. It
+released the transcript after the cooldown, with only 9B on the GPU. Agency selected
+9B in 16 ms, kept it across both reviews and issued no request to reload 27B.
+The 16.571-second initial preparation preceded voice commit. From commit to first
+answer PCM took 19.020 seconds, including the 14.935-second deliberate hold.
+Acknowledgment arrived at 17.298 seconds. The menu answer and both commands were
+verified. A synthetic delay during recognition is part of this measurement.
+
+Two preliminary runs moved the model before opening the WebSocket. Replacement took
+17.560 and 16.067 seconds. Both exceeded the preparation cooldown and used the
+existing capture-time fallback. The answers arrived in 4.361 and 4.136 seconds after
+commit. They passed the lunch check but failed to exercise the targeted path. One
+playback transcript misheard the name of the missing program. Nimble advertised
+decision support only and rejected the chat preparation request with HTTP 400.
+
+A Gemma primary trial under competing GPU load also failed the routing check.
+The placement check timed out, the primary hit its deadline and the backup was
+reloaded during each of the three calls. The provider reported 33.626, 34.424 and
+31.353 seconds of load. Acknowledgment arrived at 2.563 seconds. The correct final
+reply took 120.053 seconds even with immediate fixture approvals. Both commands ran
+once. A listing cannot reserve the GPU or prevent another process from replacing
+a selected runner. Sustained contention remains a failed latency case.
+
+Local artifacts under `%LOCALAPPDATA%\OpenAgency\voice\voice-switch-20261214`
+include the baseline provider files, `oldstale.log`, `fresh.log`, `freshsimple.log`,
+`real.log`, `realrepeat.log`, `realnimble.log`, `realgemma.log` and `during.log`.
+The final repeat in `finalstale.log` reached acknowledgment at 2.371 s and final
+PCM at 3.866 s with both verified commands. `finalsuite.log` records 345 passing tests,
+including cancellation while checking placement, an unresponsive listing, the primary
+returning, configuration order across three backups and voice workflow resumption.
+These were disposable backend trials. Physical playback and user acceptance remain open.
+
+## Prioritizing committed speech (2026-12-14)
+
+An idle microphone or a preview holds no priority. After a recording passes the replay
+check and model preparation, the request now signals foreground activity through
+transcription and submission. The response task takes over synchronously when queued,
+including during the database claim. A failed recording releases priority on exit.
+Waiting for a person to approve a command does not hold the runner indefinitely.
+
+The [scheduled voice trial](../evals/README.md#interrupt-scheduled-work-with-paired-speech)
+used local Qwen3.5 9B, small.en and Jarvis Piper. Both versions used the same synthetic
+request and a 300 ms delay when claiming the saved turn. The fixture held a scheduled
+summary after a real reviewed read. Values are milliseconds from commit or upload until
+the summary yielded, transcription finished or the voice model returned text.
+
+| Input and outcome | Earlier yield | Revised yield | Revised transcript | Revised answer |
+| --- | ---: | ---: | ---: | ---: |
+| WebSocket, resume | 4,883 | 35 | 5,010 | 6,497 |
+| WebSocket, cancel | 1,628 | 228 | 1,229 | 1,983 |
+| Upload, resume | 1,620 | 216 | 1,302 | 1,991 |
+| Upload, cancel | 1,734 | 239 | 1,306 | 2,153 |
+
+All four earlier yields came after the transcript. All four revised yields came before
+it. Each revised case had one receipt, an owner-only approval explanation and a completed
+PCM reply transcribed as “tomato soup”. Both retries reused identical messages and
+returned Maple Hall. Both cancellations finished in 1 ms with no retry. The first
+WebSocket answer took 6,135 ms earlier and 6,497 ms after the change. The held summary
+used no GPU, so these timings establish ordering only. Agency coordinates background
+work on the same event loop. Independent processes can still evict a resident model.
+
+Local artifacts under `%LOCALAPPDATA%\OpenAgency\voice\voice-priority-20261214` include
+the earlier source snapshots, `before.log`, `after.log` and `finalsuite.log` (162 tests).
+The final suite also checked priority during a rejected transcript and its release on
+the same open socket after failure or discard.
+All four cases passed again in `finalvoice.log` during model changes. The uploaded
+resume case yielded in 229 ms, finished recognition in 1.372 s and took 36.079 s to
+answer. Ollama logged 34.31 s for that chat request. The worker resumed at 36.090 s
+using the same receipt. The upload with cancellation took 34.352 s to answer and the
+worker did not retry. The placement changes were outside the fixture's control.
+No production restart or device playback was part of this comparison.
+
+## Reading two fields and calculating totals (2026-12-14)
+
+Six new [first-read cases](../evals/README.md#compare-two-saved-reports-across-result-sizes)
+used `--first-reads --composite --fixed-path --rows 125 --context 4096`, temperature zero
+and a 1,024-token output limit. Three asked for ordered lines from cabin, concert and
+rental records. Three asked for a ticket total and complete bakery and seating equations.
+Direct Ollama received the question and pasted file. Agency was asked to read the file
+and needed a verified terminal receipt. The comparison restores the earlier turn
+guidance and working view while keeping other code current. The original snapshot failed
+to import a since-removed coding helper. No model calls ran in that failed attempt.
+
+Each row covers six fresh conversations. Facts require complete correct answers, including
+the result of a calculation, with no contradictory extra claim. Format also requires the
+requested lines and casing or the requested number or equation alone. All replies were
+read in full. Costs include unsuccessful cases and all reported model tokens.
+
+| Model and mode | Facts | Format | Calls | Input | Output | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 27B direct | 4 | 4 | 6 | 15,648 | 43 | 15,691 |
+| 27B earlier Agency | 4 | 4 | 13 | 23,017 | 273 | 23,290 |
+| 27B current Agency | 4 | 4 | 12 | 20,406 | 217 | 20,623 |
+| 9B direct | 4 | 3 | 6 | 15,648 | 42 | 15,690 |
+| 9B direct with thinking | 4 | 3 | 6 | 15,636 | 3,620 | 19,256 |
+| 9B current Agency with thinking | 4 | 2 | 12 | 20,454 | 729 | 21,183 |
+
+Qwen3.8 27B saved 2,667 tokens (11.5%) over earlier Agency at the same score, largely
+by skipping a second lookup of the ticket row. The other five tasks cost slightly more
+input per resumed read. All three 27B runs returned the operands without the result for
+both equations. The times were 28.47, 14.04 and 10.78 s respectively. Direct included
+the initial model load. This is a small development comparison, not a general speed claim.
+
+Qwen3.5 9B gave 63 directly but 53 through Agency for 29 adult and 34 child tickets.
+Thinking helped Agency finish the bakery equation, but it still missed the ticket total
+and left the subtraction unfinished. Direct with thinking exhausted the output allowance
+on both equations without an answer. The concert reply included a room label. No profile
+or instruction change was promoted from this experiment.
+
+### 9B command selection and accuracy
+
+With thinking off, the initial test only accepted full reads. The model proposed a
+filtered concert row, which would have been valid. The revised fixture also accepts
+the exact ID filter with an optional positive line limit and verifies that single row.
+Earlier Agency then achieved four complete factual answers and zero format passes
+at 20,534 tokens. Current Agency proposed an additional column selection that would
+have dropped the requested time. The fixture left it pending. Current Agency had two
+complete factual answers and one format pass at 18,776 tokens in each of two runs.
+Counting the missing review continuation as a saving would misrepresent the result.
+
+Adding `--exact-command` explicitly requested a full read. All three variants still
+proposed a pipeline for the concert task, so only five of six reads ran. Each arm used
+11 model calls. A missing or incomplete answer scores zero on both measures.
+
+| 9B variant | Facts | Format | Ticket total (correct 63) | Input | Output | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Earlier Agency | 4 | 1 | 63 | 18,571 | 294 | 18,865 |
+| Current Agency | 3 | 2 | 43 | 18,606 | 228 | 18,834 |
+| Experimental placement | 4 | 3 | 63 | 18,566 | 233 | 18,799 |
+
+The last run moved the turn guidance and budget into the opening system message on
+tool follow-ups in a disposable client. It also copied an unwanted lot number into
+a label. One trial cannot establish that placement helps. A separate shorter wording
+trial failed all six format checks. No answer was corrected after generation. The 9B
+results show why a lower token count or better formatting alone cannot justify rollout.
+
+Artifacts in the same `voice-priority-20261214` directory include `baseline.py`,
+`direct27.log`, `baseline27.log`, `candidate27.log`, `direct.log`, `directthink.log`,
+`candidatethink.log`, `baselineall.log`, `candidatefinal.log`, `candidaterepeat.log`,
+`baselineexact.log`, `candidateexact.log`, `candidateshort.log`, `front.py` and
+`candidatefront.log`. The older working view is in the sibling `first-read-20261214`
+directory. Some 9B runs retried after CUDA errors. Provider usage omits failed loads.
+
+## Checking calculations after a reviewed read (2026-12-14)
+
+The [report fixture](../evals/README.md#compare-two-saved-reports-across-result-sizes)
+generated six 115-row reports with varying quantities. Each problem asks for an equation
+including the numeric result. This wording differs from the earlier ticket and bakery
+questions. Changing both wording and data means this trial cannot prove the old errors
+are resolved. Models ran at temperature zero with thinking off and a 4,096-token Agency
+budget. The 27B Ollama runner used 4,096 tokens. The 9B runner used 12,288 to match other
+requests on the host. Each model's direct arm received the full file. Each Agency run
+started with an empty conversation and actual terminal review.
+
+The strict check requires the numeric equation alone, with spaces optional. A labelled
+correct equation still counts in the arithmetic column. Costs include failures. Cost
+per pass divides the whole run by strict passes with the requested evidence.
+
+| Run | Correct arithmetic | Strict passes | Receipts | Model calls | Total tokens | Tokens per pass |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 27B direct | 6 | 6 | 0 | 6 | 14,430 | 2,405 |
+| 27B ordinary | 6 | 6 | 6 | 12 | 20,605 | 3,434 |
+| 27B verification requested | 6 | 6 | 12 | 18 | 33,646 | 5,608 |
+| 9B direct | 6 | 6 | 0 | 6 | 14,430 | 2,405 |
+| 9B ordinary | 6 | 5 | 6 | 12 | 20,658 | 4,132 |
+| 9B compact schema | 6 | 5 | 6 | 12 | 20,271 | 4,054 |
+| 9B verification requested, earlier | 5 | 0 | 6 | 12 | 20,839 | — |
+| 9B verification requested, checked on reply | 6 | 5 | 12 | 24 | 44,535 | 8,907 |
+
+The 27B results precede the schema change. Moving turn guidance to the start of a 9B
+follow-up got only three strict passes at 20,629 tokens. We kept the message order.
+Removing duplicate constraints from the context action saved 387 input tokens with the
+same six ordinary answers. The outer schema still validates all properties. The context
+branch keeps its shorter query limit and rejects unrelated arguments. No grants changed.
+
+Earlier 9B read every file but never executed the explicitly requested calculation.
+One response was a proposed command in text. Reusing the voice receipt check for direct
+typed requests produced a second review in all six cases. The first fixture only
+accepted plain numbers, so it left six valid proposals pending. The final fixture permits
+the exact numeric equation and an optional matching row ID in the echoed output as well.
+It checks the resulting text against independently computed values. No model text is
+evaluated by the scoring code. All six checked results were right. One included an
+unrequested ID. A regular read has no new calculation requirement.
+
+Adding a reminder before the first draft still required a repair. Only four of six
+proposals passed the fixture's review. One printed an unevaluated expression, another
+used a pipeline outside the fixture's scope. Neither was executed. We left the reminder
+out. The runtime check detects a missing computation after a simple read. The test
+independently verifies the arithmetic. A successful exit from an arbitrary shell
+command cannot prove that an answer is true.
+
+### Spoken change of dinner date
+
+The [paired trial](../evals/README.md) used synthetic WebSocket input to interrupt a
+pending agenda read and ask about Friday dinner. The recognizer joined the original
+words into “catagenda”. We cancelled that request before any command ran. A replay
+of the correction reused the same approval. The stale approval prompt returned 409.
+The approved schedule showed 38 adults and 27 children for Friday, 47 adults and
+25 children for Saturday. The test removed the source before uploading the recorded
+correction to Saturday. It checked the stored reply, complete PCM, file playback,
+matching audio samples and transcription with small.en.
+
+27B answered 65 and 72. On two 9B trials the first reply was 102 and the second
+was 72. All four renderings per trial agreed with their respective saved answers.
+The second upload never repeated the read. Replaying the first 9B request using four
+different pairs of operands produced one correct total with the existing messages,
+none after dropping the repeated request, one after moving the budget before the
+request and none after combining the system messages. The numbers are small and
+cannot support a general model ranking. No physical device was attached.
+
+With `--totals --verify` the speaker also requested terminal verification. The
+first 9B run drafted answers twice without proposing a calculation, so Agency
+withheld the unsupported reply. We reused the existing structured command recovery
+for missed spoken calculations after a reviewed read on Ollama. The proposed
+command still goes through normal validation and approval. The trial accepts an
+optional integer timeout between 1 and 30 seconds alongside the exact arithmetic.
+
+27B proposed both additions and spoke 65 followed by 72. That took one approved
+read, two approved calculations and 11,130 model tokens across six calls, compared
+with 6,706 across four calls for the ordinary trial. 9B now proposed Friday's
+addition and spoke 65. On three trials it reused that answer for Saturday despite
+receiving both rows. The final trial used 10,158 tokens compared with 6,732 for
+the ordinary run. Replaying the follow-up with four pairs of quantities, moving
+the question last or repeating source data failed to reliably correct this. We
+kept the original message order and did not add a special rule for dates.
+
+### Interference and reproduction
+
+The verification run on 27B took 200.9 seconds. One task accounted for 122.3 seconds
+including 116.2 seconds of reported model loading. Our two model trials overlapped.
+We temporarily suspended our own direct 9B container for up to a minute to let 27B
+finish. The direct 9B elapsed time includes that interruption. Other requests from
+the installed backend also returned HTTP 400 at roughly 30-second intervals during
+parts of the trial. Ollama logged runner option changes and evictions. Matching a
+12,288-token resident runner preserved the smaller Agency budget, with single-digit
+to low double-digit millisecond load times on warm calls. Changing models still
+caused reloads. These timings are unsuitable for comparing inference speed.
+
+At 20:21 Singapore time a read-only queue check found eight queued reviews, one
+running review and three exhausted reviews with an Ollama chat HTTP 400 error
+in the preceding eight hours. The reviewer could retry each rejected request up
+to five total attempts. This identifies a caller. The response status alone does
+not identify the rejected parameter or explain every model eviction.
+
+The revised background reviewer leaves a rejected Ollama chat request available
+for manual retry immediately. Its diagnostic omits the request URL and response
+body. A simulated 503 and a 400 on a different endpoint still retried on the usual
+schedule. The test then completed the review after recovery. The running service
+and existing queue were left unchanged.
+
+Local evidence under `%LOCALAPPDATA%\OpenAgency\voice\voice-totals-20261214` includes
+`direct27.log`, `old27.log`, `verify27.log`, `direct9.log`, `old9.log`, `compact9.log`,
+`front9.log`, `verify9.log`, `explicit9.log`, `checked9.log`, `early9.log`, `voice27.log`,
+`voice9.log`, `tracevoice.log`, `placements.log`, `voicedcheck.log`, `structuredcheck.log`,
+`checktrace.log`, `focus.log`, `reviewedvoice27.log` and `reviewedvoice9.log`. The final
+191-test regression run passed (`regressions.log`). It overlaps the earlier passing
+207-test and 73-test runs. No running service was restarted.
+
+## Keeping workflow reviews within local context (2026-12-14)
+
+An aggregate read of the installed queue found 15 review jobs over 12 hours.
+Execution output sizes ranged from 703,206 to 815,945 characters. The event
+payloads alone accounted for another 943,363 to 1,154,883 per run. The old
+reviewer capped each string and list independently. Even after those limits,
+many small fields could still exceed the entire context. We did not replay
+private runs or change their records.
+
+With a 12,288-token runner and the workflow decision schema, a synthetic
+67,766-character request to 27B returned HTTP 400 and explicitly reported
+insufficient context. A separate small request encountered a CUDA error. On
+9B the same oversized input returned HTTP 200. Ollama logged a reduction from
+19,759 prompt tokens to 6,146. This reproduces two failure modes. The installed
+logs do not identify the exact cause of each historical rejection.
+
+The new reviewer budgets for the smaller of the configured context and runner
+size. It reserves up to a third of the window for output, capped at 5,000 tokens,
+and estimates dense JSON at two characters per token. This estimate is not a
+tokenizer guarantee. It drops older runs and lessons first. When the active run
+still exceeds the budget it keeps the trigger, prioritizes early failures and
+recent events, retains the revision and verified launch receipt and labels the
+sample. Only supplied event IDs are valid citations. Partial evidence cannot
+generate durable lessons, task changes or a successful validation.
+
+The [disposable inventory trial](../evals/README.md#local-workflow-review-under-context-pressure)
+used a row accepted without an item code. In the first comparison 27B correctly
+identified the violation but assigned an uncertain verdict. Separating observed
+outcome from confidence in the diagnosis cost 25 input tokens on the complete
+case and resolved that mismatch in the repeat.
+
+| Final trial | Input tokens | Output tokens | Events supplied | Verdict |
+| --- | ---: | ---: | ---: | --- |
+| 9B complete | 634 | 168 | 2 of 2 | Failed |
+| 27B complete | 634 | 387 | 2 of 2 | Failed |
+| 9B large | 3,459 | 239 | 12 of 102 | Needs review |
+| 27B large | 3,459 | 296 | 12 of 102 | Needs review |
+
+Both cited the validation failure. The large fixture contained 1,841,409
+characters before compact serialization. The final evidence sent was 14,723
+characters. The first 27B request recovered after a CUDA error. Model load time
+was 17 ms for its second request and 14 ms for 9B's second request. The
+204-test regression run passed, including citation rejection, preserved records,
+preemption and manual recovery. At 20:40 Singapore time, five installed jobs
+with the new HTTP 400 diagnostic had stopped before five attempts. This confirms
+early termination on the installed reviewer. The evidence budget was tested in
+isolated containers. No installed job was manually retried.
+
+Local evidence under `%LOCALAPPDATA%\OpenAgency\voice\voice-totals-20261214`
+includes `reviewprobe.log`, `reviewpair.log`, `audited9.log`, `audited27.log`,
+`outcome9.log`, `outcome27.log` and `budgetregressions.log`.
+
+## Native reasoning on corrected voice requests (2026-12-14)
+
+The 9B comparison changed Ollama's `think` option in the test profile only.
+It kept the same 512-token output limit, a 4,096-token Agency window and a
+12,288-token Ollama runner. On four replays of the first question with varied
+quantities it answered correctly. On four replays of the date correction after
+a verified calculation it proposed the correct second calculation each time.
+No command from a replay executed.
+
+The full paired trial then used synthetic WebSocket audio, an interrupted
+approval, the corrected read, a recorded change of date after source removal
+and playback checks in both formats. The second data set changed Friday to
+54 adults and 29 children and Saturday to 39 adults and 17 children in a
+disposable fixture copy. Only operands, expected commands and spoken scores
+changed. All counts below cover the entire exchange, including the interrupted
+request. Provider counts omit work lost to CUDA errors.
+
+| 9B run | Friday and Saturday replies | Calls | Executed commands | Tokens |
+| --- | --- | ---: | ---: | ---: |
+| Ordinary, reasoning off | 102 and 72 | 4 | 1 | 6,732 |
+| Ordinary, reasoning on | 65 and 72 | 4 | 1 | 7,045 |
+| Verification requested, reasoning off | 65 and 65 | 6 | 2 | 10,158 |
+| Verification requested, reasoning on | 65 and 72 | 6 | 3 | 11,532 |
+| New quantities, reasoning on | 83 and 56 | 4 | 1 | 7,052 |
+| New quantities, verification and reasoning on | 83 and 56 | 6 | 3 | 11,585 |
+
+All four reasoning-enabled runs passed the stored text, spoken transcript, sample
+identity, replay, stale approval and execution checks. The user asked explicitly
+for verification only in the longer trials. Both additions there were separately
+reviewed. The first three runs encountered one recovered CUDA error each. The
+last ran warm with model load times from 12 to 15 ms on all six calls. These are
+load times only. They do not measure microphone-to-speaker latency.
+
+Evidence in the same local trial folder includes `thinkreview.log`, `thinkvoice9.log`,
+`thinkvoicechecked9.log`, `alternate.py`, `alternate9.log` and `alternatechecked9.log`.
+
+### Reasoning cost on six 9B reports
+
+We also repeated the six 115-row report calculations with `--think` on
+`ollama_reports.py`. These typed calls use a 1,024-token output budget. Direct
+Ollama received the pasted reports. Agency had to read each file and obtain a
+second command receipt only when verification was requested. Strict passes
+require the complete equation without an extra label and all required evidence.
+
+| Trial | Strict passes | Calls | Input | Output | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct, off | 6/6 | 6 | 14,362 | 68 | 14,430 |
+| Direct, on | 6/6 | 6 | 14,350 | 3,367 | 17,717 |
+| Agency ordinary, off | 5/6 | 12 | 20,023 | 248 | 20,271 |
+| Agency ordinary, on | 6/6 | 12 | 20,188 | 656 | 20,844 |
+| Agency verified, off | 5/6 | 24 | 43,909 | 626 | 44,535 |
+| Agency verified, on | 6/6 | 18 | 32,538 | 1,039 | 33,577 |
+
+Ordinary reads cost 573 more tokens with reasoning. Verification saved 10,958
+tokens (24.6%) because the model requested the calculations without extra repair
+calls. Both verification runs had twelve approvals and twelve receipts. All
+equations were arithmetically correct. The strict misses with reasoning off
+were additional labels. The direct, ordinary and verified repeats are in
+`tdirect9.log`, `tcompact9.log` and `tchecked9.log`. A recovered CUDA error on
+direct inference and runner eviction during verification preclude a clean speed
+comparison. These results support testing native reasoning for multistep work.
+They are insufficient to change an installed model or enable reasoning on every turn.
+
+### Recovering an exhausted voice generation on 27B
+
+With the same daily model name and 12,288-token window, we ran the paired
+voice correction with `--totals --verify --think` in the disposable backend.
+The test profile used a 150-second request timeout and disabled model fallback.
+It exercises the conversation and audio path without reproducing installed
+deadlines, hardware capture or the companion network.
+
+| Output limit | Calls | Input | Output | Result |
+| --- | ---: | ---: | ---: | --- |
+| 640 | 6 | 10,960 | 586 | Spoke 65 and 72 |
+| 280 | 6 | 10,986 | 588 | Spoke 65 and 72 |
+| 64, previous retry | 3 | 4,759 | 182 | No replacement approval after correction |
+| 64, revised retry | 11 | 20,523 | 480 | Spoke 65 and 72 |
+
+The successful 280 and 640 trials used at most 143 output tokens on any call.
+At 64 the first request fit, then Ollama used the entire limit twice without
+a visible answer. The previous retry stopped safely but failed the task.
+Agency now uses that same retry without optional reasoning when Ollama reports
+a length stop with reasoning and an empty answer. This applies to a boolean
+`think: true` on the local async chat path. It does not change the profile, call
+limit, output cap or approval policy. A normal empty response keeps its original
+setting. The next generation after recovery returns to the configured setting.
+
+In the repeat, five capped calls each recovered on the existing retry. The
+terminal ran one read and two approved calculations. No replay caused another
+execution. Both answers matched stored text and both forms of audio. At 21,003
+tokens, recovery cost more than using an adequate limit upfront. Both 64-token
+trials also recovered from a CUDA error during the first call, before the
+correction. Logs in the same folder include `native640.log`, `native280.log`,
+`native64.log`, `retry64.log` and `cappedtests.log`.
+
+The final combined regression run passed all 219 tests (`finalcombined.log`).
+This includes the earlier workflow and runner tests. At 20:50 Singapore time
+the 15 historical review jobs in the twelve-hour sample were all in
+`dead_letter`. Nine had the new rejection diagnostic. They remain available for
+manual retry. The installed backend started at 20:32, before the evidence
+budget and capped-generation changes. The trials used isolated backend
+containers with the working tree mounted.
+
+## Comparing idle GPUs and spoken approvals (2026-12-14)
+
+[Repeat these checks](../evals/README.md#compare-cold-idle-and-competing-voice-requests)
+using disposable Windows Ollama servers and a disposable speech backend. The host had
+an RTX 5090 Laptop GPU with 24,463 MiB, driver 581.29 and Ollama 0.40.22. Server logs
+confirmed the loaded CUDA library. The installed service and profile stayed unchanged.
+
+Direct Ollama received four numeral-only requests at temperature zero with reasoning off
+and a 12,288-token window. Each gap began after the preceding response finished.
+Times below are seconds. Cold includes model load, shown in parentheses.
+
+| Model | CUDA | Cold | After 26 s | After 26 s | After 26 s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Qwen3.5 9B | 12 | 11.391 (11.239) | 1.172 | 1.141 | 1.110 |
+| Qwen3.5 9B | 13 | 3.953 (3.800) | HTTP 500 | 8.219 | HTTP 500 |
+| Qwen3.8 27B | 12 | 13.859 (13.378) | 1.234 | 1.234 | 1.219 |
+
+Every successful request returned the exact number. CUDA 12 reported 7–10 ms load
+after the gaps. Both errors on CUDA 13 were CUDA failures. Its one successful request
+after a gap included an 8.081 s reload. The trials ran in sequence, once per combination.
+Repeat with 27B on both libraries before drawing conclusions about the default.
+
+### Paired voice with another request in flight
+
+The synthetic paired client committed speech, requested a receipt if still waiting
+650 ms after acceptance and approved each expected read immediately after inspection.
+Times measure seconds from commit to first server PCM for each answer. They exclude
+device playback and human decision time. The busy cases required a second generation
+to produce text during **every** voice model call. The named model was the resident
+backup. For 27B we reversed the usual order in this test only.
+
+| Resident | CUDA | Condition | Simple answer | Reviewed answer |
+| --- | --- | --- | ---: | ---: |
+| 9B | 13 | Quiet | 1.748 | 3.920 |
+| 9B | 13 | Busy | 1.883 | 4.256 |
+| 9B | 12 | Quiet | 1.807 | 4.054 |
+| 9B | 12 | Busy | 1.737 | 4.506 |
+| 9B | 12 | 26 s idle | 2.386 | 4.693 |
+| 27B | 12 | Busy | 5.749 | 11.443 |
+| 27B | 12 | 26 s idle | 2.629 | 5.290 |
+
+All 14 answers passed. Simple requests had no effects. Each reviewed request ran
+`which picnic` once and `cat menu` once under separate approvals and spoke the
+verified lunch, tomato soup. One 9B busy transcription rendered Picnic as Kipnik.
+The command was correct. The 9B trials used the earlier receipt-only preparation.
+
+The 27B trials also requested audio at the first review. Before capture, runner
+preparation took 0.176–1.120 s. Recognition and acceptance after commit took
+1.113–1.726 s. During competition the simple and reviewed receipts started at
+1.773 and 2.392 s. The approval started at 3.025 s, including 5.1 ms to request and
+prepare the PCM. After idle those figures were 1.774, 2.202 and 3.239 s, including
+1.9 ms for approval audio. Both approval transcriptions included approval and Stop.
+Replay after the decision returned HTTP 409 both times. Model loads after selection
+were under 10 ms. The busy simple call took 4.428 s and the three reviewed calls
+took 1.227, 4.044 and 4.020 s. Competition still delayed the final answer.
+
+### Preparing four public phrases
+
+Piper can prepare receipt, waiting, tool and terminal approval audio while a separate
+renderer waits for the next reply. Only fixed public phrases are retained. Preparation
+increased from 684 to 3,487 ms in two standalone runs and the four clips used 542 KiB.
+With two simultaneous approvals and a fresh answer, first samples took 69 and 1,658 ms
+for the approvals and 1,443 ms for the answer before this change. With preparation
+they took 1.0, 1.2 and 91 ms. A single quiet answer took 45 ms before and 74 ms
+afterward. The advantage in this sample was under contention.
+
+During a separate cold 27B load (13.952 s) three more rounds each rendered two
+approvals and a fresh answer. The last completed at 3.908 s. Approval audio began
+in 0.5–1.7 ms, fresh replies in 45–133 ms. Byte counts and recorded SHA-256 prefixes
+matched the earlier run. The speech container peaked at 289 MiB and the GPU retained
+5,982 MiB free after loading. This test isolates rendering. It uses no microphone.
+
+The eight regression suites passed 100 tests. Local evidence lives under
+`%LOCALAPPDATA%\OpenAgency\voice\gpu-idle-20261214`. See `v12.jsonl`, `v13.jsonl`,
+`big12.jsonl`, paired logs starting with `v13-`, `paired12-` and `big12-`,
+`original_cues.log`, `prepared_cues.log`, `loadspeech-overlap.log` and `finaltests.log`.

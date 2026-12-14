@@ -39,8 +39,12 @@ assistant on the user's host with its own models and permissions.
 
 Agency should learn from the results of its work. Its existing monitoring and proposal features are the foundation for
 an explicit cycle of observing an outcome, evaluating a candidate tool, instruction, skill, or workflow, and adopting a
-version after review. The goal document tracks shipped behavior, unverified capabilities, and how to test each milestone.
-[Main Agent goal and acceptance checklist](docs/ollama-voice-assistant-uat.md)
+version after review. Reusable procedures belong in reviewed skills when the current tools can carry them out.
+JARVIS should propose an additional operation when evidence shows a missing capability. The goal document tracks
+shipped behavior, unverified capabilities, and how to test each milestone.
+[Main Agent goal and acceptance checklist](docs/ollama-voice-assistant-uat.md) ·
+[Five-phase harness goal](docs/ollama-voice-assistant-uat.md#five-phase-harness-goal) ·
+[Local Ollama comparison](evals/README.md#local-ollama-harness-comparison)
 
 The assistant opens in **Basic** mode with voice, typing, and phone pairing. **Intermediate** adds
 quick links to Workflows, Activity, and Approvals. **Advanced** opens the full Open Agency workspace.

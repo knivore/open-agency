@@ -9,7 +9,7 @@ from typing import Any
 from app.api.context import ApiContext
 from app.core.config import get_settings
 from app.core.outbound_http import validate_model_provider_url
-from app.domain import ModelProfileDefinition, ModelProviderDefinition, ModelProviderType
+from app.domain import MainAgentProfile, ModelProfileDefinition, ModelProviderDefinition, ModelProviderType
 from app.llm.ollama import resolve_ollama_base_url
 
 CURATED_MODEL_OPTIONS: dict[str, list[dict[str, str]]] = {
@@ -106,6 +106,70 @@ CURATED_MODEL_OPTIONS: dict[str, list[dict[str, str]]] = {
 @dataclass(slots=True)
 class ModelCatalogService:
     context: ApiContext
+
+    async def discover_agent_models(
+            self, arguments: dict[str, Any], *, main_agent: MainAgentProfile | None = None,
+    ) -> dict[str, Any]:
+        """Expose selectable models to chat without including credentials or provider configuration."""
+        query = str(arguments.get("query") or "").strip().casefold()
+        provider_id = arguments.get("provider_id")
+        limit = arguments.get("limit") or 20
+        offset = arguments.get("offset") or 0
+
+        def matches(*values: str) -> bool:
+            searchable = " ".join(values).casefold()
+            return all(term in searchable for term in query.split())
+
+        profiles = sorted(await self.context.model_profile_repo.list(), key=lambda item: (item.name.casefold(), item.id))
+        profiles = [self.agent_model_summary(item) for item in profiles
+                    if (not provider_id or item.provider == provider_id)
+                    and matches(item.id, item.name, item.provider, item.model)]
+        result: dict[str, Any] = {
+            "status": "ok",
+            "profiles": profiles[offset:offset + limit],
+            "next_offset": offset + limit if len(profiles) > offset + limit else None,
+            "settings_path": "/models",
+        }
+        if main_agent:
+            result["main_agent"] = {
+                "agent_id": main_agent.agent_id, "name": main_agent.name,
+                "default_model_profile_id": main_agent.default_model_profile_id,
+            }
+        if not provider_id:
+            providers = await self.context.model_provider_repo.list()
+            result["providers"] = [
+                {"id": provider.id, "name": provider.name, "type": self._provider_type(provider)}
+                for provider in providers
+            ]
+            ollama_providers = [provider for provider in providers if provider.provider_type == ModelProviderType.OLLAMA]
+            if len(ollama_providers) == 1:
+                provider_id = ollama_providers[0].id
+            elif main_agent and main_agent.default_model_profile_id:
+                default = await self.context.model_profile_repo.get(main_agent.default_model_profile_id)
+                if default and any(provider.id == default.provider for provider in ollama_providers):
+                    provider_id = default.provider
+            if not provider_id:
+                return result
+
+        discovery = await self.list_model_provider_models(provider_id)
+        if discovery is None:
+            return {"status": "error", "error": "Select a configured provider ID."}
+        models = [model for model in discovery["models"] if matches(model["id"], model.get("name") or "", provider_id)]
+        result["provider_models"] = {
+            "provider_id": provider_id,
+            "source": discovery["source"],
+            "models": models[offset:offset + limit],
+            "next_offset": offset + limit if len(models) > offset + limit else None,
+            "lookup_failed": bool(discovery.get("error")),
+        }
+        return result
+
+    @staticmethod
+    def agent_model_summary(profile: ModelProfileDefinition) -> dict[str, Any]:
+        return profile.model_dump(include={
+            "id", "name", "provider", "model", "context_window", "max_tokens",
+            "supports_tools", "supports_vision", "supports_structured_output",
+        }, mode="json")
 
     def _provider_type(self, provider: ModelProviderDefinition) -> str:
         return provider.provider_type.value if hasattr(provider.provider_type, "value") else str(
@@ -220,7 +284,7 @@ class ModelCatalogService:
             for item in data.get("models", [])
             if isinstance(item, dict) and isinstance(item.get("name"), str)
         ]
-        return self._model_response(provider, source="live", models=models or self._curated_models(provider))
+        return self._model_response(provider, source="live", models=models)
 
     async def _list_openai_compatible_models(self, provider: ModelProviderDefinition) -> dict[str, Any]:
         base_url = self._provider_base_url(provider)

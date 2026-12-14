@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 from app.domain import ConversationMessage, ConversationMessageType, ConversationRole
@@ -17,7 +19,7 @@ _ACTIVE: dict[tuple[str, str], set[asyncio.Task]] = {}
 _FOREGROUND: set[asyncio.Task] = set()
 _BACKGROUND_INFERENCE: set[asyncio.Task] = set()
 APPROVAL_FOLLOWUP: ContextVar[str | None] = ContextVar("approval_followup", default=None)
-SCHEDULED_INFERENCE: ContextVar[bool] = ContextVar("scheduled_inference", default=False)
+SCHEDULED_INFERENCE: ContextVar[Callable[[], None] | None] = ContextVar("scheduled_inference", default=None)
 
 
 class ConversationTurnStopped(Exception):
@@ -30,12 +32,34 @@ class BackgroundInferenceDeferred(Exception):
 
 def conversation_turn_active() -> bool:
     loop = asyncio.get_running_loop()
-    return any(task.get_loop() is loop and not task.done() for tasks in _ACTIVE.values() for task in tasks)
+    return _foreground_turn_active() or any(
+        task.get_loop() is loop and not task.done() for tasks in _ACTIVE.values() for task in tasks
+    )
 
 
 def _foreground_turn_active() -> bool:
     loop = asyncio.get_running_loop()
     return any(task.get_loop() is loop and not task.done() for task in _FOREGROUND)
+
+
+@contextmanager
+def foreground_input() -> Iterator[None]:
+    """Prioritize committed input until dispatch. The socket can outlive many turns."""
+    task = asyncio.current_task()
+    if task is None or task in _FOREGROUND:
+        yield
+        return
+    _FOREGROUND.add(task)
+    try:
+        yield
+    finally:
+        _FOREGROUND.discard(task)
+
+
+def track_foreground_response(task: asyncio.Task) -> None:
+    """Cover the async handoff, including time spent claiming a queued recording."""
+    _FOREGROUND.add(task)
+    task.add_done_callback(_FOREGROUND.discard)
 
 
 def background_inference_active() -> bool:
@@ -64,15 +88,23 @@ async def run_background_inference(operation, *, interactive_active=conversation
             _BACKGROUND_INFERENCE.discard(request)
 
 
-async def run_when_foreground_idle(operation):
-    """Resume an approval's inference without replaying its tool calls."""
+async def run_when_foreground_idle(operation, *, check_running: Callable[[], None] | None = None):
+    """Retry only inference. A stopped schedule must exit even while voice stays busy."""
+    def foreground_busy():
+        if check_running is not None:
+            check_running()
+        return _foreground_turn_active()
+
     while True:
-        while _foreground_turn_active():
+        while foreground_busy():
             await asyncio.sleep(0.1)
         try:
-            return await run_background_inference(operation, interactive_active=_foreground_turn_active)
+            result = await run_background_inference(operation, interactive_active=foreground_busy)
         except BackgroundInferenceDeferred:
             continue
+        if check_running is not None:
+            check_running()
+        return result
 
 
 def marker_id(conversation_id: str, turn_id: str) -> str:

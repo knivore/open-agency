@@ -21,6 +21,7 @@ from app.conversation_streaming import ConversationEventBroker
 from app.core.config import get_settings
 from app.db.repositories.goal_observations import InMemoryGoalRepository
 from app.db.repositories import (
+    InMemoryAgentCatalogRepository,
     InMemoryCatalogRepository,
     InMemoryApiTokenRepository,
     InMemoryConversationApprovalRequestRepository,
@@ -696,7 +697,9 @@ def create_worker_api_context(*, worker_id: str | None = None) -> ApiContext:
 
 
 def create_test_api_context() -> ApiContext:
-    agent_repo = InMemoryCatalogRepository(AgentDefinition)
+    main_agent_profile_repo = InMemoryCatalogRepository(MainAgentProfile)
+    workflow_repo = InMemoryWorkflowCatalogRepository()
+    agent_repo = InMemoryAgentCatalogRepository(main_agent_profile_repo, workflow_repo)
     conversation_repo = InMemoryConversationRepository()
     channel_identity_mapping_repo = InMemoryCatalogRepository(ChannelIdentityMapping)
     conversation_message_repo = InMemoryConversationMessageRepository()
@@ -707,7 +710,6 @@ def create_test_api_context() -> ApiContext:
     persona_source_repo = InMemoryPersonaSourceRepository()
     persona_distillation_run_repo = InMemoryPersonaDistillationRunRepository(persona_repo, persona_version_repo)
     persona_distillation_item_repo = InMemoryPersonaDistillationItemRepository()
-    main_agent_profile_repo = InMemoryCatalogRepository(MainAgentProfile)
     conversation_event_broker = ConversationEventBroker()
     credential_repo = InMemoryCatalogRepository(CredentialDefinition)
     connector_installation_repo = InMemoryCatalogRepository(ConnectorInstallation)
@@ -719,7 +721,6 @@ def create_test_api_context() -> ApiContext:
     graph_projection_event_repo = InMemoryGraphProjectionEventRepository()
     operator_repo = InMemoryCatalogRepository(OperatorRecord)
     goal_repo = InMemoryGoalRepository()
-    workflow_repo = InMemoryWorkflowCatalogRepository()
     workflow_webhook_repo = InMemoryWorkflowWebhookRepository()
     model_provider_repo = InMemoryCatalogRepository(ModelProviderDefinition)
     model_profile_repo = InMemoryModelProfileCatalogRepository()

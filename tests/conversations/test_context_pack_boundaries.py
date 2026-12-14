@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from app.domain import ConversationMessageType as Kind
+from app.domain import ConversationMessageType as Kind, ConversationRole
 from app.services.conversations.core import ConversationService
 
 
@@ -40,6 +40,28 @@ class ContextPackBoundaryTests(unittest.TestCase):
     def test_zero_recent_count_and_complete_pair(self):
         history = [self.message(0, Kind.TOOL_CALL, "a"), self.message(1, Kind.TOOL_RESULT, "a")]
         self.assertEqual(self.cut(history, end="1", recent=0), 2)
+
+    def test_keep_completed_receipt_when_the_retained_answer_belongs_to_its_turn(self):
+        origin = self.message(1)
+        origin.role = ConversationRole.USER
+        answer = self.message(4, Kind.ASSISTANT_TEXT)
+        answer.metadata = {"turn_id": "turn:1"}
+        history = [self.message(0), origin, self.message(2, Kind.TOOL_CALL, "read"),
+                   self.message(3, Kind.TOOL_RESULT, "read"), answer, self.message(5)]
+        # A pack ending after the result still cuts through the answer's turn.
+        self.assertEqual(self.cut(history, end="3", recent=2), 1)
+        self.assertEqual(ConversationService._whole_turn_boundary(history, 4), 1)
+        self.assertEqual(self.cut(history, end="4", recent=1), 5)
+        answer.metadata = {"turn_id": "turn:another"}
+        self.assertEqual(self.cut(history, end="3", recent=2), 4)
+
+    def test_rewind_overlapping_turns_and_keep_unrelated_completed_history_compactable(self):
+        history = [self.message(i) for i in range(7)]
+        history[1].role = history[2].role = ConversationRole.USER
+        history[3].metadata = {"turn_id": "turn:1"}
+        history[5].metadata = {"turn_id": "turn:2"}
+        self.assertEqual(ConversationService._whole_turn_boundary(history, 5), 1)
+        self.assertEqual(ConversationService._whole_turn_boundary(history, 6), 6)
 
 
 class ContextPackInjectionTests(unittest.IsolatedAsyncioTestCase):

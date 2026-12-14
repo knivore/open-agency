@@ -9,6 +9,7 @@ import re
 import socket
 import yaml
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from pydantic import Field, ValidationError, field_validator, model_validator
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -33,6 +34,7 @@ from app.domain import (
     WorkflowNodeDefinition,
 )
 from app.observability.event_bus import get_default_event_bus
+from app.tools.capability_guidance import BUNDLED_SKILLS
 
 MAX_MARKDOWN_BYTES = 512 * 1024
 MAX_INSTRUCTION_CHARACTERS = 120_000
@@ -300,8 +302,19 @@ class AgentMarkdownImportService:
         warnings: list[AgentImportWarning] = []
         warnings.extend(scan_agent_import_safety(parsed))
         agent = await self._agent_from_parsed(parsed, current_user=current_user, warnings=warnings)
+        declared_tools = _string_list(parsed.frontmatter.get("tool_ids"))
+        if parsed.detected_format == "skill_md":
+            allowed_tools = parsed.frontmatter.get("allowed-tools")
+            if isinstance(allowed_tools, str):
+                # Only interpret a bare list of Agency IDs. Other clients' permission syntax stays in metadata.
+                ids = allowed_tools.replace(",", " ").split()
+                if all(re.fullmatch(r"agency\.[a-zA-Z0-9_.-]+", item) for item in ids):
+                    declared_tools.extend(ids)
+            elif isinstance(allowed_tools, list):
+                declared_tools.extend(item for item in allowed_tools if isinstance(item, str)
+                                      and re.fullmatch(r"agency\.[a-zA-Z0-9_.-]+", item))
         tool_suggestions = await self._tool_suggestions(
-            parsed.frontmatter.get("tool_ids"),
+            declared_tools,
             body=parsed.body,
             warnings=warnings,
         )
@@ -506,12 +519,19 @@ class AgentMarkdownImportService:
         return AgentImportBatchCommitResult(results=results, errors=errors)
 
     async def formats(self) -> dict[str, Any]:
+        bundled = [{"name": skill.name, "description": skill.description}
+                   for _, skill in sorted(BUNDLED_SKILLS.items())]
         return {
             "items": [
                 {
                     "id": "agency_agents_markdown",
                     "label": "Agency agents Markdown",
                     "description": "YAML frontmatter with name/description/style metadata plus a Markdown instruction body.",
+                },
+                {
+                    "id": "agents_md",
+                    "label": "AGENTS.md",
+                    "description": "Project guidance imported into an explicitly selected or created agent.",
                 },
                 {
                     "id": "skill_md",
@@ -542,6 +562,24 @@ class AgentMarkdownImportService:
                     "id": "generic_markdown",
                     "label": "Generic Markdown",
                     "description": "Plain Markdown converted into an Agency agent using title/body heuristics.",
+                },
+            ],
+            "bundled_skills": bundled,
+            "community_skills": [
+                {
+                    "name": "Vercel React Best Practices",
+                    "description": "React and Next.js performance guidance with a collection of rule files.",
+                    "url": "https://www.skills.sh/vercel-labs/agent-skills/vercel-react-best-practices",
+                },
+                {
+                    "name": "Vercel Web Design Guidelines",
+                    "description": "An interface and accessibility review procedure with supporting guidelines.",
+                    "url": "https://www.skills.sh/vercel-labs/agent-skills/web-design-guidelines",
+                },
+                {
+                    "name": "Anthropic PDF",
+                    "description": "PDF extraction and editing examples that use local libraries and supporting files.",
+                    "url": "https://github.com/anthropics/skills/tree/main/skills/pdf",
                 },
             ],
             "import_modes": ["preview", "commit", "batch_preview", "batch_commit"],
@@ -692,12 +730,12 @@ class AgentMarkdownImportService:
 
     async def _tool_suggestions(
             self,
-            raw_tool_ids: Any,
+            declared_tool_ids: list[str],
             *,
             body: str,
             warnings: list[AgentImportWarning],
     ) -> list[AgentImportToolSuggestion]:
-        ids = _merge_unique(_string_list(raw_tool_ids), await self._tool_references_from_body(body))
+        ids = _merge_unique(declared_tool_ids, await self._tool_references_from_body(body))
         suggestions: list[AgentImportToolSuggestion] = []
         for tool_id in ids:
             tool = await self.context.tool_repo.get(tool_id)
@@ -1249,10 +1287,12 @@ def _parse_inline_frontmatter(raw_frontmatter: str) -> dict[str, Any]:
 
 
 def _detect_format(frontmatter: dict[str, Any], filename: str | None, body: str) -> str:
+    normalized_filename = PurePosixPath((filename or "").strip().replace("\\", "/")).name.lower()
+    if normalized_filename == "agents.md":
+        return "agents_md"
     explicit = _explicit_provider_format(frontmatter)
     if explicit is not None:
         return explicit
-    normalized_filename = filename.strip().lower() if filename else ""
     if normalized_filename == "skill.md":
         return "skill_md"
     if normalized_filename in {"copilot-instructions.md", "copilot.md"} or normalized_filename.endswith(
@@ -1291,11 +1331,13 @@ def _agent_kind(frontmatter: dict[str, Any], detected_format: str, body: str) ->
     configured = _string_value(frontmatter.get("agent_kind"))
     if configured:
         return configured
+    if detected_format == "agents_md":
+        return "project_instructions"
+    if detected_format == "skill_md":
+        return "skill"
     lowered = body.lower()
     if "orchestrator" in lowered or "handoff" in lowered or "specialist agents" in lowered:
         return "orchestrator"
-    if detected_format == "skill_md":
-        return "skill"
     return "specialist" if detected_format == "agency_agents_markdown" else "external"
 
 

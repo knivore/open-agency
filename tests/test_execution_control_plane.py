@@ -325,18 +325,36 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED and
                              event.payload.get("tool_id") == "tool-approval" for event in events))
 
-    async def test_low_risk_approval_can_be_delegated_to_main_agent(self):
+    async def test_unowned_read_cannot_be_delegated_by_workflow_flag(self):
+        await self.context.user_repo.save(UserDefinition(id="tester", email="tester@example.test"))
+        workflow = self.workflow.model_copy(deep=True, update={
+            "id": "workflow-unowned",
+            "metadata": {"main_agent_monitoring": {"delegate_hitl_to_main_agent": True}},
+        })
+        workflow.tool_definitions[0].security.read_only = True
+        await self.context.runtime_registry.register_workflow(workflow)
+        execution = await self.context.runtime_registry.create_execution(workflow.id, {}, {"created_by": "tester"})
+        await self.context.control_plane.queue_start(execution.id)
+        await self._wait_for_execution_status(execution.id, "waiting_for_approval")
+        events = await self.context.execution_store.list_events(execution.id)
+        self.assertFalse(any(event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED for event in events))
+        await self.context.control_plane.cancel(execution.id)
+
+    async def test_owned_read_approval_can_be_delegated_to_main_agent(self):
+        await self.context.user_repo.save(UserDefinition(id="tester", email="tester@example.test"))
         workflow = self.workflow.model_copy(
             deep=True,
             update={
                 "id": "workflow-approval-delegated",
                 "metadata": {
+                    "owner_ids": ["tester"],
                     "main_agent_monitoring": {
                         "delegate_hitl_to_main_agent": True,
                     }
                 },
             },
         )
+        workflow.tool_definitions[0].security.read_only = True
         await self.context.runtime_registry.register_workflow(workflow)
 
         execution = await self.context.runtime_registry.create_execution(
@@ -357,7 +375,7 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         decision_metadata = approval_grants[-1].payload["decision_metadata"]
         self.assertEqual(decision_metadata["mode"], "delegated")
         self.assertEqual(decision_metadata["delegate"], "main_agent")
-        self.assertEqual(decision_metadata["risk_gate"], "low_risk_only")
+        self.assertEqual(decision_metadata["risk_gate"], "read_only")
         approval_requests = await self.context.execution_store.list_approval_requests(execution.id)
         self.assertEqual(len(approval_requests), 1)
         self.assertEqual(approval_requests[0]["status"], "approved")
@@ -1319,8 +1337,11 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
             runtime_adapter_id="native",
             goal_id="goal-isolated",
         )
-        await self.context.control_plane.queue_start(execution.id)
-        await asyncio.sleep(0.05)
+        with patch("app.runtime.control_plane.get_settings", return_value=get_settings().model_copy(
+            update={"repo_inspect_allowed_roots": "/approved/projects"},
+        )):
+            await self.context.control_plane.queue_start(execution.id)
+            await asyncio.sleep(0.05)
 
         current = await self.context.execution_store.get_execution(execution.id)
         events = await self.context.execution_store.list_events(execution.id)
@@ -1340,6 +1361,7 @@ class ExecutionControlPlaneAsyncTests(unittest.IsolatedAsyncioTestCase):
         assert container_manager.created_spec is not None
         self.assertEqual(container_manager.created_spec.goal_id, "goal-isolated")
         self.assertEqual(container_manager.created_spec.env["AGENCY_GOAL_ID"], "goal-isolated")
+        self.assertEqual(container_manager.created_spec.env["REPO_INSPECT_ALLOWED_ROOTS"], "/approved/projects")
         event_types = [event.event_type.value for event in events]
         self.assertIn("runtime.revision.resolved", event_types)
         self.assertIn("container.created", event_types)

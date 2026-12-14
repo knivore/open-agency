@@ -15,22 +15,29 @@ VOICE_REPLY_PREFIX = "voice-reply:"
 VOICE_STOP_FOLLOWUP = "voice_stop_followup"
 
 _STOP_COMMAND = r"(?:please\s+)?stop(?:\s+work(?:ing)?|\s+this\s+task)?(?:(?:,)?\s+please)?"
-_STOP_ONLY = re.compile(rf"{_STOP_COMMAND}\s*[.!?]*", re.IGNORECASE)
-_STOP_WITH_FOLLOWUP = re.compile(
-    rf"(?P<stop>{_STOP_COMMAND})(?:[.!;]\s+(?:(?:and\s+)?then\s+)?|(?:,\s*|\s+)(?:and\s+)?then\s+)"
-    r"(?P<followup>\S.*)",
-    re.IGNORECASE | re.DOTALL,
+_STOP_ONLY = re.compile(rf"{_STOP_COMMAND}\s*[.,;!?]*", re.IGNORECASE)
+_CONNECTOR = r"(?:and(?:\s+then)?|then)\s+"
+_STOP_PREFIX = re.compile(
+    rf"(?P<stop>{_STOP_COMMAND})(?:[.,!;]+\s+(?:{_CONNECTOR})?|,\s*{_CONNECTOR}|\s+{_CONNECTOR}"
+    rf"|\s+(?=(?:please\s+)?stop\b))",
+    re.IGNORECASE,
 )
 
 
 def split_spoken_stop(text: str) -> tuple[str, str | None] | None:
     """Recognize a Stop command followed by a separate instruction."""
     text = text.strip()
-    if _STOP_ONLY.fullmatch(text):
+    # Only called for a targeted interruption. Speech recognition can split
+    # repeated Stops or a trailing "please" into separate sentences.
+    pos = 0
+    first = None
+    while match := _STOP_PREFIX.match(text, pos):
+        first = first or match["stop"]
+        pos = match.end()
+    if _STOP_ONLY.fullmatch(text, pos) or (first and re.fullmatch(r"please[.,;!?]*", text[pos:], re.I)):
         return text, None
-    match = _STOP_WITH_FOLLOWUP.fullmatch(text)
-    if match:
-        return f"{match['stop']}.", match["followup"].strip()
+    if first:
+        return f"{first}.", text[pos:]
     return None
 
 

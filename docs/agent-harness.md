@@ -55,6 +55,96 @@ The PR smoke workflow covers native shell execution on Windows and macOS. The ev
 Chrome on Windows. Live native macOS still needs host validation.
 [Live Chrome trial](main-agent-capability-trials.md#live-agency-chrome-connection-reading-and-navigation-2026-10-13)
 
+### Working context in local Ollama chat
+
+Terminal-first chat retains standard task guidance by default. Set the model profile parameter
+`terminal_guidance` to `brief` for a shorter variant. It leaves the agent's own instructions and
+capability grants intact. Compare each model on the same tasks before changing its profile.
+
+The [five-phase checklist](ollama-voice-assistant-uat.md#five-phase-harness-goal) tracks how much guidance
+the Main Agent needs. Each direct model request records an estimated breakdown in the context health event
+under `estimated_prompt_components`. It separates standing instructions, named control messages, user and
+assistant text, calls, tool results, schemas and framing. The estimates use the existing character heuristic.
+Compare full-turn Ollama input and output counts for acceptance. The meter gives remaining tool rounds and
+approximate space after reserving completion tokens during execution, large-result replay and near the round
+limit. Unknown windows omit the token estimate.
+
+Local terminal-first turns start with eight model rounds for tool work. Explicit router limits
+take precedence, including zero. When a review suspends a local turn, Agency saves counters and
+short fingerprints in the approval metadata. Only the same turn's approved record restores them.
+Time waiting for a human and work performed outside the model loop are excluded. No extra tool
+or model call is needed to track progress.
+
+After eight rounds Agency can continue up to sixteen, one decision at a time. Each extension
+requires at least two distinct results, new evidence during the last two rounds, under 120 seconds
+of active loop time and projected context use under 85% of a known window. Usage so far plus two
+copies of the projected request and reserved reply must fit in 65,536 tokens. This allows room for
+a summary. These are scheduling checks for extra work. A running call can take longer or use more
+tokens than estimated. Normal provider timeouts and Stop still apply. Extended or curtailed turns
+report model calls, tokens, active seconds and any stop reason in `turn_usage`.
+
+After two identical failed requests the model gets one opportunity to change its approach.
+A third identical failure ends tool work and requests a summary of the evidence and gaps.
+Repeated successes alone cannot earn unlimited extensions. The original grants, review checks
+and command receipts apply throughout. [Local comparison](main-agent-capability-trials.md#continuing-with-new-evidence-2026-12-14)
+
+For a local terminal-first chat with command access and a capability gateway, Agency builds a working view
+from the same rendered terminal receipts available in that conversation. Agency drops an exact duplicate
+presentation of successful stdout at any size. Errors, stderr, truncated results and distinct presentations
+retain their existing rendering. Results up to 1,200 characters remain visible in full. Larger
+results are readable through the existing gateway. After an approval, the first model call usually
+includes the full result. If the estimated input plus reserved reply reaches 85% of the known
+window, Agency tries to fit every line into one page. Failing that, it shows matching lines or
+a labeled preview. The estimate is approximate and cannot guarantee that every input will fit.
+
+When Agency selects an excerpt, it puts the evidence before the command and directory in
+the model's view. This helps the model distinguish a location in the report from the folder
+where the command ran. After approval of a large read, the turn reminder asks the model to
+respect requests for a value alone. It keeps the Stop instruction. Agency leaves the answer
+and the stored receipt intact. [First-read comparison](main-agent-capability-trials.md#answering-from-the-first-reviewed-read-2026-12-14)
+
+On follow-up turns, Agency can show up to 240 characters of matching lines per larger result when
+terms in the request occur once in that result. A clarification naming the source can reuse the
+previous lookup. If the same term matches different lines across results, a short reminder beside the
+current question asks the model to distinguish the sources. Only local references enter the reminder.
+Agency skips it when the matching command terms identify a single source. A shared filename
+component can match several commands while a more specific component identifies one. The model still
+sees both excerpts. Grouped messages, multimodal inputs and questions already wrapped in task guidance
+keep their original layout. Without a match, Agency keeps stdout below 4,096 characters in full
+and usually shows a 180-character preview for longer results. If a request singles out one of
+several commands without a unique row match, Agency first tries a lossless one-page representation.
+For a named source with one remaining search term in the text, Agency can show every line
+containing it in original order, including duplicates. The tool message labels the case-insensitive
+search and its `all_matching_lines`. An ambiguous source gets no automatic selection. If neither
+representation fits, a full named report among multiple reports can still appear when affordable.
+Agency leaves explicit folds intact and checks estimated free space after reserving reply tokens,
+allowing one token per serialized UTF-8 byte. An unknown budget keeps the preview.
+
+`stdout_all_lines` preserves line order. Strings are literal lines. A repeat includes the line
+and its total count. A numbered range gives a shared prefix and suffix with inclusive, consecutive
+fixed-width numbers. Agency checks each line before including it in a range. Any gap or change
+ends the range. A partial set of lines is never labeled complete. Context queries and offsets still
+address original stdout. During automatic history compaction, Agency keeps the originating request
+and its tool evidence with any retained answer linked to that turn.
+Folding changes the model's view only. The original receipts remain intact.
+
+```json
+{"action":"context","result_id":"r1","query":"ticket-431"}
+{"action":"context","result_id":"r1","offset":1200}
+{"action":"context","result_id":"r1","note":"Compared the inventory counts. Two exceptions remain."}
+```
+
+Use the current transcript's result IDs. A query searches for case-sensitive literal text. At offset zero,
+a single-line query matching multiple rows can return `all_matching_lines` when the entire match set
+fits in 1,200 serialized UTF-8 bytes. Other reads return up to 1,200 characters with a continuation
+offset. Omit the query to page the original text, including adjacent lines. A note of up to 320 characters folds
+the output. Agency saves the note with the assistant reply or a pending tool approval message, outside
+the proposed action. On resume, the note applies only to its original receipt while both records remain
+in the conversation history. Two reports containing the same key keep separate previews and result IDs.
+Notes are advisory and never create durable preferences. Context requests consume tool rounds and make
+no filesystem, repository or credential calls. A result ID cannot fetch another chat, recover withdrawn
+history, authorize a command or satisfy a request for fresh evidence.
+
 ### Deciding what the harness should do
 
 | Responsibility | Owner |
@@ -136,15 +226,16 @@ stays in the editor and requires an explicit owner decision before it can launch
 
 ## Growing reusable capabilities
 
-The intended improvement loop is:
+Inspect conversation and workflow outcomes against the user's goal, then discover related operations and
+reviewed procedures. Use an existing operation when it covers the job. Propose a versioned skill update or
+draft when the repeatable improvement is a procedure the available operations can already carry out. A missing
+grant goes through the existing access review. [Capability growth decisions](jarvis-learning.md#choosing-between-an-existing-capability-a-skill-and-a-tool)
 
-1. Inspect workflow results and monitoring findings against the user's goal.
-2. Identify the missing capability and search existing tools/packages first.
-3. Create or update a package with a clear input/output contract.
-4. Implement it and run meaningful tests in its execution environment.
-5. Register the tool with appropriate security and provenance.
-6. Assign it to the relevant agents, including JARVIS when appropriate.
-7. Exercise it in the target workflow and retain evidence of the improvement.
+When the evidence reveals a missing execution primitive, define the smallest operation that supplies it.
+Prefer an extension within an existing capability group so the model can keep using the existing surface.
+Give the operation a clear input and output contract, test it in its execution environment, and use the
+existing registration, review and assignment paths. Exercise the reviewed operation in the target workflow
+and retain evidence of the improvement.
 
 Generated definitions carry `generated_tool`, `agent_assignable` and a package association tag. Listing is read-only;
 scaffolding and registration require approval in the catalog and chat path. The source validator reports static checks
@@ -639,6 +730,14 @@ execution cancellation, and rejection of foreign goal binding and management. Le
 binding continue as scheduler-owned; no owner is inferred from mutable goal metadata. Schedule listing, legacy schedule
 ownership, concurrent updates and runtime dispatch race behavior still need broader access review. No live user schedule
 was created in this verification.
+
+When a foreground conversation needs local Ollama, a scheduled native run yields its current
+model call and retains the messages and tool results. The worker checks for cancellation
+while waiting for voice, during the provider call and before consuming the reply. Stop can
+therefore end the worker while the conversation continues. This check uses the existing
+in-process execution state and adds no model call or prompt text. It does not reverse a
+completed tool action. Manual Pause still uses the existing workflow checkpoints.
+[Paired voice trial](../evals/README.md#interrupt-scheduled-work-with-paired-speech)
 
 ### Chat and workflow identity at the shared tool boundary
 

@@ -411,9 +411,13 @@ class AgentExecutor:
             tools.append(tool)
         return build_tool_payload(tools)
 
-    def _assert_not_interrupted(self, state: NativeExecutionState) -> None:
+    @staticmethod
+    def _assert_not_cancelled(state: NativeExecutionState) -> None:
         if state.cancelled:
             raise ExecutionCancelledError("Execution was cancelled")
+
+    def _assert_not_interrupted(self, state: NativeExecutionState) -> None:
+        self._assert_not_cancelled(state)
         if state.paused:
             raise ExecutionPausedError("Execution is paused")
 
@@ -1084,7 +1088,8 @@ class AgentExecutor:
         if hasattr(model_client, "agenerate_text"):
             scheduled = (execution.trigger_type == "schedule"
                          and execution.trigger_payload.get("source") in {"scheduler", "event"})
-            priority = SCHEDULED_INFERENCE.set(scheduled)
+            # Pause still occurs at a workflow checkpoint. Stop can also abandon in-flight inference.
+            priority = SCHEDULED_INFERENCE.set((lambda: self._assert_not_cancelled(state)) if scheduled else None)
             try:
                 voice_timeout = (
                     model_client.local_voice_timeout()

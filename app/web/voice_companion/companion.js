@@ -31,6 +31,7 @@ let handsFree = null;
 let pendingClip = null;
 let stoppingTurn = null;
 let audioUrl = null;
+let spelling = false;
 let replyLoad = null;
 let replyContext = null;
 let pcmPlayback = null;
@@ -119,6 +120,8 @@ function render() {
   byId('play').hidden = !turn?.replyId;
   byId('play').disabled = loadingAudio;
   const playing = (pcmPlayback?.playing && !pcmPlayback.paused) || !speaker.paused;
+  byId('spell').hidden = !turn?.replyId || !turn.spellable;
+  byId('spell').disabled = Boolean(loadingAudio || playing || capture || pendingClip);
   byId('play').textContent = playing ? 'Pause reply' : 'Play reply';
   byId('error').hidden = !(notice || speechNotice);
   byId('error').textContent = notice || speechNotice;
@@ -438,6 +441,7 @@ async function commit() {
           turn.done = true;
           turn.reply = reply.plain_text;
           turn.replyId = reply.id;
+          turn.spellable = canSpell(reply);
         }
         pendingClip = null;
         remember();
@@ -552,6 +556,7 @@ function applyTurnMessage(current, message) {
         (message.content?.status === 'rejected' || approvalEvent === 'revision_requested')) {
       current.reply = message.plain_text;
       current.replyId = message.id;
+      current.spellable = false;
       current.done = true;
     }
   }
@@ -573,6 +578,7 @@ function applyTurnMessage(current, message) {
       (message.message_type === 'assistant_text' && !message.metadata.turn_handoff)) {
     current.reply = message.plain_text;
     current.replyId = message.id;
+    current.spellable = canSpell(message);
     current.done = true;
   }
 }
@@ -610,6 +616,12 @@ function updateReviewPlayback(current, previousReview) {
   if (changed && review) void playReview(true);
 }
 
+function canSpell(message) {
+  const text = message.plain_text?.trim() ?? '';
+  return message.message_type === 'assistant_text' && text.length <= 24 &&
+    /^[a-z]+(?: [a-z]+)*[.!?]?$/i.test(text) && text.replace(/[.!?]$/, '').length >= 2;
+}
+
 function waitingStatus(current) {
   if (current.reviews?.length) return 'Waiting for approval in Assistant';
   if (current.workflowReviewIds?.length) return 'Waiting for approval in Workflow Runs';
@@ -618,6 +630,7 @@ function waitingStatus(current) {
 
 function resetPlayer() {
   stopOutput();
+  spelling = false;
   speaker.removeAttribute('src');
   if (audioUrl) URL.revokeObjectURL(audioUrl);
   audioUrl = null;
@@ -665,14 +678,14 @@ async function unlockReplyAudio() {
   }
 }
 
-async function loadReply(current, prefetched = null) {
+async function loadReply(current, prefetched = null, spell = false) {
   if (!current?.replyId || loadingAudio || audioUrl) return;
   const controller = new AbortController();
   replyLoad = controller;
   loadingAudio = true;
   render();
   try {
-    const audio = prefetched ?? await request(endpoint(`/messages/${encodeURIComponent(current.replyId)}/speech`), {
+    const audio = prefetched ?? await request(endpoint(`/messages/${encodeURIComponent(current.replyId)}/speech${spell ? '?spell=true' : ''}`), {
       signal: controller.signal,
     });
     const blob = await audio.blob();
@@ -688,7 +701,7 @@ async function loadReply(current, prefetched = null) {
   }
 }
 
-async function playStream(current, {messageId = current.replyId, progress = null, review = false, workflowApproval = null} = {}) {
+async function playStream(current, {messageId = current.replyId, progress = null, review = false, workflowApproval = null, spell = false} = {}) {
   if (replyContext?.state !== 'running') return null;
   const playback = new PcmPlayback(replyContext, () => {
     if (pcmPlayback !== playback) return;
@@ -700,6 +713,7 @@ async function playStream(current, {messageId = current.replyId, progress = null
   render();
   try {
     const query = new URLSearchParams({format: 'pcm', verify_completion: 'true'});
+    if (spell) query.set('spell', 'true');
     if (progress) query.set('progress', progress);
     if (review) query.set('pending_approval', 'true');
     if (workflowApproval) query.set('workflow_approval_id', workflowApproval);
@@ -752,21 +766,26 @@ async function playReview(automatic = false) {
   }
 }
 
-async function playReply(automatic = false) {
+async function playReply(automatic = false, spell = false) {
   if (!turn?.replyId || loadingAudio || (automatic && (capture || pendingClip))) return;
+  if (spell && (!turn.spellable || capture || pendingClip)) return;
   if (!speaker.paused) { speaker.pause(); return; }
   const current = turn;
   try {
+    if (pcmPlayback?.playing && !pcmPlayback.paused) { await pcmPlayback.toggle(); return; }
+    // A paused or cached spelling must never replace the original reply on replay.
+    if (spelling !== spell) resetPlayer();
+    spelling = spell;
     if (pcmPlayback?.playing) { await pcmPlayback.toggle(); return; }
     if (!automatic) await unlockReplyAudio();
-    if (turn !== current || capture) return;
+    if (turn !== current || capture || spelling !== spell) return;
     speechNotice = '';
     render();
     if (!audioUrl) {
       if (automatic && window.AudioContext && replyContext?.state !== 'running') return;
-      const result = await playStream(current);
+      const result = await playStream(current, {spell});
       if (result === true || turn !== current || capture) return;
-      await loadReply(current, result);
+      await loadReply(current, result, spell);
     }
     if (turn === current && !capture && !pendingClip && audioUrl) await speaker.play();
   } catch (error) {
@@ -833,6 +852,7 @@ byId('retry').addEventListener('click', () => void commit());
 byId('forget').addEventListener('click', () => forget());
 byId('stop').addEventListener('click', () => void stopTurn());
 byId('play').addEventListener('click', () => void playReply());
+byId('spell').addEventListener('click', () => void playReply(false, true));
 for (const event of ['playing', 'pause', 'ended']) speaker.addEventListener(event, render);
 speaker.addEventListener('ended', () => handsFree?.followup());
 document.addEventListener('visibilitychange', () => {

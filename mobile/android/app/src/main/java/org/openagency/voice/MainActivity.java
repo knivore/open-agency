@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
     private Button listenNow;
     private Button mute;
     private Button replay;
+    private Button spell;
     private Button audioDevice;
     private Button photoButton;
     private Button forget;
@@ -105,6 +106,9 @@ public final class MainActivity extends Activity {
         mute = addButton(form, "Mute microphone", () -> stopService(new Intent(this, VoiceService.class)));
         replay = addButton(form, "", () ->
             startService(new Intent(this, VoiceService.class).setAction(VoiceService.REPLAY)));
+        spell = addButton(form, "Spell reply", () ->
+            startService(new Intent(this, VoiceService.class).setAction(VoiceService.SPELL)
+                .putExtra("message", (String) spell.getTag())));
         forget = addButton(form, "Forget device", () -> {
             stopService(new Intent(this, VoiceService.class));
             var settings = credentials(this);
@@ -165,6 +169,9 @@ public final class MainActivity extends Activity {
         String playback = VoiceService.replayLabel;
         replay.setVisibility(paired && VoiceService.running && !playback.isEmpty() ? View.VISIBLE : View.GONE);
         if (!playback.contentEquals(replay.getText())) replay.setText(playback);
+        String messageId = VoiceService.spellableReplyId;
+        spell.setTag(messageId);
+        spell.setVisibility(paired && VoiceService.running && messageId != null ? View.VISIBLE : View.GONE);
         String status = !pairingStatus.isEmpty() ? pairingStatus : VoiceService.status;
         if (!status.contentEquals(activityStatus.getText())) activityStatus.setText(status);
         String transcript = paired ? VoiceService.transcript : "";

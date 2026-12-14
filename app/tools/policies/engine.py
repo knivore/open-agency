@@ -4,6 +4,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.tools.contracts.models import PolicyVerdict
+from app.tools.implementations.spreadsheets import SPREADSHEET_WRITERS
 from .browser import evaluate_browser_policy
 from .command import evaluate_command_run_policy
 from .files import evaluate_file_write_text_policy, evaluate_markdown_to_word_policy, evaluate_spreadsheet_write_policy
@@ -38,25 +39,12 @@ class PolicyEngine:
             return evaluate_file_write_text_policy(payload, allowed_dirs=self.allowed_file_write_dirs, actor=actor)
         if tool_name == "agency.document.markdown-to-word":
             return evaluate_markdown_to_word_policy(payload, actor=actor)
-        if tool_name == "agency.excel.write-text":
+        if tool_name in SPREADSHEET_WRITERS:
+            source_key, _ = SPREADSHEET_WRITERS[tool_name]
             return evaluate_spreadsheet_write_policy(
                 payload,
                 allowed_dirs=self.allowed_file_write_dirs,
-                source_path_keys=["text_file_path"],
-                actor=actor,
-            )
-        if tool_name == "agency.excel.write-json":
-            return evaluate_spreadsheet_write_policy(
-                payload,
-                allowed_dirs=self.allowed_file_write_dirs,
-                source_path_keys=["json_file_path"],
-                actor=actor,
-            )
-        if tool_name == "agency.excel.write-image":
-            return evaluate_spreadsheet_write_policy(
-                payload,
-                allowed_dirs=self.allowed_file_write_dirs,
-                source_path_keys=["image_path"],
+                source_path_keys=[source_key],
                 actor=actor,
             )
         if tool_name.startswith("agency.browser."):

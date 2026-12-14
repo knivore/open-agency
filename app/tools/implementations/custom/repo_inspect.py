@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import fnmatch
+import os
+import stat
 import subprocess
 from pathlib import Path
 from pydantic import BaseModel, Field
-from typing import Any
+from typing import Any, Literal
 
 from app.core.config import get_settings
 from app.runtime.workspace_paths import default_repo_write_mounts
+from app.tools.policies.paths import blocked_path_reason
 
 
 class RepoInspectInput(BaseModel):
-    repo: str = Field(..., description="Repository alias or allowlisted absolute path.")
+    action: Literal["inspect", "list"] = "inspect"
+    repo: str | None = Field(default=None, description="Listed alias or allowed absolute repository or folder path.")
     query: str | None = Field(default=None, description="Optional case-insensitive text to search for in files.")
     focus_paths: list[str] = Field(
         default_factory=list,
@@ -95,10 +99,14 @@ TEXT_FILE_SUFFIXES = {
 }
 TODO_MARKERS = ("TODO", "FIXME", "HACK", "XXX", "BUG")
 STATUS_PREVIEW_LIMIT = 80
+FOLDER_ENTRY_LIMIT = 4_000
+SOURCE_BYTES_LIMIT = 1_048_576
+SKIPPED_DIRECTORIES = {pattern.removesuffix("/*") for pattern in DEFAULT_EXCLUDE_PATTERNS}
+PRIVATE_DIRECTORIES = {".aws", ".codex", ".config", ".gnupg", ".kube", ".ssh", "credentials"}
 
 
 def inspect_repo(
-        repo: str,
+        repo: str | None = None,
         query: str | None = None,
         focus_paths: list[str] | None = None,
         include_patterns: list[str] | None = None,
@@ -107,10 +115,12 @@ def inspect_repo(
         max_hits: int = 40,
         excerpt_line_limit: int = 24,
         excerpt_start_line: int | None = None,
+        action: Literal["inspect", "list"] = "inspect",
         **_: Any,
 ) -> dict[str, Any]:
     payload = RepoInspectInput(
         repo=repo,
+        action=action,
         query=query,
         focus_paths=focus_paths or [],
         include_patterns=include_patterns or [],
@@ -120,12 +130,23 @@ def inspect_repo(
         excerpt_line_limit=excerpt_line_limit,
         excerpt_start_line=excerpt_start_line,
     )
-    repo_id, repo_path = _resolve_repo(payload.repo)
-    tracked_files = _git_lines(repo_path, "ls-files")
-    untracked_files = _git_lines(repo_path, "ls-files", "--others", "--exclude-standard")
+    if payload.action == "list":
+        return {"status": "ok", "sources": _list_sources()}
+    repo_id, repo_path = _resolve_repo(payload.repo or "")
+    is_git = _is_git_worktree(repo_path)
+    folder_scan_truncated = False
+    if is_git:
+        tracked_files = _git_stdout(repo_path, "ls-files", "-z").split("\x00")
+        untracked_files = _git_stdout(repo_path, "ls-files", "--others", "--exclude-standard", "-z").split("\x00")
+        tracked_files = [path for path in tracked_files if path]
+        untracked_files = [path for path in untracked_files if path]
+        files = [*tracked_files, *untracked_files]
+    else:
+        tracked_files, untracked_files = [], []
+        files, folder_scan_truncated = _walk_folder(repo_path)
     all_files = _filter_repo_files(
         repo_path=repo_path,
-        files=[*tracked_files, *untracked_files],
+        files=files,
         include_patterns=payload.include_patterns,
         exclude_patterns=payload.exclude_patterns,
     )
@@ -150,30 +171,33 @@ def inspect_repo(
     for hit in query_hits:
         first_hits.setdefault(hit["path"], hit["line"])
     file_excerpts = [
-        _read_excerpt(
-            repo_path / relative_path, repo_path=repo_path, line_limit=payload.excerpt_line_limit,
+        excerpt for relative_path in excerpt_paths
+        if (excerpt := _read_excerpt(
+            relative_path, repo_path=repo_path, line_limit=payload.excerpt_line_limit,
             start_line=payload.excerpt_start_line or max(1, first_hits.get(relative_path, 4) - 3),
-        )
-        for relative_path in excerpt_paths
+        )) is not None
     ]
 
-    status_short = _git_lines(repo_path, "status", "--short", "--branch")
+    status_short = _git_lines(repo_path, "status", "--short", "--branch") if is_git else []
+    head = _git_stdout(repo_path, "rev-parse", "--verify", "HEAD", allow_failure=True) if is_git else ""
     return {
         "status": "ok",
         "repo_id": repo_id,
         "repo_path": str(repo_path),
-        "branch": _git_stdout(repo_path, "branch", "--show-current"),
-        "head_commit": _git_stdout(repo_path, "rev-parse", "HEAD"),
+        "source_kind": "git" if is_git else "folder",
+        "branch": _git_stdout(repo_path, "branch", "--show-current") if is_git else "",
+        "head_commit": head,
         # A dirty checkout can contain hundreds of generated or unrelated changes.
         # Keep the inspection result useful to the model without allowing git status
         # to crowd the actual source excerpts out of the context window.
         "status_short": status_short[:STATUS_PREVIEW_LIMIT],
         "status_short_total": len(status_short),
         "status_short_truncated": len(status_short) > STATUS_PREVIEW_LIMIT,
-        "recent_commits": _recent_commits(repo_path),
+        "recent_commits": _recent_commits(repo_path) if head else [],
         "tracked_file_count": len(tracked_files),
         "untracked_file_count": len(untracked_files),
         "scanned_files": scan_files,
+        "folder_scan_truncated": folder_scan_truncated,
         "todo_hits": todo_hits,
         "query_hits": query_hits,
         "file_excerpts": file_excerpts,
@@ -184,33 +208,104 @@ def _resolve_repo(repo: str) -> tuple[str, Path]:
     candidate = repo.strip()
     if not candidate:
         raise ValueError("repo is required")
+    if ".." in candidate.replace("\\", "/").split("/"):
+        raise ValueError("Use a source alias or path without parent traversal.")
 
     # The coaching workflow must be able to inspect the canonical repos on a schedule
     # without going through the approval-gated shell tool. Resolve only explicit
     # allowlisted repos, plus local development mirrors for the standard repo aliases.
     allowed_candidates = _allowed_repo_candidates()
+    folder_roots = _folder_roots()
     resolved_candidates: dict[str, Path] = {}
-    for item in allowed_candidates:
+    for item in (*allowed_candidates, *folder_roots):
         resolved_candidates[str(item)] = item
         # Reserve basename aliases for the first matching allowlisted repo so an
         # explicit temp repo named "agency" is not shadowed by local fallbacks.
         resolved_candidates.setdefault(item.name, item)
 
     exact_path = Path(candidate).expanduser()
+    if not exact_path.is_absolute() and "/" in candidate.replace("\\", "/"):
+        alias, relative = candidate.replace("\\", "/").split("/", 1)
+        if (root := resolved_candidates.get(alias)) in folder_roots:
+            exact_path = root / relative
     if exact_path.is_absolute():
         resolved = exact_path.resolve()
-        for allowed in allowed_candidates:
+        for allowed in (*allowed_candidates, *folder_roots):
             if resolved == allowed.resolve():
                 # Preserve the caller-facing path spelling on macOS, where /var resolves through /private/var.
-                return allowed.name, exact_path
-        raise ValueError(f"Repository is not allowlisted: {repo}")
+                if _inspectable_path(exact_path) and _inspectable_path(resolved):
+                    return allowed.name, exact_path
+        if (any(root in resolved.parents for root in folder_roots)
+                and _inspectable_path(exact_path) and _inspectable_path(resolved) and resolved.is_dir()):
+            return resolved.name, resolved
+        raise ValueError(f"Repository or folder is not allowlisted: {repo}")
 
     resolved = resolved_candidates.get(candidate)
     if resolved is None:
         raise ValueError(
-            f"Unknown repo '{repo}'. Use one of: {', '.join(sorted({item.name for item in allowed_candidates}))}"
+            f"Unknown repo '{repo}'. Run the list action to discover available repositories and folders."
         )
     return resolved.name, resolved
+
+
+def _inspectable_path(path: Path) -> bool:
+    parts = tuple(part.casefold() for part in path.parts)
+    # Managed Coding worktrees belong to individual conversations. Use the scoped terminal for them.
+    return (not blocked_path_reason(str(path).casefold()) and not PRIVATE_DIRECTORIES.intersection(parts)
+            and ("var", "coding-worktrees") not in zip(parts, parts[1:]))
+
+
+def _is_git_worktree(path: Path) -> bool:
+    dot_git = path / ".git"
+    return not dot_git.is_symlink() and (dot_git.is_file() or dot_git.is_dir())
+
+
+def _folder_roots() -> list[Path]:
+    roots = []
+    for value in get_settings().parsed_repo_inspect_allowed_roots:
+        path = Path(value).expanduser()
+        if path.is_absolute() and _inspectable_path(path):
+            resolved = path.resolve()
+            if resolved != Path(resolved.anchor) and resolved.is_dir() and _inspectable_path(resolved):
+                if resolved not in roots:
+                    roots.append(resolved)
+    return roots
+
+
+def _list_sources() -> list[dict]:
+    folder_roots = _folder_roots()
+    sources = {}
+    aliases = set()
+    for item in (*_allowed_repo_candidates(), *folder_roots):
+        path = item.resolve()
+        if path in sources:
+            continue
+        sources[path] = {
+            "alias": item.name if item.name not in aliases else str(path),
+            "path": str(path),
+            "kind": "git" if _is_git_worktree(path) else "folder",
+            "includes_subfolders": path in folder_roots,
+        }
+        aliases.add(item.name)
+    return list(sources.values())
+
+
+def _walk_folder(root: Path) -> tuple[list[str], bool]:
+    files = []
+    entries = 0
+    for folder, directories, names in os.walk(root, followlinks=False):
+        parent = Path(folder)
+        entries += len(directories)
+        directories[:] = sorted(name for name in directories
+                                if name.casefold() not in SKIPPED_DIRECTORIES and _inspectable_path(parent / name))
+        for name in sorted(names):
+            entries += 1
+            if entries > FOLDER_ENTRY_LIMIT:
+                return files, True
+            files.append((parent / name).relative_to(root).as_posix())
+        if entries > FOLDER_ENTRY_LIMIT:
+            return files, True
+    return files, False
 
 
 def _allowed_repo_candidates() -> list[Path]:
@@ -221,7 +316,7 @@ def _allowed_repo_candidates() -> list[Path]:
         if item.strip()
     ]
     candidates = [
-        item for item in configured_candidates if item.exists() and (item / ".git").exists()
+        item for item in configured_candidates if _is_git_worktree(item)
     ]
     repo_root = Path(__file__).resolve().parents[4]
     # Local mirrors are a convenience for developer environments that do not have
@@ -232,31 +327,34 @@ def _allowed_repo_candidates() -> list[Path]:
         # Include the canonical runtime mount targets before source-tree fallbacks.
         runtime_targets = [Path(mount["target"]).expanduser() for mount in default_repo_write_mounts()]
         for fallback in (*runtime_targets, repo_root, repo_root.parent / "open-agency-fe"):
-            if fallback.exists() and (fallback / ".git").exists():
+            if _is_git_worktree(fallback):
                 candidates.append(fallback.resolve())
     unique: list[Path] = []
     seen: set[str] = set()
     for item in candidates:
         key = str(item.resolve())
-        if key in seen:
+        if key in seen or not _inspectable_path(item) or not _inspectable_path(Path(key)):
             continue
         seen.add(key)
         unique.append(item)
     return unique
 
 
-def _git_stdout(repo_path: Path, *args: str) -> str:
+def _git_stdout(repo_path: Path, *args: str, allow_failure: bool = False) -> str:
     result = subprocess.run(
-        ["git", *args],
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
         cwd=repo_path,
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     if result.returncode != 0:
+        if allow_failure:
+            return ""
         error = (result.stderr or result.stdout).strip() or f"git {' '.join(args)} failed"
         raise ValueError(error)
-    return result.stdout.strip()
+    return result.stdout if "-z" in args else result.stdout.strip()
 
 
 def _git_lines(repo_path: Path, *args: str) -> list[str]:
@@ -298,7 +396,9 @@ def _filter_repo_files(
         if any(fnmatch.fnmatch(normalized, pattern) for pattern in normalized_excludes):
             continue
         file_path = repo_path / normalized
-        if not file_path.is_file() or not _is_text_file(file_path):
+        if not _inspectable_path(file_path) or not _is_text_file(file_path):
+            continue
+        if file_path.is_symlink() or not file_path.is_file():
             continue
         if include_globs and not any(fnmatch.fnmatch(normalized, pattern) for pattern in include_globs):
             continue
@@ -338,11 +438,9 @@ def _collect_hits(
     query_hits: list[dict[str, Any]] = []
     query_lower = (query or "").strip().lower()
     for relative_path in files:
-        file_path = repo_path / relative_path
-        try:
-            lines = file_path.read_text(encoding="utf-8").splitlines()
-        except UnicodeDecodeError:
-            lines = file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        lines = _read_source_lines(repo_path, relative_path)
+        if lines is None:
+            continue
         for index, line in enumerate(lines, start=1):
             stripped = line.strip()
             if not stripped:
@@ -378,20 +476,43 @@ def _excerpt_paths(
     return ordered[:6]
 
 
-def _read_excerpt(file_path: Path, *, repo_path: Path, line_limit: int, start_line: int = 1) -> dict[str, Any]:
-    try:
-        lines = file_path.read_text(encoding="utf-8").splitlines()
-    except UnicodeDecodeError:
-        lines = file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+def _read_excerpt(
+    relative_path: str, *, repo_path: Path, line_limit: int, start_line: int = 1,
+) -> dict[str, Any] | None:
+    lines = _read_source_lines(repo_path, relative_path)
+    if lines is None:
+        return None
     excerpt_lines = lines[start_line - 1:start_line - 1 + line_limit]
     return {
-        "path": str(file_path.relative_to(repo_path)).replace("\\", "/"),
+        "path": relative_path,
         "line_start": start_line,
         "line_end": start_line - 1 + len(excerpt_lines),
         "total_lines": len(lines),
         "has_more_lines": start_line - 1 + len(excerpt_lines) < len(lines),
         "excerpt": "\n".join(excerpt_lines),
     }
+
+
+def _read_source_lines(root: Path, relative_path: str) -> list[str] | None:
+    file = root / relative_path
+    try:
+        expected = file.lstat()
+        resolved_root = root.resolve()
+        canonical = resolved_root / relative_path
+        if (not stat.S_ISREG(expected.st_mode) or expected.st_size > SOURCE_BYTES_LIMIT
+                or not canonical.is_relative_to(resolved_root) or file.resolve(strict=True) != canonical
+                or not _inspectable_path(canonical)):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with open(file, "rb", opener=lambda path, _: os.open(path, flags)) as stream:
+            if not os.path.samestat(expected, os.fstat(stream.fileno())) or file.resolve(strict=True) != canonical:
+                return None
+            data = stream.read(SOURCE_BYTES_LIMIT + 1)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if len(data) > SOURCE_BYTES_LIMIT or b"\x00" in data:
+        return None
+    return data.decode("utf-8", errors="ignore").splitlines()
 
 
 def _is_text_file(file_path: Path) -> bool:

@@ -865,10 +865,15 @@ Main-agent chat is LLM-first for plain user text. The frontend should submit nor
 `POST /conversations/{conversation_id}/messages` and let the backend resolve the active main-agent model profile. The
 configured model can be Codex, Ollama, or any registered provider.
 
-For local Ollama chat, a CUDA error before the provider returns model output can trigger one CPU retry of that model
-request. The transcript and saved tool receipts carry through the retry. The profile can set `parameters.num_gpu: 0`
-for CPU-only inference or `parameters.cpu_fallback_on_cuda_error: false` to disable the retry. The retry uses the
-time remaining in the model profile's request timeout.
+For local Ollama chat, an HTTP 500 containing only a CUDA error can trigger one retry per model request.
+The default retry uses CPU. Set `parameters.num_gpu: 0` for CPU-only inference or
+`parameters.cpu_fallback_on_cuda_error: false` to disable the CPU retry.
+
+Setting `parameters.cuda_recovery` to `"retry"` takes precedence over the CPU setting and retries with
+the same model and device options. This requires `service_unavailable` in the retry policy. It skips
+preloads, image requests, streamed model output and voice primaries with a backup deadline. The retry
+uses the remaining request timeout and the original transcript, including saved tool receipts. It cannot
+re-execute a command. Successful recovery reports `cuda_failed_attempt_ms` in provider timings.
 
 Browser chat should send `response_mode: "async"`. The backend returns `200 OK` after persisting the user message and
 includes a `stream_url`; the assistant response then arrives through `GET /conversations/{conversation_id}/stream`.
@@ -926,10 +931,23 @@ signed 16-bit mono audio as the authenticated response arrives. The returned con
 or a playable audio file. If streaming fails or ends without its completion marker, Assistant clears queued audio
 and retries once with `format=file` for the same saved message. Stop playback aborts the request and clears queued
 audio, including during the retry. The text and action receipts remain available if playback still fails.
+The backend checks for nonzero PCM before starting a stream. Silent or incomplete Piper startup
+can fall back to system speech. WAV playback checks the declared frames through the end of the
+file and rejects digital silence. If neither renderer can produce a usable reply, the endpoint
+returns 503 and the client can still display the saved text.
+
 Spoken turns ask the model for a brief, conversational reply. When the saved reply includes a Markdown table,
 playback reads the rows with their column labels. The conversation retains the original Markdown.
 When the listener needs to write down a name, Assistant can include its verified spelling in the first reply.
 Piper reads the phonetic code word before each spelled letter.
+
+For an unclear short name, **Spell reply** sends `spell=true` on the same authenticated speech request.
+Keep that parameter on a file retry and omit it on ordinary replay. The backend reads only the selected
+saved assistant text. It accepts 2–24 characters after trimming, with at least two English letters,
+single spaces between words and an optional final period, question mark or exclamation point. Other
+formats return 422. The option is unavailable for user messages, reviews, progress cues and workflow
+notices. It neither sends a new message nor runs another model turn.
+
 Empty or unreadable audio returns `422` with `VOICE_INVALID_RECORDING`. A recording without detectable speech
 returns `VOICE_NO_SPEECH`. On Windows, a sustained tone, rejected dictation, or a low-confidence match returns
 `VOICE_UNCLEAR_SPEECH`.
@@ -977,6 +995,9 @@ pending model turn, or the current voice review when it is waiting for approval.
 Speech such as “Stop. Read only the Oak rows” or “Stop, then read only the Oak rows” cancels the targeted turn,
 closes its pending reviews, and starts the correction as a fresh async turn. Its response contains the correction
 message and stream URL plus the old `stopped_turn_id`. Replaying the recording returns the same correction turn.
+With a target, a leading “Stop and …” or “Stop, …” also starts a correction. A repeated “Stop, stop”
+or “Stop. Please.” cancels once without submitting another task. Omit `stop_target` for independent
+requests, including literal speech starting with those phrases.
 With the default `allow_followup=false`, supplying `stop_target` makes the upload a Stop-only request.
 If the transcript contains ordinary speech in that mode, the API returns `409`.
 

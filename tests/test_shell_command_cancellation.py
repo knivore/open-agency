@@ -21,6 +21,22 @@ from app.tools.runtime.executor import ToolRuntimeExecutor
 
 
 class ShellModeTests(unittest.TestCase):
+    def test_standard_command_uses_configured_workspace_only_with_default_path_policy(self):
+        tool = next(tool for tool in list_builtin_tool_definitions() if tool.id == "agency.command.run")
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            workspace = parent / "repo"
+            workspace.mkdir()
+            with patch.dict(os.environ, {"AGENCY_BACKEND_WORKSPACE": str(workspace)}):
+                self.assertEqual(ShellCommandToolExecutor.resolve_cwd(workspace, tool), workspace)
+                with self.assertRaisesRegex(ToolExecutionError, "outside the tool's allowed paths"):
+                    ShellCommandToolExecutor.resolve_cwd(parent, tool)
+                restricted = tool.model_copy(update={
+                    "security": tool.security.model_copy(update={"allowed_paths": [str(Path.cwd())]}),
+                })
+                with self.assertRaisesRegex(ToolExecutionError, "outside the tool's allowed paths"):
+                    ShellCommandToolExecutor.resolve_cwd(workspace, restricted)
+
     def test_powershell_executable_suffix_is_not_part_of_the_shell_mode(self):
         executor = ShellCommandToolExecutor()
         with patch("app.tools.executors.shell_command.shutil.which", return_value="/shells/pwsh.exe"):

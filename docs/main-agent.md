@@ -349,6 +349,9 @@ Use relevant memory and reviewed procedures when they help. Keep reusable prefer
 For task-specific guidance, see the capability reference, workflow monitor runbook, and learning design.
 [Capability reference](tools.md#terminal-first-main-chat) · [Workflow monitor runbook](#main-agent-workflow-monitor-runbook) · [Learning design](jarvis-learning.md)
 
+Use the [capability growth decision criteria](jarvis-learning.md#choosing-between-an-existing-capability-a-skill-and-a-tool)
+to evaluate candidate guidance about reusing operations, revising skills, and proposing new tools.
+
 ## Startup Behavior
 
 When the default database-backed app starts:

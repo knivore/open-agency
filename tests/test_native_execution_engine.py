@@ -40,6 +40,7 @@ from app.llm.base import ModelResponse, ModelToolCall
 from app.llm.ollama import OllamaModelClient
 from app.llm.registry import ModelProviderRegistry
 from app.runtime.adapters.native_adapter import NativeRuntimeAdapter
+from app.tools.definitions import get_tool_catalog_specs
 from app.runtime.governance.compaction import RuntimeContextCompactor
 from app.runtime.native.approvals import ApprovalDecision
 from app.runtime.native.engine import ExecutionEngine
@@ -414,6 +415,12 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.resume_execution(execution_id)
 
     async def test_scheduled_ollama_inference_yields_to_foreground_without_replaying_tool(self):
+        await self._scheduled_after_tool(stop=False)
+
+    async def test_stopped_schedule_finishes_while_foreground_voice_is_still_busy(self):
+        await self._scheduled_after_tool(stop=True)
+
+    async def _scheduled_after_tool(self, *, stop: bool):
         entered, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
         continuation_messages = []
 
@@ -463,6 +470,17 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(cancelled.wait(), timeout=3)
             self.assertFalse(background.done())
             self.assertEqual(len(continuation_messages), 1)
+            if stop:
+                await self.runtime_registry.cancel_execution(execution.id)
+                result = await asyncio.wait_for(asyncio.shield(background), timeout=2)
+                self.assertEqual(result.status, ExecutionStatus.CANCELLED)
+                self.assertFalse(foreground.done())
+                release.set()
+                await asyncio.wait_for(foreground, timeout=3)
+                self.assertEqual(len(continuation_messages), 1)
+                events = await self.execution_store.list_events(execution.id)
+                self.assertEqual(sum(event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED for event in events), 1)
+                return
             release.set()
             await asyncio.wait_for(foreground, timeout=3)
             result = await asyncio.wait_for(background, timeout=3)
@@ -505,6 +523,24 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(e.event_type == ExecutionEventType.TOOL_CALL_COMPLETED for e in events), 1)
         self.assertIn("Answer the supplied prompt", str(FakeModelClient.last_messages))
         self.assertEqual(workflow.task_definitions, [])  # Runtime expansion does not edit the saved graph.
+
+    async def test_assigned_workflow_agent_can_list_local_inspection_sources(self):
+        tool = get_tool_catalog_specs()["agency.repo.inspect"].tool_definition
+        client = ScriptedModelClient(self.profile, None, [
+            ModelResponse(content=None, provider="fake", model="fake-model", tool_calls=[
+                ModelToolCall(id="source-list", name=tool.name, arguments={"action": "list"}),
+            ]),
+            "Inspected available sources.",
+        ])
+        self.model_registry.register("fake", lambda profile, env: client)
+        workflow = self._workflow(tool=tool)
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+        result = await self.runtime_registry.start_execution(execution.id)
+        events = await self.execution_store.list_events(execution.id)
+        self.assertEqual(result.status, ExecutionStatus.COMPLETED)
+        self.assertEqual(sum(event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED for event in events), 1)
+        self.assertIn('"sources"', str(FakeModelClient.last_messages))
 
     async def test_trigger_routes_input_to_agent_and_agent_handoff_reaches_task(self):
         self.model_registry.register("fake", lambda profile, env: FakeModelClient(profile, env, scenario="no_tool"))
@@ -596,6 +632,9 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         attempts = []
 
         class LocalModel(OllamaModelClient):
+            async def resident_voice_runner(self, backups):
+                return None
+
             async def agenerate_text(self, messages, **kwargs):
                 attempts.append(self.profile.model)
                 if len(attempts) == 1:

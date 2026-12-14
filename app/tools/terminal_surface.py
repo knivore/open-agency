@@ -19,6 +19,7 @@ from app.tools.consolidation import (
     build_tool_payload, model_tool_schema, normalize_browser_arguments, normalize_desktop_arguments, resolve_action_call,
 )
 from app.tools.names import tool_call_name, tool_display_name, tool_matches_call_name
+from app.tools.system_specs import COMMAND_SYSTEM_TOOL_SPECS
 
 
 CAPABILITY_NAME = "agency_capability"
@@ -60,11 +61,11 @@ class TerminalToolSurface:
         self.command = next((tool for tool in tools if tool.id == _COMMAND_ID), None) if self.enabled else None
         self.capabilities = {tool.id: tool for tool in tools if tool.id != _COMMAND_ID} if self.enabled else {}
 
-    def payload(self) -> list[dict[str, Any]]:
+    def payload(self, *, voice: bool = False) -> list[dict[str, Any]]:
         if not self.enabled:
             return build_tool_payload(self.tools, approval_hint=True)
         payload = build_tool_payload([self.command], approval_hint=True) if self.command else []
-        if payload:
+        if payload and self.command:
             # Auto is host-dependent. Tell the model which syntax it can use
             # before it produces a command for the operator to review.
             shell_hint = (
@@ -74,47 +75,52 @@ class TerminalToolSurface:
                 " Omitting mode uses Bash when installed and sh otherwise. "
                 "Set mode='bash' if the command requires Bash syntax."
             )
-            payload[0]["function"]["description"] += (
-                f" The backend terminal runs on {platform.system()} in the backend filesystem, which can be "
-                "inside a container. Use an equipped host capability for work that needs a different host."
-                + shell_hint + " Omit cwd to use the default workspace."
-            )
+            # Compact only the bundled help. Preserve operator descriptions and nonstandard approval policies.
+            function = payload[0]["function"]
+            if (voice and self.command.implementation.target == "agency.system.command"
+                    and self.command.security.requires_approval
+                    and any(spec["id"] == self.command.id and spec["description"] == self.command.description
+                            for spec in COMMAND_SYSTEM_TOOL_SPECS)):
+                function["description"] = (
+                    f"Run commands in the approved {platform.system()} backend workspace (possibly a container). "
+                    "Check installed programs here with shell lookups. "
+                    "Use scripts and pipes for files, Git, builds, tests or data. Results include exit status "
+                    "and overflow path. Human approval required. Use a host capability for another machine."
+                )
+                if sys.platform != "win32":
+                    shell_hint = " Omitting mode uses Bash or sh."
+            else:
+                function["description"] += (
+                    f" The backend terminal runs on {platform.system()} in the backend filesystem, which can be "
+                    "inside a container. Use an equipped host capability for work that needs a different host."
+                )
+            function["description"] += shell_hint + " Omit cwd to use the default workspace."
         if self.capabilities:
+            # Keep short, grant-scoped shortcuts. Full contracts are returned by search.
             entry_points = {
-                "agency.browser.open": "For live public information, call agency.browser.open with url "
-                                       "set to a trusted public source and extract_mode='text'.",
-                "agency.browser.analyze-screenshot": "For an open managed page image, use agency.browser.analyze-screenshot with text.",
-                "agency.connector.desktop_browser": "For paired Chrome, check agency.connector.desktop_browser with action status.",
-                "agency.connector.desktop_apps": "For open native windows, use agency.connector.desktop_apps.",
-                "agency.workflow.list": "List workflows with agency.workflow.list.",
-                "agency.workflow.run": "Run a workflow with agency.workflow.run and a workflow_id and input_payload.",
-                "agency.workflow.propose-create": "Draft a workflow with agency.workflow.propose-create and a goal.",
-                "agency.memory.list": (
-                    "Look up saved memories with agency.memory.list and a query. "
-                    "Use lesson_workflow_id for validated workflow lessons."
-                ),
-                "agency.memory.remember": (
-                    'Use agency.memory.remember for an explicit request to save new durable information. '
-                    'Set scope to "user" for a personal preference. Confirm from the receipt.'
-                ),
-                "agency.memory.update": (
-                    "For an explicit correction to a saved preference, call agency.memory.update with the existing "
-                    "memory_id and replacement content. If the ID is missing, look it up with agency.memory.list."
-                ),
-                "agency.tool.workspace.verify": (
-                    'Check saved tool tests with agency.tool.workspace.verify and arguments {"candidate_name":"<tool name>"}. '
-                    "Exact tool_id and goal_id also work."
-                ),
+                "agency.repo.inspect": "local repos and folders: agency.repo.inspect (action=list or repo)",
+                "agency.browser.open": "call agency.browser.open with url, extract_mode=text",
+                "agency.browser.analyze-screenshot": "agency.browser.analyze-screenshot (text)",
+                "agency.connector.desktop_browser": "paired Chrome: agency.connector.desktop_browser with action status",
+                "agency.connector.desktop_apps": "agency.connector.desktop_apps",
+                "agency.workflow.list": "agency.workflow.list",
+                "agency.workflow.run": "agency.workflow.run (workflow_id, input_payload)",
+                "agency.workflow.propose-create": "agency.workflow.propose-create (goal)",
+                "agency.agent.models.list": "agency.agent.models.list",
+                "agency.agent.propose-update": "agency.agent.propose-update (patch.model_profile_id or patch.grant_public_github_repository)",
+                "agency.memory.list": "agency.memory.list (query)",
+                "agency.memory.remember": "agency.memory.remember (personal: scope=user)",
+                "agency.memory.update": "agency.memory.update (memory_id, content)",
+                "agency.tool.workspace.verify": "agency.tool.workspace.verify (candidate_name)",
             }
-            routes = " ".join(hint for tool_id, hint in entry_points.items() if tool_id in self.capabilities)
+            routes = "; ".join(hint for tool_id, hint in entry_points.items() if tool_id in self.capabilities)
             payload.append({"type": "function", "function": {
                 "name": CAPABILITY_NAME,
                 "description": (
-                    "Find or call authorized browser, desktop, media, MCP, connector, and workflow operations. "
-                    "Search by operation or exact tool ID. Search '*' to browse all available operations, "
-                    "including custom and MCP tools. Repeat the query with offset=next_offset for more results. "
-                    "Search agency for groups or prefix keywords with a group to narrow a search. "
-                    "Call using tool_id and a JSON arguments object. Tool permissions and reviews apply."
+                    'Search authorized operations by keywords or exact ID for schemas. Search "skills" for reviewed procedures, "agency" for groups, '
+                    "* for all (including MCP), offset=next_offset to page. Call with tool_id and JSON arguments. "
+                    "Reviews apply."
+                    + (' For repo edits, search "skill:local-coding-workflow".' if self.command else "")
                     + (f" {routes}" if routes else "")
                 ),
                 "parameters": deepcopy(_CAPABILITY_PARAMETERS),

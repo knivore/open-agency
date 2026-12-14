@@ -1,8 +1,52 @@
 # Coding Agent
 
-This guide is the canonical reference for Agency's Codex-based coding workflow.
+Open Agency supports local coding through JARVIS and a separate workflow that delegates to the Codex CLI.
 
-The supported path is a `Coder` agent in the frontend/backend agent registry using the approval-gated
+## Local coding with JARVIS
+
+Ask JARVIS to inspect a local Git repository, propose a plan, or implement and verify a focused change. Give it the
+backend-visible project path. With `agency.command.run` assigned, JARVIS can load the
+[local coding workflow](../app/tools/skills/local-coding-workflow/SKILL.md), request review of its commands, and use its
+current model to interpret the results. Start your message with `/skill local-coding-workflow` to load it explicitly.
+The same terminal can inspect Git, apply a patch, and run tests. A planning request calls for read-only commands.
+Docker Compose mounts the backend at `/workspace/open-agency` and the frontend at `/workspace/open-agency-fe`.
+The standard command tool accepts the configured mounts when no explicit path allowlist is set.
+
+Each Coding conversation gets its own Git branch and linked worktree on its first task. It starts from the selected
+repository's committed `HEAD`, so ongoing uncommitted changes stay in their original checkout. Reopening the
+conversation reuses the worktree and its edits. Open Agency places the worktrees under the backend checkout's ignored
+`var/coding-worktrees` directory. In Docker, use Git through the Coding workspace, where the worktree links resolve.
+Reviews and command receipts show the session's actual working directory.
+
+### Inspect other projects from any agent
+
+JARVIS can use `agency.repo.inspect` directly from chat. With `action: list` it discovers visible local
+repositories and read roots. Use the returned alias, an allowed absolute path, or an alias-relative subfolder
+under a read root. Set `REPO_INSPECT_ALLOWED_ROOTS` to comma-separated absolute directories visible to the backend
+or worker. In Docker, mount the selected directories for the runtimes that need them. The inspector handles plain
+folders as well as Git checkouts. For a Coding session's own worktree, use its reviewed terminal.
+
+Workflow agents can receive the same inspector through their assigned tool IDs. JARVIS can propose an agent update
+using `add_tool_ids`, and the normal approval confirms the assignment. For scoped public GitHub access, ask JARVIS
+to grant a named agent read access to an exact repository URL. Review the proposed agent update. It equips the
+shared `agency.github.read` and records the owner, agent, and GitHub repository identity. The same tool can read a
+README, text file, or directory at a selected Git ref. Each read checks the current grant and uses the anonymous
+GitHub API. Removing the tool from the agent ends its scoped reads. For general public pages or private repositories,
+use an equipped browser reader or provider connector with the appropriate access.
+
+The `inspect-project-sources` skill guides source selection from chat. Workflow agents receive tool descriptions
+through their existing runtime.
+
+For local Ollama models, a successful reviewed command with an explicit working directory establishes the active
+project scope. In each applicable directory, Open Agency loads the first usable file in this
+order, `AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`. Guidance closest to the working directory takes precedence
+within the project. Command approvals and tool grants remain in Open Agency's policy.
+
+To exercise the full loop in a disposable repository, run the [Ollama coding trial](../evals/README.md).
+
+## Codex CLI workflow
+
+The delegated path uses a `Coder` agent in the frontend/backend agent registry with the approval-gated
 `agency.command.run` tool. The `Coder` agent should prepare, run, review, and summarize local Codex work through that
 tool instead of relying on a separate backend coding-job package.
 

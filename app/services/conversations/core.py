@@ -65,6 +65,14 @@ from app.runtime.governance.context_health import (
 from app.services.conversations.calendar_evidence import reviewed_calendar_answer
 from app.tools.file_read_evidence import missing_file_from_read, reviewed_file_read, reviewed_read_path
 from app.services.conversations.file_totals import reviewed_column_total, signed_ranking_correction
+from app.services.conversations.coding_worktree import CodingWorktree, coding_project
+from app.tools.implementations.github_repository_access import (
+    GITHUB_GRANT_PATCH, GITHUB_GRANTS, GITHUB_REVIEW, prepare_github_repository_grant, retain_github_grants,
+)
+from app.services.conversations.project_instructions import project_instructions, uses_local_project_model
+from app.services.conversations.skill_discovery import SkillDiscovery
+from app.services.conversations.working_context import WorkingContext
+from app.services.conversations.turn_progress import TurnProgress
 from app.services.conversations.shortage_report import ShortageReport, render_shortages
 from app.services.conversations.transcript import (
     CAPABILITY_GAP_RE, TOOL_INTERFACE_DEFERRAL_RE, TURN_STOP_CLAIM_RE, bounded_execution_evidence, build_model_messages,
@@ -90,6 +98,7 @@ from app.services.agent_tools import (
     SYSTEM_AGENT_GET_TOOL_ID,
     SYSTEM_AGENT_LIST_TOOL_ID,
     SYSTEM_AGENT_MANAGEMENT_TARGET,
+    SYSTEM_AGENT_MODEL_LIST_TOOL_ID,
     SYSTEM_AGENT_PROPOSE_UPDATE_TOOL_ID,
     SYSTEM_COMMAND_RUN_TOOL_ID,
     SYSTEM_CONNECTOR_INSTALLATIONS_TOOL_ID,
@@ -140,6 +149,7 @@ from app.services.document_ingestion import DIRECT_CONTEXT_MAX_TOKENS
 from app.services.executions import ExecutionService
 from app.services.integrations_registry import IntegrationsRegistryService
 from app.services.main_agent_setup.service import MainAgentSetupService
+from app.services.models import ModelCatalogService
 from app.services.memory import (
     HANDOFF_TOOL_OUTCOMES_TITLE, STANDING_MEMORY_INSTRUCTION_RE, TEMPORARY_MEMORY_DETAIL_RE,
     MemoryPermissionError, MemoryPolicyError, MemoryService,
@@ -154,7 +164,7 @@ from app.services.workflow_result_delivery import workflow_conversation_result
 from app.services.workflow_validation import WorkflowValidationService
 from app.services.workflows import WorkflowService
 from app.tools.capability_guidance import (
-    FULL_MAIN_AGENT_CONTRACT, TERMINAL_FIRST_INSTRUCTIONS, guidance_for_operation,
+    BRIEF_TERMINAL_INSTRUCTIONS, FULL_MAIN_AGENT_CONTRACT, TERMINAL_FIRST_INSTRUCTIONS, guidance_for_operation,
 )
 from app.tools.consolidation import action_bindings
 from app.tools.names import make_tool_call_name, tool_call_name, tool_display_name, tool_matches_call_name
@@ -178,7 +188,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 from app.services.conversation_turn_control import APPROVAL_FOLLOWUP, ConversationTurnStopped, approval_turn_id, \
-    marker_id, require_turn_running, run_when_foreground_idle, turn_stopped
+    marker_id, require_turn_running, run_when_foreground_idle, track_foreground_response, turn_stopped
 
 CURRENT_CONVERSATION_TURN_ID: ContextVar[str | None] = ContextVar("current_conversation_turn_id", default=None)
 
@@ -354,7 +364,8 @@ LINKED_PAGE_PROHIBITED_RE = re.compile(
     re.IGNORECASE,
 )
 TERMINAL_DIRECTORY_LIST_RE = re.compile(
-    r"\s*(?:ls(?:\s+-[A-Za-z0-9]+)*|Get-ChildItem(?:\s+-Name)?)(?:\s+\.)?\s*",
+    r"\s*(?:ls(?:\s+-[A-Za-z0-9]+)*|Get-ChildItem(?:\s+-Name)?|dir(?:\s+/b)?)"
+    r"(?:\s+[\w./:\\*?-]+)?(?:\s*\|\s*grep(?:\s+-i)?\s+[\w.-]+)?\s*",
     re.IGNORECASE,
 )
 SPOKEN_START_TIME_CHANGE_RE = re.compile(
@@ -377,8 +388,9 @@ FILE_CALCULATION_REQUEST_RE = re.compile(
 )
 FILE_CALCULATION_SOURCE_RE = re.compile(r"\b(?:file|spreadsheet|csv|tsv|column|rows?)\b", re.IGNORECASE)
 TERMINAL_CALCULATION_REQUEST_RE = re.compile(
-    r"(?:^|[.!?]\s+|(?:,|\band)\s+then\s+)(?:please[\s,]+)?"
+    r"(?:(?:^|[.!?]\s+)(?:then\s+)?|(?:,|\band)\s+then\s+)(?:please[\s,]+)?"
     r"(?:use\s+(?:the\s+)?(?:terminal|shell)\s+to\s+(?:calculate|compute|sum|count|add)\b"
+    r"|verify\s+(?:the\s+)?calculation\s+(?:in|using|with)\s+(?:the\s+)?(?:terminal|shell)\b"
     r"|(?:run|execute)\s+(?:a\s+)?(?:terminal|shell)\s+command\s+(?:to|that)\s+"
     r"(?:calculates?|computes?|sums?|counts?|adds?)\b)",
     re.IGNORECASE,
@@ -538,7 +550,8 @@ def _terminal_fallback_pending(user_request: str, result: Any) -> bool:
                                    command[lookup.end():], re.IGNORECASE):
         return False
     output = str(result.get("stdout") or "").strip()
-    if re.fullmatch(rf"{re.escape(lookup['program'])}\s+(?:not found|is not installed)\.?", output, re.IGNORECASE):
+    if re.fullmatch(rf"{re.escape(lookup['program'])}\s+(?:not found(?: in PATH)?|is not installed)\.?",
+                    output, re.IGNORECASE):
         return True  # An echo or equivalent fallback can mask the lookup's nonzero exit status.
     if output.strip("-\r\n \t"):
         return False
@@ -550,20 +563,20 @@ def _terminal_fallback_pending(user_request: str, result: Any) -> bool:
                 and not re.search(r"(?<!2)>", command))
 
 
-def _terminal_fallback_listing(user_request: str, receipt: dict[str, Any]) -> dict[str, str] | None:
-    """List the already-reviewed working directory when the fallback file was described without a path."""
-    if re.search(r"\b[\w.-]+\.(?:ics|csv|tsv|txt|json|ya?ml|md|xlsx?)\b", user_request, re.IGNORECASE):
-        return None
-    return _terminal_directory_listing(receipt)
+def _listed_fallback_pending(request: str, receipts: list[Any]) -> bool:
+    """Walk back over consecutive listings to the unresolved lookup in this turn."""
+    for depth, result in enumerate(reversed(receipts)):
+        if not isinstance(result, dict) or not TERMINAL_DIRECTORY_LIST_RE.fullmatch(str(result.get("command") or "")):
+            return depth > 0 and _terminal_fallback_pending(request, result)
+    return False
 
 
-def _terminal_directory_listing(receipt: dict[str, Any]) -> dict[str, str] | None:
-    cwd, mode, shell = receipt.get("cwd"), receipt.get("mode"), receipt.get("shell")
-    if not isinstance(cwd, str) or not cwd or not isinstance(mode, str) or not isinstance(shell, str):
-        return None
-    command = {"bash": "ls -1", "sh": "ls -1", "zsh": "ls -1", "cmd": "dir /b",
-               "pwsh": "Get-ChildItem -Name", "powershell": "Get-ChildItem -Name"}.get(shell)
-    return {"command": command, "cwd": cwd, "mode": mode} if command else None
+def _pending_fallback_read(request: str, receipts: list[Any], draft: str) -> bool:
+    if not receipts:
+        return False
+    # A listing can establish which choices to offer before committing to a read.
+    return (_terminal_fallback_pending(request, receipts[-1])
+            or (not draft.rstrip().endswith(("?", "？")) and _listed_fallback_pending(request, receipts)))
 
 
 def _terminal_has_web_link(result: Any) -> bool:
@@ -784,7 +797,29 @@ class ConversationService:
         return await self.context.conversation_repo.get(conversation_id)
 
     async def update_conversation(self, conversation_id: str, patch: dict[str, Any]) -> Conversation | None:
+        if "metadata" in patch:
+            conversation = await self.context.conversation_repo.get(conversation_id)
+            project = coding_project(conversation)
+            if project or isinstance(patch["metadata"], dict) and "coding_workspace" in patch["metadata"]:
+                metadata = dict(patch["metadata"] or {})
+                metadata.pop("coding_workspace", None)
+                if project:
+                    metadata["coding_workspace"] = project
+                patch = {**patch, "metadata": metadata}
         return await self.context.conversation_repo.update(conversation_id, patch)
+
+    async def _require_coding_command_scope(
+        self, conversation_id: str, tool: ToolDefinition, arguments: dict[str, Any],
+    ) -> None:
+        if tool.id != SYSTEM_COMMAND_RUN_TOOL_ID:
+            return
+        conversation = await self.context.conversation_repo.get(conversation_id)
+        if not coding_project(conversation):
+            return
+        worktree = CodingWorktree.for_session(conversation, tool)
+        if worktree.command_arguments(arguments, tool) != arguments:
+            raise ToolExecutionError("Request a new command review with the absolute Coding worktree path.")
+        await asyncio.to_thread(worktree.require_ready)
 
     async def post_message(
             self, conversation_id: str, payload: dict[str, Any], *, voice_submission: VoiceSubmission | None = None,
@@ -965,6 +1000,8 @@ class ConversationService:
             )
 
         task = asyncio.create_task(complete())
+        track_foreground_response(task)
+
         def _log_unhandled_failure(done: asyncio.Task[dict[str, Any]]) -> None:
             try:
                 done.result()
@@ -1311,6 +1348,7 @@ class ConversationService:
                  if self._policy().tool_is_visible_to_user(tool, conversation.created_by_user_id)]
         instructions = await self._compose_main_agent_instructions(
             agent=agent, profile=profile, compact=self._direct_reply_tool_surface(tools).enabled,
+            model_profile=model_profile,
         )
         latest_user_message = next((item for item in reversed(history) if item.role == ConversationRole.USER), None)
         direct_document_context = await self._direct_document_context(latest_user_message)
@@ -1423,6 +1461,9 @@ class ConversationService:
             reviewed_tool = await self.context.tool_repo.get(proposed_payload.get("tool_id") or "")
             if reviewed_tool is not None:
                 try:
+                    await self._require_coding_command_scope(
+                        approval.conversation_id, reviewed_tool, proposed_payload.get("arguments") or {},
+                    )
                     require_reviewed_generated_tool(reviewed_tool, metadata)
                     await require_reviewed_generated_workspace(
                         self.context, reviewed_tool.id, proposed_payload.get("arguments") or {}, metadata,
@@ -4803,7 +4844,9 @@ class ConversationService:
             )
             return {"assistant_message": assistant_message.model_dump(mode="json")}
 
-        if request.get("workflow_id") and "procedure_binding" not in request:
+        patch = request.get("patch")
+        github_grant = isinstance(patch, dict) and GITHUB_GRANT_PATCH in patch
+        if request.get("workflow_id") and "procedure_binding" not in request and not github_grant:
             return await self._create_embedded_agent_update_proposal(
                 profile=profile, conversation_id=conversation_id, origin_message_id=origin_message_id,
                 request=request, requesting_agent_id=requesting_agent_id,
@@ -4820,17 +4863,32 @@ class ConversationService:
             return {"assistant_message": assistant_message.model_dump(mode="json")}
 
         procedure_review = None
+        model_review = None
+        github_review = None
         approval_id = str(uuid4())
         try:
             conversation = await self.context.conversation_repo.get(conversation_id)
-            if "procedure_binding" in request:
+            if github_grant:
+                if (set(patch) != {GITHUB_GRANT_PATCH} or request.get("workflow_id")
+                        or source_execution_id or requesting_agent_id not in {None, profile.agent_id}
+                        or any(field in request for field in ("agent", "procedure_binding"))):
+                    raise ValueError("Review a public GitHub grant by itself from Main Agent chat.")
+                origin = await self.context.conversation_message_repo.get(origin_message_id)
+                if not origin or origin.conversation_id != conversation_id or origin.role != ConversationRole.USER:
+                    raise ValueError("A public GitHub grant needs an explicit repository in the current user's message.")
+                proposed_agent, github_review = await prepare_github_repository_grant(
+                    self.context, agent=current, owner=conversation.created_by_user_id if conversation else None,
+                    request_text=origin.plain_text or "", value=patch[GITHUB_GRANT_PATCH], approval_id=approval_id,
+                )
+            elif "procedure_binding" in request:
                 if current.id != profile.agent_id or request.get("workflow_id") or "patch" in request or "agent" in request:
                     raise ValueError("Review a procedure by itself on the current Main Agent.")
                 proposed_agent, procedure_review = await ReviewedProcedures(self.context).prepare(
                     current, conversation, request["procedure_binding"], approval_id,
                 )
             else:
-                proposed_agent = self._agent_from_update_request(current=current, request=request)
+                proposed_agent = retain_github_grants(current, self._agent_from_update_request(current=current, request=request))
+                model_review = await self._agent_model_review(current, proposed_agent, conversation)
                 if current.metadata.get(BINDINGS_KEY) != proposed_agent.metadata.get(BINDINGS_KEY):
                     metadata = {**proposed_agent.metadata}
                     metadata.pop(BINDINGS_KEY, None)
@@ -4870,6 +4928,10 @@ class ConversationService:
 
         summary = request.get("summary") or f"Update agent '{current.name}'."
         diff_summary = request.get("diff_summary") or self._agent_update_diff_summary(current, proposed_agent)
+        if github_review:
+            summary = f"Grant '{current.name}' public GitHub read access to {github_review['repository']}."
+            diff_summary = f"Allow anonymous read-only access to {github_review['repository']}."
+            diff_rows.append({"path": GITHUB_REVIEW, "current": None, "proposed": github_review})
         if procedure_review is not None:
             selection = procedure_review["selection"]
             diff_summary = (
@@ -4877,6 +4939,11 @@ class ConversationService:
                 if selection["version_id"] else "Remove this owner's active Persona procedure."
             )
             diff_rows.append({"path": "reviewed_procedure", "current": None, "proposed": procedure_review})
+        if model_review is not None:
+            previous = model_review["previous"]
+            selected = model_review["selected"]
+            diff_summary = f"Change {current.display_name or current.name} from {previous} to {selected}."
+            diff_rows.append({"path": "model", "current": previous, "proposed": selected})
         approval_origin_metadata = await self._approval_origin_metadata(origin_message_id)
         approval = ApprovalRequest(
             id=approval_id,
@@ -4895,6 +4962,8 @@ class ConversationService:
                 "expected_agent": current_payload,
                 "diff": diff_rows,
                 **({"procedure_review": procedure_review} if procedure_review is not None else {}),
+                **({"model_review": model_review} if model_review is not None else {}),
+                **({GITHUB_REVIEW: github_review} if github_review is not None else {}),
             },
             metadata={
                 "action": "agent_update",
@@ -4940,6 +5009,7 @@ class ConversationService:
             return {"status": "not_found", "error": "Workflow-local agent not found."}
         try:
             proposed = self._agent_from_update_request(current=current, request=request)
+            model_review = await self._agent_model_review(current, proposed, conversation, workflow_local=True)
             from app.services.agent_tool_assignments import validate_added_tools
             await validate_added_tools(self.context.tool_repo, current.tool_ids, proposed.tool_ids,
                                        context=self.context, owner_user_id=owner,
@@ -4969,6 +5039,7 @@ class ConversationService:
                              **({"tool_test_goal_id": request["tool_test_goal_id"]} if request.get(
                                  "tool_test_goal_id") else {}),
                              "expected_workflow": workflow.model_dump(mode="json"),
+                             **({"model_review": model_review} if model_review is not None else {}),
                              **({"source_execution_id": source_execution_id,
                                  "source": "workflow_agent"} if source_execution_id else {})}})
             result["approval_request"] = saved.model_dump(mode="json")
@@ -5000,11 +5071,51 @@ class ConversationService:
             raise ConversationApprovalStateError("Workflow-local agent no longer exists")
         from app.services.agent_tool_assignments import validate_added_tools
         try:
+            model_review = await self._agent_model_review(before, after, conversation, workflow_local=True)
+            if model_review != approval.metadata.get("model_review"):
+                raise ValueError("The selected model changed. Request a fresh agent update.")
             await validate_added_tools(self.context.tool_repo, before.tool_ids, after.tool_ids,
                                        context=self.context, owner_user_id=owner,
                                        test_goal_id=approval.metadata.get("tool_test_goal_id"))
         except ValueError as exc:
             raise ConversationApprovalStateError(str(exc)) from exc
+
+    async def _agent_model_review(
+            self, current: AgentDefinition, proposed: AgentDefinition, conversation: Conversation | None,
+            *, workflow_local: bool = False,
+    ) -> dict[str, Any] | None:
+        if current.model_profile_id == proposed.model_profile_id:
+            return None
+        active = await MainAgentSetupService(self.context).get_active_main_agent_profile()
+        if active and not active.policy.get("can_manage_agents", True):
+            raise ValueError("Main-agent policy disables agent model changes.")
+        main = active if active and not workflow_local and active.agent_id == current.id else None
+        if main:
+            owner = await self.context.user_repo.get(conversation.created_by_user_id) if (
+                conversation and conversation.created_by_user_id
+            ) else None
+            if owner is None or owner.status.value != "active" or "admin" not in owner.roles:
+                raise ValueError("An administrator must request and review a Main Agent model change.")
+            if not proposed.model_profile_id:
+                raise ValueError("The Main Agent requires a saved model profile.")
+
+        selected = await self.context.model_profile_repo.get(proposed.model_profile_id) if proposed.model_profile_id else None
+        if proposed.model_profile_id is not None and selected is None:
+            raise ValueError("Select a saved model profile ID. Use Find Agent Models to see available profiles.")
+        previous_id = main.default_model_profile_id if main else current.model_profile_id
+        previous = await self.context.model_profile_repo.get(previous_id) if previous_id else None
+        profile_sha256 = None
+        if selected:
+            profile_sha256 = sha256(json.dumps(selected.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+        return {
+            "previous": previous.model if previous else previous_id or "the workflow default",
+            "selected": selected.model if selected else "the workflow default",
+            "profile_sha256": profile_sha256,
+            **({"main_profile": {
+                "id": main.id, "default_workflow_id": main.default_workflow_id,
+                "default_model_profile_id": main.default_model_profile_id,
+            }} if main else {}),
+        }
 
     def _agent_from_update_request(
             self,
@@ -5890,7 +6001,9 @@ class ConversationService:
     ) -> tuple[RoutingPolicyOutcome | None, list[ToolDefinition], dict[str, Any]]:
         """Route a direct reply without allowing the router to expand the agent's tool allowlist."""
         settings = get_settings()
-        baseline_schema_bytes, baseline_schema_tokens = self._measure_direct_reply_tool_schemas(tools)
+        baseline_schema_bytes, baseline_schema_tokens = self._measure_direct_reply_tool_schemas(
+            tools, voice=prioritize_voice,
+        )
         metadata: dict[str, Any] = {
             "available_tool_count": len(tools),
             "estimated_baseline_tool_schema_bytes": baseline_schema_bytes,
@@ -6080,10 +6193,11 @@ class ConversationService:
         executor_tools = planned_tools if authoritative and not retain_main_agent_tools else tools
         full_catalogue = outcome.decision.execution_mode == ExecutionMode.FULL_AGENT
         planned_schema_bytes, planned_schema_tokens = self._measure_direct_reply_tool_schemas(
-            planned_tools, terminal_first=full_catalogue,
+            planned_tools, terminal_first=full_catalogue, voice=prioritize_voice,
         )
         executor_schema_bytes, _ = self._measure_direct_reply_tool_schemas(
             executor_tools, terminal_first=not authoritative or full_catalogue or retain_main_agent_tools,
+            voice=prioritize_voice,
         )
         metadata.update(
             {
@@ -6311,7 +6425,9 @@ class ConversationService:
                     model_profile_id = specialist_profile.id
         procedure_prompt = ""
         procedure = {}
+        skills = None
         if conversation is not None and not specialist_route and execution_agent and execution_agent.id == profile.agent_id:
+            skills = SkillDiscovery(self.context, conversation, execution_agent)
             procedure_prompt, procedure = await ReviewedProcedures(self.context).for_turn(
                 execution_agent, conversation, latest_user_text,
             )
@@ -6398,6 +6514,7 @@ class ConversationService:
             instructions = await self._compose_main_agent_instructions(
                 agent=execution_agent,
                 profile=profile,
+                model_profile=execution_model_profile,
                 compact=self._direct_reply_tool_surface(
                     tools, terminal_first=terminal_first,
                 ).enabled,
@@ -6477,6 +6594,7 @@ class ConversationService:
             tools=tools,
             turn_memory_prompt=turn_memory_prompt,
             task_guidance=(latest_user_message.id, procedure_prompt) if latest_user_message and procedure_prompt else None,
+            skills=skills,
             terminal_first=terminal_first,
             routing_metadata=routing_metadata,
             max_tool_iterations=(
@@ -6883,8 +7001,12 @@ class ConversationService:
             profile_id: str,
             approval: ApprovalRequest,
             target: dict[str, Any],
+            working_notes: dict[str, str] | None = None,
     ) -> ConversationMessage:
         turn_id = await approval_turn_id(self.context, approval)
+        metadata = {"profile_id": profile_id, **({"turn_id": turn_id} if turn_id else {})}
+        if working_notes:
+            metadata["working_notes"] = dict(working_notes)
         message = await self.context.conversation_message_repo.create(
             ConversationMessage(
                 conversation_id=conversation_id,
@@ -6899,7 +7021,7 @@ class ConversationService:
                     "status": approval.status.value,
                     "target": target,
                 },
-                metadata=self._metadata_with_turn({"profile_id": profile_id, **({"turn_id": turn_id} if turn_id else {})}),
+                metadata=self._metadata_with_turn(metadata),
             )
         )
         await self.context.conversation_event_broker.publish(
@@ -6978,6 +7100,8 @@ class ConversationService:
             arguments: dict[str, Any],
             tool_call_id: str,
             origin_message_id: str | None,
+            working_notes: dict[str, str] | None = None,
+            turn_progress: TurnProgress | None = None,
     ) -> dict[str, Any]:
         redacted_arguments = self._redact_tool_arguments(tool, arguments)
         approval_origin_metadata = await self._approval_origin_metadata(origin_message_id)
@@ -7001,6 +7125,7 @@ class ConversationService:
                 "redacted_arguments": redacted_arguments,
             },
             metadata={"action": "tool_execution", "delivery": "direct", **approval_origin_metadata,
+                      **({"turn_progress": turn_progress.checkpoint()} if turn_progress else {}),
                       **revision_metadata},
         )
         created = await self.context.conversation_approval_repo.create(approval)
@@ -7008,6 +7133,7 @@ class ConversationService:
             conversation_id=conversation_id,
             profile_id=profile.id,
             approval=created,
+            working_notes=working_notes,
             target={
                 "type": created.target_type.value,
                 "id": created.target_id,
@@ -7109,6 +7235,7 @@ class ConversationService:
         try:
             # Recheck at application as well as acceptance: the registry can
             # change while the approved continuation is awaiting dispatch.
+            await self._require_coding_command_scope(approval.conversation_id, tool, arguments)
             from app.services.generated_tool_tools import (
                 WORKSPACE_APPROVAL_FINGERPRINT, require_reviewed_generated_tool, require_reviewed_generated_workspace,
             )
@@ -7161,6 +7288,10 @@ class ConversationService:
             background_tasks.add_task(self._continue_approved_tool_reply, approval)
             follow_up = {"continuation_status": "pending"}
         else:
+            if tool.id == SYSTEM_COMMAND_RUN_TOOL_ID and arguments.get("cwd"):
+                await self.context.conversation_approval_repo.update(
+                    approval.id, {"metadata": {**approval.metadata, RECEIPT_ID_KEY: tool_result_message.id}},
+                )
             profile = await self._resolve_main_profile(approval.conversation_id)
             follow_up = await self._generate_assistant_reply(profile=profile, conversation_id=approval.conversation_id)
         return {
@@ -8408,6 +8539,9 @@ class ConversationService:
             conversation = await self.context.conversation_repo.get(approval.conversation_id)
             if procedure_review := payload.get("procedure_review"):
                 await ReviewedProcedures(self.context).validate_review(conversation, procedure_review)
+            model_review = await self._agent_model_review(current, proposed, conversation)
+            if model_review != payload.get("model_review"):
+                raise ValueError("The selected model changed. Request a fresh agent update.")
             await validate_added_tools(self.context.tool_repo, current.tool_ids, proposed.tool_ids,
                                        context=self.context,
                                        owner_user_id=conversation.created_by_user_id if conversation else None,
@@ -8435,16 +8569,18 @@ class ConversationService:
             proposed = proposed.model_copy(update={"id": current.id})
         saved = self._agent_with_provenance(
             proposed, approval=approval, action="agent_update", decision="approved",
-            fallback_metadata=current.metadata,
+            fallback_metadata={key: value for key, value in current.metadata.items() if key != GITHUB_GRANTS},
         )
         # The preflight above improves the review error. Only this conditional
         # database write protects against another editor racing that preflight.
+        payload = approval.proposed_payload or {}
+        main_profile = (payload.get("model_review") or {}).get("main_profile")
         applied = await self.context.agent_repo.save_if_definition(
-            saved, (approval.proposed_payload or {})["expected_agent"]
+            saved, payload["expected_agent"], **({"main_profile": main_profile} if main_profile else {}),
         )
         if not applied:
             raise ConversationApprovalStateError(
-                "The agent changed during approval. No agent update was applied; request a fresh proposal."
+                "The agent or linked Main Agent setup changed during approval. Request a fresh proposal."
             )
         if not approval.proposed_payload.get("procedure_review"):
             await self._sync_agent_definition_into_workflows(saved)
@@ -8957,12 +9093,18 @@ class ConversationService:
             token_budget: int | None = None,
             turn_memory_prompt: str | None = None,
             task_guidance: tuple[str, str] | None = None,
+            skills: SkillDiscovery | None = None,
     ) -> dict[str, Any]:
         actual_tool_ids: list[str] = []
         conversation_record = await self.context.conversation_repo.get(conversation_id)
         conversation_owner_user_id = (
             conversation_record.created_by_user_id if conversation_record is not None else None
         )
+        project_evidence = {}
+        worktree = None
+        working_context = None
+        progress = None
+        budget_stop = None
 
         async def record_routing_evaluation() -> None:
             if not routing_metadata or not routing_metadata.get("routing_mode"):
@@ -9003,6 +9145,20 @@ class ConversationService:
         async def finish(result: dict[str, Any]) -> dict[str, Any]:
             """Record one terminal routing comparison before returning any model outcome."""
             await record_routing_evaluation()
+            if project_evidence and "text" in result:
+                result["metadata"] = {**(result.get("metadata") or {}), "project_instructions": project_evidence}
+            if worktree and "text" in result:
+                result["metadata"] = {**(result.get("metadata") or {}),
+                                      "coding_worktree": {"path": str(worktree.path), "branch": worktree.branch}}
+            if skills and skills.loaded and "text" in result:
+                result["metadata"] = {**(result.get("metadata") or {}), "loaded_skills": skills.loaded}
+            if working_context and working_context.notes and "text" in result:
+                result["metadata"] = {**(result.get("metadata") or {}), "working_notes": working_context.notes}
+            if progress and "text" in result and (budget_stop or progress.rounds > TurnProgress.DEFAULT):
+                result["metadata"] = {**(result.get("metadata") or {}), "turn_usage": {
+                    "model_calls": progress.rounds, "tokens": progress.tokens,
+                    "active_seconds": round(progress.seconds, 3), "stop_reason": budget_stop,
+                }}
             return result
 
         if model_profile is not None:
@@ -9041,6 +9197,39 @@ class ConversationService:
                     if approval is not None:
                         return await finish(approval)
                 tool_surface = self._direct_reply_tool_surface(tools, terminal_first=terminal_first)
+                if photo_origin is not None:
+                    skills = None
+                coding_note = ""
+                if coding_project(conversation_record) and latest_user_message and photo_origin is None:
+                    command_tool = next((tool for tool in tools if tool.id == SYSTEM_COMMAND_RUN_TOOL_ID), None)
+                    if command_tool is None or not (await self._policy().check_tool_execution_channel(conversation_id)).allowed:
+                        return await finish({"text": "This Coding session needs a granted, reviewable terminal to use its worktree."})
+                    try:
+                        worktree = CodingWorktree.for_session(conversation_record, command_tool)
+                        await asyncio.to_thread(worktree.ensure)
+                    except ToolExecutionError as error:
+                        worktree = None
+                        return await finish({"text": str(error)})
+                    coding_note = worktree.guidance(plan=latest_user_message.metadata.get("coding_mode") == "plan")
+                    instructions = f"{instructions or ''}\n\n{coding_note}".strip()
+                if skills and latest_user_message and tool_surface.enabled:
+                    request = latest_user_message.plain_text or ""
+                    invoked_skill = skills.invoked(
+                        "/skill local-coding-workflow" if coding_note else request,
+                        [tool.id for tool in tool_surface.tools],
+                    )
+                    if invoked_skill:
+                        instructions = f"{instructions or ''}\n\n{invoked_skill}".strip()
+                local_terminal = (photo_origin is None and conversation_record is not None
+                                  and tool_surface.command is not None and uses_local_project_model(client)
+                                  and (await self._policy().check_tool_execution_channel(conversation_id)).allowed)
+                if local_terminal:
+                    guidance, project_evidence = await project_instructions(
+                        self.context, conversation_record, tool_surface.command,
+                        worktree=worktree.path if worktree else None,
+                    )
+                    if guidance:
+                        instructions = f"{instructions or ''}\n\n{guidance}".strip()
                 workflow_launch_tool = next((tool for tool in tools if tool.id == SYSTEM_WORKFLOW_RUN_TOOL_ID), None)
                 launch_call = ""
                 if workflow_launch_tool is not None:
@@ -9062,13 +9251,27 @@ class ConversationService:
                                 "If a required input is missing, ask for it."
                             )
                             instructions = f"{instructions}\n\n{hint}" if instructions else hint
+                # Spoken commands lose quoting. Keep the prerequisite beside the request on the
+                # initial call only. Owner-reviewed procedures already supply their own guidance.
+                if (local_terminal and spoken_request and followup_id is None and not task_guidance
+                        and latest_user_message and model_profile.provider == "ollama"):
+                    request_text = latest_user_message.plain_text or ""
+                    if (TERMINAL_FALLBACK_REQUEST_RE.search(request_text)
+                            and not PLAN_ONLY_REQUEST_RE.search(request_text)
+                            and not TERMINAL_VERIFICATION_OPT_OUT_RE.search(request_text)):
+                        task_guidance = (latest_user_message.id, (
+                            "Terminal guidance: If the user gave a program lookup command, check it exactly as given "
+                            "before any conditional file access."))
                 messages = build_model_messages(
                     instructions=instructions, history=history, workflow_outcomes=workflow_outcomes,
                     photo_origin=photo_origin, task_guidance=task_guidance,
                 )
                 if model_profile.provider == "ollama":
                     group_pending_user_messages(messages)
-                tool_payload = tool_surface.payload()
+                tool_payload = tool_surface.payload(voice=spoken_request and model_profile.provider == "ollama")
+                if local_terminal and tool_surface.capabilities:
+                    working_context = WorkingContext(messages, history)
+                    working_context.equip(tool_payload)
                 routing_metadata = routing_metadata or {}
                 completion_candidates = [value for value in (model_profile.max_tokens, token_budget) if
                                          value is not None]
@@ -9086,7 +9289,14 @@ class ConversationService:
                     # Put the active request boundary after historical records.
                     # Every provider call below must first pass this exact turn's
                     # durable Stop check, including calls after a correction.
+                    local_boundary = ("The latest request is active. Never replay stopped actions. "
+                                      "Respect the requested answer format.")
+                    if followup_id and working_context and working_context.current:
+                        local_boundary = ("Never replay stopped actions. If the user asks for only a value, "
+                                          "output that value alone. Follow their format exactly.")
                     messages.append(ModelMessage(role="system", name="current_assistant_turn", content=(
+                        local_boundary
+                        if tool_surface.enabled and model_profile.provider == "ollama" else
                         f"Current active assistant turn: {turn_id}. Latest user message: {latest_user_message_id}. "
                         "Runtime checks confirm this turn is running before each model/tool step. "
                         "Earlier cancellation notices and assistant claims describe prior turns, not this request. "
@@ -9110,16 +9320,16 @@ class ConversationService:
                     FILE_CALCULATION_REQUEST_RE.search(latest_user_text) is not None
                     or SPOKEN_ADD_REQUEST_RE.search(latest_user_text) is not None
                 )
-                spoken_terminal_available = (
-                    spoken_request and tool_surface.command is not None
+                terminal_available = (
+                    tool_surface.command is not None
                     and PLAN_ONLY_REQUEST_RE.search(latest_user_text) is None
                     and TERMINAL_VERIFICATION_OPT_OUT_RE.search(latest_user_text) is None
                 )
                 terminal_calculation_requested = (
-                    spoken_terminal_available and TERMINAL_CALCULATION_REQUEST_RE.search(latest_user_text) is not None
+                    terminal_available and TERMINAL_CALCULATION_REQUEST_RE.search(latest_user_text) is not None
                 )
                 file_ranking_requested = (
-                    spoken_terminal_available and spoken_calculation and model_profile.provider == "ollama"
+                    terminal_available and spoken_calculation and model_profile.provider == "ollama"
                     and FILE_RANKING_REQUEST_RE.search(latest_user_text) is not None
                 )
                 if spoken_request:
@@ -9225,12 +9435,16 @@ class ConversationService:
                 terminal_results = []
                 if tool_surface.command is not None:
                     terminal_results = [
-                        item.content.get("result") for item in reversed(history)
+                        item.content.get("result") for item in history
                         if item.message_type == ConversationMessageType.TOOL_RESULT
                         and item.tool_call_id in current_tool_call_ids and isinstance(item.content, dict)
                         and item.content.get("tool_id") == tool_surface.command.id
                     ]
-                latest_terminal_result = terminal_results[0] if terminal_results else None
+                latest_terminal_result = terminal_results[-1] if terminal_results else None
+                if local_terminal and _listed_fallback_pending(latest_user_text, terminal_results):
+                    messages.append(ModelMessage(role="system", name="fallback_source_evidence", content=(
+                        "The last receipt shows directory entries only. For file contents, request a read through "
+                        "run_command now. If the choice is ambiguous, ask which file.")))
                 reread = _requested_file_recheck(latest_user_text) if tool_surface.command is not None else None
                 previous_file = _previous_file_to_recheck(
                     reread, history, origin_id=latest_user_message_id, command_id=tool_surface.command.id,
@@ -9339,10 +9553,18 @@ class ConversationService:
                 )
                 finalize_shortages = False
                 memory_lookup_misses: list[bool] = []
-                # Full-agent setup needs room for inspection, comparison and a
-                # concrete review. Explicit router limits remain authoritative.
-                tool_round_limit = max_tool_iterations or 8
-                for round_index in range(tool_round_limit + 1):
+                # Explicit routing limits are authoritative. Only a local terminal-first
+                # turn can earn more rounds from new evidence, including after review.
+                tool_round_limit = max_tool_iterations if max_tool_iterations is not None else TurnProgress.DEFAULT
+                ceiling = tool_round_limit
+                if local_terminal and tool_surface.enabled and max_tool_iterations is None and token_budget is None:
+                    progress = await TurnProgress.resume(self.context, conversation_id, active_turn_id, history, followup_id)
+                    tool_round_limit = max(0, tool_round_limit - progress.rounds)
+                    ceiling = max(0, TurnProgress.MAX_ROUNDS - progress.rounds)
+                meter = None
+                empty_reply_retry = False
+                retry_without_thinking = False
+                for round_index in range(ceiling + 1):
                     await require_turn_running(self.context, conversation_id, CURRENT_CONVERSATION_TURN_ID.get())
                     linked_source_step = None
                     if (linked_page_requested and not browser_already_attempted
@@ -9377,6 +9599,30 @@ class ConversationService:
                             verified = reviewed_column_total(latest_user_text, latest_terminal_result)
                         if verified is not None and not terminal_calculation_required:
                             return await finish({"text": verified})
+                    if round_index == 0 and working_context and (working_context.current or working_context.overview):
+                        space = estimate_context_health(
+                            messages, model_profile=model_profile, reserved_completion_tokens=completion_budget,
+                            tools=tool_payload or None,
+                        )
+                        if working_context.current and space.status in {"critical", "overflow"}:
+                            working_context.fit_current()
+                        elif not working_context.current:
+                            working_context.show_overview(space.remaining_context_tokens)
+                    if progress:
+                        projected = None
+                        if progress.rounds >= TurnProgress.DEFAULT:
+                            projected = estimate_context_health(
+                                messages, model_profile=model_profile, reserved_completion_tokens=completion_budget,
+                                tools=tool_payload or None,
+                            )
+                        budget_stop = progress.stop_reason(projected)
+                        if budget_stop:
+                            tool_round_limit = round_index
+                        elif projected:
+                            tool_round_limit = ceiling
+                        if progress.repeats == 2 and not budget_stop:
+                            messages.append(ModelMessage(role="system", name="repeated_failure", content=(
+                                "The same request failed twice. Change approach or explain the blocker.")))
                     final_answer_round = round_index == tool_round_limit
                     if final_answer_round and not finalize_shortages:
                         tool_payload = []
@@ -9397,17 +9643,33 @@ class ConversationService:
                                 payload={"provider_input_budget": input_budget}, agent_id=profile.agent_id)
                         await require_turn_running(self.context, conversation_id, CURRENT_CONVERSATION_TURN_ID.get())
                     model_request_id = str(uuid4())
+                    if local_terminal and (current_tool_call_ids or working_context and working_context.entries
+                                           or round_index >= tool_round_limit - 2):
+                        # Reserve space for the estimate itself. Refresh a single slot across rounds.
+                        if meter is None:
+                            meter = ModelMessage(role="system", name="context_meter", content="")
+                            messages.append(meter)
+                        meter.content = f"Tool rounds left: {tool_round_limit - round_index}."
+                        window = resolve_model_context_window(model_profile)
+                        if window:
+                            meter.content += f" Approximate free context tokens: {window}."
+                    token_parts = {}
                     context_health = estimate_context_health(
                         messages,
                         model_profile=model_profile,
                         reserved_completion_tokens=completion_budget,
                         tools=tool_payload or None,
+                        breakdown=token_parts,
                     )
+                    if meter and context_health.remaining_context_tokens is not None:
+                        meter.content = (f"Tool rounds left: {tool_round_limit - round_index}. Approximate free "
+                                         f"context tokens: {context_health.remaining_context_tokens}.")
                     context_event = await self._audit_conversation_event(
                         conversation_id=conversation_id,
                         event_type=ExecutionEventType.CONTEXT_HEALTH_RECORDED,
                         payload={
                             **context_health.model_dump(mode="json"),
+                            "estimated_prompt_components": token_parts,
                             "call_kind": "direct_reply",
                             "model_profile_id": model_profile.id,
                             "message_count": len(messages),
@@ -9535,6 +9797,9 @@ class ConversationService:
                         generation_options = {"temperature": model_profile.temperature,
                                               "max_tokens": completion_budget, "tools": tool_payload or None,
                                               **voice_options}
+                        if retry_without_thinking:
+                            generation_options["retry_without_thinking"] = True
+                            retry_without_thinking = False
                         if background_ollama:
                             response = await run_when_foreground_idle(
                                 lambda: client.agenerate_text(messages, **generation_options))
@@ -9556,6 +9821,9 @@ class ConversationService:
                         estimated_prompt_tokens=context_health.estimated_prompt_tokens,
                         response_content=response.content,
                     )
+                    if progress:
+                        progress.rounds += 1
+                        progress.tokens += usage.total_tokens
                     fallback = usage.provider_usage.get("model_fallback")
                     fallback_used = (isinstance(client, FallbackModelClient) and isinstance(fallback, dict)
                                      and fallback.get("used") is True)
@@ -9696,6 +9964,7 @@ class ConversationService:
                             "metadata": {"tool_budget_exhausted": True, "summary_failed": True},
                         })
                     if response.tool_calls:
+                        empty_reply_retry = False
                         attempted_call_names.update(call.name for call in response.tool_calls)
                         normalized_tool_calls = [
                             (tool_call, tool_call.id or f"tool-call-{uuid4()}")
@@ -9715,14 +9984,28 @@ class ConversationService:
                                 ],
                             )
                         )
+                        result_start = len(messages)
                         for tool_call, call_id in normalized_tool_calls:
                             current_tool_call_ids.add(call_id)
                             await require_turn_running(self.context, conversation_id,
                                                        CURRENT_CONVERSATION_TURN_ID.get())
                             response_tool_call_name = tool_call.name
+                            if (working_context and working_context.entries and tool_call.name == CAPABILITY_NAME
+                                    and tool_call.arguments.get("action") == "context"):
+                                current_tool_call_ids.discard(call_id)
+                                try:
+                                    excerpt = working_context.read(tool_call.arguments)
+                                except ToolInputValidationError:
+                                    excerpt = {"error": "Use result_id, optional query, offset or short note."}
+                                messages.append(ModelMessage(role="tool", content=_json_dump(excerpt),
+                                                             name=CAPABILITY_NAME, tool_call_id=call_id))
+                                continue
                             try:
                                 resolved_call = tool_surface.resolve(tool_call.name, tool_call.arguments)
-                            except (ValueError, ToolInputValidationError) as exc:
+                                if worktree and isinstance(resolved_call, tuple) and resolved_call[0].id == SYSTEM_COMMAND_RUN_TOOL_ID:
+                                    command_tool, arguments = resolved_call
+                                    resolved_call = command_tool, worktree.command_arguments(arguments, command_tool)
+                            except (ValueError, ToolExecutionError, ToolInputValidationError) as exc:
                                 unresolved_call_ids.add(call_id)
                                 rejected_tool_id = None
                                 if workflow_launch_tool is not None:
@@ -9746,7 +10029,11 @@ class ConversationService:
                                 current_tool_call_ids.discard(call_id)
                                 query = " ".join(str(tool_call.arguments.get("query", "")).casefold().split())
                                 key = (query, tool_call.arguments.get("offset", 0))
-                                if key in catalog_queries:
+                                if skills and not key[1] and "tool_id" not in resolved_call:
+                                    resolved_call = await skills.augment(
+                                        query, {tool.id: tool for tool in tool_surface.tools}, resolved_call,
+                                    )
+                                if key in catalog_queries and not ("skills" in resolved_call or query.startswith("skill:")):
                                     # Repeating identical discovery can consume every tool round on smaller models.
                                     # Preserve the matches and point back to execution with real, granted options.
                                     resolved_call["guidance"] = (
@@ -9858,6 +10145,8 @@ class ConversationService:
                                         arguments=tool_call.arguments,
                                         tool_call_id=call_id,
                                         origin_message_id=latest_user_message_id,
+                                        working_notes=working_context.notes if working_context else None,
+                                        turn_progress=progress,
                                     )
                                     return await finish(approval_payload)
                                 await self._audit_conversation_event(
@@ -10164,6 +10453,12 @@ class ConversationService:
                                     tool_call_id=call_id,
                                 )
                             )
+                        if progress:
+                            calls = {key: call for call, key in normalized_tool_calls}
+                            progress.observe([
+                                (calls[m.tool_call_id].name, calls[m.tool_call_id].arguments, m.content)
+                                for m in messages[result_start:] if m.role == "tool" and m.tool_call_id in calls
+                            ])
                         continue
                     content = response.content
                     update_claim = isinstance(content, str) and MEMORY_UPDATE_CLAIM_RE.search(content)
@@ -10202,6 +10497,26 @@ class ConversationService:
                             if required_memory_write == SYSTEM_MEMORY_UPDATE_TOOL_ID else
                             "I couldn’t verify a saved memory for that request."
                         )})
+                    if local_terminal and (not isinstance(content, str) or not content.strip()):
+                        # An identical request after an exhausted generation can repeat until the tool limit.
+                        if empty_reply_retry:
+                            return await finish({
+                                "text": "The local model returned no answer after a retry. Completed results remain in this chat.",
+                                "metadata": {"error": "model_empty_reply"},
+                            })
+                        empty_reply_retry = True
+                        raw = response.raw_response
+                        retry_without_thinking = (
+                            model_profile.provider == response.provider == "ollama"
+                            and isinstance(raw, dict) and raw.get("done_reason") == "length"
+                            and isinstance(raw.get("message"), dict) and bool(raw["message"].get("thinking"))
+                        )
+                        messages.append(ModelMessage(
+                            role="system", name="empty_reply",
+                            content=f"No answer was returned. Output limit per call: {completion_budget} tokens."
+                            if completion_budget else "No answer was returned on the previous call.",
+                        ))
+                        continue
                     if content:
                         messages.append(ModelMessage(role="assistant", content=content))
                     if isinstance(content, str) and content.strip():
@@ -10217,7 +10532,7 @@ class ConversationService:
                                 )
                                 review_guidance = "Follow normal review. Give the answer from the calculated output."
                                 command_format = ""
-                                if file_ranking_requested and not terminal_calculation_requested and source_read is not None:
+                                if spoken_request and model_profile.provider == "ollama" and source_read is not None:
                                     # Keep the command in the normal tool path so schema validation and review still apply.
                                     schema = tool_surface.command.input_schema
                                     properties = schema["properties"]
@@ -10293,7 +10608,7 @@ class ConversationService:
                             completed_read_count=len(read_progress),
                             only_recoverable_tool_failures=only_recoverable_tool_failures,
                             terminal_read_unverified=_terminal_read_unverified(latest_terminal_result),
-                            terminal_fallback_pending=_terminal_fallback_pending(latest_user_text, latest_terminal_result),
+                            terminal_fallback_pending=_pending_fallback_read(latest_user_text, terminal_results, content),
                             linked_source_step=linked_source_step,
                             terminal_calculation_unverified=terminal_calculation_unverified,
                             spoken_file_labels_unverified=spoken_file_labels_unverified,
@@ -10392,23 +10707,12 @@ class ConversationService:
                                     "If the workflow or inputs are unclear, ask a focused question.")))
                                 continue
                             if repair_reason == "terminal_fallback_unattempted":
-                                command_tool = tool_surface.command
-                                directory = _terminal_fallback_listing(latest_user_text, latest_terminal_result)
-                                if (directory and command_tool is not None and command_tool.security.requires_approval
-                                        and (await self._policy().check_tool_execution_channel(conversation_id)).allowed):
-                                    if command_tool.id not in actual_tool_ids:
-                                        actual_tool_ids.append(command_tool.id)
-                                    return await finish(await self._create_tool_execution_approval(
-                                        profile=profile, conversation_id=conversation_id, tool=command_tool,
-                                        arguments=directory, tool_call_id=f"tool-call-{uuid4()}",
-                                        origin_message_id=latest_user_message_id,
-                                    ))
                                 messages.pop()
-                                messages.append(ModelMessage(role="system", name="unperformed_tool_step",
-                                                             metadata={"tool_choice": "required"}, content=(
-                                    "The prerequisite lookup did not find the program. The user requested a fallback read. "
-                                    "Propose a bounded read of the named source or search the current workspace for it "
-                                    "under normal review. Ask for the source location if that scoped operation cannot find it.")))
+                                messages.append(ModelMessage(role="system", name="unperformed_tool_step", content=(
+                                    "The utility check found no program. The requested fallback read is still pending. "
+                                    "Directory listings establish names only. Read the file before reporting contents. "
+                                    "Use the named source directly, or locate it within the user's stated scope. "
+                                    "Respect exclusions and normal review. Ask if a necessary detail is missing.")))
                                 continue
                             messages.append(ModelMessage(role="system", name="unperformed_tool_step",
                                                          metadata={"tool_choice": "required"}, content=(
@@ -10742,8 +11046,10 @@ class ConversationService:
             limit=1,
             current_user=current_user,
         )
-        recent_count = min(settings.memory_context_pack_history_recent_messages, len(history))
-        older_window = history[:-recent_count] if recent_count else history
+        cut = max(0, len(history) - settings.memory_context_pack_history_recent_messages)
+        cut = self._whole_turn_boundary(history, cut)
+        recent_count = len(history) - cut
+        older_window = history[:cut]
         if not older_window:
             return
         # A pack's existence does not mean it covers the current older window.
@@ -10874,12 +11180,27 @@ class ConversationService:
         end_id = metadata.get("source_message_end_id")
         covered_end = next((index + 1 for index, item in enumerate(history) if item.id == end_id), 0)
         cut = min(covered_end, max(0, len(history) - max(0, recent_count)))
+        return ConversationService._whole_turn_boundary(history, cut)
+
+    @staticmethod
+    def _whole_turn_boundary(history: list[ConversationMessage], cut: int) -> int:
+        """Keep any retained answer with its originating request and action receipts."""
+        if not cut:
+            return 0
+        last_by_turn = {}
+        for index, item in enumerate(history):
+            turn = (getattr(item, "metadata", None) or {}).get("turn_id")
+            if isinstance(turn, str) and turn:
+                last_by_turn[turn] = index
         # A retained result needs its original call. Retain unmatched calls too:
         # they may represent pending approvals whose outcome is not known yet.
         results = {item.tool_call_id: index for index, item in enumerate(history)
                    if item.message_type == ConversationMessageType.TOOL_RESULT and item.tool_call_id}
         for index in range(cut - 1, -1, -1):
             item = history[index]
+            if (getattr(item, "role", None) == ConversationRole.USER
+                    and last_by_turn.get(f"turn:{item.id}", -1) >= cut):
+                cut = index
             if item.message_type == ConversationMessageType.TOOL_CALL and item.tool_call_id:
                 if results.get(item.tool_call_id, len(history)) >= cut:
                     cut = min(cut, index)
@@ -11397,6 +11718,8 @@ class ConversationService:
             return {"result": await self._list_agents_for_tool()}
         if tool.id == SYSTEM_AGENT_GET_TOOL_ID:
             return {"result": await self._get_agent_for_tool(arguments)}
+        if tool.id == SYSTEM_AGENT_MODEL_LIST_TOOL_ID:
+            return {"result": await ModelCatalogService(self.context).discover_agent_models(arguments, main_agent=profile)}
         if tool.id == SYSTEM_AGENT_PROPOSE_UPDATE_TOOL_ID:
             request = dict(arguments)
             if not isinstance(request.get("agent_id"), str):
@@ -11920,7 +12243,7 @@ class ConversationService:
         return TerminalToolSurface(tools, enabled=terminal_first and get_settings().main_agent_terminal_first)
 
     def _measure_direct_reply_tool_schemas(
-            self, tools: list[ToolDefinition], *, terminal_first: bool = True,
+            self, tools: list[ToolDefinition], *, terminal_first: bool = True, voice: bool = False,
     ) -> tuple[int, int]:
         """Return serialized bytes and a provider-neutral token estimate.
 
@@ -11931,7 +12254,7 @@ class ConversationService:
         """
         if not tools:
             return 0, 0
-        payload = self._direct_reply_tool_surface(tools, terminal_first=terminal_first).payload()
+        payload = self._direct_reply_tool_surface(tools, terminal_first=terminal_first).payload(voice=voice)
         schema_bytes = len(_json_dump(payload).encode("utf-8"))
         return schema_bytes, (schema_bytes + 3) // 4
 
@@ -12090,10 +12413,14 @@ class ConversationService:
             agent: Any,
             profile: MainAgentProfile,
             compact: bool = False,
+            model_profile: ModelProfileDefinition | None = None,
     ) -> str | None:
         base = agent.instructions if agent is not None else None
         if compact:
-            return "\n\n".join(part for part in (base, TERMINAL_FIRST_INSTRUCTIONS) if part)
+            # Evaluate guidance per profile. Model names and parameter counts are unreliable proxies.
+            brief = model_profile and model_profile.parameters.get("terminal_guidance") == "brief"
+            guidance = BRIEF_TERMINAL_INSTRUCTIONS if brief else TERMINAL_FIRST_INSTRUCTIONS
+            return "\n\n".join(part for part in (base, guidance) if part)
         base = f"{base or ''}{FULL_MAIN_AGENT_CONTRACT}".strip()
         if not profile.policy.get("enable_computer_use", True):
             return base

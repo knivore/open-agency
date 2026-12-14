@@ -21,6 +21,7 @@ final class VoiceTurnStore {
         String cursor;
         String reply = "";
         String replyId;
+        boolean spellable;
         boolean pending = true;
         boolean audible = true;
         boolean workflowRunning;
@@ -48,7 +49,7 @@ final class VoiceTurnStore {
                 queued.put(new JSONObject().put("id", review.getKey()).put("message", review.getValue()));
             }
             return new JSONObject().put("origin", origin).put("transcript", transcript).put("cursor", cursor)
-                .put("reply", reply).put("replyId", replyId).put("pending", pending)
+                .put("reply", reply).put("replyId", replyId).put("spellable", spellable).put("pending", pending)
                 .put("workflowRunning", workflowRunning).put("workflowReview", workflowReview).put("reviews", queued);
         }
 
@@ -57,6 +58,7 @@ final class VoiceTurnStore {
             result.cursor = record.optString("cursor", result.origin);
             result.reply = record.optString("reply");
             result.replyId = record.isNull("replyId") ? null : record.getString("replyId");
+            result.spellable = record.optBoolean("spellable");
             result.pending = record.optBoolean("pending", true);
             result.workflowRunning = record.optBoolean("workflowRunning");
             result.workflowReview = record.isNull("workflowReview") ? null : record.getString("workflowReview");

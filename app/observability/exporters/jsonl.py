@@ -9,7 +9,8 @@ from app.domain import ExecutionEvent
 
 class JSONLExporter:
     def __init__(self, path: str | None = None):
-        self.path = Path(path or os.getenv("OBSERVABILITY_JSONL_PATH", "logs/observability.jsonl"))
+        # Keep audit writes at the configured destination across working directory changes.
+        self.path = Path(path or os.getenv("OBSERVABILITY_JSONL_PATH", "logs/observability.jsonl")).absolute()
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def export_event(self, event: ExecutionEvent) -> None:

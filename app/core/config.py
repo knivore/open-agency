@@ -484,6 +484,7 @@ class Settings(BaseSettings):
         default="",
         alias="SANDBOX_EDIT_ALLOWED_REPOS",
     )
+    repo_inspect_allowed_roots: str = Field(default="", alias="REPO_INSPECT_ALLOWED_ROOTS")
     tool_file_write_allowed_dirs: str = Field(
         default="",
         alias="TOOL_FILE_WRITE_ALLOWED_DIRS",
@@ -617,6 +618,10 @@ class Settings(BaseSettings):
     @property
     def parsed_sandbox_edit_allowed_repos(self) -> list[str]:
         return [item.strip() for item in self.sandbox_edit_allowed_repos.split(",") if item.strip()]
+
+    @property
+    def parsed_repo_inspect_allowed_roots(self) -> list[str]:
+        return [item.strip() for item in self.repo_inspect_allowed_roots.split(",") if item.strip()]
 
     @property
     def parsed_tool_file_write_allowed_dirs(self) -> list[str]:

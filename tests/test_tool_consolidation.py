@@ -23,8 +23,10 @@ from app.runtime.native.state import InMemoryExecutionStore, NativeExecutionStat
 from app.runtime.native.tool_executor import ToolExecutor
 from app.services.agent_tools import AgentToolResolver
 from app.services.conversations.core import ConversationService, _unverified_tool_deferral_reason
+from app.services.conversations.skill_discovery import SkillDiscovery
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 from app.tools.builtins import builtin_tool_definitions
+from app.tools.capability_guidance import bundled_skills_for
 from app.tools.consolidation import action_bindings, build_tool_payload, resolve_action_call
 from app.tools.names import tool_call_name
 from app.tools.terminal_surface import CAPABILITY_NAME, TerminalToolSurface
@@ -168,6 +170,10 @@ class TerminalSurfaceTests(unittest.TestCase):
         self.assertIsNone(reason(request, current={"reviewed-call"}))
         self.assertIsNone(reason("Don't use tools. " + request))
         self.assertIsNone(reason(f'Repeat "{claim}"'))
+        self.assertIsNone(_unverified_tool_deferral_reason(
+            f'"{claim}"', [], f'Repeat "{claim}" with quotation marks.',
+            attempted_tool_ids=[], attempted_call_names=set(),
+        ))
         self.assertIsNone(reason("Stop."))
         self.assertEqual(_unverified_tool_deferral_reason(
             "The currency converter tool is not available.", [], request,
@@ -367,6 +373,25 @@ class TerminalSurfaceTests(unittest.TestCase):
         self.assertIn("Use mode='powershell'", description)
         self.assertIn("Omit cwd to use the default workspace", description)
 
+    def test_local_command_help_preserves_schema_review_and_operator_instructions(self):
+        command = next(tool for tool in builtin_tool_definitions() if tool.id == "agency.command.run")
+        original = build_tool_payload([command], approval_hint=True)[0]["function"]
+        with patch("app.tools.terminal_surface.sys.platform", "darwin"), patch(
+                "app.tools.terminal_surface.platform.system", return_value="Darwin"):
+            surface = TerminalToolSurface([command], enabled=True)
+            compact = surface.payload(voice=True)[0]["function"]
+            self.assertTrue(surface.payload()[0]["function"]["description"].startswith(original["description"]))
+        self.assertEqual(compact["parameters"], original["parameters"])
+        self.assertEqual(compact["name"], original["name"])
+        self.assertLess(len(compact["description"]), len(original["description"]))
+        for fact in ("Darwin", "container", "installed programs", "Human approval", "Bash or sh", "cwd"):
+            self.assertIn(fact, compact["description"])
+        custom = command.model_copy(update={"description": "Only use files under the mounted reports directory."})
+        description = TerminalToolSurface([custom], enabled=True).payload(voice=True)[0]["function"]["description"]
+        self.assertIn(custom.description, description)
+        self.assertIn("human review", description)
+        self.assertEqual(TerminalToolSurface([command], enabled=False).payload()[0]["function"], original)
+
     def test_managed_page_open_hint_is_scoped_to_the_granted_tool(self):
         tools = builtin_tool_definitions()
         seen = TerminalToolSurface(tools, enabled=True).payload()[-1]["function"]["description"]
@@ -503,6 +528,139 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
                                                                            "text": "Use the requested capability now."}}})
         return result, (await self.service.list_messages(chat.id))["items"]
 
+    async def test_skill_search_loads_only_selected_guidance_and_reference(self):
+        key = "skill:workflow-readback"
+        ref = key + "/references/revision-checks.md"
+        calls = [ModelToolCall(id=str(i), name=CAPABILITY_NAME, arguments={"action": "search", "query": q})
+                 for i, q in enumerate(("skills", key, ref))]
+        result, messages = await self._chat(calls[-1:], earlier_calls=calls[:-1])
+        index, body, reference = [json.loads(content) for role, content, name in _FakeModelClient.seen_messages[-1]
+                                  if role == "tool" and name == CAPABILITY_NAME]
+        self.assertIn(key, [s["query"] for s in index["skills"]])
+        self.assertNotIn("setup_mutation_receipt", str(index))
+        self.assertIn("setup_mutation_receipt", body["steps"])
+        self.assertEqual(body["reference_queries"], [ref])
+        self.assertNotIn("An isolated browser", str(body))
+        self.assertIn("An isolated browser", reference["reference"])
+        loaded = result["assistant_message"]["metadata"]["loaded_skills"]
+        self.assertEqual(set(loaded), {key, ref})
+        for entry in loaded.values():
+            self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
+        self.assertFalse(any(row["message_type"] in {"tool_call", "tool_result"} for row in messages))
+        for tools in _FakeModelClient.seen_tools:
+            self.assertEqual([t["function"]["name"] for t in tools], ["run_command", CAPABILITY_NAME])
+
+    async def test_skills_exclude_ungranted_operations_and_unlisted_files(self):
+        workflow = await self.context.tool_repo.get("agency.workflow.get")
+        surface = TerminalToolSurface([workflow], enabled=True)
+        queries = ["skills", "skill:browser-access", "skill:workflow-readback/../browser-access/SKILL.md",
+                   "skill:workflow-readback/references/missing.md", "skill:workflow-readback/scripts/run.py"]
+        calls = [ModelToolCall(id=str(i), name=CAPABILITY_NAME, arguments={"action": "search", "query": q})
+                 for i, q in enumerate(queries)]
+        with patch.object(ConversationService, "_direct_reply_tool_surface", return_value=surface):
+            result, _ = await self._chat(calls)
+        index, *errors = [json.loads(content) for role, content, name in _FakeModelClient.seen_messages[-1]
+                          if role == "tool" and name == CAPABILITY_NAME]
+        self.assertEqual([s["query"] for s in index["skills"]], ["skill:workflow-readback"])
+        self.assertEqual([e["status"] for e in errors], ["unavailable"] * 4)
+        self.assertNotIn("loaded_skills", result["assistant_message"]["metadata"])
+
+    async def test_model_skills_load_their_test_protocols_through_capability_search(self):
+        protocols = {
+            "benchmark-local-models": ("test-protocol.md", "--require-pass"),
+            "evaluate-model-routing": ("routing-cases.md", "duplicate tool effects"),
+            "maintain-ollama-models": ("maintenance-cases.md", "Shared bytes"),
+        }
+        keys = ["skill:" + name for name in protocols]
+        refs = [f"{key}/references/{file}" for key, (file, _) in zip(keys, protocols.values())]
+        model_list = await self.context.tool_repo.get("agency.agent.models.list")
+        surface = TerminalToolSurface([model_list], enabled=True)
+        lookups = [keys[0].removeprefix("skill:"), *keys[1:]]
+        calls = [ModelToolCall(id=str(i), name=CAPABILITY_NAME, arguments={"action": "search", "query": query})
+                 for i, query in enumerate(("skills", *lookups, *refs))]
+        with patch.object(ConversationService, "_direct_reply_tool_surface", return_value=surface):
+            result, _ = await self._chat(calls)
+        index, *details = [json.loads(content) for role, content, name in _FakeModelClient.seen_messages[-1]
+                           if role == "tool" and name == CAPABILITY_NAME]
+        self.assertEqual({item["query"] for item in index["skills"]}, set(keys))
+        for body, reference_path in zip(details[:3], refs):
+            self.assertEqual(body["reference_queries"], [reference_path])
+        for reference, (_, phrase) in zip(details[3:], protocols.values()):
+            self.assertIn(phrase, reference["reference"])
+        self.assertEqual(set(result["assistant_message"]["metadata"]["loaded_skills"]), set(keys + refs))
+
+    async def test_skill_catalog_does_not_shadow_an_exact_operation(self):
+        tool = operation("skills").model_copy(update={"id": "skills", "name": "skills"})
+        surface = TerminalToolSurface([tool], enabled=True)
+        call = ModelToolCall(id="lookup", name=CAPABILITY_NAME, arguments={"action": "search", "query": "skills"})
+        with patch.object(ConversationService, "_direct_reply_tool_surface", return_value=surface):
+            await self._chat([call])
+        [details] = [json.loads(content) for role, content, name in _FakeModelClient.seen_messages[-1]
+                     if role == "tool" and name == CAPABILITY_NAME]
+        self.assertEqual(details["tool_id"], "skills")
+
+    async def test_main_agent_skills_and_cases_follow_the_relevant_tool_grant(self):
+        cases = {
+            "agency.command.run": ("local-terminal-work", "terminal-cases.md"),
+            "agency.speech.speak": ("voice-reliability", "paired-voice-cases.md"),
+            "agency.execution.artifacts": ("task-completion-verification", "verification-cases.md"),
+            "agency.execution.events": ("resume-interrupted-work", "recovery-cases.md"),
+            "agency.memory.update": ("learn-from-corrections", "correction-cases.md"),
+            "agency.browser.open": ("research-and-source-verification", "source-cases.md"),
+        }
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        agent = await self.context.agent_repo.get(self.profile.agent_id)
+        discovery = SkillDiscovery(self.context, chat, agent)
+        full = await discovery.augment("skills", dict.fromkeys(agent.tool_ids), {})
+        self.assertTrue({f"skill:{name}" for name, _ in cases.values()}.issubset(
+            {entry["query"] for entry in full["skills"]},
+        ))
+        for tool_id, (name, filename) in cases.items():
+            with self.subTest(skill=name):
+                key = f"skill:{name}"
+                ref = f"{key}/references/{filename}"
+                self.assertEqual((await discovery.augment(key, {}, {}))["status"], "unavailable")
+                body = await discovery.augment(name, {tool_id: None}, {})
+                self.assertEqual(body["reference_queries"], [ref])
+                self.assertTrue((await discovery.augment(ref, {tool_id: None}, {}))["reference"])
+                self.assertRegex(discovery.loaded[key]["sha256"], r"^[0-9a-f]{64}$")
+
+    async def test_local_skills_are_available_through_chat_only_when_terminal_is_granted(self):
+        index = ModelToolCall(id="skill-index", name=CAPABILITY_NAME, arguments={"action": "search", "query": "skills"})
+        terminal = await self.context.tool_repo.get("agency.command.run")
+        workflow = await self.context.tool_repo.get("agency.workflow.get")
+        surface = TerminalToolSurface([terminal, workflow], enabled=True)
+        for name in ("local-terminal-work", "local-coding-workflow"):
+            key = f"skill:{name}"
+            lookup = ModelToolCall(id="local-skill", name=CAPABILITY_NAME, arguments={"action": "search", "query": key})
+            with patch.object(ConversationService, "_direct_reply_tool_surface", return_value=surface):
+                result, _ = await self._chat([lookup], earlier_calls=[index])
+            entries, guidance = [json.loads(content) for role, content, name in _FakeModelClient.seen_messages[-1]
+                                 if role == "tool" and name == CAPABILITY_NAME]
+            self.assertIn(key, [entry["query"] for entry in entries["skills"]])
+            self.assertEqual(guidance["status"], "ok")
+            self.assertIn(key, result["assistant_message"]["metadata"]["loaded_skills"])
+            self.assertNotIn(name, bundled_skills_for([workflow.id]))
+
+    async def test_explicit_coding_skill_loads_before_first_model_call_only_with_terminal_grant(self):
+        terminal = await self.context.tool_repo.get("agency.command.run")
+        workflow = await self.context.tool_repo.get("agency.workflow.get")
+        key = "skill:local-coding-workflow"
+        prompt = "/skill local-coding-workflow\nPlan a change to the pricing code."
+        for name, tools in (("granted", [terminal, workflow]), ("withheld", [workflow])):
+            with self.subTest(name=name):
+                chat = await self.service.create_conversation({"id": name, "created_by_user_id": "owner"})
+                _FakeModelClient.responses = [ModelResponse(content="Here is the plan.", provider="fake", model="fake")]
+                surface = TerminalToolSurface(tools, enabled=True)
+                with patch.object(ConversationService, "_direct_reply_tool_surface", return_value=surface):
+                    result = await self.service.post_message(chat.id, {
+                        "role": "user", "message_type": "user_text", "plain_text": prompt,
+                    })
+                system = [content for role, content, _ in _FakeModelClient.seen_messages[-1] if role == "system"]
+                loaded = result["assistant_message"]["metadata"].get("loaded_skills", {})
+                self.assertEqual(any(f"Requested skill {key}." in str(part) for part in system), name == "granted")
+                self.assertEqual(key in loaded, name == "granted")
+
     async def test_default_model_searches_and_calls_with_canonical_execution_receipt(self):
         goal = await self.context.goal_repo.create(GoalDefinition(objective="Owned goal", owner_actor="owner"))
         discover = ModelToolCall(id="search-call", name=CAPABILITY_NAME,
@@ -529,6 +687,19 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["tool_id"], "agency.goal.get")
         self.assertEqual(calls[0]["arguments"], {"goal_id": goal.id})
+
+    async def test_main_chat_discovers_and_calls_local_source_catalog(self):
+        tool_id = "agency.repo.inspect"
+        key = {"action": "search", "query": "skill:inspect-project-sources"}
+        discover = ModelToolCall(id="source-skill", name=CAPABILITY_NAME, arguments=key)
+        call = ModelToolCall(id="source-list", name=CAPABILITY_NAME,
+                             arguments={"action": "call", "tool_id": tool_id, "arguments": {"action": "list"}})
+        result, messages = await self._chat([call], earlier_calls=[discover])
+        self.assertIn(key["query"], result["assistant_message"]["metadata"]["loaded_skills"])
+        [receipt] = [item["content"] for item in messages if item["message_type"] == "tool_result"]
+        self.assertEqual(receipt["tool_id"], tool_id)
+        self.assertIsInstance(receipt["result"]["sources"], list)
+        self.assertFalse(result.get("approval_request"))
 
     async def test_failed_workflow_call_cannot_be_reported_as_completed(self):
         await self.context.agent_repo.update(self.profile.agent_id, {"tool_ids": ["agency.workflow.run"]})

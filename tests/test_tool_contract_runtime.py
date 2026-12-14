@@ -2468,6 +2468,81 @@ class ToolContractRuntimeTests(unittest.TestCase):
             self.assertIsNone(response.result)
             self.assertIn("not under an allowlisted directory", response.errors[0])
 
+    def test_excel_writers_keep_existing_formulas_and_image_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workbook_path = root / "results.xlsx"
+            workbook = Workbook()
+            workbook.active.title = "Results"
+            workbook.create_sheet("Totals")["A1"] = "=SUM(1,2)"
+            workbook.save(workbook_path)
+            workbook.close()
+            text_file = root / "note.txt"
+            text_file.write_text("retain this note", encoding="utf-8")
+            json_file = root / "values.json"
+            json_file.write_text('{"Count": 3}', encoding="utf-8")
+            image_file = root / "proof.png"
+            Image.new("RGB", (12, 9), "blue").save(image_file)
+            neighbouring_file = root / "proof_resized.png"
+            neighbouring_file.write_bytes(b"existing user file")
+            executor = ToolRuntimeExecutor(
+                policy_engine=PolicyEngine(allowed_file_write_dirs=[str(root)]),
+                run_store=JsonlToolRunStore(root / "tool_runs.jsonl"),
+            )
+            for kind, source in (
+                    ("text", {"text_file_path": str(text_file)}),
+                    ("json", {"json_file_path": str(json_file)}),
+                    ("image", {"image_path": str(image_file)}),
+            ):
+                with self.subTest(writer=kind):
+                    response = executor.run(f"agency.excel.write-{kind}", {
+                        "sheet_name": "Results", "excel_file_path": str(workbook_path), "serial_number": 1,
+                        **source,
+                    }, actor="approved/user-runtime")
+                    self.assertEqual(response.verdict, "ok", response.errors)
+                    self.assertEqual(response.result["source_path"], next(iter(source.values())))
+                    self.assertEqual(response.filesChanged[0].path, str(workbook_path))
+
+            saved = load_workbook(workbook_path)
+            try:
+                self.assertEqual(saved["Totals"]["A1"].value, "=SUM(1,2)")
+                sheet = saved["Results"]
+                self.assertEqual(sheet["A2"].value, "retain this note")
+                self.assertEqual(sheet["B2"].value, 3)
+                self.assertEqual(sheet["C1"].value, "Image Results")
+                self.assertEqual(len(sheet._images), 1)
+                self.assertEqual((sheet._images[0].anchor._from.col, sheet._images[0].anchor._from.row), (2, 1))
+            finally:
+                saved.close()
+            self.assertEqual(neighbouring_file.read_bytes(), b"existing user file")
+
+    def test_failed_excel_save_leaves_original_workbook_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workbook_path = _create_workbook(root / "results.xlsx")
+            original = workbook_path.read_bytes()
+            source = root / "note.txt"
+            source.write_text("pending edit", encoding="utf-8")
+            executor = ToolRuntimeExecutor(
+                policy_engine=PolicyEngine(allowed_file_write_dirs=[str(root)]),
+                run_store=JsonlToolRunStore(root / "tool_runs.jsonl"),
+            )
+
+            def interrupted_save(workbook, destination):
+                Path(destination).write_bytes(b"partial workbook")
+                raise OSError("fixture write interrupted")
+
+            with patch.object(Workbook, "save", autospec=True, side_effect=interrupted_save):
+                response = executor.run("agency.excel.write-text", {
+                    "sheet_name": "Sheet1", "excel_file_path": str(workbook_path),
+                    "text_file_path": str(source), "serial_number": 1,
+                }, actor="approved/user-runtime")
+            self.assertEqual(response.result["status"], "error")
+            self.assertIn("fixture write interrupted", response.result["message"])
+            self.assertEqual(response.filesChanged, [])
+            self.assertEqual(workbook_path.read_bytes(), original)
+            self.assertEqual(list(root.glob("*.xlsx")), [workbook_path])
+
     def test_runtime_denies_before_patch_validation_when_policy_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             executor = ToolRuntimeExecutor(

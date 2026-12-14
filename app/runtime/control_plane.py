@@ -1009,6 +1009,7 @@ class ExecutionControlPlane:
                 "CODEX_CLI_SANDBOX": default_worker_codex_sandbox(),
                 "CODEX_CLI_TIMEOUT_SECONDS": str(runtime_policy.codex_cli_timeout_seconds),
                 "LLM_REQUEST_TIMEOUT_SECONDS": f"{runtime_policy.llm_request_timeout_seconds:g}",
+                "REPO_INSPECT_ALLOWED_ROOTS": settings.repo_inspect_allowed_roots,
                 **onecli_worker_environment(settings),
                 **({"DATABASE_URL": settings.container_database_url} if settings.container_database_url else {}),
             }

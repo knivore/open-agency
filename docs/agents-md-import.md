@@ -1,8 +1,8 @@
 # Agent Markdown Import
 
-Agency can import Markdown-authored agent files from Claude Code, OpenCode, Copilot, Antigravity-style agents,
-`SKILL.md` files, and plain Markdown prompts. The importer is deterministic in v1: it parses frontmatter and Markdown
-without calling an LLM, returns a reviewable proposal, and only saves an agent when the caller commits the proposal.
+Agency can import `AGENTS.md` project guidance, `SKILL.md` procedures, Markdown-authored agent files from
+Claude Code, OpenCode, Copilot and Antigravity, and plain Markdown prompts. The importer parses frontmatter and
+Markdown, returns a reviewable proposal, and saves the chosen agent when the caller commits the proposal.
 
 ## Supported Sources
 
@@ -66,7 +66,13 @@ Format detection is deterministic and conservative:
 
 - `agency_agents_markdown`: Agency-style frontmatter with `name`, `description`, and style metadata such as `color`,
   `emoji`, or `vibe`.
-- `skill_md`: filename `SKILL.md` or skill-like Markdown containing skill and trigger sections.
+- `agents_md` identifies a file named `AGENTS.md` as project instructions. Choose the project agent during review.
+  Agency stores a snapshot of the instructions and the source filename and digest. To update the instructions,
+  preview the revised file and commit an update to the selected agent.
+- `skill_md` identifies a file named `SKILL.md` or skill-like Markdown containing skill and trigger sections.
+  For a skill with `allowed-tools`, a space- or comma-separated string of Agency IDs supplies review-only
+  suggestions. In a YAML list, individual bare Agency IDs supply suggestions. Other clients' permission
+  syntax stays in import metadata. Existing `tool_ids` declarations and body references still work.
 - `claude`: explicit Claude/Claude Code provider metadata, or Claude-style subagent frontmatter with `name`,
   `description`, and `tools`.
 - `copilot`: explicit Copilot metadata, `applyTo` frontmatter, `copilot-instructions.md`, or `.instructions.md`
@@ -74,6 +80,57 @@ Format detection is deterministic and conservative:
 - `opencode`: explicit OpenCode provider metadata.
 - `antigravity`: explicit Antigravity provider metadata.
 - `generic_markdown`: fallback for any importable Markdown without stable provider markers.
+
+Both standard filenames are recognized inside uploaded paths or CLI paths, using either path separator.
+The selected agent holds the imported instructions. For local project work in a Main Agent conversation,
+Agency can also load the current project files directly.
+To load an owner-approved procedure on matching Main Agent requests, use the
+[reviewed Persona procedure flow](persona-factory.md#using-a-reviewed-procedure-with-jarvis).
+
+## Automatic project instructions
+
+Use a reviewed terminal command with its `cwd` set to the project or subfolder. After that command succeeds,
+Agency reads the applicable `AGENTS.md` files automatically on the resumed conversation and subsequent
+Main Agent turns. To switch packages, review a command whose working directory is the new subfolder.
+The working directory Agency recorded for the command determines the scope. A shell's internal directory
+changes and paths mentioned in chat do not select a new project.
+
+Agency walks upward to the nearest Git root inside the terminal's allowed paths, or to the permitted
+directory boundary for a project without Git. Root conventions apply first, the closest file wins on
+conflicts, and the current user request has priority. Sibling folders are outside that walk. Allowlisted
+paths, channel policy, tool assignments, and review remain enforced by Agency. The instructions are shared
+only with a local Ollama model chain. The resolver skips symlinks, oversized files, and files with detected
+credentials. A saved reply carries the source paths, content hashes, and approval/receipt IDs when
+project instructions were included. [AGENTS.md project conventions](https://agents.md/)
+
+## Markdown library
+
+Open **Agents → Import agent → Markdown library** to browse supported Markdown formats, the bundled
+procedures, and community sources. The same inventory is available in `GET /agents/import/formats`.
+
+The Main Agent can [search skills during a task](tools.md#capability-discovery-and-consolidation).
+Its results depend on the operations available in that turn and the procedures the owner has explicitly
+approved and bound in the current workspace. Importing a specialist or browsing a community link leaves
+those bindings unchanged. The agent checks the review and version again when reading a selected procedure.
+Changed, withdrawn or out-of-scope procedures are unavailable even with a previously returned query.
+
+| Use | What it supplies |
+| --- | --- |
+| `AGENTS.md` | Project conventions such as preferred test commands and package-specific output rules. |
+| `SKILL.md` | A reusable method, its evidence checks, and any necessary references. |
+| Existing terminal or managed capability | Executes a command or an operation with the required access, approval and receipts. |
+
+For example, an `AGENTS.md` can identify a project's report directory. A skill can describe how to reconcile
+two exports and verify unmatched totals. The terminal runs the join in the approved directory and returns
+the result. Consider a new coded operation when the procedure needs an execution primitive that the
+terminal or an existing capability cannot provide within its authority.
+
+The community list includes [Vercel React Best Practices](https://www.skills.sh/vercel-labs/agent-skills/vercel-react-best-practices),
+[Vercel Web Design Guidelines](https://www.skills.sh/vercel-labs/agent-skills/web-design-guidelines),
+and [Anthropic PDF](https://github.com/anthropics/skills/tree/main/skills/pdf). These entries link to the
+upstream package for review. Before importing a community procedure, inspect its license, references and
+required executables. Agency's Markdown preview handles the selected file. A full skill package can also
+contain scripts and references that need their own review. [Agent Skills specification](https://agentskills.io/specification)
 
 ## API
 

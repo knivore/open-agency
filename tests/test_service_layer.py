@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 import asyncio
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -192,6 +193,32 @@ class ToolServiceLayerTests(unittest.TestCase):
         tool_ids = {tool.id for tool in tools}
         self.assertIn("agency.file.write-text", tool_ids)
         self.assertIn("agency.command.run", tool_ids)
+
+    def test_builtin_seeding_upgrades_legacy_project_inspector_and_preserves_customization(self):
+        context = create_test_api_context()
+        tools = asyncio.run(context.ensure_builtin_tool_seed_data())
+        inspector = next(tool for tool in tools if tool.id == "agency.repo.inspect")
+        old_input, old_output = deepcopy(inspector.input_schema), deepcopy(inspector.output_schema)
+        old_input.pop("anyOf")
+        old_input["required"] = ["repo"]
+        old_input["properties"]["repo"]["description"] = "Repository alias or allowlisted absolute path."
+        for field in ("action", "excerpt_start_line"):
+            old_input["properties"].pop(field)
+        old_output.pop("anyOf")
+        old_output["required"] = ["status", "repo_id", "repo_path", "branch", "head_commit"]
+        for field in ("source_kind", "sources"):
+            old_output["properties"].pop(field)
+        old = inspector.model_copy(update={
+            "input_schema": old_input, "output_schema": old_output,
+            "description": "Our saved inspector description.",
+        })
+        asyncio.run(context.tool_repo.save(old))
+        asyncio.run(context.ensure_builtin_tool_seed_data())
+        upgraded = asyncio.run(context.tool_repo.get(inspector.id))
+        self.assertEqual(upgraded.input_schema, inspector.input_schema)
+        self.assertEqual(upgraded.output_schema, inspector.output_schema)
+        self.assertEqual(upgraded.description, old.description)
+        self.assertEqual(upgraded.security, old.security)
 
     def test_tool_repository_normalizes_stale_privileged_sandbox_metadata(self):
         context = create_test_api_context()

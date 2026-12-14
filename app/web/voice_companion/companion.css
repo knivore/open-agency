@@ -49,4 +49,5 @@ button.quiet { width: auto; padding: 5px 0 5px 8px; border: 0; font-weight: 500;
 .message { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
 #answer { margin-top: 23px; }
 #play { margin-top: 16px; }
+#spell { margin-top: 9px; }
 .error { margin-top: 18px; color: #991b1b; font-size: .875rem; }

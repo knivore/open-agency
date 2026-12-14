@@ -40,6 +40,7 @@ def is_requested_quotation(text: str, user_request: str) -> bool:
     text = text.strip()
     return bool(text) and any(
         f"{opening}{text}{closing}" in user_request
+        or (len(text) > 2 and text.startswith(opening) and text.endswith(closing) and text in user_request)
         for opening, closing in (('"', '"'), ("“", "”"), ("`", "`"), ("'", "'"), ("‘", "’"))
     )
 
@@ -98,8 +99,35 @@ def build_model_messages(
     }
     requests_by_turn = {f"turn:{item.id}": item.plain_text or "" for item in history
                         if item.role == ConversationRole.USER}
+    # A spoken Stop produces its own input and acknowledgement as well as
+    # a durable marker for the original turn. Keep the original request for
+    # references like "the other file", without replaying Stop as a new order.
+    marked_turns = {
+        turn for item in history
+        if item.role == ConversationRole.SYSTEM and item.message_type == ConversationMessageType.SYSTEM_NOTE
+        and item.id.startswith("turn-stop:") and item.metadata.get("assistant_turn_control") == "stop_requested"
+        and isinstance(turn := item.metadata.get("turn_id"), str) and turn in requests_by_turn
+    }
+    control_ids: set[str] = set()
+    withdrawn: set[str] = set()
+    if marked_turns:
+        voice_inputs = {f"turn:{item.id}": item.id for item in history if item.role == ConversationRole.USER
+                        and item.metadata.get("input_modality") == "voice"}
+        for item in history:
+            turn = item.metadata.get("turn_id")
+            target = item.metadata.get("stopped_turn_id")
+            if (item.role == ConversationRole.ASSISTANT and item.message_type == ConversationMessageType.ASSISTANT_TEXT
+                    and isinstance(target, str) and target in marked_turns
+                    and isinstance(turn, str) and turn in voice_inputs):
+                control_ids.update((item.id, voice_inputs[turn]))
+                withdrawn.add(target)
 
     def append_plain_message(item: ConversationMessage) -> None:
+        if item.id in control_ids:
+            return
+        if (item.message_type == ConversationMessageType.APPROVAL_RESULT and item.content.get("status") == "cancelled"
+                and isinstance(turn := item.metadata.get("turn_id"), str) and turn in withdrawn):
+            return
         # A saved review prompt is an interface record. Replay the decision and the actual
         # action receipts, so a later turn cannot mistake the old prompt for its answer.
         if item.message_type == ConversationMessageType.APPROVAL_REQUEST:
@@ -148,6 +176,8 @@ def build_model_messages(
                      or _is_synthetic_direct_reply(item.plain_text))):
             return
         text = item.plain_text
+        if item.role == ConversationRole.USER and f"turn:{item.id}" in withdrawn:
+            text = f"Withdrawn request: {text}"
         if item.id == photo_origin and (observation := photo_observation(item)):
             text = (
                 f"{text}\n\n"
@@ -204,6 +234,9 @@ def build_model_messages(
                     ModelMessage(
                         role="tool",
                         content=json.dumps(replay_result, separators=(",", ":"), default=str),
+                        metadata={"terminal_receipt_id": item.id} if (
+                            item.role == ConversationRole.TOOL and item.content.get("tool_id") == "agency.command.run"
+                        ) else {},
                         name=(
                             tool_call_name_value
                             if isinstance(tool_call_name_value, str) and tool_call_name_value.strip()
