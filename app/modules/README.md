@@ -1,5 +1,8 @@
 # Agency Optional Modules
 
+For installing reviewed tool packages from GitHub, see [Module Manager](../../docs/module-manager.md).
+The Python extension mechanism below is for operator-installed backend code with full process access.
+
 This folder is Agency core's optional-module host boundary. It should teach
 developers and AI agents how to make Agency discover, enable, disable, and
 hide add-on modules without making the core backend depend on those modules.
@@ -7,6 +10,25 @@ hide add-on modules without making the core backend depend on those modules.
 Module-specific implementation docs belong in the module's own repository or
 external module workspace, not in this folder. Agency core should keep only
 generic extension guidance here.
+
+## Offer read tools through Module Manager
+
+For a trusted, operator-deployed spec, set `managed_tools` to a tuple of tool descriptors
+(`name`, `description`, optional `arguments`) and point `service_refs["managed_read"]` at an async
+function accepting `(owner, installation_id, name, arguments)`. Scope every read to that owner and
+installation. Bump `package_version` when changing the implementation. The reviewed digest covers
+the contract and handler name only. Operators must review and pin the code separately.
+
+Use `await app.api.module_guards.managed_installation(owner, key)` after authenticating a pack's API
+caller. It returns an opaque installation ID or `None` for missing, disabled or stale installs. The ID
+survives updates and permission edits. A fresh installation after removal gets a new ID. Tool grants
+apply to main-agent calls. Packs are responsible for their own HTTP and WebSocket authorization.
+
+When a pack reads an operator-configured account, set `managed_owner` to the authorized user ID,
+validate it again in the handler, and set `managed_binding` to a stable, non-secret resource identifier
+that participates in the review digest. To show setup instructions before configuration, provide
+`install_hint` and a `managed_read` service reference while returning an empty `managed_tools` tuple.
+Keep private details out of the hint since it is also visible in capabilities.
 
 ## Core Contract
 

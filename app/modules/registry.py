@@ -85,6 +85,12 @@ class OptionalModuleSpec:
     presence_ref: str | None = None
     notes: tuple[str, ...] = ()
     extra_capabilities: dict[str, Any] | None = None
+    # Read operations activated per owner by Module Manager, never global system tools.
+    managed_tools: tuple[dict[str, Any], ...] = ()
+    # Limit shared backend credentials to one configured account. A changed
+    # resource binding requires a fresh review, even for identical tool names.
+    managed_owner: str | None = None
+    managed_binding: str | None = None
 
     def available(self) -> bool:
         settings = get_settings()
@@ -557,7 +563,7 @@ def optional_module_migration_refs() -> tuple[str, ...]:
 def _migration_version_location(path: str) -> str:
     migration_path = Path(path)
     parent = migration_path.parent
-    return str(parent if str(parent) else Path("."))
+    return parent.as_posix()
 
 
 def optional_module_persistence_plans() -> dict[str, OptionalModulePersistencePlan]:

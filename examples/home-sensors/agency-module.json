@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "room_feed_demo",
+  "name": "Room Feed Demo",
+  "version": "1.0.0",
+  "tools": [
+    {
+      "name": "room_status",
+      "description": "Read the latest occupancy and motion report for the room.",
+      "source": "room"
+    }
+  ]
+}

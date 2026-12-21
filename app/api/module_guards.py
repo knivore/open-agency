@@ -23,6 +23,14 @@ async def require_optional_module_enabled(module_key: str) -> None:
         raise _module_disabled(module_key)
 
 
+async def managed_installation(owner: str, key: str) -> str | None:
+    import asyncio
+    from app.modules.local_packs import installation
+
+    return await asyncio.to_thread(installation, owner, key)
+
+
 __all__ = [
+    "managed_installation",
     "require_optional_module_enabled",
 ]
