@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterator, List, Optional
 from app.core.config import get_settings
 from app.domain import ModelProfileDefinition
 from app.llm.base import ModelMessage, ModelResponse, ModelStreamEvent, ModelToolCall
-from app.llm.openai_helpers import sanitize_openai_message_name
+from app.llm.openai_helpers import OpenAIChatRequests, sanitize_openai_message_name
 from app.llm.openai_streaming import stream_openai_chat_response
 from app.llm.registry import LLMEnvironmentConfig
 from app.utils.oauth_pkce import OPENAI_CODEX_REDIRECT_URI, OAuthPKCEHandler
@@ -36,7 +36,7 @@ class ToolArgumentsEncodingError(RuntimeError):
     """A model response can be regenerated without executing a tool."""
 
 
-class OpenAICodexModelClient:
+class OpenAICodexModelClient(OpenAIChatRequests):
     provider_key = "openai_codex"
 
     def __init__(self, profile: ModelProfileDefinition, env_config: LLMEnvironmentConfig):
@@ -656,27 +656,6 @@ class OpenAICodexModelClient:
             latency_ms=(time.perf_counter() - started_at) * 1000,
         )
 
-    def _chat_options(
-            self,
-            *,
-            temperature: Optional[float],
-            max_tokens: Optional[int],
-            stream: bool,
-            **kwargs: Any,
-    ) -> Dict[str, Any]:
-        payload: Dict[str, Any] = {
-            "model": self.profile.model,
-            "stream": stream,
-            **kwargs,
-        }
-        resolved_temperature = temperature if temperature is not None else self.profile.temperature
-        resolved_max_tokens = max_tokens if max_tokens is not None else self.profile.max_tokens
-        if resolved_temperature is not None and not self.profile.model.startswith("gpt-5"):
-            payload["temperature"] = resolved_temperature
-        if resolved_max_tokens is not None:
-            payload["max_tokens"] = resolved_max_tokens
-        return payload
-
     def generate_text(
             self,
             messages: List[ModelMessage],
@@ -695,7 +674,7 @@ class OpenAICodexModelClient:
             return self._generate_text_with_codex_cli(messages)
 
         started_at = time.perf_counter()
-        response = self.client.chat.completions.create(
+        response = self._create_chat_completion(
             messages=self._to_openai_messages(messages),
             **self._chat_options(
                 temperature=temperature,
@@ -727,7 +706,7 @@ class OpenAICodexModelClient:
 
         started_at = time.perf_counter()
         response = await asyncio.to_thread(
-            self.client.chat.completions.create,
+            self._create_chat_completion,
             messages=self._to_openai_messages(messages),
             **self._chat_options(
                 temperature=temperature,
@@ -757,7 +736,7 @@ class OpenAICodexModelClient:
             return response
 
         started_at = time.perf_counter()
-        response = self.client.chat.completions.create(
+        response = self._create_chat_completion(
             messages=self._to_openai_messages(messages),
             **self._chat_options(
                 temperature=temperature,
@@ -802,7 +781,7 @@ class OpenAICodexModelClient:
 
         started_at = time.perf_counter()
         response = await asyncio.to_thread(
-            self.client.chat.completions.create,
+            self._create_chat_completion,
             messages=self._to_openai_messages(messages),
             **self._chat_options(
                 temperature=temperature,
@@ -836,7 +815,7 @@ class OpenAICodexModelClient:
     ) -> Iterator[str]:
         asyncio.run(self._ensure_authorized())
 
-        stream = self.client.chat.completions.create(
+        stream = self._create_chat_completion(
             messages=self._to_openai_messages(messages),
             **self._chat_options(
                 temperature=temperature,
@@ -883,7 +862,7 @@ class OpenAICodexModelClient:
             **kwargs,
         )
         options.setdefault("stream_options", {"include_usage": True})
-        stream = self.client.chat.completions.create(
+        stream = self._create_chat_completion(
             messages=self._to_openai_messages(messages),
             **options,
         )

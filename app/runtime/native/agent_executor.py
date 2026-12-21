@@ -49,7 +49,10 @@ from app.runtime.native.errors import (
 )
 from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import NativeExecutionState, record_graph_context_working_set_entry
-from app.runtime.native.tool_evidence import missing_required_tool_ids, required_tool_ids, terminal_read_evidence_rule
+from app.runtime.native.tool_evidence import (
+    missing_required_tool_ids, required_tool_ids, required_tool_result_error,
+    terminal_read_evidence_rule, terminal_read_for_model,
+)
 from app.runtime.native.tool_executor import ToolExecutor
 from app.services.conversation_turn_control import SCHEDULED_INFERENCE
 from app.tools.consolidation import build_tool_payload, resolve_action_call
@@ -148,19 +151,24 @@ def _structured_output_repair_message(
     )
 
 
-def _dependency_outputs(
-        workflow: WorkflowDefinition,
-        task: TaskDefinition,
-        state: NativeExecutionState,
-) -> dict[str, Any]:
-    if not task.depends_on_task_ids:
-        return dict(state.node_outputs)
-    dependency_ids = set(task.depends_on_task_ids)
-    return {
-        node.task_id: state.node_outputs[node.id]
-        for node in workflow.nodes
-        if node.task_id in dependency_ids and node.id in state.node_outputs
-    }
+def _task_prompt_input(task: TaskDefinition, inputs: dict[str, Any]) -> dict[str, Any]:
+    """Keep prior approval records in the execution unless a downstream task requests them."""
+    waits = inputs.get("wait_resolutions")
+    if not task.depends_on_task_ids or not isinstance(waits, dict):
+        return inputs
+    schema = task.input_schema
+    if any("wait_resolutions" in (schema.get(key) or ()) for key in ("properties", "required")):
+        return inputs
+    remaining = {key: row for key, row in waits.items()
+                 if not isinstance(row, dict) or row.get("kind") != "approval"}
+    if len(remaining) == len(waits):
+        return inputs
+    scoped = dict(inputs)
+    if remaining:
+        scoped["wait_resolutions"] = remaining
+    else:
+        del scoped["wait_resolutions"]
+    return scoped
 
 
 def _task_runtime_context(
@@ -174,7 +182,7 @@ def _task_runtime_context(
         for key, value in workflow.metadata.items()
         if key in _RUNTIME_WORKFLOW_METADATA_KEYS
     }
-    dependency_outputs = _dependency_outputs(workflow, task, state) if task.depends_on_task_ids else {}
+    dependency_outputs = state.dependency_outputs(workflow, task) if task.depends_on_task_ids else {}
     if not task.metadata and not workflow_metadata and not dependency_outputs:
         return {}
     return {
@@ -211,6 +219,26 @@ def _model_message_from_payload(payload: dict[str, Any]) -> ModelMessage:
         ],
         metadata=dict(payload.get("metadata") or {}),
     )
+
+
+def _tool_requirement_prompt(task: TaskDefinition) -> str:
+    required_tools = required_tool_ids(task)
+    terminal_read = terminal_read_evidence_rule(task)
+    if not required_tools:
+        return ""
+    prompt = (
+        f"Required tool calls before the final answer: {', '.join(required_tools)}. "
+        "Use actual tool results as evidence and carry any requested artifact reference from the tool result."
+    )
+    if terminal_read:
+        prompt += (
+            "\nUse a direct cat or Get-Content -LiteralPath command for the final verified file read. "
+            f"Copy the recorded path into '{terminal_read.path_field}' and the complete contents into "
+            f"'{terminal_read.content_field}'. Both fields must come from the same successful read."
+        )
+        if terminal_read.input_path_field:
+            prompt += f" Only the file at input '{terminal_read.input_path_field}' qualifies."
+    return prompt
 
 
 def _graph_context_prompt_for_task(
@@ -338,18 +366,6 @@ class AgentExecutor:
             task.instructions or "",
             f"Expected output: {task.expected_output}" if task.expected_output else "",
         ]
-        required_tools = required_tool_ids(task)
-        if required_tools:
-            system_parts.append(
-                f"Required tool calls before the final answer: {', '.join(required_tools)}. "
-                "Use actual tool results as evidence and carry any requested artifact reference from the tool result."
-            )
-        if terminal_read := terminal_read_evidence_rule(task):
-            system_parts.append(
-                "Use a direct cat or Get-Content -LiteralPath command for the final verified file read. "
-                f"Copy the recorded path into '{terminal_read.path_field}' and the complete contents into "
-                f"'{terminal_read.content_field}'. Both fields must come from the same successful read."
-            )
         if task.output_schema:
             system_parts.append(_structured_output_contract(task.output_schema))
         if self.memory_prompt_builder is not None:
@@ -369,12 +385,14 @@ class AgentExecutor:
         graph_context_prompt = _graph_context_prompt_for_task(state, agent=agent, task=task)
         if graph_context_prompt:
             system_parts.append(graph_context_prompt)
-        if state.memory_entries:
-            system_parts.append(f"Memory: {json.dumps(state.memory_entries)}")
-        dependency_outputs = _dependency_outputs(workflow, task, state)
-        if dependency_outputs:
-            system_parts.append(f"Dependency outputs: {json.dumps(dependency_outputs, default=str)}")
-
+        # Declared dependencies already travel in the structured task input.
+        # Raw commands and intermediate receipts belong to the originating task.
+        if not task.depends_on_task_ids:
+            if state.memory_entries:
+                system_parts.append(f"Memory: {json.dumps(state.memory_entries)}")
+            if state.node_outputs:
+                system_parts.append(f"Dependency outputs: {json.dumps(state.node_outputs, default=str)}")
+        system_parts.append(_tool_requirement_prompt(task))
         runtime_context = _task_runtime_context(workflow, task, execution, state)
         user_content = {
             "workflow": workflow.name,
@@ -1312,20 +1330,24 @@ class AgentExecutor:
                 invocation_iteration=iteration,
                 tool_call_id=call_id,
             )
-            state.task_tool_results.setdefault(task.id, []).append(
-                {
-                    "tool_id": resolved_tool.id if resolved_tool is not None else tool_call.name,
-                    "result": tool_result,
-                }
-            )
-            model_result = browser_result_for_model(tool_result)
+            tool_id = resolved_tool.id if resolved_tool is not None else tool_call.name
+            state.task_tool_results.setdefault(task.id, []).append({"tool_id": tool_id, "result": tool_result})
+            read_result = terminal_read_for_model(task, tool_id, tool_result, execution.input_payload)
+            model_result = read_result if read_result is not None else browser_result_for_model(tool_result)
+            if read_result is not None and not required_tool_result_error(task, state):
+                # Retire only our generated reminder. Keep the task instructions,
+                # tool access and raw receipts intact for any further work.
+                reminder = _tool_requirement_prompt(task)
+                system = messages[0]
+                if system.role == "system" and isinstance(system.content, str) and system.content.endswith(reminder):
+                    system.content = system.content.removesuffix(reminder) + "Required tool calls completed."
             state.memory_entries.append(
                 {"tool_name": tool_call.name, "arguments": tool_call.arguments, "output": model_result}
             )
             messages.append(
                 ModelMessage(
                     role="tool",
-                    content=json.dumps(model_result, default=str),
+                    content=json.dumps(model_result, default=str, separators=(",", ":")),
                     name=tool_call.name,
                     tool_call_id=call_id,
                 )
@@ -1368,6 +1390,8 @@ class AgentExecutor:
         output_schema = dependency_output_schema(workflow, task, state)
         if output_schema is not None:
             task = task.model_copy(update={"output_schema": output_schema})
+        # Apply the same view to retrieval, the ordinary prompt and all compaction paths.
+        execution_input = _task_prompt_input(task, execution_input)
         messages = await self._build_messages(workflow, task, agent, execution, execution_input, state)
         max_iterations = int(agent.framework_hints.adapter_config.get("max_iterations", 5))
         tool_payload = await self._tool_payload(workflow, agent, task)
@@ -1430,6 +1454,9 @@ class AgentExecutor:
                 first_context_already_persisted=continuation.get("pending_context_persisted") is not False,
             )
             first_iteration = resumed_iteration + 1
+            # The approval wait can suspend the final tool round. Restore
+            # the same tool-free answer turn as in uninterrupted execution.
+            finalization_grace = resumed_iteration == max_iterations
 
         # Allow one tool-free finalization turn after the ordinary loop uses its
         # last iteration for a tool call, plus one schema-only repair turn.

@@ -146,7 +146,7 @@ class RuntimeGraphContextAutoRetriever:
             execution_input: dict[str, Any],
             state: NativeExecutionState,
     ) -> dict[str, Any] | None:
-        if await _coding_agent_start_retrieval_enabled(self.context, agent):
+        if _coding_agent_start_retrieval_enabled(agent):
             return await self._retrieve_before_coding_agent_start(
                 workflow=workflow,
                 task=task,
@@ -713,7 +713,7 @@ def _graph_context_progress_signature(state: NativeExecutionState) -> dict[str, 
     }
 
 
-async def _coding_agent_start_retrieval_enabled(context: Any, agent: AgentDefinition) -> bool:
+def _coding_agent_start_retrieval_enabled(agent: AgentDefinition) -> bool:
     settings = get_settings()
     graph_settings = agent.graph_context
     if not (
@@ -727,14 +727,7 @@ async def _coding_agent_start_retrieval_enabled(context: Any, agent: AgentDefini
         return False
     if graph_settings.coding_agent_resume_enabled is True:
         return True
-    if _agent_looks_like_coding_agent(agent):
-        return True
-    profile = await _model_profile_for_agent(context, agent)
-    if profile is None:
-        return False
-    provider = str(getattr(profile, "provider", "") or "").lower()
-    model = str(getattr(profile, "model", "") or "").lower()
-    return "codex" in provider or "codex" in model
+    return _agent_looks_like_coding_agent(agent)
 
 
 def _brief_limit(configured_limit: int | None) -> int:
@@ -747,18 +740,6 @@ def _balanced_limit(configured_limit: int | None) -> int:
     if configured_limit is None:
         return 20
     return max(min(int(configured_limit), 50), 1)
-
-
-async def _model_profile_for_agent(context: Any, agent: AgentDefinition) -> Any | None:
-    if not agent.model_profile_id:
-        return None
-    repo = getattr(context, "model_profile_repo", None)
-    if repo is None:
-        return None
-    getter = getattr(repo, "get", None) or getattr(repo, "get_profile", None)
-    if getter is None:
-        return None
-    return await getter(agent.model_profile_id)
 
 
 def _agent_looks_like_coding_agent(agent: AgentDefinition) -> bool:
@@ -780,12 +761,11 @@ def _agent_looks_like_coding_agent(agent: AgentDefinition) -> bool:
             agent.role,
             agent.description,
             agent.instructions,
-            agent.model_profile_id,
         )
         if isinstance(value, str)
     )
     has_command_tool = "agency.command.run" in set(agent.tool_ids)
-    return _contains_coding_marker(haystack) and (has_command_tool or "codex" in haystack.lower())
+    return has_command_tool and _contains_coding_marker(haystack)
 
 
 def _contains_coding_marker(value: str) -> bool:
@@ -795,7 +775,6 @@ def _contains_coding_marker(value: str) -> bool:
         for marker in (
             "coding",
             "coder",
-            "codex",
             "software_engineer",
             "software_developer",
             "code_agent",

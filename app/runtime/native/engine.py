@@ -871,7 +871,8 @@ class ExecutionEngine:
                     state.node_errors[node.id] = str(exc)
                 self._raise_if_cancelled(state)
                 required_tool_error = (
-                    (required_tool_result_error(task, state) or terminal_read_output_error(task, state, output))
+                    (required_tool_result_error(task, state)
+                     or terminal_read_output_error(task, state, output, execution.input_payload))
                     if _node_outcome(output) == "success"
                     else None
                 )

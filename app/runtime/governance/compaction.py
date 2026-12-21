@@ -366,12 +366,19 @@ def _build_summary(
         "\n".join(_summarize_protected_messages(messages, protected_indices, max_item_chars=500))
         or "- No protected prompt messages detected.",
         "",
-        "## Prior Node Outputs",
-        _json_preview(state.node_outputs, max_chars=1400) if state.node_outputs else "- None recorded yet.",
-        "",
-        "## Runtime Memory Entries",
-        _json_preview(state.memory_entries, max_chars=1400) if state.memory_entries else "- None recorded yet.",
-        "",
+    ]
+    # A declared handoff is already in the protected user message. Rebuilding
+    # it from run-wide state would expose other tasks' private intermediates.
+    if not task.depends_on_task_ids:
+        sections.extend([
+            "## Prior Node Outputs",
+            _json_preview(state.node_outputs, max_chars=1400) if state.node_outputs else "- None recorded yet.",
+            "",
+            "## Runtime Memory Entries",
+            _json_preview(state.memory_entries, max_chars=1400) if state.memory_entries else "- None recorded yet.",
+            "",
+        ])
+    sections.extend([
         "## Key Constraints",
         _json_preview(
             {
@@ -386,7 +393,7 @@ def _build_summary(
         "## Errors Or Blockers",
         _json_preview(execution.error or execution.error_json,
                       max_chars=700) if execution.error else "- None recorded.",
-    ]
+    ])
     summary = "\n".join(sections).strip()
     if len(summary) <= max_chars:
         return summary

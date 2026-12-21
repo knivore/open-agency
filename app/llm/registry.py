@@ -8,7 +8,7 @@ from app.core.config import get_settings
 from app.core.outbound_http import validate_model_provider_url
 from app.domain import ModelProfileDefinition
 from app.llm.base import BaseModelClient
-from app.llm.fallback import FallbackModelClient, build_fallback_profiles
+from app.llm.fallback import FallbackModelClient, build_fallback_profiles, discover_local_backups
 
 
 @dataclass(slots=True)
@@ -120,7 +120,7 @@ class ModelProviderRegistry:
     def resolve(self, profile: ModelProfileDefinition) -> BaseModelClient:
         client = self._resolve_single(profile)
         fallback_profiles = build_fallback_profiles(profile)
-        if not fallback_profiles:
+        if not fallback_profiles and not discover_local_backups(profile, client):
             return client
         return FallbackModelClient(
             primary_profile=profile,

@@ -35,6 +35,7 @@ class TerminalReadEvidence(BaseModel):
 
     path_field: str = Field(min_length=1)
     content_field: str = Field(min_length=1)
+    input_path_field: str | None = Field(default=None, min_length=1)
 
 
 def terminal_read_evidence_rule(task: TaskDefinition) -> TerminalReadEvidence | None:
@@ -50,10 +51,49 @@ def terminal_read_evidence_rule(task: TaskDefinition) -> TerminalReadEvidence | 
                 for field in (rule.path_field, rule.content_field)
             )):
         raise ValueError("Terminal read evidence requires two distinct string fields in the task output schema.")
+    if rule.input_path_field:
+        inputs = task.input_schema.get("properties")
+        field = inputs.get(rule.input_path_field) if isinstance(inputs, dict) else None
+        if task.input_schema.get("type") != "object" or not isinstance(field, dict) or field.get("type") != "string":
+            raise ValueError("Terminal read input_path_field must name a string field in the task input schema.")
     return rule
 
 
-def terminal_read_output_error(task: TaskDefinition, state: NativeExecutionState, output: Any) -> str | None:
+def _source_path(rule: TerminalReadEvidence, receipt: dict[str, Any], inputs: dict[str, Any] | None) -> str | None:
+    recorded = reviewed_read_path(receipt)
+    if not recorded or not rule.input_path_field:
+        return recorded
+    requested = (inputs or {}).get(rule.input_path_field)
+    if not isinstance(requested, str) or receipt.get("stderr"):
+        return None
+    source = PureWindowsPath(requested)
+    if not source.is_absolute() and not requested.startswith("/"):
+        return None
+    # A backslash is not a path separator on a POSIX host. Avoid folding a
+    # different filename or a shell escape into the requested absolute path.
+    if recorded.startswith("/") and not recorded.startswith("//"):
+        if any("\\" in str(value) for value in (requested, receipt.get("command"), receipt.get("cwd"))):
+            return None
+    return recorded if source.as_posix() == recorded else None
+
+
+def terminal_read_for_model(task: TaskDefinition, tool_id: str, receipt: Any,
+                            inputs: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Present a complete read in the task's declared fields. Keep the original for validation."""
+    if (tool_id != SYSTEM_COMMAND_RUN_TOOL_ID or not isinstance(receipt, dict)
+            or receipt.get("status") != "ok" or receipt.get("stderr")):
+        return None
+    rule = terminal_read_evidence_rule(task)
+    if rule is None or not (path := _source_path(rule, receipt, inputs)):
+        return None
+    return {
+        **{key: receipt[key] for key in ("status", "shell", "exit_code") if key in receipt},
+        "verified_read": {rule.path_field: path, rule.content_field: receipt["stdout"]},
+    }
+
+
+def terminal_read_output_error(task: TaskDefinition, state: NativeExecutionState, output: Any,
+                               inputs: dict[str, Any] | None = None) -> str | None:
     rule = terminal_read_evidence_rule(task)
     if rule is None:
         return None
@@ -66,10 +106,17 @@ def terminal_read_output_error(task: TaskDefinition, state: NativeExecutionState
             if (item.get("tool_id") != SYSTEM_COMMAND_RUN_TOOL_ID or not isinstance(receipt, dict)
                     or receipt.get("status") != "ok"):
                 continue
-            read = reviewed_file_read(receipt)
-            if (read and claimed_path in (read[0].as_posix(), reviewed_read_path(receipt))
-                    and content.strip() == read[1].strip()):
+            recorded = _source_path(rule, receipt, inputs)
+            if not recorded or content.strip() != receipt["stdout"].strip():
+                continue
+            if claimed_path == recorded:
                 return None
+            # Discovery workflows can also report the command's relative path.
+            if not rule.input_path_field and (read := reviewed_file_read(receipt)) and claimed_path == read[0].as_posix():
+                return None
+    if rule.input_path_field:
+        return ("Task output must match the path and contents of a successful terminal read of "
+                f"the file specified by input '{rule.input_path_field}'.")
     return (f"Task output fields '{rule.path_field}' and '{rule.content_field}' must match the path "
             "and contents from the same successful terminal file read.")
 

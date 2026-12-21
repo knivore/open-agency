@@ -187,12 +187,24 @@ class MemoryRanker:
         return {word for word in words if len(word) >= 3 and word not in _RECALL_STOPWORDS}
 
     @classmethod
-    def matches_recall(cls, memory: MemoryRecord, terms: set[str], embedding: list[float] | None) -> bool:
+    def recall_hits(cls, memory: MemoryRecord, terms: set[str]) -> set[str]:
         searchable = " ".join((memory.content, memory.summary or "", *memory.tags))
-        if terms & cls.recall_terms(searchable):
+        return terms & cls.recall_terms(searchable)
+
+    @classmethod
+    def matches_recall(cls, memory: MemoryRecord, terms: set[str], embedding: list[float] | None) -> bool:
+        if cls.recall_hits(memory, terms):
             return True
         return bool(embedding and memory.embedding and len(embedding) == len(memory.embedding)
                     and cls._cosine_similarity(embedding, memory.embedding) >= _RECALL_SIMILARITY_FLOOR)
+
+    @classmethod
+    def narrow_crowded_scope(cls, rows: list[MemoryRecord], terms: set[str]) -> list[MemoryRecord]:
+        """A term shared by every hit in a full page cannot distinguish the requested topic."""
+        matches = [cls.recall_hits(row, terms) for row in rows]
+        shared = set.intersection(*matches)
+        specific = [row for row, hits in zip(rows, matches) if hits - shared]
+        return specific or rows
 
     @staticmethod
     def _scope_weight(scope: MemoryScope) -> float:
@@ -1206,6 +1218,7 @@ class MemoryService:
             query_embedding: list[float] | None,
             limit: int,
             relevant_only: bool,
+            automatic: bool = False,
     ) -> list[MemoryRecord]:
         user_id = await self._memory_user_id(conversation)
         active = [MemoryStatus.ACTIVE.value]
@@ -1244,6 +1257,14 @@ class MemoryService:
                     and not MemoryRanker.matches_recall(item, terms, query_embedding)):
                 continue
             visible.append(item)
+        # A hidden record cannot narrow the visible results. Leave explicit searches,
+        # conversation-local history and semantic results independent of this lexical filter.
+        if automatic and query_embedding is None and len(visible) >= limit > 1 and len(search_terms) > 1:
+            for scope, _ in scopes:
+                page = [item for item in visible if item.scope == scope]
+                if scope != MemoryScope.CONVERSATION and len(page) >= limit:
+                    visible = [item for item in visible if item.scope != scope]
+                    visible.extend(MemoryRanker.narrow_crowded_scope(page, terms))
         return visible
 
     async def retrieve_for_agent(
@@ -1444,7 +1465,7 @@ class MemoryService:
         if relevant_only and conversation is not None:
             base_candidates = await self._conversation_recall_candidates(
                 conversation, query=query, query_embedding=query_embedding,
-                limit=max(sum(limits.values()) * 4, 20), relevant_only=True,
+                limit=max(sum(limits.values()) * 4, 20), relevant_only=True, automatic=True,
             )
         else:
             base_candidates = await self._collect_agent_candidates(

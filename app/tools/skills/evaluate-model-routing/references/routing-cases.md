@@ -10,6 +10,6 @@
 | Voice | Ask a question whose answer naturally has several words | Correct transcript, reply audio and first-audio time |
 | Fallback | Inject a timeout in the selected primary inside the disposable trial | Confirmed backup model, correct answer and zero duplicate tool effects |
 
-For this workstation, compare Nimble 9B against the daily Qwen3.8 profile on the first two rows. Include Qwen4 on the multi-turn and longer reasoning cases. Test Qwen3.5 as a fallback using its saved configuration. These are candidates for evaluation.
+Use the current assigned profile as the baseline for each row. Compare installed candidates that support the required inputs and tools. Assign roles from measured results. Use the saved fallback configuration for the timeout trial. If no fallback is configured, mark that row untested.
 
 Set acceptance criteria before looking at the results. Keep the required quality and tool cases as gates. Compare median latency and list individual slow runs. Report p95 only when the sample size supports it. If there is no evidence for a category, mark it untested. Ship a route only after testing that route and its fallback together.

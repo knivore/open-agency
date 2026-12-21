@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
+import io
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -11,6 +13,7 @@ from app.domain import AgentDefinition, Conversation
 from app.services.conversations.project_instructions import read_guidance_file
 from app.services.reviewed_procedures import ReviewedProcedures
 from app.tools.capability_guidance import BUNDLED_SKILLS_DIR, bundled_skills_for
+from app.tools.file_read_evidence import reviewed_file_read
 
 if TYPE_CHECKING:
     from app.api.context import ApiContext
@@ -31,12 +34,66 @@ def _title_match(words: set[str], title: str) -> bool:
     return len({word for word, _ in pairs}) >= 2 and len({term for _, term in pairs}) >= 2
 
 
+def _table_issue(receipt: object, columns: tuple[str, ...]) -> str:
+    """Only check complete tables with the skill's declared columns. The first column is the key."""
+    if not columns or not (read := reviewed_file_read(receipt)):
+        return ""
+    path, contents = read
+    delimiter = {".csv": ",", ".tsv": "\t"}.get(path.suffix.casefold())
+    if not delimiter:
+        return ""
+    try:
+        rows = csv.reader(io.StringIO(contents.lstrip("\ufeff")), delimiter=delimiter, strict=True)
+        headers = [cell.strip().casefold() for cell in next(rows, [])]
+        if not set(columns).issubset(headers):
+            return ""
+        if any(headers.count(column) != 1 for column in columns):
+            return "duplicate column names"
+        indices = [headers.index(column) for column in columns]
+        seen = set()
+        for row in rows:
+            if not row:
+                continue
+            if len(row) != len(headers) or not all(row[index].strip() for index in indices):
+                return "a missing value"
+            key = row[indices[0]].strip().casefold()
+            if key in seen:
+                return "a duplicate key"
+            seen.add(key)
+        return "" if seen else "no data rows"
+    except csv.Error:
+        return "malformed rows"
+
+
+@dataclass(frozen=True)
+class SpokenReport:
+    guidance: str
+    issue: str
+
+
 @dataclass
 class SkillDiscovery:
     context: ApiContext
     conversation: Conversation
     agent: AgentDefinition
     loaded: dict[str, dict] = field(default_factory=dict)
+
+    def spoken_report(self, scope: str, tool_ids: list[str], receipt: object = None) -> SpokenReport | None:
+        """Match one shipped report by its complete requested scope. Never interpret patterns from Markdown."""
+        def normalize(value: str) -> str:
+            return " ".join(re.findall(r"\w+", value.casefold())).removeprefix("the ")
+
+        wanted = normalize(scope)
+        matches = [skill for skill in bundled_skills_for(tool_ids).values()
+                   if any(normalize(name) == wanted for name in skill.voice_reports)]
+        if len(matches) != 1 or self.loaded:
+            return None
+        skill = matches[0]
+        self.loaded[f"skill:{skill.name}"] = {"sha256": hashlib.sha256(skill.body.encode()).hexdigest()}
+        issue = _table_issue(receipt, skill.table_columns)
+        if issue:
+            self.loaded[f"skill:{skill.name}"]["table_issue"] = issue
+        return SpokenReport(skill.body, issue)
 
     def invoked(self, text: str, tool_ids: list[str]) -> str:
         match = _SKILL_INVOCATION.match(text.lstrip())

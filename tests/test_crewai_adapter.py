@@ -100,6 +100,52 @@ class CrewAIAvailabilityTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CrewAIMapperTests(unittest.TestCase):
+    @patch("crewai.LLM")
+    @patch.dict("os.environ", {"AZURE_OPENAI_ENDPOINT": "https://example.test", "AZURE_OPENAI_API_KEY": "test"})
+    def test_unfamiliar_model_uses_its_profile_even_with_cloud_credentials(self, llm):
+        from app.runtime.adapters.crewai.mapper import create_llm_model, select_llm_model
+
+        profile = ModelProfileDefinition(
+            id="custom", name="Local", provider="ollama", model="renamed:latest", base_url="http://localhost:11434",
+        )
+        for factory in (create_llm_model, select_llm_model):
+            with self.subTest(factory=factory.__name__):
+                llm.reset_mock()
+                result = factory(profile=profile, temperature=0)
+                llm.assert_called_once_with(model=profile.model, provider="ollama", base_url=profile.base_url)
+                self.assertEqual(result.temperature, 0)
+
+    @patch("crewai.LLM")
+    def test_no_implicit_model_when_an_agent_is_unconfigured(self, llm):
+        from app.runtime.adapters.crewai.mapper import select_llm_model
+
+        agent = _simple_workflow().agent_definitions[0]
+        agent.framework_hints.adapter_config["llm"] = " "
+        self.assertIsNone(agent_definition_to_crewai_config(agent)["llm"])
+        self.assertEqual(agent_definition_to_crewai_config(agent, default_model="chosen")["llm"], "chosen")
+        with self.assertRaisesRegex(ValueError, "model profile"):
+            select_llm_model()
+        llm.assert_not_called()
+
+    @patch("crewai.Agent")
+    @patch("app.runtime.adapters.crewai.mapper.select_llm_model")
+    def test_convert_agent_uses_its_profile_before_the_workflow_default(self, select, _agent):
+        from app.runtime.adapters.crewai.mapper import convert_agent
+
+        agent = _simple_workflow().agent_definitions[0]
+        agent.tool_ids = []
+        agent.framework_hints.adapter_config["llm"] = "previous-deployment"
+        profile = ModelProfileDefinition(id="p", name="Model", provider="ollama", model="arbitrary")
+        convert_agent(agent, "run", "owner", default_model="chosen", model_profile=profile)
+        self.assertEqual(select.call_args.args[0], "arbitrary")
+        agent.framework_hints.adapter_config.clear()
+        convert_agent(agent, "run", "owner", default_model="chosen")
+        self.assertEqual(select.call_args.args[0], "chosen")
+        agent.framework_hints.adapter_config["llm"] = "agent-choice"
+        convert_agent(agent, "run", "owner", default_model="chosen")
+        self.assertEqual(select.call_args.args[0], "agent-choice")
+
+
     def test_mapper_builds_config_from_canonical_workflow(self):
         workflow = _simple_workflow()
         config = workflow_to_crewai_config(workflow, default_model="gpt-4o-mini")
@@ -324,7 +370,7 @@ class CrewAIExecutionEventTests(unittest.IsolatedAsyncioTestCase):
         async def fake_to_thread(func, workflow_arg, inputs, queue, process_id, run_by, *, default_model,
                                  model_profiles, model_provider_registry, model_event_loop, execution_store):
             self.assertEqual(workflow_arg.id, workflow.id)
-            self.assertEqual(default_model, "openai/llama3.2")
+            self.assertIsNone(default_model)
             self.assertIs(model_event_loop, asyncio.get_running_loop())
             profile = model_profiles["agent-1"]
             self.assertEqual(profile.provider, "openai_compatible")
@@ -382,7 +428,7 @@ class CrewAIExecutionEventTests(unittest.IsolatedAsyncioTestCase):
             async def fake_to_thread(func, workflow_arg, inputs, queue, process_id, run_by, *, default_model,
                                      model_profiles, model_provider_registry, model_event_loop, execution_store):
                 self.assertEqual(workflow_arg.id, workflow.id)
-                self.assertEqual(default_model, "gpt-4o-mini")
+                self.assertIsNone(default_model)
                 self.assertEqual(model_profiles, {})
                 self.assertIs(model_event_loop, asyncio.get_running_loop())
                 queue.put("Final answer")
@@ -424,6 +470,7 @@ class CrewAIExecutionEventTests(unittest.IsolatedAsyncioTestCase):
             execution_store=execution_store,
         )
         workflow = _simple_workflow()
+        workflow.framework_hints.adapter_config["llm"] = "workflow-choice"
         await workflow_repo.save_workflow(workflow)
         execution = Execution(
             id="exec-2",
@@ -441,6 +488,7 @@ class CrewAIExecutionEventTests(unittest.IsolatedAsyncioTestCase):
             async def fake_to_thread(func, workflow_arg, inputs, queue, process_id, run_by, *, default_model,
                                      model_profiles, model_provider_registry, model_event_loop, execution_store):
                 self.assertEqual(workflow_arg.id, workflow.id)
+                self.assertEqual(default_model, "workflow-choice")
                 self.assertIs(model_event_loop, asyncio.get_running_loop())
                 log_path.write_text(
                     json.dumps(

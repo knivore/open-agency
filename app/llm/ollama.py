@@ -3,7 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
+from copy import copy
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -28,6 +31,24 @@ _VOICE_PRELOAD_RETRY_SECONDS = 15
 _VOICE_STANDBY_PRELOAD_SECONDS = 180
 _VOICE_CUDA_RETRY_SECONDS = 60
 
+# Separate sockets handle live media and voice tasks. Share the active GPU
+# limit across clients of the same local runner without editing its profile.
+_LIVE_LIMITS: dict[tuple[str, str], dict[object, int]] = {}
+
+
+@contextmanager
+def share_live_gpu(base_url: str, model: str, layers: int):
+    key = (base_url, model)
+    ticket = object()
+    limits = _LIVE_LIMITS.setdefault(key, {})
+    limits[ticket] = layers
+    try:
+        yield
+    finally:
+        limits.pop(ticket)
+        if not limits:
+            _LIVE_LIMITS.pop(key, None)
+
 
 @lru_cache(maxsize=128)
 def _cpu_recovery_hint(base_url: str, model: str, num_ctx: int | None, num_gpu: int | None) -> Event:
@@ -40,6 +61,7 @@ class _RunnerPreload:
     next_attempt: float = 0
     waiters: int = 0
     cuda_retry_after: float = 0
+    preview_retry_after: float = 0
     deferred_to_backup: bool = False
 
 
@@ -65,6 +87,8 @@ def resolve_ollama_base_url(configured: str | None) -> str:
 
 class OllamaModelClient:
     provider_key = "ollama"
+    voice_runner_uses_cpu = False
+    _preview_state: _RunnerPreload | None = None
 
     def __init__(self, profile: ModelProfileDefinition, env_config: LLMEnvironmentConfig):
         self.profile = profile
@@ -118,6 +142,78 @@ class OllamaModelClient:
                    for item in response.json().get("models", [])):
             raise ValueError("The selected model is not installed on the local Ollama server.")
 
+    def installed_chat_backups(self) -> list[str]:
+        """Inspect local metadata on failure or explicit health checks, without pulling models or sending prompts."""
+        if not self.local_inference_configured:
+            return []
+        deadline = time.monotonic() + min(self.timeout_seconds, 2)
+        name = self.profile.model
+        if ":" not in name.rsplit("/", 1)[-1]:
+            name += ":latest"
+        required = {"completion"}
+        if self.profile.fallback_policy.require_capability_match:
+            if self.profile.supports_tools:
+                required.add("tools")
+            if self.profile.supports_vision:
+                required.add("vision")
+            if self.profile.parameters.get("think", self.profile.parameters.get("enable_thinking")):
+                required.add("thinking")
+        context = self.profile.parameters.get("num_ctx") or self.profile.context_window
+        found = []
+        with httpx.Client(base_url=self.base_url, trust_env=False) as http:
+            try:
+                listing = http.get("/api/tags", timeout=min(self.timeout_seconds, 1)).raise_for_status().json()
+            except (httpx.HTTPError, ValueError):
+                return []
+            if not isinstance(listing, dict) or not isinstance(listing.get("models"), list):
+                return []
+            local = {row["name"]: row for row in listing["models"]
+                     if isinstance(row, dict) and isinstance(row.get("name"), str)
+                     and row["name"] and row["name"] == row["name"].strip()
+                     and isinstance(row.get("digest"), str) and row["digest"]
+                     and not row["name"].casefold().endswith((":cloud", "-cloud"))
+                     and not (row.get("remote_model") or row.get("remote_host"))
+                     and isinstance(row.get("details"), dict) and row["details"].get("format") == "gguf"
+                     and type(row.get("size")) is int and row["size"] > 0}
+            primary = local.pop(name, None)
+            # A removed tag has no size to match. Start with the smallest local
+            # candidates in that case. Never treat an invalid or remote entry
+            # for the selected model as a missing tag.
+            if primary is None and any(isinstance(row, dict) and row.get("name") == name
+                                       for row in listing["models"]):
+                return []
+            candidates = sorted(
+                (model for model, row in local.items() if not primary or row["size"] <= primary["size"]),
+                key=lambda model: (-local[model]["size"] if primary else local[model]["size"], model),
+            )
+            seen = {primary["digest"]} if primary else set()
+            probes = 0
+            for model in candidates:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or len(found) == 2 or probes == 6:
+                    break
+                digest = local[model]["digest"]
+                if digest in seen:
+                    continue
+                seen.add(digest)
+                probes += 1
+                try:
+                    info = http.post("/api/show", json={"model": model}, timeout=remaining).raise_for_status().json()
+                except (httpx.HTTPError, ValueError):
+                    continue
+                if (not isinstance(info, dict) or info.get("remote_model") or info.get("remote_host")
+                        or not isinstance(info.get("capabilities"), list)
+                        or not all(cap in info["capabilities"] for cap in required)):
+                    continue
+                if type(context) is int and context > 0:
+                    details = info.get("model_info")
+                    if not isinstance(details, dict) or not any(
+                            key.endswith(".context_length") and type(value) is int and value >= context
+                            for key, value in details.items()):
+                        continue
+                found.append(model)
+        return found
+
     def _timeout_seconds(self) -> float:
         raw = self.profile.parameters.get("request_timeout_seconds")
         if raw is None:
@@ -160,6 +256,10 @@ class OllamaModelClient:
             value = self.profile.parameters.get(option)
             if type(value) is int and value >= minimum:
                 payload["options"][option] = value
+        limits = _LIVE_LIMITS.get((self.base_url, self.profile.model))
+        if limits and self.local_inference_configured:
+            cap = min(limits.copy().values())
+            payload["options"]["num_gpu"] = min(cap, payload["options"].get("num_gpu", cap))
         if format_schema is not None:
             payload["format"] = format_schema
         think = self.profile.parameters.get("think")
@@ -226,38 +326,53 @@ class OllamaModelClient:
                                   options.get("num_gpu"))
 
     @staticmethod
-    def _is_cuda_error(response: httpx.Response) -> bool:
+    def _runner_error(response: httpx.Response) -> str | None:
         if response.status_code != 500:
-            return False
+            return None
         try:
             error = response.json()
         except ValueError:
-            return False
-        return (isinstance(error, dict) and set(error) == {"error"} and isinstance(error["error"], str)
-                and "cuda error" in error["error"].casefold())
+            return None
+        if not isinstance(error, dict) or set(error) != {"error"} or not isinstance(error["error"], str):
+            return None
+        detail = error["error"].casefold()
+        # The local server can observe either the runner's closed response
+        # or its process exit first. A bare EOF can also be a parsing error.
+        if (detail == "an error was encountered while running the model: unexpected eof"
+                or detail.partition(",")[0] == "model runner has unexpectedly stopped"):
+            return "runner"
+        return "cuda" if "cuda error" in detail else None
 
-    def _cuda_retry(self, response: httpx.Response, payload: dict[str, Any], hint: Event | None,
-                    *, allow_same_device: bool = True, voice_backup: bool = False) -> dict[str, Any] | None:
+    def _runner_retry(self, response: httpx.Response, payload: dict[str, Any], hint: Event | None,
+                      *, allow_same_device: bool = True, voice_backup: bool = False) -> tuple[dict[str, Any], str] | None:
         """Retry only inference. No model output has been delivered and tool receipts stay in place."""
-        if payload["options"].get("num_gpu") == 0 or not self._is_cuda_error(response):
+        failure = self._runner_error(response)
+        if self._preview_state is not None:
+            # /api/ps may briefly list a dead worker. A second preview must
+            # not start a cold load while Ollama is removing that entry.
+            if failure:
+                self._preview_state.preview_retry_after = time.monotonic() + 5
+            return None
+        if not failure or (failure == "cuda" and payload["options"].get("num_gpu") == 0):
             return None
         recovery = self.profile.parameters.get("cuda_recovery")
         retry_first = voice_backup and hint is not None and recovery is None
-        if (allow_same_device and (retry_first or recovery == "retry")
+        if (allow_same_device and (failure == "runner" or retry_first or recovery == "retry")
                 and self.local_inference_configured and payload["messages"] and not payload["stream"]
                 and not any(message.get("images") for message in payload["messages"])
                 and "service_unavailable" in self.profile.fallback_policy.retry_on):
             # Ollama can replace a crashed runner on the next request. Leave device placement to the profile.
-            logger.warning("Local Ollama returned a CUDA error for %s. Retrying with unchanged settings.",
-                           self.profile.model)
-            return payload
-        if hint is not None:
+            logger.warning("Local Ollama returned a %s error for %s. Retrying with unchanged settings.",
+                           failure, self.profile.model)
+            return payload, failure
+        if failure == "cuda" and hint is not None:
             logger.warning("Local Ollama returned a CUDA error for %s. Retrying on CPU.", self.profile.model)
-            return {**payload, "options": {**payload["options"], "num_gpu": 0}}
+            return {**payload, "options": {**payload["options"], "num_gpu": 0}}, failure
         return None
 
     def _has_resident_cpu_runner(self, response: httpx.Response, payload: dict[str, Any]) -> bool:
-        return any(row.get("size_vram") == 0 for row in self._resident_runners(response, payload))
+        return any(type(row.get("size_vram")) is int and row["size_vram"] == 0
+                   for row in self._resident_runners(response, payload))
 
     def _resident_runners(self, response: httpx.Response, payload: dict[str, Any]) -> list[dict[str, Any]]:
         response.raise_for_status()
@@ -297,25 +412,67 @@ class OllamaModelClient:
         # A long transcription or workflow handoff can outlast the preload cooldown.
         return "resident_backup_at_dispatch"
 
-    def _gpu_runner_in(self, listing: httpx.Response) -> bool:
+    def _gpu_runner_in(self, listing: httpx.Response) -> dict[str, Any] | None:
         if not self.local_inference_configured:
-            return False
+            return None
         payload = self._payload([], temperature=None, max_tokens=None, stream=False)
         hint = self._recovery_hint(payload)
         if payload["options"].get("num_gpu") == 0 or (hint is not None and hint.is_set()):
-            return False
-        return any(type(row.get("size_vram")) is int and row["size_vram"] > 0
-                   for row in self._resident_runners(listing, payload))
+            return None
+        return next((row for row in self._resident_runners(listing, payload)
+                     if type(row.get("size_vram")) is int and row["size_vram"] > 0), None)
 
-    async def resident_voice_runner(self, backups: tuple[OllamaModelClient, ...]) -> OllamaModelClient | None:
-        """Choose from one live placement snapshot, in profile order, without starting a model."""
+    def _voice_state(self) -> _RunnerPreload:
+        return self._preload_state(self._payload([], temperature=None, max_tokens=None, stream=False))
+
+    def for_voice_preview(self) -> OllamaModelClient:
+        """Preview checks have no recovery budget. Keep the main agent's settings intact."""
+        judge = copy(self)
+        judge._preview_state = self._preview_state or self._voice_state()
+        judge.profile = self.profile.model_copy(update={
+            "parameters": {**self.profile.parameters, "think": False, "cpu_fallback_on_cuda_error": False},
+        })
+        return judge
+
+    async def resident_voice_runner(
+            self, backups: tuple[OllamaModelClient, ...], *, allow_cpu: bool = False,
+    ) -> OllamaModelClient | None:
+        """Prefer any configured resident GPU. Only bounded interruption checks opt into CPU."""
         if not self.local_inference_configured:
             return None
         try:
             async with asyncio.timeout(0.5), httpx.AsyncClient(trust_env=False) as client:
                 response = await client.get(self.base_url.rstrip("/") + "/api/ps", timeout=0.5)
-            return next((model for model in (self, *backups)
-                         if model.base_url == self.base_url and model._gpu_runner_in(response)), None)
+            local = [model for model in (self, *backups)
+                     if model.base_url == self.base_url and model.local_inference_configured]
+            if allow_cpu:
+                now = time.monotonic()
+                local = [model for model in local if now >= model._voice_state().preview_retry_after]
+            for model in local:
+                row = model._gpu_runner_in(response)
+                if row:
+                    if allow_cpu and type(row.get("size")) is int and row["size_vram"] < row["size"]:
+                        # A partially offloaded runner also needs time for CPU decoding.
+                        runner = copy(model)
+                        runner.voice_runner_uses_cpu = True
+                        return runner
+                    return model
+            if allow_cpu:
+                for model in local:
+                    payload = model._payload([], temperature=None, max_tokens=None, stream=False)
+                    if payload["options"].get("num_gpu") != 0 and model._recovery_hint(payload) is None:
+                        continue
+                    if model._has_resident_cpu_runner(response, payload):
+                        # A CUDA fallback can outlive the request that loaded it.
+                        # Match that placement without changing the next answer.
+                        runner = copy(model)
+                        runner.voice_runner_uses_cpu = True
+                        runner._preview_state = model._voice_state()
+                        runner.profile = model.profile.model_copy(update={
+                            "parameters": {**model.profile.parameters, "num_gpu": 0},
+                        })
+                        return runner
+            return None
         except (TimeoutError, httpx.HTTPError, ValueError):
             return None
 
@@ -403,25 +560,32 @@ class OllamaModelClient:
         response = httpx.post(url, json=payload, timeout=self.timeout_seconds, trust_env=False)
         elapsed = time.perf_counter() - started_at
         remaining = self.timeout_seconds - elapsed
-        retry = self._cuda_retry(response, payload, hint) if remaining > 0 else None
-        if retry is not None:
+        recovery = self._runner_retry(response, payload, hint) if remaining > 0 else None
+        failed_attempt = None
+        if recovery is not None:
+            retry, failure = recovery
+            failed_attempt = (failure, elapsed)
             response = httpx.post(url, json=retry, timeout=remaining, trust_env=False)
             if hint is not None and response.is_success:
                 hint.set()
         if hint is not None and payload["options"].get("num_gpu") == 0 and not response.is_success:
             hint.clear()
         self._raise_chat_error(response, payload["model"])
-        return self._chat_response(response.json(), started_at, elapsed if retry is not None else None)
+        return self._chat_response(response.json(), started_at, failed_attempt)
 
     def _chat_response(self, data: dict[str, Any], started_at: float,
-                       cuda_failure_seconds: float | None = None) -> ModelResponse:
+                       failed_attempt: tuple[str, float] | None = None) -> ModelResponse:
         message = data.get("message", {})
         content = message.get("content")
         if isinstance(content, str):
-            before, separator, after = content.partition("\n</think>\n")
-            # Ollama can put the same answer on both sides of an orphaned reasoning delimiter.
-            if separator and before.strip() and before.strip() == after.strip():
-                content = after.strip()
+            # Some local runners put a draft in content even with thinking disabled.
+            # Only recognize the standalone boundary outside quoted code examples.
+            boundary = re.search(r"(?m)^[ \t]*</think>[ \t]*\r?$", content)
+            if boundary:
+                before = content[:boundary.start()]
+                if not re.search(r"(?m)^\s*(?:```|~~~)", before) and (
+                        "<think>" not in before or before.lstrip().startswith("<think>")):
+                    content = content[boundary.end():].strip()
         tool_calls: List[ModelToolCall] = []
         for tool_call in message.get("tool_calls", []) or []:
             function = tool_call.get("function", {}) if isinstance(tool_call, dict) else {}
@@ -471,8 +635,9 @@ class OllamaModelClient:
             if remainder >= 0:
                 timing_ns["provider_unattributed_ms"] = remainder
         timing_ms = {key: value / 1_000_000 for key, value in timing_ns.items()}
-        if cuda_failure_seconds is not None:
-            timing_ms["cuda_failed_attempt_ms"] = cuda_failure_seconds * 1000
+        if failed_attempt is not None:
+            failure, seconds = failed_attempt
+            timing_ms[f"{failure}_failed_attempt_ms"] = seconds * 1000
         return ModelResponse(
             content=content,
             tool_calls=tool_calls,
@@ -534,7 +699,7 @@ class OllamaModelClient:
         if check_running is not None and self.local_inference_configured:
             # Apply priority at the local provider, including through a fallback wrapper.
             # Retrying inference preserves the workflow's prior tool receipts.
-            return await run_when_foreground_idle(request, check_running=check_running)
+            return await run_when_foreground_idle(request, check_running=check_running, scheduled=True)
         return await request()
 
     async def _agenerate_chat(
@@ -546,6 +711,9 @@ class OllamaModelClient:
             **kwargs: Any,
     ) -> ModelResponse:
         voice_timeout = kwargs.get("primary_voice_timeout")
+        # A partially CPU-resident model needs its normal inference budget.
+        if voice_timeout and (self.base_url, self.profile.model) in _LIVE_LIMITS:
+            voice_timeout = min(90, self.timeout_seconds)
         voice_budget = (
             min(voice_timeout, self.timeout_seconds)
             if type(voice_timeout) in {int, float} and voice_timeout > 0 else None
@@ -596,7 +764,7 @@ class OllamaModelClient:
                 preload.cancel()
             raise
         except httpx.HTTPStatusError as exc:
-            if can_skip_cuda and payload["options"].get("num_gpu") != 0 and self._is_cuda_error(exc.response):
+            if can_skip_cuda and payload["options"].get("num_gpu") != 0 and self._runner_error(exc.response) == "cuda":
                 state.cuda_retry_after = time.monotonic() + _VOICE_CUDA_RETRY_SECONDS
             raise
         if state is not None and payload["options"].get("num_gpu") != 0:
@@ -609,7 +777,7 @@ class OllamaModelClient:
     async def _apost_chat(self, client: httpx.AsyncClient, payload: dict[str, Any],
                           started_at: float, *, timeout: float | None = None,
                           allow_same_device: bool = False,
-                          voice_backup: bool = False) -> tuple[httpx.Response, float | None]:
+                          voice_backup: bool = False) -> tuple[httpx.Response, tuple[str, float] | None]:
         # Speculative preloads and deadline-bound voice primaries yield to the real turn or backup.
         url = self.base_url.rstrip("/") + "/api/chat"
         if timeout is None:
@@ -632,19 +800,22 @@ class OllamaModelClient:
             raise
         # A replacement GPU runner can finish several reviewed rounds before a CPU runner
         # evaluates its first prompt. Retry inference only, inside the original backup budget.
-        failed_seconds = None
+        failed_attempt = None
         for attempt in range(2):
             elapsed = time.perf_counter() - started_at
             remaining = timeout - elapsed
             if remaining <= 0:
                 break
-            retry = self._cuda_retry(response, payload, hint, allow_same_device=allow_same_device and attempt == 0,
-                                     voice_backup=voice_backup)
-            if retry is None:
+            recovery = self._runner_retry(response, payload, hint, allow_same_device=allow_same_device and attempt == 0,
+                                          voice_backup=voice_backup)
+            if recovery is None:
                 break
-            failed_seconds = elapsed
+            retry, failure = recovery
+            failed_attempt = (failure, elapsed)
             async with asyncio.timeout(remaining):
                 response = await client.post(url, json=retry, timeout=remaining)
+            if failure == "runner":
+                break
             if retry["options"].get("num_gpu") == 0:
                 if hint is not None and response.is_success:
                     hint.set()
@@ -653,7 +824,7 @@ class OllamaModelClient:
         if hint is not None and payload["options"].get("num_gpu") == 0 and not response.is_success:
             hint.clear()
         self._raise_chat_error(response, payload["model"])
-        return response, failed_seconds
+        return response, failed_attempt
 
     @staticmethod
     def _raise_chat_error(response: httpx.Response, model: str) -> None:

@@ -65,11 +65,6 @@ CURATED_MODEL_OPTIONS: dict[str, list[dict[str, str]]] = {
         {"id": "gpt-4o", "name": "GPT-4o deployment"},
         {"id": "gpt-4.1", "name": "GPT-4.1 deployment"},
     ],
-    "ollama": [
-        {"id": "llama3:8b", "name": "Llama 3 8B"},
-        {"id": "qwen3:30b", "name": "Qwen3 30B"},
-        {"id": "deepseek-r1:14b", "name": "DeepSeek R1 14B"},
-    ],
     "openai_compatible": [
         {"id": "model-id", "name": "Custom model ID"},
     ],
@@ -230,6 +225,9 @@ class ModelCatalogService:
 
     def _curated_models(self, provider: ModelProviderDefinition) -> list[dict[str, str]]:
         provider_type = self._provider_type(provider)
+        if provider_type == ModelProviderType.OLLAMA.value:
+            # Unavailable inventory is never proof that a local model is installed.
+            return []
         family = self._provider_family(provider)
         return (
                 CURATED_MODEL_OPTIONS.get(family)
@@ -317,7 +315,7 @@ class ModelCatalogService:
             for item in data.get("data", [])
             if isinstance(item, dict) and isinstance(item.get("id"), str)
         ]
-        return self._model_response(provider, source="live", models=models or self._curated_models(provider))
+        return self._model_response(provider, source="live", models=models)
 
     async def _list_anthropic_models(self, provider: ModelProviderDefinition) -> dict[str, Any]:
         api_key = self._provider_api_key(provider)
@@ -336,7 +334,7 @@ class ModelCatalogService:
             for item in data.get("data", [])
             if isinstance(item, dict) and isinstance(item.get("id"), str)
         ]
-        return self._model_response(provider, source="live", models=models or self._curated_models(provider))
+        return self._model_response(provider, source="live", models=models)
 
     async def _list_google_models(self, provider: ModelProviderDefinition) -> dict[str, Any]:
         api_key = self._provider_api_key(provider)
@@ -356,7 +354,7 @@ class ModelCatalogService:
                 continue
             model_id = item["name"].removeprefix("models/")
             models.append({"id": model_id, "name": item.get("displayName") or model_id})
-        return self._model_response(provider, source="live", models=models or self._curated_models(provider))
+        return self._model_response(provider, source="live", models=models)
 
     def _profile_for_provider_health(self, provider: ModelProviderDefinition) -> ModelProfileDefinition:
         config = dict(provider.config or {})

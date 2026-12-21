@@ -5,8 +5,9 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import date
+import re
 from uuid import UUID
-from sqlalchemy import BigInteger, String, cast, delete, func, or_, select, text
+from sqlalchemy import BigInteger, String, case, cast, delete, func, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONB, insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
@@ -216,6 +217,8 @@ class InMemoryMemoryRepository(InMemoryCatalogRepository[MemoryRecord]):
     ) -> list[MemoryRecord]:
         needle = text.strip().lower() if isinstance(text, str) and text.strip() else None
         records = []
+        terms = {term.lower() for term in search_terms or ()}
+        coverage = {}
         for item in await self.list():
             if scopes and item.scope.value not in scopes:
                 continue
@@ -251,14 +254,21 @@ class InMemoryMemoryRepository(InMemoryCatalogRepository[MemoryRecord]):
                 continue
             if needle and needle not in item.content.lower() and needle not in (item.summary or "").lower():
                 continue
-            if search_terms:
-                searchable = " ".join((item.content, item.summary or "", *item.tags)).lower()
-                if not any(term.lower() in searchable for term in search_terms):
+            if terms:
+                # Selective recall must rank eligible hits before applying the recency cap.
+                if item.sensitive:
                     continue
+                searchable = " ".join((item.content, item.summary or "", *item.tags)).lower()
+                hits = terms.intersection(re.findall(r"[^\W_]+", searchable))
+                if not hits:
+                    continue
+                coverage[item.id] = len(hits)
             records.append(item)
-            if len(records) >= max(limit, 0):
+            if not terms and len(records) >= limit:
                 break
-        return records
+        if terms:
+            records.sort(key=lambda row: coverage[row.id], reverse=True)
+        return records[:max(limit, 0)]
 
 
 class SQLMemoryRepository:
@@ -706,11 +716,14 @@ class SQLMemoryRepository:
                 pattern = f"%{text.strip()}%"
                 stmt = stmt.where(or_(MemoryRecordORM.content.ilike(pattern), MemoryRecordORM.summary.ilike(pattern)))
             if search_terms:
-                searchable_columns = (MemoryRecordORM.content, MemoryRecordORM.summary,
-                                      cast(MemoryRecordORM.tags_json, String))
-                stmt = stmt.where(or_(*(
-                    column.icontains(term, autoescape=True) for term in search_terms for column in searchable_columns
-                )))
+                searchable = (MemoryRecordORM.content + " " + func.coalesce(MemoryRecordORM.summary, "")
+                              + " " + cast(MemoryRecordORM.tags_json, String))
+                # SQLite and PostgreSQL both support these word boundaries, including underscores.
+                hits = [searchable.regexp_match(r"(?i)(?:^|_|\W)" + re.escape(term) + r"(?:$|_|\W)")
+                        for term in dict.fromkeys(term.lower() for term in search_terms)]
+                stmt = stmt.where(MemoryRecordORM.sensitive.is_(False), or_(*hits))
+                if len(hits) > 1:
+                    stmt = stmt.order_by(sum(case((hit, 1), else_=0) for hit in hits).desc())
             stmt = stmt.order_by(MemoryRecordORM.updated_at.desc(), MemoryRecordORM.id.desc())
             if not filter_tags_in_python:
                 stmt = stmt.limit(max(limit, 0))

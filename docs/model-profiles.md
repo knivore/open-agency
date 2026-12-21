@@ -111,12 +111,53 @@ Fallback settings live on the model profile:
 
 The frontend exposes these settings in `LLM Models` -> `Edit preset` -> `Fallback models`.
 
-Strategy behavior:
+### Changing models
 
-- `auto`: the runtime chooses up to two curated provider-default backup models and filters them through the capability
-  policy.
-- `manual`: the runtime tries the configured `fallback_models` in order.
-- `disabled`: the runtime does not switch models; the primary model error fails the current model call.
+Treat the model ID as a deployment address. Keep tuning and supported features in the profile.
+Changing the ID never grants tools or changes the interruption policy. Test the new model with
+the same prompts, tool grants, context budget and voice cases. Record differences in the trial
+results. Add a setting or adapter only for a capability or a protocol that actually differs.
+
+The Integrations screen marks memory embedding candidates using the saved profile.
+Set `parameters.supports_embeddings` to a boolean or specify a positive integer
+`parameters.embedding_dimensions`. An explicit boolean takes precedence. Changing
+the model ID, profile name or description leaves this badge and its count unchanged.
+The badge is informational. Verify retrieval separately before relying on a new model.
+
+Coding history follows the agent's assignment. A provider, model or profile name cannot
+turn on coding resume. If an agent previously relied on its model name for this, set
+`graph_context.coding_agent_resume_enabled` explicitly or declare a coding specialization
+in the agent metadata. The workflow and global retrieval settings still apply.
+
+- With `auto`, an explicit target list takes precedence. Otherwise a local Ollama connection
+  discovers up to two eligible backups on that same server. For other providers, configure
+  backups under **Manual**. The runtime no longer guesses remote deployments from a built-in list.
+- With `manual`, Agency tries only the configured `fallback_models` in order.
+- With `disabled`, Agency uses only the primary model.
+
+Local discovery runs on a retryable failure before output begins, or during a health check.
+Successful primary calls need no inventory lookup. Agency reads local tags, excludes remote entries
+and duplicate weights, and checks up to six distinct candidates within two seconds. For an installed
+primary, it checks local GGUF models no larger than the primary, largest first. If the tag has been
+removed, it checks the smallest installed candidates first. A malformed or remote primary entry
+does not qualify as a removed tag. Model family and publisher names do not establish suitability.
+Discovery sends no conversation content and downloads no weights.
+
+Candidates must support completion and the requested context length. Capability matching also
+checks advertised tools, vision and thinking when requested. Metadata cannot guarantee the quality
+of a tool call or structured response. Use explicit targets for a fixed order, approved shortlist,
+voice standby, a shorter primary voice timeout or separate backup timeouts. Automatic backups
+inherit the primary timeout. Allow for loading time.
+
+OpenAI-compatible chat and Codex API requests honor the specified temperature, including zero.
+Set `parameters.supports_temperature` to `false` to omit it for a deployment. An explicit rejection
+of temperature as unsupported triggers one retry without it before any output. Other validation
+errors propagate unchanged. This setting does not affect Codex CLI mode.
+
+CrewAI agents use a configured profile or an explicit agent or workflow `llm` hint. Configure
+`AGENCY_VISION_MODEL` for OpenAI ambient vision and `AZURE_OPENAI_VISION_DEPLOYMENT` for the
+legacy Azure screenshot path, along with the corresponding provider credentials. These paths
+validate the destination before uploading an image.
 
 Manual fallback targets can override provider, model, endpoint, auth reference, tuning, context window, capability
 flags, and provider-specific parameters:
@@ -167,9 +208,9 @@ Fallback policy controls when a switch is allowed:
 - `supports_vision`
 - `supports_streaming`
 
-Auto fallback uses a curated capability catalog for known provider defaults. Manual custom targets can provide explicit
-capability flags in `fallback_models`; when a manual custom target does not provide flags, the runtime allows it and
-assumes the operator has verified compatibility.
+Explicit targets with capability flags must declare every required feature. A target without
+any flags inherits the primary profile's settings and assumes the operator verified compatibility.
+Provider catalog examples are only suggestions in the model picker.
 
 Complete profile update example:
 
@@ -203,8 +244,8 @@ Troubleshooting:
 - No switch happened: confirm `fallback_strategy` is not `disabled` and the failure category is present in
   `fallback_policy.retry_on`.
 - A manual backup was skipped: check `same_provider_only` and capability flags.
-- Auto fallback produced fewer than two backups: compatible curated targets may not exist for the primary provider and
-  enabled capabilities.
+- Auto fallback produced fewer than two backups: check installed tags, size, context and capabilities.
+  Outside local Ollama, select explicit backups.
 - Fallback exhausted: every eligible target failed; inspect `model.fallback.failed` events for attempt-level errors.
 
 For OAuth-backed providers, profiles should not own the tokens themselves. The only OAuth-specific profile field the FE
@@ -243,7 +284,7 @@ Large local models can take longer than cloud APIs, especially on the first requ
 Compose defaults `LLM_REQUEST_TIMEOUT_SECONDS` to `180`; override it in `.env` if your hardware or model needs more
 time. Runtime executions resolve this value into `execution.metadata.runtime_policy`, where workflow, task, agent,
 trigger, or input metadata can also set `llm_request_timeout_seconds`. A single model profile can still set
-`request_timeout_seconds` in its parameters to override the app default for that profile. For Qwen thinking models, set
+`request_timeout_seconds` in its parameters to override the app default for that profile. For Ollama models that support thinking, set
 `think` to `false` in profile parameters when you want normal chat responses instead of a separate hidden reasoning
 field.
 

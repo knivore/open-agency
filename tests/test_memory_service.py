@@ -3,7 +3,11 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
 from app.api.context import create_test_api_context
+from app.db.models import MemoryRecordORM
+from app.db.repositories.memory import SQLMemoryRepository
 from app.domain import Conversation, MemoryRecord, UserDefinition, WorkflowDefinition
 from app.services.memory import MemoryService
 
@@ -64,6 +68,52 @@ class MemoryServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({item.id for item in found}, expected)
         listed = await self.service.retrieve_for_conversation(conversation=self.conversation)
         self.assertTrue(any(item.id.startswith("recent-") for item in listed))
+
+    async def test_selective_search_ranks_before_limit_in_both_repositories(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as connection:
+            await connection.run_sync(MemoryRecordORM.__table__.create)
+        for repo in (self.context.memory_repo, SQLMemoryRepository(async_sessionmaker(engine, expire_on_commit=False))):
+            with self.subTest(storage=type(repo).__name__):
+                for key, fields in (
+                    ("a", dict(content="Garden project", tags=["Binder"])),
+                    ("b", dict(content="Garden project", summary="BINDER")),
+                    ("c", dict(content="Workshop project")),
+                    ("d", dict(content="gardening projection bindery")),
+                    ("e", dict(content="Garden project binder", sensitive=True)),
+                    ("f", dict(content="Garden project binder", created_by_user_id="another")),
+                ):
+                    data = {"created_by_user_id": self.user.id, **fields}
+                    await repo.create(MemoryRecord(id=key, scope="user", **data))
+                result = await repo.query(scopes=["user"], user_id=self.user.id, limit=2,
+                                          search_terms=["garden", "project", "binder"])
+                self.assertEqual([row.id for row in result], ["b", "a"])
+                ordinary = await repo.query(scopes=["user"], user_id=self.user.id, limit=2)
+                self.assertEqual([row.id for row in ordinary], ["e", "d"])
+
+    async def test_crowded_automatic_recall_keeps_distinct_topics_and_explicit_search(self):
+        for index in range(120):
+            await self.context.memory_repo.create(MemoryRecord(
+                scope="user", created_by_user_id=self.user.id, content=f"Workshop project {index}",
+            ))
+        for name in ("garden", "kitchen"):
+            await self.context.memory_repo.create(MemoryRecord(
+                id=name, scope="user", created_by_user_id=self.user.id, content=f"{name} project folder",
+                updated_at=datetime.now(timezone.utc) - timedelta(days=30),
+            ))
+        kwargs = dict(conversation=self.conversation, relevant_only=True)
+        layers = await self.service.retrieve_operational_context(
+            **kwargs, query="Compare the garden and kitchen projects in the project register", current_user=self.user,
+        )
+        self.assertEqual({row.id for group in layers.values() for row in group}, {"garden", "kitchen"})
+        generic = await self.service.retrieve_operational_context(
+            **kwargs, query="Project", current_user=self.user,
+        )
+        self.assertTrue(generic["facts_and_preferences"])
+        explicit = await self.service.retrieve_for_conversation(**kwargs, query="garden project")
+        self.assertEqual(len(explicit), 8)
+        self.assertIn("garden", [row.id for row in explicit])
 
     def test_automatic_memory_prompt_caps_large_receipts(self) -> None:
         memories = [MemoryRecord(scope="global", content=f"Important note {i}. " * 1000) for i in range(20)]

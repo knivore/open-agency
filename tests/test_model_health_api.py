@@ -98,6 +98,16 @@ class ModelHealthApiTests(unittest.TestCase):
         self.assertEqual(payload["provider"], "openai")
         self.assertEqual(payload["model"], "gpt-health")
 
+    def test_unavailable_ollama_inventory_does_not_suggest_uninstalled_models(self) -> None:
+        self._run(self.context.model_provider_repo.create(ModelProviderDefinition(
+            id="offline", name="Offline", provider_type="ollama",
+        )))
+        with patch("app.services.models.httpx.AsyncClient", side_effect=OSError("offline")):
+            response = self.client.get("/model-providers/offline/models", headers=self.owner_headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["models"], [])
+        self.assertIn("offline", response.json()["error"])
+
     def test_model_provider_models_endpoint_returns_curated_fallback(self) -> None:
         self._run(
             self.context.model_provider_repo.create(

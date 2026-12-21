@@ -39,6 +39,7 @@ from app.domain import (
     ExecutionWaitStatus,
     GraphProjectionEvent,
     ModelProfileDefinition,
+    TaskDefinition,
     WorkflowDefinition,
 )
 from app.services.execution_activity import apply_activity_to_execution
@@ -169,6 +170,15 @@ class NativeExecutionState:
     terminal_node_ids: List[str] = field(default_factory=list)
     last_event_id: Optional[str] = None
     created_at: datetime = field(default_factory=utc_now)
+
+    def dependency_outputs(self, workflow: WorkflowDefinition, task: TaskDefinition) -> dict[str, Any]:
+        """Use the same declared evidence for the task prompt and its memory search."""
+        dependency_ids = set(task.depends_on_task_ids)
+        return {
+            node.task_id: self.node_outputs[node.id]
+            for node in workflow.nodes
+            if node.task_id in dependency_ids and node.id in self.node_outputs
+        }
 
     def next_sequence(self) -> int:
         self.sequence += 1

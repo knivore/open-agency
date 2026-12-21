@@ -20,12 +20,13 @@ load_dotenv()
 
 
 class LLMmodel(Enum):
+    """Legacy caller constants only. Model selection accepts any configured name."""
     GPT4oMini = "gpt-4o-mini"
     GPT4o = "gpt-4o"
 
 
 def create_llm_model(
-        llm_string: Optional[str] = "gpt-4o-mini",
+        llm_string: Optional[str] = None,
         temperature: Optional[float] = None,
         *,
         profile: ModelProfileDefinition | None = None,
@@ -50,7 +51,9 @@ def create_llm_model(
             agent_id=agent_id,
         )
 
-    model_name = llm_string or (profile.model if profile is not None else None) or LLMmodel.GPT4oMini.value
+    model_name = (llm_string or "").strip() or (profile.model.strip() if profile else "")
+    if not model_name:
+        raise ValueError("Configure a model profile or an explicit CrewAI llm before running this agent.")
     provider = profile.provider.lower() if profile is not None else ""
     explicit_base_url = profile.base_url if profile is not None else None
     explicit_api_key = profile.api_key_ref if profile is not None else None
@@ -75,7 +78,7 @@ def create_llm_model(
             llm_kwargs["base_url"] = explicit_base_url
         if explicit_api_key:
             llm_kwargs["api_key"] = explicit_api_key
-        elif azure_endpoint and azure_api_key and "/" not in model_name:
+        elif profile is None and azure_endpoint and azure_api_key and "/" not in model_name:
             llm_kwargs.update(
                 {
                     "model": f"azure/{model_name}",
@@ -86,12 +89,12 @@ def create_llm_model(
             )
 
     llm = LLM(**llm_kwargs)
-    llm.temperature = temperature or 0.1
+    llm.temperature = temperature if temperature is not None else 0.1
     return llm
 
 
 def select_llm_model(
-        llm_string: Optional[str] = "gpt-4o-mini",
+        llm_string: Optional[str] = None,
         temperature: Optional[float] = None,
         *,
         profile: ModelProfileDefinition | None = None,
@@ -102,9 +105,8 @@ def select_llm_model(
         workflow_id: str | None = None,
         agent_id: str | None = None,
 ):
-    selected_model = llm_string or (profile.model if profile is not None else None) or LLMmodel.GPT4oMini.value
     return create_llm_model(
-        selected_model,
+        llm_string,
         temperature,
         profile=profile,
         model_provider_registry=model_provider_registry,
@@ -143,8 +145,9 @@ def resolve_llm_config(llm_config: Any, *, profile: ModelProfileDefinition | Non
     return llm_config
 
 
-def agent_definition_to_crewai_config(agent: AgentDefinition, *, default_model: str = "gpt-4o-mini") -> Dict[str, Any]:
+def agent_definition_to_crewai_config(agent: AgentDefinition, *, default_model: str | None = None) -> Dict[str, Any]:
     config = agent.framework_hints.adapter_config
+    hint = config.get("llm")
     return {
         "agent_id": agent.id,
         "name": agent.name,
@@ -154,7 +157,7 @@ def agent_definition_to_crewai_config(agent: AgentDefinition, *, default_model: 
         "allow_delegation": bool(agent.handoff_agent_ids),
         "verbose": bool(config.get("verbose", False)),
         "cache": bool(config.get("cache", True)),
-        "llm": str(config.get("llm", default_model)),
+        "llm": hint.strip() if isinstance(hint, str) and hint.strip() else default_model,
         "temperature": config.get("temperature", 0.1),
         "tool_ids": list(agent.tool_ids),
         "max_iter": int(config.get("max_iterations", config.get("max_iter", 13))),
@@ -182,7 +185,7 @@ def task_definition_to_crewai_config(task: TaskDefinition, node: WorkflowNodeDef
     }
 
 
-def workflow_to_crewai_config(workflow: WorkflowDefinition, *, default_model: str = "gpt-4o-mini") -> Dict[str, Any]:
+def workflow_to_crewai_config(workflow: WorkflowDefinition, *, default_model: str | None = None) -> Dict[str, Any]:
     tasks_by_id = {task.id: task for task in workflow.task_definitions}
     nodes_by_id = {node.id: node for node in workflow.nodes}
     ordered_nodes = [node for node in workflow.nodes if node.node_type == "task" and node.task_id in tasks_by_id]
@@ -202,7 +205,7 @@ def get_agents(
         process_id: str,
         run_by: str,
         *,
-        default_model: str,
+        default_model: str | None,
         model_profiles: dict[str, ModelProfileDefinition] | None = None,
         model_provider_registry: ModelProviderRegistry | None = None,
         model_event_loop: asyncio.AbstractEventLoop | None = None,
@@ -232,7 +235,7 @@ def convert_agent(
         process_id: str,
         run_by: str,
         *,
-        default_model: str,
+        default_model: str | None,
         model_profile: ModelProfileDefinition | None = None,
         model_provider_registry: ModelProviderRegistry | None = None,
         model_event_loop: asyncio.AbstractEventLoop | None = None,
@@ -248,16 +251,16 @@ def convert_agent(
     if not agent.role or not agent.instructions:
         raise ValueError(f"Agent {agent.id} must have both role and instructions defined")
     agent_config = agent_definition_to_crewai_config(agent, default_model=default_model)
-    explicit_llm_hint = agent.framework_hints.adapter_config.get("llm")
     try:
         converted_agent_tools = get_tools([{"id": tool_id, "parameters": {}} for tool_id in agent_config["tool_ids"]],
                                           process_id, run_by)
     except Exception as exc:
         raise RuntimeError(f"Failed to create tools for agent {agent.id}: {str(exc)}") from exc
 
-    llm_hint = explicit_llm_hint if isinstance(explicit_llm_hint, str) and explicit_llm_hint.strip() else None
+    # A resolved profile (including a per-run override) owns both the model
+    # name and the endpoint. An older adapter hint may refer to another deployment.
     llm_model = select_llm_model(
-        llm_hint or None,
+        model_profile.model if model_profile else agent_config["llm"],
         agent_config["temperature"],
         profile=model_profile,
         model_provider_registry=model_provider_registry,
@@ -354,7 +357,7 @@ def convert_workflow(
         process_id: str,
         run_by: str,
         *,
-        default_model: str,
+        default_model: str | None,
         model_profiles: dict[str, ModelProfileDefinition] | None = None,
         model_provider_registry: ModelProviderRegistry | None = None,
         model_event_loop: asyncio.AbstractEventLoop | None = None,
@@ -418,7 +421,7 @@ def run_workflow(
         process_id: str,
         run_by: str,
         *,
-        default_model: str,
+        default_model: str | None,
         model_profiles: dict[str, ModelProfileDefinition] | None = None,
         model_provider_registry: ModelProviderRegistry | None = None,
         model_event_loop: asyncio.AbstractEventLoop | None = None,

@@ -505,6 +505,25 @@ class RuntimeGovernanceCompactionSafeguardTests(unittest.TestCase):
         self.assertIn("unresolved_tool_error", result.summary)
         self.assertGreaterEqual(result.record.metadata["protected_message_count"], 4)
 
+        # A scoped report already has its declared outputs in the protected task input.
+        # Compaction must not restore raw commands or outputs from the rest of the run.
+        task.depends_on_task_ids = ["source-task"]
+        state.node_outputs["other-node"] = {"private": "unrelated node result"}
+        state.memory_entries.append({"arguments": {"command": "unrelated raw command"}})
+        latest_user.content = '{"runtime_context":{"dependency_outputs":{"source-task":"verified place"}}}'
+        scoped = deterministic_compact_messages(
+            workflow=workflow, task=task, agent=agent, profile=profile, execution=execution,
+            execution_input=execution.input_payload, state=state, messages=messages,
+            context_health=estimate_context_health(messages, model_profile=profile),
+            source_model_request_id="scoped-compact",
+        )
+        self.assertTrue(scoped.record.compacted)
+        rendered = "\n".join(str(message.content) for message in scoped.messages)
+        self.assertEqual(rendered.count("verified place"), 1)
+        self.assertNotIn("unrelated node result", rendered)
+        self.assertNotIn("unrelated raw command", rendered)
+        self.assertIn(pending_approval, scoped.messages)
+
 
 class RuntimeGovernanceCompactionPersistencePolicyTests(unittest.IsolatedAsyncioTestCase):
     async def test_runtime_context_pack_persistence_requires_explicit_opt_in(self) -> None:

@@ -282,7 +282,7 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
         self.assertEqual(client.api_key, "sk-provider-key")
         self.assertEqual(client.client.api_key, "sk-provider-key")
 
-    def test_codex_client_omits_unset_optional_chat_options(self):
+    def test_codex_client_honors_explicit_temperature_capability(self):
         profile = ModelProfileDefinition(
             id="test-profile",
             name="Test Profile",
@@ -292,6 +292,7 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
             temperature=0.2,
             max_tokens=None,
             parameters={
+                "supports_temperature": False,
                 "auth_mode": "api",
                 "api_key": "sk-test-key",
             },

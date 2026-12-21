@@ -5,7 +5,7 @@ import json
 import unittest
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from app.api.context import create_test_api_context
 from app.domain import (
@@ -1129,6 +1129,41 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
                 }}]
                 self.assertIsNone(required_tool_result_error(task, state))
 
+    def test_terminal_read_can_be_bound_to_the_requested_input_across_recovery(self):
+        from app.runtime.native.tool_evidence import (
+            terminal_read_evidence_rule, terminal_read_for_model, terminal_read_output_error,
+        )
+        from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID as command
+
+        task = TaskDefinition(
+            id="reader", name="Reader", description="Find the requested source.",
+            input_schema={"type": "object", "properties": {"file": {"type": "string"}}},
+            output_schema={"type": "object", "properties": {"source": {"type": "string"}, "value": {"type": "string"}}},
+            metadata={"required_tool_ids": [command], "required_terminal_read_evidence": {
+                "path_field": "source", "content_field": "value", "input_path_field": "file",
+            }},
+        )
+        state = NativeExecutionState(execution_id="run", workflow_id="workflow")
+        guide = {"status": "ok", "exit_code": 0, "command": "cat guide", "cwd": "/uat", "stdout": "Use cat"}
+        target = {**guide, "command": "cat venue", "stdout": "Maple Hall\n"}
+        requested = {"file": "/uat/venue"}
+        output = {"source": "/uat/venue", "value": "Maple Hall"}
+        state.task_tool_results[task.id] = [{"tool_id": command, "result": r} for r in (guide, target)]
+        self.assertIsNone(terminal_read_for_model(task, command, guide, requested))
+        self.assertIsNotNone(terminal_read_output_error(task, state, {"source": "/uat/guide", "value": "Use cat"}, requested))
+        self.assertEqual(terminal_read_for_model(task, command, target, requested)["verified_read"]["source"], output["source"])
+        self.assertIsNone(terminal_read_output_error(task, state, output, requested))
+        for other in ({}, {"file": None}, {"file": "venue"}, {"file": "/other/venue"}, {"file": "/uat/Venue"}):
+            with self.subTest(other=other):
+                self.assertIsNone(terminal_read_for_model(task, command, target, other))
+                self.assertIsNotNone(terminal_read_output_error(task, state, output, other))
+        target.update(cwd="C:/uat", command="Get-Content -LiteralPath 'venue'", shell="powershell")
+        windows = {"file": r"C:\uat\venue"}
+        self.assertIsNone(terminal_read_output_error(task, state, {**output, "source": "C:/uat/venue"}, windows))
+        task.metadata["required_terminal_read_evidence"]["input_path_field"] = "undeclared"
+        with self.assertRaisesRegex(ValueError, "input schema"):
+            terminal_read_evidence_rule(task)
+
     def test_terminal_read_output_must_match_one_successful_file_receipt(self):
         from app.runtime.native.tool_evidence import terminal_read_output_error
         from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID
@@ -1157,6 +1192,38 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         records.append(receipt("cat briefing.txt", "Maple Hall\n"))
         self.assertIsNone(terminal_read_output_error(task, state, output))
         self.assertIsNotNone(terminal_read_output_error(task, state, {**output, "value": "Cedar Room"}))
+
+    def test_only_complete_requested_reads_use_declared_fields_in_model_context(self):
+        from app.runtime.native.tool_evidence import terminal_read_for_model
+        from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID
+
+        tool_id = SYSTEM_COMMAND_RUN_TOOL_ID
+        task = TaskDefinition(
+            id="source", name="Source", description="Read a file",
+            output_schema={"type": "object", "properties": {"file": {"type": "string"}, "body": {"type": "string"}}},
+            metadata={"required_tool_ids": [tool_id],
+                      "required_terminal_read_evidence": {"path_field": "file", "content_field": "body"}},
+        )
+        receipt = {"status": "ok", "exit_code": 0, "command": "cat notes", "cwd": "/tmp",
+                   "shell": "bash", "stdout": "First\nSecond\n", "output_text": "original receipt"}
+        original = receipt.copy()
+        self.assertEqual(terminal_read_for_model(task, tool_id, receipt), {
+            "status": "ok", "exit_code": 0, "shell": "bash",
+            "verified_read": {"file": "/tmp/notes", "body": "First\nSecond\n"},
+        })
+        self.assertEqual(receipt, original)
+        windows = {**receipt, "shell": "powershell", "cwd": "C:/work",
+                   "command": "Get-Content -LiteralPath 'travel notes.txt'"}
+        self.assertEqual(terminal_read_for_model(task, tool_id, windows)["verified_read"]["file"],
+                         "C:/work/travel notes.txt")
+        for change in ({"truncated": True}, {"exit_code": 1}, {"status": "error"}, {"stdout": ""},
+                       {"stderr": "warning"}, {"command": "cat notes | head"}):
+            with self.subTest(change=change):
+                other = {**receipt, **change}
+                self.assertIsNone(terminal_read_for_model(task, tool_id, other))
+        self.assertIsNone(terminal_read_for_model(task, "another-tool", receipt))
+        task.metadata.clear()
+        self.assertIsNone(terminal_read_for_model(task, tool_id, receipt))
 
     async def test_unattempted_required_tool_is_retried_before_accepting_task_output(self):
         tool = ToolDefinition(
@@ -1221,6 +1288,76 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         runtime_context = payload["runtime_context"]
         self.assertEqual(runtime_context["workflow_metadata"]["discord_delivery"]["channel_id"], "channel-123")
         self.assertEqual(runtime_context["task_metadata"]["delivery_target"]["provider"], "discord")
+
+    async def test_explicit_dependencies_appear_once_in_structured_task_input(self):
+        workflow = self._agent_node_workflow()
+        agent = workflow.agent_definitions[0]
+        workflow.nodes.append(WorkflowNodeDefinition(id="origin", name="Read", node_type="task", task_id="read"))
+        task = TaskDefinition(id="report", name="Report", description="Use the source", depends_on_task_ids=["read"])
+        execution = SimpleNamespace(id="test-input")
+        state = NativeExecutionState(execution_id=execution.id, workflow_id=workflow.id)
+        state.node_outputs = {"origin": {"value": "unique marker"}, "unrelated": "other task"}
+        state.memory_entries = [
+            {"tool_name": "run_command", "output": {"stdout": "unique marker", "stderr": "raw receipt"}},
+            {"tool_name": "another_tool", "arguments": {"note": "private argument"}, "output": "other task"},
+        ]
+        build = self.engine.agent_executor._build_messages
+        system, user = await build(workflow, task, agent, execution, {}, state)
+        self.assertNotIn("unique marker", system.content)
+        self.assertNotIn("other task", system.content + user.content)
+        self.assertNotIn("raw receipt", system.content + user.content)
+        self.assertNotIn("private argument", system.content + user.content)
+        self.assertEqual(user.content.count("unique marker"), 1)
+        self.assertEqual(json.loads(user.content)["runtime_context"]["dependency_outputs"],
+                         {"read": state.node_outputs["origin"]})
+        task.depends_on_task_ids = []
+        system, user = await build(workflow, task, agent, execution, {}, state)
+        self.assertIn("unique marker", system.content)
+        self.assertIn("raw receipt", system.content)
+        self.assertNotIn("unique marker", user.content)
+
+    def test_scoped_handoff_preserves_requested_inputs_without_copying_approval_history(self):
+        from app.runtime.native.agent_executor import _task_prompt_input
+
+        task = TaskDefinition(id="report", name="Report", description="Use the source", depends_on_task_ids=["read"])
+        approval = {"kind": "approval", "payload": {"reason": "private decision"}}
+        answer = {"kind": "input", "payload": {"choice": "Monday"}}
+        waits = {"old": approval, "choice": answer}
+        original = {"file": "notes", "wait_resolutions": waits}
+        self.assertEqual(_task_prompt_input(task, original),
+                         {"file": "notes", "wait_resolutions": {"choice": answer}})
+        self.assertEqual(_task_prompt_input(task, {"file": "notes", "wait_resolutions": {"old": approval}}),
+                         {"file": "notes"})
+        self.assertEqual(original["wait_resolutions"]["old"], approval)
+        for schema in ({"properties": {"wait_resolutions": {"type": "object"}}}, {"required": ["wait_resolutions"]}):
+            task.input_schema = schema
+            self.assertEqual(_task_prompt_input(task, original), original)
+        task.input_schema = {}
+        task.depends_on_task_ids = []
+        self.assertEqual(_task_prompt_input(task, original), original)
+
+    async def test_memory_search_uses_only_declared_dependency_results(self):
+        from app.runtime.native.memory import SharedMemoryPromptBuilder
+
+        workflow = self._agent_node_workflow()
+        workflow.metadata["shared_memory"] = {"enabled": True, "context_packs_enabled": False}
+        workflow.nodes.append(WorkflowNodeDefinition(id="origin", name="Read", node_type="task", task_id="read"))
+        task = TaskDefinition(id="report", name="Report", description="Use the source", depends_on_task_ids=["read"])
+        execution = SimpleNamespace(id="test-input", created_by=None, metadata={}, trigger_payload={})
+        state = NativeExecutionState(execution_id=execution.id, workflow_id=workflow.id)
+        state.node_outputs = {"other": "unrelated" * 600, "origin": {"place": "verified place"}}
+        builder = SharedMemoryPromptBuilder(SimpleNamespace())
+        with patch("app.services.memory.MemoryService") as service:
+            retrieve = service.return_value.retrieve_operational_context = AsyncMock(return_value={})
+            service.return_value.format_operational_context_for_prompt.return_value = ""
+            await builder(workflow, task, workflow.agent_definitions[0], execution, {}, state)
+            query = retrieve.await_args.kwargs["query"]
+            self.assertIn("verified place", query)
+            self.assertNotIn("unrelated", query)
+            # A dependency that has not finished must not widen the search to the entire run.
+            del state.node_outputs["origin"]
+            await builder(workflow, task, workflow.agent_definitions[0], execution, {}, state)
+            self.assertNotIn("unrelated", retrieve.await_args.kwargs["query"])
 
     async def test_rejected_approval_node_routes_to_failure_branch(self):
         async def reject_task(**_kwargs):
@@ -3888,6 +4025,108 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.output_payload["final_output"], "Final answer")
         self.assertEqual(client.calls, 3)
         self.assertFalse(client.last_tools)
+
+    async def test_guide_alone_cannot_complete_a_source_bound_read(self):
+        from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID
+        from app.tools.cli_discovery import list_builtin_tool_definitions
+
+        tool = next(item for item in list_builtin_tool_definitions() if item.id == SYSTEM_COMMAND_RUN_TOOL_ID)
+        workflow = self._workflow(tool=tool)
+        task = workflow.task_definitions[0]
+        task.input_schema = {"type": "object", "properties": {"file": {"type": "string"}}}
+        task.output_schema = {"type": "object", "properties": {"source": {"type": "string"}, "body": {"type": "string"}}}
+        task.metadata.update(required_tool_ids=[tool.id], required_terminal_read_evidence={
+            "path_field": "source", "content_field": "body", "input_path_field": "file",
+        })
+        args = {"command": "cat /tmp/guide", "mode": "bash"}
+        client = ScriptedModelClient(self.profile, None, [
+            ModelResponse(content=None, tool_calls=[ModelToolCall(id="guide", name="run_command", arguments=args)]),
+            '{"source":"/tmp/guide","body":"Use cat"}',
+        ])
+        self.model_registry.register("fake", lambda profile, env: client)
+        self.engine.agent_executor.tool_executor.execute = AsyncMock(
+            return_value={**args, "status": "ok", "exit_code": 0, "stdout": "Use cat"},
+        )
+        self.engine.approval_manager.execution_store = self.execution_store
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {"file": "/tmp/venue"}, {"source": "test"})
+        result = await self.engine.start_execution(execution.id)
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertIn("specified by input 'file'", result.error)
+        self.assertIn("Required tool calls before", client.last_messages[0].content)
+        self.assertNotIn("verified_read", client.last_messages[-1].content)
+
+    async def test_satisfied_read_reminder_retires_without_preventing_a_fresh_read(self):
+        from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID
+        from app.tools.cli_discovery import list_builtin_tool_definitions
+
+        tool = next(item for item in list_builtin_tool_definitions() if item.id == SYSTEM_COMMAND_RUN_TOOL_ID)
+        workflow = self._workflow(tool=tool)
+        task = workflow.task_definitions[0]
+        task.metadata.update(required_tool_ids=[tool.id],
+                             required_terminal_read_evidence={"path_field": "source", "content_field": "body"})
+        task.output_schema = {"type": "object", "properties": {"source": {"type": "string"}, "body": {"type": "string"}}}
+        args = {"command": "cat /tmp/notes", "mode": "bash"}
+
+        def read(call_id):
+            return ModelResponse(content=None, tool_calls=[ModelToolCall(id=call_id, name="run_command", arguments=args)])
+
+        client = ScriptedModelClient(self.profile, None, [
+            read("first"), read("intentional"),
+            '{"source":"/tmp/notes","body":"changed"}',
+        ])
+        self.model_registry.register("fake", lambda profile, env: client)
+        execute = AsyncMock(side_effect=[
+            {**args, "status": "ok", "exit_code": 0, "stdout": value} for value in ("first", "changed")
+        ])
+        self.engine.agent_executor.tool_executor.execute = execute
+        self.engine.approval_manager.execution_store = self.execution_store
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+        result = await self.engine.start_execution(execution.id)
+        self.assertEqual(result.status, ExecutionStatus.COMPLETED, result.error)
+        self.assertEqual(result.output_payload["final_output"]["body"], "changed")
+        self.assertEqual([call.kwargs["tool_call_id"] for call in execute.await_args_list], ["first", "intentional"])
+        self.assertTrue(client.last_tools)
+        self.assertEqual([m.tool_call_id for m in client.last_messages if m.role == "tool"], ["first", "intentional"])
+        self.assertIn("Required tool calls completed.", client.last_messages[0].content)
+        self.assertNotIn("Required tool calls before", client.last_messages[0].content)
+
+    async def test_last_tool_round_can_finish_after_durable_approval(self):
+        from app.runtime.native.approvals import ApprovalManager
+        tool = ToolDefinition(
+            id="reviewed-echo", name="Echo Tool", description="Echo reviewed source",
+            input_schema={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+            output_schema={"type": "object"},
+            implementation=ToolImplementationReference(target="tests.native_test_tools", callable_name="echo_tool"),
+            security=_native_test_python_security(requires_approval=True),
+        )
+        client = ScriptedModelClient(self.profile, None, [
+            ModelResponse(content=None, tool_calls=[
+                ModelToolCall(id="read", name="echo_tool", arguments={"text": "meeting place"})
+            ]),
+            "Verified meeting place",
+        ])
+        self.model_registry.register("fake", lambda profile, env: client)
+        self.engine.approval_manager.execution_store = self.execution_store
+        workflow = self._workflow(tool=tool, max_iterations=1)
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+        waiting = await self.engine.start_execution(execution.id)
+        self.assertEqual(waiting.status, ExecutionStatus.WAITING_FOR_APPROVAL, waiting.error)
+        manager = ApprovalManager(self.execution_store)
+        self.assertTrue(await manager.approve(execution_id=execution.id, tool_id=tool.id))
+        restored = ExecutionEngine(workflow_repository=self.workflow_repository,
+                                   model_profile_repository=self.profile_repository,
+                                   execution_store=self.execution_store,
+                                   model_provider_registry=self.model_registry, approval_manager=manager)
+        result = await restored.start_execution(execution.id)
+        self.assertEqual(result.status, ExecutionStatus.COMPLETED, result.error)
+        self.assertEqual(result.output_payload["final_output"], "Verified meeting place")
+        self.assertEqual(client.calls, 2)
+        self.assertFalse(client.last_tools)
+        events = await self.execution_store.list_events(execution.id)
+        self.assertEqual(sum(event.event_type == ExecutionEventType.TOOL_CALL_COMPLETED for event in events), 1)
 
     async def test_event_sequence_validation(self):
         self.model_registry.register("fake", lambda profile, env: FakeModelClient(profile, env, scenario="artifact"))

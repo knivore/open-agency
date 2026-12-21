@@ -40,7 +40,7 @@ def execute_crewai_workflow(
         process_id: str,
         run_by: str,
         *,
-        default_model: str,
+        default_model: str | None,
         model_profiles: dict[str, ModelProfileDefinition] | None = None,
         model_provider_registry: ModelProviderRegistry | None = None,
         model_event_loop: asyncio.AbstractEventLoop | None = None,
@@ -127,7 +127,10 @@ class CrewAIRuntimeAdapter(BaseRuntimeAdapter):
         log_path = self._initialize_log_file(execution.id)
         queue: Queue[str] = Queue()
         model_profiles = await self._resolve_model_profiles(workflow)
-        default_model = next(iter(model_profiles.values())).model if model_profiles else "gpt-4o-mini"
+        # A sibling's model name carries neither its endpoint nor its credentials.
+        # Only an explicit workflow hint may supply a model to an unassigned agent.
+        hint = workflow.framework_hints.adapter_config.get("llm")
+        default_model = hint.strip() if isinstance(hint, str) and hint.strip() else None
         run_by = execution.created_by or "system"
         model_event_loop = asyncio.get_running_loop()
         stop_event = asyncio.Event()

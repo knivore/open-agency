@@ -8,12 +8,12 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from app.domain import ModelProfileDefinition
 from app.llm.base import ModelMessage, ModelResponse, ModelStreamEvent, ModelToolCall
-from app.llm.openai_helpers import sanitize_openai_message_name
+from app.llm.openai_helpers import OpenAIChatRequests, sanitize_openai_message_name
 from app.llm.openai_streaming import stream_openai_chat_response
 from app.llm.registry import LLMEnvironmentConfig
 
 
-class OpenAICompatibleModelClient:
+class OpenAICompatibleModelClient(OpenAIChatRequests):
     provider_key = "openai_compatible"
 
     def __init__(self, profile: ModelProfileDefinition, env_config: LLMEnvironmentConfig):
@@ -126,27 +126,6 @@ class OpenAICompatibleModelClient:
             latency_ms=(time.perf_counter() - started_at) * 1000,
         )
 
-    def _chat_options(
-            self,
-            *,
-            temperature: Optional[float],
-            max_tokens: Optional[int],
-            stream: bool,
-            **kwargs: Any,
-    ) -> Dict[str, Any]:
-        payload: Dict[str, Any] = {
-            "model": self.profile.model,
-            "stream": stream,
-            **kwargs,
-        }
-        resolved_temperature = temperature if temperature is not None else self.profile.temperature
-        resolved_max_tokens = max_tokens if max_tokens is not None else self.profile.max_tokens
-        if resolved_temperature is not None and not self.profile.model.startswith("gpt-5"):
-            payload["temperature"] = resolved_temperature
-        if resolved_max_tokens is not None:
-            payload["max_tokens"] = resolved_max_tokens
-        return payload
-
     def generate_text(
             self,
             messages: List[ModelMessage],
@@ -156,7 +135,7 @@ class OpenAICompatibleModelClient:
             **kwargs: Any,
     ) -> ModelResponse:
         started_at = time.perf_counter()
-        response = self.client.chat.completions.create(
+        response = self._create_chat_completion(
             messages=self._to_openai_messages(messages),
             **self._chat_options(
                 temperature=temperature,
@@ -177,7 +156,7 @@ class OpenAICompatibleModelClient:
             **kwargs: Any,
     ) -> ModelResponse:
         started_at = time.perf_counter()
-        response = self.client.chat.completions.create(
+        response = self._create_chat_completion(
             messages=self._to_openai_messages(messages),
             **self._chat_options(
                 temperature=temperature,
@@ -209,7 +188,7 @@ class OpenAICompatibleModelClient:
             max_tokens: Optional[int] = None,
             **kwargs: Any,
     ) -> Iterator[str]:
-        stream = self.client.chat.completions.create(
+        stream = self._create_chat_completion(
             messages=self._to_openai_messages(messages),
             **self._chat_options(
                 temperature=temperature,
@@ -243,7 +222,7 @@ class OpenAICompatibleModelClient:
         )
         if self.profile.provider.strip().lower().replace("-", "_") == "openai":
             options.setdefault("stream_options", {"include_usage": True})
-        stream = self.client.chat.completions.create(
+        stream = self._create_chat_completion(
             messages=self._to_openai_messages(messages),
             **options,
         )

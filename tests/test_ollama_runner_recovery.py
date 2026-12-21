@@ -8,7 +8,8 @@ from starlette.background import BackgroundTasks
 
 from app.api.context import create_test_api_context
 from app.domain import ModelProfileDefinition, UserDefinition
-from app.llm.base import ModelMessage
+from app.llm.base import ModelMessage, ModelResponse
+from app.llm.fallback import ModelFallbackExhaustedError
 from app.llm.ollama import OllamaModelClient
 from app.llm.registry import LLMEnvironmentConfig, ModelProviderRegistry
 from app.services.conversations.core import ConversationService
@@ -17,6 +18,9 @@ from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgen
 
 CUDA = {"error": "an error was encountered while running the model: CUDA error\n"
                  "CUDA error: an illegal instruction was encountered"}
+RUNNER_EXIT = {"error": "an error was encountered while running the model: unexpected EOF"}
+RUNNER_STOPPED = {"error": "model runner has unexpectedly stopped, this may be due to resource limitations "
+                           "or an internal error, check ollama server logs for details"}
 PROMPT = [ModelMessage(role="user", content="Read the total.")]
 
 
@@ -35,6 +39,261 @@ def serve(handler):
 
 
 class OllamaRunnerRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_overlap_never_restarts_a_lost_worker_or_changes_main_agent_recovery(self):
+        from app.services.conversations.voice_interruption import classify_overlap
+
+        for index, failure in enumerate((RUNNER_EXIT, RUNNER_STOPPED, CUDA)):
+            with self.subTest(failure=failure):
+                profile = local_profile(model=f"renamed-voice-{index}:latest")
+                original = profile.model_dump()
+                client = OllamaModelClient(profile, LLMEnvironmentConfig())
+                state = client._voice_state()
+                self.addCleanup(setattr, state, "preview_retry_after", 0)
+                requests = []
+
+                def handler(request):
+                    requests.append(request.url.path)
+                    if request.url.path == "/api/ps":
+                        return httpx.Response(200, json={"models": [
+                            {"name": profile.model, "size_vram": 1, "context_length": 12288},
+                        ]})
+                    self.assertNotIn("tools", json.loads(request.content))
+                    return httpx.Response(500, json=failure)
+
+                with serve(handler):
+                    with self.assertRaises(httpx.HTTPStatusError):
+                        await classify_overlap(client, text="Could you be quiet, Sam?", name="Jarvis",
+                                               reply="", wake_detected=True)
+                    self.assertEqual(await classify_overlap(
+                        client, text="Stop.", name="Jarvis", reply="", wake_detected=True,
+                    ), "stop")
+                    self.assertEqual(requests, ["/api/ps", "/api/chat"])
+                    # A stale listing cannot send the next preview to the failed worker.
+                    fresh = OllamaModelClient(profile, LLMEnvironmentConfig())
+                    self.assertEqual(await classify_overlap(
+                        fresh, text="Hey Jarvis, when is the train?", name="Jarvis", reply="",
+                    ), "request")
+                    self.assertIs(await fresh.resident_voice_runner(()), fresh)
+                    with patch("app.llm.ollama.time") as clock:
+                        clock.monotonic.return_value = state.preview_retry_after + 1
+                        self.assertIs(await fresh.resident_voice_runner((), allow_cpu=True), fresh)
+                self.assertEqual(requests.count("/api/chat"), 1)
+                self.assertEqual(client.profile.model_dump(), original)
+
+    async def test_only_interruption_checks_can_borrow_a_warm_cpu_runner(self):
+        from app.services.conversations.voice_interruption import classify_overlap
+
+        profile = local_profile(model="local-interruption:9b", parameters={"num_ctx": 12288, "think": True})
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        resident = {"name": profile.model, "size_vram": 0, "context_length": 12288}
+        requests = []
+
+        def handler(request):
+            requests.append(request.url.path)
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [resident]})
+            payload = json.loads(request.content)
+            self.assertEqual(payload["options"]["num_gpu"], 0)
+            self.assertEqual(payload["options"]["num_ctx"], 12288)
+            self.assertFalse(payload["think"])
+            self.assertNotIn("tools", payload)
+            self.assertEqual(payload["format"]["required"], ["addressee", "intent"])
+            self.assertEqual(payload["format"]["properties"]["intent"]["enum"], ["ignore", "quiet", "request"])
+            return httpx.Response(200, json={"message": {"content": '{"addressee":"","intent":"request"}'}})
+
+        with serve(handler):
+            self.assertIsNone(await client.resident_voice_runner(()))
+            self.assertEqual(await classify_overlap(
+                client, text="Stop. When is the train?", name="Jarvis", reply="", wake_detected=True,
+            ), "stop")
+        self.assertEqual(requests, ["/api/ps", "/api/ps", "/api/chat"])
+        self.assertEqual(client.profile.parameters, {"num_ctx": 12288, "think": True})
+
+    async def test_interruption_selection_prefers_gpu_and_respects_cpu_placement_and_policy(self):
+        env = LLMEnvironmentConfig()
+        small = local_profile(model="voice-small:9b", parameters={"num_ctx": 12288})
+        primary = OllamaModelClient(small, env)
+        backup = OllamaModelClient(local_profile(model="voice-backup:27b"), env)
+        cpu = {"name": small.model, "size_vram": 0, "context_length": 12288}
+        gpu = {"name": backup.profile.model, "size_vram": 8000, "context_length": 12288}
+        rows = [cpu, gpu]
+
+        def listing(request):
+            self.assertEqual(request.url.path, "/api/ps")
+            return httpx.Response(200, json={"models": rows})
+
+        with serve(listing):
+            self.assertIs(await primary.resident_voice_runner((backup,), allow_cpu=True), backup)
+            rows[:] = [dict(gpu, size=12000)]
+            partial = await primary.resident_voice_runner((backup,), allow_cpu=True)
+            self.assertTrue(partial.voice_runner_uses_cpu)
+            self.assertIs(partial.profile, backup.profile)
+            self.assertFalse(backup.voice_runner_uses_cpu)
+            self.assertIs(await primary.resident_voice_runner((backup,)), backup)
+            rows[:] = [cpu]
+            for settings in ({"cpu_fallback_on_cuda_error": False}, {"cuda_recovery": "retry"}):
+                restricted = OllamaModelClient(small.model_copy(update={"parameters": settings}), env)
+                self.assertIsNone(await restricted.resident_voice_runner((), allow_cpu=True))
+            for invalid in ([], [dict(cpu, size_vram=False)], [dict(cpu, context_length=4096)],
+                            [dict(cpu, name="unconfigured:9b")]):
+                rows[:] = invalid
+                self.assertIsNone(await primary.resident_voice_runner((), allow_cpu=True))
+
+    def test_auto_candidates_are_installed_local_compatible_and_distinct(self):
+        def tag(name, *, family="daily", size=30, **changes):
+            return {"name": name, "digest": name, "size": size,
+                    "details": {"format": "gguf", "family": family}, **changes}
+
+        primary = tag("local-recovery:27b", size=100, details={"format": "gguf"})
+        installed = [primary, tag("bad", digest=[]), tag(" "), tag("alias", digest=primary["digest"]),
+                     tag("remote", remote_host="elsewhere"),
+                     tag("elsewhere:cloud"), tag("cloud-alias", remote_model="other"), tag("other/vendor"),
+                     tag("unrelated", family="other"), tag("oversize", size=101), tag("router", size=99),
+                     tag("short", size=98), tag("no-tools", size=97), tag("new-publisher/near", family="different", size=95, digest="near"),
+                     tag("same", size=90, digest="near"), tag("smaller", size=80, details={"format": "gguf"})]
+        probes = []
+
+        def inventory(request):
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": installed})
+            self.assertEqual(request.url.path, "/api/show")
+            model = json.loads(request.content)["model"]
+            self.assertEqual(json.loads(request.content), {"model": model})
+            probes.append(model)
+            caps = ["completion", "tools", "vision", "thinking"]
+            if model == "router":
+                caps = ["decision"]
+            if model == "no-tools":
+                caps.remove("tools")
+            return httpx.Response(200, json={"capabilities": caps, "model_info": {
+                "daily.context_length": 2048 if model == "short" else 32768}})
+
+        client = OllamaModelClient(local_profile(fallback_strategy="auto", supports_vision=True), LLMEnvironmentConfig())
+        http = httpx.Client
+        with patch("app.llm.ollama.httpx.Client", side_effect=lambda **kw: http(
+                transport=httpx.MockTransport(inventory), **kw)):
+            self.assertEqual(client.installed_chat_backups(), ["new-publisher/near", "smaller"])
+        self.assertEqual(probes, ["router", "short", "no-tools", "new-publisher/near", "smaller"])
+
+    def test_removed_tag_prefers_small_compatible_backups_and_rejects_remote_primary(self):
+        rows = [{"name": name, "digest": name, "size": size, "details": {"format": "gguf"}}
+                for name, size in (("large", 50), ("alternate", 30), ("embedding", 5), ("small", 10))]
+        probes = []
+
+        def inventory(request):
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": rows})
+            model = json.loads(request.content)["model"]
+            probes.append(model)
+            caps = ["embedding"] if model == "embedding" else ["completion", "tools"]
+            return httpx.Response(200, json={"capabilities": caps})
+
+        profile = local_profile(model="retired", fallback_strategy="auto", parameters={})
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        http = httpx.Client
+        with patch("app.llm.ollama.httpx.Client", side_effect=lambda **kw: http(
+                transport=httpx.MockTransport(inventory), **kw)):
+            self.assertEqual(client.installed_chat_backups(), ["small", "alternate"])
+            rows.append(dict(rows[0], name="retired:latest", remote_model="external"))
+            self.assertEqual(client.installed_chat_backups(), [])
+        self.assertEqual(probes, ["embedding", "small", "alternate"])
+
+    def test_auto_health_and_preload_do_not_claim_unverified_runners(self):
+        profile = local_profile(fallback_strategy="auto", parameters={"voice_primary_timeout_seconds": 2})
+        client = ModelProviderRegistry.create_default().resolve(profile)
+        with (patch.object(client.primary_client, "installed_chat_backups", return_value=["local-small"]) as lookup,
+              patch.object(client.primary_client, "start_voice_preload") as preload,
+              patch.object(OllamaModelClient, "health_check", return_value={"ok": True})):
+            client.start_voice_preload()
+            preload.assert_called_once_with(standby=False, backups=())
+            self.assertIsNone(client.local_voice_timeout())
+            lookup.assert_not_called()
+            self.assertEqual([entry["model"] for entry in client.health_check()["fallbacks"]], ["local-small"])
+            lookup.assert_called_once_with()
+
+    async def test_auto_discovery_only_after_failure_rechecks_inventory_and_audits_the_actual_model(self):
+        registry = ModelProviderRegistry.create_default()
+        client = registry.resolve(local_profile(fallback_strategy="auto", supports_vision=True))
+        primary = client.primary_client
+        seen = []
+
+        def reply(request):
+            payload = json.loads(request.content)
+            seen.append(payload.pop("model"))
+            self.assertEqual(payload["messages"], [{"role": "user", "content": "Read the total."}])
+            if len(seen) in (2, 4):
+                raise httpx.ReadTimeout("runner unavailable")
+            return httpx.Response(200, json={"message": {"content": "417"}})
+
+        with (serve(reply), patch.object(primary, "installed_chat_backups", side_effect=[["small"], ["new"]]) as lookup):
+            self.assertEqual((await client.agenerate_text(PROMPT)).content, "417")
+            lookup.assert_not_called()
+            for name in ("small", "new"):
+                result = await client.agenerate_text(PROMPT)
+                self.assertEqual(result.model, name)
+                audit = result.usage["model_fallback"]
+                self.assertEqual(audit["fallback_model"], name)
+                self.assertEqual(audit["attempts"][0]["category"], "timeout")
+        self.assertEqual(seen, [primary.profile.model, primary.profile.model, "small", primary.profile.model, "new"])
+
+    def test_auto_does_not_switch_after_output_or_when_discovery_is_unavailable(self):
+        client = ModelProviderRegistry.create_default().resolve(local_profile(fallback_strategy="auto"))
+
+        def partial(*args, **kwargs):
+            yield "already spoken"
+            raise httpx.ReadTimeout("interrupted")
+
+        with (patch.object(client.primary_client, "installed_chat_backups", return_value=[]) as lookup,
+              patch.object(client.primary_client, "stream_text", partial),
+              patch.object(client.primary_client, "generate_text", side_effect=httpx.ReadTimeout("unavailable"))):
+            stream = client.stream_text(PROMPT)
+            self.assertEqual(next(stream), "already spoken")
+            with self.assertRaises(httpx.ReadTimeout):
+                next(stream)
+            lookup.assert_not_called()
+            with self.assertRaises(ModelFallbackExhaustedError) as error:
+                client.generate_text(PROMPT)
+            self.assertEqual(len(error.exception.attempts), 1)
+            lookup.assert_called_once()
+
+    def test_manual_disabled_and_disallowed_retries_never_discover_extra_models(self):
+        registry = ModelProviderRegistry.create_default()
+        with (patch.object(OllamaModelClient, "installed_chat_backups") as discover,
+              patch.object(OllamaModelClient, "generate_text", side_effect=[
+                  TimeoutError(), ModelResponse(content="manual"), TimeoutError(), TimeoutError()])):
+            profile = local_profile()
+            manual = ModelProfileDefinition(**{**profile.model_dump(), "fallback_strategy": "manual",
+                                               "fallback_models": [{"model": "chosen"}]})
+            self.assertEqual(registry.resolve(manual).generate_text(PROMPT).content, "manual")
+            with self.assertRaises(TimeoutError):
+                registry.resolve(profile).generate_text(PROMPT)
+            auto = local_profile(fallback_strategy="auto")
+            auto.fallback_policy.retry_on = ["rate_limit"]
+            with self.assertRaises(TimeoutError):
+                registry.resolve(auto).generate_text(PROMPT)
+            discover.assert_not_called()
+
+    def test_camera_gpu_budget_is_temporary_and_scoped_to_the_local_runner(self):
+        from app.llm.ollama import share_live_gpu
+
+        profile = local_profile()
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+
+        def layers(current):
+            other = OllamaModelClient(current, LLMEnvironmentConfig())
+            return other._payload(PROMPT, temperature=None, max_tokens=None, stream=False)["options"].get("num_gpu")
+
+        with share_live_gpu(client.base_url, profile.model, 12):
+            self.assertEqual(layers(profile), 12)
+            self.assertEqual(layers(local_profile(parameters={"num_gpu": 0})), 0)
+            self.assertIsNone(layers(local_profile(model="unrelated")))
+            self.assertIsNone(layers(local_profile(base_url="http://localhost:11435")))
+            with share_live_gpu(client.base_url, profile.model, 8):
+                self.assertEqual(layers(profile), 8)
+            self.assertEqual(layers(profile), 12)
+        self.assertIsNone(layers(profile))
+        self.assertNotIn("num_gpu", profile.parameters)
+
     async def test_voice_backup_retries_placement_before_cpu_only_for_matching_errors(self):
         for name, voice, settings, failures, devices in (
             ("replaced", True, {}, 1, [None, None]),
@@ -401,6 +660,60 @@ class OllamaRunnerRecoveryTests(unittest.IsolatedAsyncioTestCase):
                          ["tool_call", "tool_result"])
         self.assertEqual(rows[-1]["plain_text"], "417")
 
+    async def test_local_runner_exit_replays_only_inference_with_the_saved_receipt(self):
+        client = OllamaModelClient(local_profile(parameters={"request_timeout_seconds": 30}), LLMEnvironmentConfig())
+        transcript = PROMPT + [ModelMessage(role="tool", name="run_command", tool_call_id="approved",
+                                            content='{"stdout":"417","exit_code":0}')]
+        attempts = []
+
+        def reply(request):
+            attempts.append(request)
+            if len(attempts) == 1:
+                return httpx.Response(500, json=RUNNER_EXIT)
+            return httpx.Response(200, json={"message": {"content": "417"}})
+
+        with serve(reply):
+            result = await client.agenerate_text(transcript)
+        self.assertEqual(result.content, "417")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0].content, attempts[1].content)
+        self.assertIn(b"417", attempts[1].content)
+        self.assertLess(attempts[1].extensions["timeout"]["read"], 30)
+        self.assertGreater(result.provider_timing_ms["runner_failed_attempt_ms"], 0)
+        self.assertNotIn("cuda_failed_attempt_ms", result.provider_timing_ms)
+
+    async def test_runner_exit_never_chains_retries_or_consumes_voice_backup_budget(self):
+        client = OllamaModelClient(local_profile(parameters={}), LLMEnvironmentConfig())
+        for second in (RUNNER_EXIT, RUNNER_STOPPED, CUDA):
+            attempts = []
+
+            def fail(request):
+                attempts.append(request)
+                return httpx.Response(500, json=RUNNER_EXIT if len(attempts) == 1 else second)
+
+            with serve(fail):
+                with self.assertRaises(httpx.HTTPStatusError):
+                    await client.agenerate_text(PROMPT)
+                self.assertEqual(len(attempts), 2)
+                attempts.clear()
+                with self.assertRaises(httpx.HTTPStatusError):
+                    await client.agenerate_text(PROMPT, primary_voice_timeout=1)
+                self.assertEqual(len(attempts), 1)
+
+    def test_sync_runner_exit_retries_in_place_on_cpu(self):
+        client = OllamaModelClient(local_profile(parameters={"num_gpu": 0}), LLMEnvironmentConfig())
+        request = httpx.Request("POST", client.base_url + "/api/chat")
+        responses = [
+            httpx.Response(500, json=RUNNER_STOPPED, request=request),
+            httpx.Response(200, json={"message": {"content": "417"}}, request=request),
+        ]
+        with patch("app.llm.ollama.httpx.post", side_effect=responses) as post:
+            result = client.generate_text(PROMPT)
+        first, second = post.call_args_list
+        self.assertEqual(first.kwargs["json"], second.kwargs["json"])
+        self.assertEqual(second.kwargs["json"]["options"]["num_gpu"], 0)
+        self.assertGreater(result.provider_timing_ms["runner_failed_attempt_ms"], 0)
+
     async def test_retry_is_bounded_and_respects_the_voice_backup_deadline(self):
         client = OllamaModelClient(local_profile(), LLMEnvironmentConfig())
         attempts = []
@@ -440,14 +753,20 @@ class OllamaRunnerRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(attempts), 2)
 
     async def test_preload_and_photos_do_not_spend_the_retry(self):
-        client = OllamaModelClient(local_profile(model="preload-fixture", supports_vision=True), LLMEnvironmentConfig())
+        for index, failure in enumerate((CUDA, RUNNER_EXIT, RUNNER_STOPPED)):
+            with self.subTest(failure=failure):
+                await self._check_preload_and_photos(index, failure)
+
+    async def _check_preload_and_photos(self, index, failure):
+        client = OllamaModelClient(local_profile(model=f"preload-fixture-{index}", supports_vision=True),
+                                   LLMEnvironmentConfig())
         attempts = []
 
         def respond(request):
             attempts.append(json.loads(request.content))
             if len(attempts) == 2:
                 return httpx.Response(200, json={"message": {"content": "ready"}})
-            return httpx.Response(500, json=CUDA)
+            return httpx.Response(500, json=failure)
 
         with serve(respond), patch.object(client, "require_installed_model"), patch.object(
             client, "require_installed_vision_model",
@@ -480,6 +799,13 @@ class OllamaRunnerRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def test_no_retries_outside_local_text_or_after_output_or_budget(self):
         profile = local_profile()
         for variant, body, status in (
+            (local_profile(base_url="https://ollama.example.test"), RUNNER_EXIT, 500),
+            (local_profile(model="example:cloud"), RUNNER_EXIT, 500),
+            (local_profile(fallback_policy=profile.fallback_policy.model_copy(update={"retry_on": []})), RUNNER_EXIT, 500),
+            (profile, {**RUNNER_EXIT, "message": {"content": "partial"}}, 500),
+            (profile, {"error": "unexpected EOF"}, 500),
+            (profile, {"error": "template error: model runner has unexpectedly stopped"}, 500),
+            (profile, RUNNER_EXIT, 503),
             (local_profile(base_url="https://ollama.example.test"), CUDA, 500),
             (local_profile(model="example:cloud"), CUDA, 500),
             (local_profile(parameters={"cuda_recovery": "retry", "num_gpu": 0}), CUDA, 500),

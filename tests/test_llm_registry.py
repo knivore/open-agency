@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
+from openai import BadRequestError
 
 from app.domain import ModelProfileDefinition
 from app.core.outbound_http import validate_model_provider_url
@@ -311,20 +312,54 @@ class ModelProviderRegistryTests(unittest.TestCase):
 
         self.assertIsInstance(client, SwitchingModelClient)
 
-    def test_auto_fallback_avoids_non_vision_curated_targets_for_vision_profiles(self):
+    def test_unconfigured_provider_does_not_guess_a_backup_from_the_model_name(self):
         registry = ModelProviderRegistry()
-        registry.register("openai", lambda profile, env: FakeModelClient(profile, env))
+        registry.register("openai", FakeModelClient)
+        for model in ("gpt-4o", "renamed/vision:custom"):
+            profile = ModelProfileDefinition(name="Vision", provider="openai", model=model, supports_vision=True)
+            self.assertIsInstance(registry.resolve(profile), FakeModelClient)
+
+    def test_explicit_capabilities_win_for_both_known_and_unfamiliar_names(self):
+        registry = ModelProviderRegistry()
+        registry.register("openai", FakeModelClient)
         profile = ModelProfileDefinition(
-            name="Vision Primary",
-            provider="openai",
-            model="gpt-4o",
-            supports_vision=True,
+            name="Vision", provider="openai", model="primary", supports_vision=True,
+            fallback_models=[
+                {"model": name, "supports_vision": vision, "supports_tools": True, "supports_streaming": True}
+                for name, vision in [("gpt-4o-mini", False), ("gpt-5-mini", True),
+                                     ("new-name", True), ("old-name", False)]
+            ],
         )
-
         client = registry.resolve(profile)
+        self.assertEqual([p.model for p in client.fallback_profiles], ["gpt-5-mini", "new-name"])
 
-        self.assertIsInstance(client, FallbackModelClient)
-        self.assertEqual([fallback.model for fallback in client.fallback_profiles], ["gpt-4o-mini"])
+    def test_chat_options_depend_on_capabilities_and_rejection_not_name(self):
+        for adapter in (OpenAICompatibleModelClient, OpenAICodexModelClient):
+            for model in ("gpt-5-alias", "publisher/unknown"):
+                with self.subTest(adapter=adapter.__name__, model=model):
+                    profile = ModelProfileDefinition(name="Chat", provider=adapter.provider_key, model=model,
+                                                     temperature=0.3, parameters={"auth_mode": "api"})
+                    client = adapter(profile, LLMEnvironmentConfig(openai_api_key="test"))
+                    options = client._chat_options(temperature=0, max_tokens=64, stream=True, tools=[{"type": "function"}])
+                    self.assertEqual(options["temperature"], 0)
+                    client.client = MagicMock()
+                    create = client.client.chat.completions.create
+                    response = httpx.Response(400, request=httpx.Request("POST", "https://example.test/chat"))
+                    rejected = BadRequestError("rejected", response=response,
+                                               body={"param": "temperature", "code": "unsupported_value"})
+                    create.side_effect = [rejected, "stream"]
+                    self.assertEqual(client._create_chat_completion(**options), "stream")
+                    self.assertEqual(create.call_count, 2)
+                    self.assertEqual(create.call_args_list[0].kwargs, options)
+                    self.assertEqual(create.call_args.kwargs, {k: v for k, v in options.items() if k != "temperature"})
+                    profile.parameters["supports_temperature"] = False
+                    self.assertNotIn("temperature", client._chat_options(temperature=0, max_tokens=None, stream=False))
+                    create.reset_mock()
+                    create.side_effect = BadRequestError("rejected", response=response,
+                                                         body={"param": "tools", "code": "unsupported_parameter"})
+                    with self.assertRaises(BadRequestError):
+                        client._create_chat_completion(**options)
+                    create.assert_called_once()
 
     def test_registry_uses_openai_compatible_for_local_base_url(self):
         registry = ModelProviderRegistry.create_default(
@@ -339,8 +374,7 @@ class ModelProviderRegistryTests(unittest.TestCase):
 
         client = registry.resolve(profile)
 
-        self.assertIsInstance(client, FallbackModelClient)
-        self.assertIsInstance(client.primary_client, OpenAICompatibleModelClient)
+        self.assertIsInstance(client, OpenAICompatibleModelClient)
         self.assertEqual(client.base_url, "http://localhost:1234/v1")
 
     def test_registry_routes_deepseek_through_openai_compatible_defaults(self):
@@ -355,10 +389,9 @@ class ModelProviderRegistryTests(unittest.TestCase):
 
         client = registry.resolve(profile)
 
-        self.assertIsInstance(client, FallbackModelClient)
-        self.assertIsInstance(client.primary_client, OpenAICompatibleModelClient)
-        self.assertEqual(client.primary_client.base_url, "https://api.deepseek.com")
-        self.assertEqual(client.primary_client.api_key, "deepseek-env-key")
+        self.assertIsInstance(client, OpenAICompatibleModelClient)
+        self.assertEqual(client.base_url, "https://api.deepseek.com")
+        self.assertEqual(client.api_key, "deepseek-env-key")
 
     def test_registry_routes_qwen_through_openai_compatible_defaults(self):
         registry = ModelProviderRegistry.create_default(
@@ -372,13 +405,12 @@ class ModelProviderRegistryTests(unittest.TestCase):
 
         client = registry.resolve(profile)
 
-        self.assertIsInstance(client, FallbackModelClient)
-        self.assertIsInstance(client.primary_client, OpenAICompatibleModelClient)
+        self.assertIsInstance(client, OpenAICompatibleModelClient)
         self.assertEqual(
-            client.primary_client.base_url,
+            client.base_url,
             "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         )
-        self.assertEqual(client.primary_client.api_key, "qwen-env-key")
+        self.assertEqual(client.api_key, "qwen-env-key")
 
     def test_registry_routes_openrouter_through_registered_adapter(self):
         registry = ModelProviderRegistry.create_default(
@@ -653,14 +685,20 @@ class ModelProviderRegistryTests(unittest.TestCase):
         self.assertIs(post.call_args.kwargs["trust_env"], False)
 
     @patch("app.llm.ollama.httpx.post")
-    def test_ollama_removes_an_orphaned_reasoning_delimiter_between_identical_answers(self, post):
+    def test_ollama_returns_only_the_final_answer_after_a_reasoning_delimiter(self, post):
         client = OllamaModelClient(ModelProfileDefinition(
             name="Ollama", provider="ollama", model="fixture",
         ), LLMEnvironmentConfig())
         answer = "Take your umbrella with you today."
         duplicated = f"{answer}\n</think>\n\n{answer}"
         literal = "```xml\n<think>Example text.</think>\n```"
-        for raw, expected in ((duplicated, answer), (literal, literal)):
+        fenced = "```xml\n<think>\nExample text.\n</think>\n```"
+        for raw, expected in (
+            (duplicated, answer), (literal, literal), (fenced, fenced),
+            ("Draft.\n</think>\n\n" + answer, answer),
+            ("<think>\r\nDraft.\r\n</think>\r\n" + answer, answer),
+            ("The closing tag is </think>.", "The closing tag is </think>."),
+        ):
             with self.subTest(raw=raw):
                 post.return_value.json.return_value = {"message": {"content": raw}}
                 response = client.generate_text([ModelMessage(role="user", content="Write a short reply.")])

@@ -3,62 +3,10 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Iterator
-from itertools import chain
 from typing import Any, Optional
 
 from app.domain import ModelFallbackPolicy, ModelFallbackTarget, ModelProfileDefinition
 from app.llm.base import BaseModelClient, ModelMessage, ModelResponse, ModelStreamEvent, ModelUnavailableError
-
-DEFAULT_AUTO_FALLBACK_MODELS: dict[str, tuple[str, str]] = {
-    "openai": ("gpt-5-mini", "gpt-4o-mini"),
-    "openai_compatible": ("gpt-4o-mini", "gpt-4.1-mini"),
-    "openai_codex": ("gpt-5.6-luna", "gpt-5.4-mini"),
-    "azure_openai": ("gpt-5.4-mini", "gpt-4o"),
-    "anthropic": ("claude-sonnet-4-5", "claude-3-5-haiku-latest"),
-    "google": ("gemini-2.5-flash", "gemini-2.5-flash-lite"),
-    "ollama": ("llama3:8b", "qwen3:30b"),
-    "deepseek": ("deepseek-v4-flash", "deepseek-v4-pro"),
-    "qwen": ("qwen-plus", "qwen-flash"),
-}
-
-CURATED_FALLBACK_MODEL_CAPABILITIES: dict[str, dict[str, dict[str, bool]]] = {
-    "openai": {
-        "gpt-5-mini": {"tools": True, "structured_output": True, "vision": False, "streaming": True},
-        "gpt-4o-mini": {"tools": True, "structured_output": True, "vision": True, "streaming": True},
-    },
-    "openai_compatible": {
-        "gpt-4o-mini": {"tools": True, "structured_output": True, "vision": True, "streaming": True},
-        "gpt-4.1-mini": {"tools": True, "structured_output": True, "vision": False, "streaming": True},
-    },
-    "openai_codex": {
-        "gpt-5.6-luna": {"tools": True, "structured_output": True, "vision": False, "streaming": True},
-        "gpt-5.4-mini": {"tools": True, "structured_output": True, "vision": False, "streaming": True},
-    },
-    "azure_openai": {
-        "gpt-5.4-mini": {"tools": True, "structured_output": True, "vision": False, "streaming": True},
-        "gpt-4o": {"tools": True, "structured_output": True, "vision": True, "streaming": True},
-    },
-    "anthropic": {
-        "claude-sonnet-4-5": {"tools": True, "structured_output": False, "vision": True, "streaming": True},
-        "claude-3-5-haiku-latest": {"tools": True, "structured_output": False, "vision": True, "streaming": True},
-    },
-    "google": {
-        "gemini-2.5-flash": {"tools": True, "structured_output": True, "vision": True, "streaming": True},
-        "gemini-2.5-flash-lite": {"tools": True, "structured_output": True, "vision": True, "streaming": True},
-    },
-    "ollama": {
-        "llama3:8b": {"tools": False, "structured_output": False, "vision": False, "streaming": True},
-        "qwen3:30b": {"tools": True, "structured_output": False, "vision": False, "streaming": True},
-    },
-    "deepseek": {
-        "deepseek-v4-flash": {"tools": True, "structured_output": True, "vision": False, "streaming": True},
-        "deepseek-v4-pro": {"tools": True, "structured_output": True, "vision": False, "streaming": True},
-    },
-    "qwen": {
-        "qwen-plus": {"tools": True, "structured_output": True, "vision": False, "streaming": True},
-        "qwen-flash": {"tools": True, "structured_output": True, "vision": False, "streaming": True},
-    },
-}
 
 FALLBACK_STATUS_CODES = {401, 403, 408, 409, 425, 429, 500, 502, 503, 504}
 FALLBACK_ERROR_MARKERS = (
@@ -140,24 +88,22 @@ def should_try_model_fallback(exc: Exception, policy: ModelFallbackPolicy | None
     return True
 
 
+def discover_local_backups(profile: ModelProfileDefinition, client: BaseModelClient) -> bool:
+    if profile.fallback_strategy != "auto" or profile.fallback_models or _provider_key(profile.provider) != "ollama":
+        return False
+    from app.llm.ollama import OllamaModelClient
+    return isinstance(client, OllamaModelClient) and client.local_inference_configured
+
+
 def build_fallback_profiles(profile: ModelProfileDefinition) -> list[ModelProfileDefinition]:
     if profile.fallback_strategy == "disabled":
         return []
 
-    if profile.fallback_models:
-        targets = profile.fallback_models[:5]
-    elif profile.fallback_strategy == "manual":
-        targets = []
-    else:
-        targets = [
-            ModelFallbackTarget(model=model)
-            for model in DEFAULT_AUTO_FALLBACK_MODELS.get(_provider_key(profile.provider), ())
-            if model != profile.model and _auto_target_compatible(profile, ModelFallbackTarget(model=model))
-        ][:2]
-
+    # A display catalog is not evidence of deployment, access or compatibility.
+    # Local discovery is deferred until a retryable failure or health check.
     profiles: list[ModelProfileDefinition] = []
     seen = {(profile.provider, profile.model, profile.base_url)}
-    for index, target in enumerate(targets[:5], start=1):
+    for index, target in enumerate(profile.fallback_models[:5], start=1):
         if profile.fallback_policy.same_provider_only and target.provider and target.provider != profile.provider:
             continue
         if not _auto_target_compatible(profile, target):
@@ -187,9 +133,10 @@ class FallbackModelClient:
         self.profile = primary_profile
         self.primary_client = primary_client
         self.provider_key = str(getattr(primary_client, "provider_key", "fallback"))
-        self.fallback_profiles = fallback_profiles
         self._client_factory = client_factory
         self._fallback_clients: dict[str, BaseModelClient] = {}
+        self._discover_local = discover_local_backups(primary_profile, primary_client)
+        self.fallback_profiles = [] if self._discover_local else fallback_profiles
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.primary_client, name)
@@ -300,18 +247,18 @@ class FallbackModelClient:
             **kwargs: Any,
     ) -> Iterator[str]:
         last_error: Exception | None = None
-        for index, (_profile, client) in enumerate(self._clients()):
+        for _profile, client in self._inference_clients():
+            emitted = False
             try:
                 stream = client.stream_text(messages, temperature=temperature, max_tokens=max_tokens, **kwargs)
                 for chunk in stream:
+                    emitted |= bool(chunk)
                     yield chunk
                 return
             except Exception as exc:
-                if not should_try_model_fallback(exc, self.profile.fallback_policy):
+                if emitted or not should_try_model_fallback(exc, self.profile.fallback_policy):
                     raise
                 last_error = exc
-                if index >= len(self.fallback_profiles):
-                    break
         if last_error is not None:
             raise last_error
 
@@ -325,7 +272,7 @@ class FallbackModelClient:
     ) -> Iterator[ModelStreamEvent]:
         last_error: Exception | None = None
         attempts: list[dict[str, Any]] = []
-        for index, (profile, client) in enumerate(self._clients()):
+        for index, (profile, client) in enumerate(self._inference_clients()):
             emitted_text = False
             try:
                 stream_method = getattr(client, "stream_generate_text", None)
@@ -364,8 +311,6 @@ class FallbackModelClient:
                 if emitted_text or not should_try_model_fallback(exc, self.profile.fallback_policy):
                     raise
                 last_error = exc
-                if index >= len(self.fallback_profiles):
-                    break
         if last_error is not None:
             raise ModelFallbackExhaustedError(
                 f"All model fallback attempts failed after {len(attempts)} attempt(s): {last_error}",
@@ -384,7 +329,8 @@ class FallbackModelClient:
         payload = dict(primary_health)
         payload["primary"] = primary_health
         payload["fallbacks"] = []
-        for profile, client in self._clients(include_primary=False):
+        backups = self._installed_backups() if self._discover_local else self._clients(include_primary=False)
+        for profile, client in backups:
             health = client.health_check()
             payload["fallbacks"].append(
                 {
@@ -400,7 +346,7 @@ class FallbackModelClient:
     def _try_call(self, method_name: str, *args: Any, **kwargs: Any) -> Any:
         last_error: Exception | None = None
         attempts: list[dict[str, Any]] = []
-        for index, (profile, client) in enumerate(self._clients()):
+        for index, (profile, client) in enumerate(self._inference_clients()):
             try:
                 method = getattr(client, method_name)
                 response = method(*args, **kwargs)
@@ -410,8 +356,6 @@ class FallbackModelClient:
                 if not should_try_model_fallback(exc, self.profile.fallback_policy):
                     raise
                 last_error = exc
-                if index >= len(self.fallback_profiles):
-                    break
         if last_error is not None:
             raise ModelFallbackExhaustedError(
                 f"All model fallback attempts failed after {len(attempts)} attempt(s): {last_error}",
@@ -436,12 +380,7 @@ class FallbackModelClient:
                 start_index, selection_reason = await self._resident_voice_backup()
             selection_ms = (time.perf_counter() - selection_started) * 1000
             failed_ms = 0.0
-        candidates: Iterator[tuple[int, tuple[ModelProfileDefinition, BaseModelClient]]] = enumerate(self._clients())
-        if start_index:
-            target = self.fallback_profiles[start_index - 1]
-            candidates = chain(((start_index, (target, self._fallback_client(target))),),
-                               (entry for entry in candidates if entry[0] != start_index))
-        for index, (profile, client) in candidates:
+        async for index, (profile, client) in self._async_inference_clients(start_index):
             if voice:
                 attempt_started = time.perf_counter()
             try:
@@ -507,6 +446,38 @@ class FallbackModelClient:
         if selected is not None and selected is not primary:
             return backups.index(selected) + 1, reason
         return 0, None
+
+    def _installed_backups(self) -> list[tuple[ModelProfileDefinition, BaseModelClient]]:
+        models = self.primary_client.installed_chat_backups()
+        candidates = []
+        for index, model in enumerate(models, 1):
+            target = ModelFallbackTarget(model=model)
+            profile = _profile_from_target(self.profile, target, index=index)
+            # An inventory change can assign a different model to the same
+            # position. Never share a cached client by position across calls.
+            candidates.append((profile, self._client_factory(profile)))
+        return candidates
+
+    def _inference_clients(self) -> Iterator[tuple[ModelProfileDefinition, BaseModelClient]]:
+        yield self.profile, self.primary_client
+        if self._discover_local:
+            yield from self._installed_backups()
+        else:
+            yield from self._clients(include_primary=False)
+
+    async def _async_inference_clients(self, start_index: int):
+        if self._discover_local:
+            yield 0, (self.profile, self.primary_client)
+            for candidate in enumerate(await asyncio.to_thread(self._installed_backups), 1):
+                yield candidate
+            return
+        candidates = enumerate(self._clients())
+        if start_index:
+            target = self.fallback_profiles[start_index - 1]
+            yield start_index, (target, self._fallback_client(target))
+        for entry in candidates:
+            if not start_index or entry[0] != start_index:
+                yield entry
 
     def _clients(self, *, include_primary: bool = True) -> Iterator[tuple[ModelProfileDefinition, BaseModelClient]]:
         if include_primary:
@@ -587,6 +558,7 @@ def _profile_from_target(
         parameters=parameters,
         fallback_strategy="disabled",
         fallback_models=[],
+        fallback_policy=profile.fallback_policy,
         framework_hints=profile.framework_hints,
     )
 
@@ -607,27 +579,9 @@ def _provider_key(provider: str) -> str:
 def _auto_target_compatible(profile: ModelProfileDefinition, target: ModelFallbackTarget) -> bool:
     if not profile.fallback_policy.require_capability_match:
         return True
-    provider = _provider_key(target.provider or profile.provider)
-    capabilities = CURATED_FALLBACK_MODEL_CAPABILITIES.get(provider, {}).get(target.model)
-    if capabilities is None:
-        explicit_values = (
-            target.supports_tools,
-            target.supports_structured_output,
-            target.supports_vision,
-            target.supports_streaming,
-        )
-        if all(value is None for value in explicit_values):
-            return True
-        capabilities = {
-            "tools": bool(target.supports_tools),
-            "structured_output": bool(target.supports_structured_output),
-            "vision": bool(target.supports_vision),
-            "streaming": bool(target.supports_streaming),
-        }
-    required = {
-        "tools": profile.supports_tools,
-        "structured_output": profile.supports_structured_output,
-        "vision": profile.supports_vision,
-        "streaming": profile.supports_streaming,
-    }
-    return all(not enabled or bool(capabilities.get(name)) for name, enabled in required.items())
+    # Preserve the operator-verified, unannotated target contract. When a
+    # target declares capabilities it must cover every required feature.
+    flags = ("supports_tools", "supports_structured_output", "supports_vision", "supports_streaming")
+    if all(getattr(target, flag) is None for flag in flags):
+        return True
+    return all(not getattr(profile, flag) or getattr(target, flag) for flag in flags)

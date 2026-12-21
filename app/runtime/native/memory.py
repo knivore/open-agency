@@ -43,7 +43,7 @@ class SharedMemoryPromptBuilder:
         query = self._build_query(
             task=task,
             execution_input=execution_input,
-            node_outputs=state.node_outputs,
+            node_outputs=state.dependency_outputs(workflow, task) if task.depends_on_task_ids else state.node_outputs,
         )
         from app.services.memory import MemoryService
 
