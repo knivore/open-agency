@@ -42,6 +42,17 @@ class AudioToolTests(unittest.TestCase):
         self.assertEqual(tool.implementation.module, "app.tools.implementations.speech")
         self.assertEqual(tool.implementation.function, "listen_speech")
 
+    def test_input_validation_does_not_override_configured_transcription_model(self):
+        from app.tools.implementations.audio import TranscribeAudioInput
+        request = TranscribeAudioInput(audio_base64="YXVkaW8=")
+        fake = _FakeOpenAIClient()
+        with (patch.dict(os.environ, OPENAI_API_KEY="test"),
+              patch("app.tools.implementations.audio.get_settings",
+                    return_value=SimpleNamespace(openai_audio_transcription_model="new-transcriber")),
+              patch("app.tools.implementations.audio.OpenAI", return_value=fake)):
+            transcribe_audio(**request.model_dump())
+        self.assertEqual(fake.audio.transcriptions.calls[0]["kwargs"]["model"], "new-transcriber")
+
     def test_transcribe_audio_calls_openai_with_file_path(self):
         previous_api_key = os.environ.get("OPENAI_API_KEY")
         fake_client = _FakeOpenAIClient()

@@ -19,6 +19,16 @@ MODEL_FILES = {
 }
 
 
+RECHECK_REVISION = "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
+RECHECK_URL = f"https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/{RECHECK_REVISION}"
+RECHECK_FILES = {
+    "config.json": (2263, "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"),
+    "model.bin": (1617884929, "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"),
+    "preprocessor_config.json": (340, "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"),
+    "tokenizer.json": (2710337, "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"),
+    "vocabulary.json": (1068114, "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"),
+}
+
 PIPER_REVISION = "37f8763122312665f091d1fc760abaf1f79b02cc"
 PIPER_URL = f"https://huggingface.co/jgkawell/jarvis/resolve/{PIPER_REVISION}/en/en_GB/jarvis/medium"
 PIPER_FILES = {
@@ -55,6 +65,11 @@ def _download(base_url: str, path: Path, size: int, expected_hash: str) -> None:
 def install_model(root: Path, *, piper: bool = False) -> Path:
     target = root / ("jarvis-medium" if piper else "small.en")
     files, base_url = (PIPER_FILES, PIPER_URL) if piper else (MODEL_FILES, MODEL_URL)
+    return _install(target, files, base_url)
+
+
+def _install(target: Path, files: dict[str, tuple[int, str]], base_url: str) -> Path:
+    root = target.parent
     if target.exists():
         if _verified_model(target, files):
             return target
@@ -80,7 +95,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cache_dir", type=Path)
     parser.add_argument("--startup", action="store_true", help="Allow startup with an unavailable voice model")
+    parser.add_argument("--recheck", action="store_true", help="Install only the 1.62 GB address recognizer")
     args = parser.parse_args()
+    if args.recheck:
+        target = _install(args.cache_dir / "large-v3-turbo", RECHECK_FILES, RECHECK_URL)
+        print(f"Verified local model at {target}.", flush=True)
+        return
     failures = []
     for engine, setting, default in (
         ("PIPER", "AGENCY_LOCAL_PIPER_MODEL", "/app/data/local-speech/jarvis-medium/jarvis-medium.onnx"),

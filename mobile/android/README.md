@@ -8,6 +8,9 @@ after the reply without saying the wake phrase again. Saying “Hey JARVIS” du
 The phone listens for the wake phrase locally before sending the start of a possible follow-up.
 The companion plays a short cue when it accepts the wake phrase. After opening the microphone, it asks
 Agency to prepare the local model for the paired conversation. The preparation request carries no audio.
+During a reply, a wake hit leaves playback running. The app sends the words after the cue and tells
+a compatible server when the request window was opened explicitly. The local model can accept a
+change of topic and ignore speech addressed to someone else. Ordinary follow-ups omit that hint.
 If the phrase is missed, tap **Listen now** in the app or its active microphone notification. Speak
 when you hear the cue or see **Listening for your request**. The capture window closes if you stay silent.
 
@@ -33,8 +36,9 @@ The APK runs on Android 9 or later. Find `apksigner` in the SDK's Build Tools di
 
 1. Set up the companion HTTPS listener with a certificate the phone trusts. Install the local wake assets
    on the backend. [Private HTTPS and wake setup](../../docs/runbook.md#connect-a-phone-to-the-companion-over-private-https)
-2. In Assistant, generate a one-time phone pairing code. In **Open Agency Voice**, enter the listener address
-   and the code. The app stores the conversation-bound token on the phone and excludes it from backup and transfer.
+2. Have the conversation owner issue an invitation through the authenticated
+   `POST /conversations/{conversation_id}/voice/pairing` endpoint. In **Open Agency Voice**, enter the listener
+   address and invitation code. The app stores the conversation-bound token on the phone and excludes it from backup and transfer.
 3. With the app visible, tap **Enable hands-free** and grant microphone and notification permissions.
    Wait for **Listening for “Hey JARVIS”**, say the wake phrase, then speak the request. Review tool
    approvals in Assistant. You can say “Hey JARVIS” again while a request is running or a reply is
@@ -59,7 +63,11 @@ pairing.
 If reply audio fails, the companion keeps the saved answer visible. Use **Play reply** to retry its audio in
 the same conversation. **Play approval request** retries audio for a review that is still pending.
 For short replies made up of English words, use **Spell reply** to hear each letter with a phonetic
-cue. **Play reply** reads the original words again. Neither option repeats the task.
+cue. For a longer sentence such as “The pickup location is Garden Room,” the button reads
+**Spell Garden Room**. Check the button label before tapping it. Agency offers an excerpt for
+a single two- or three-word name at the end of a simple statement, up to 24 letters and spaces.
+**Play reply** reads the original words again. Neither button repeats the task. For other
+answers, you can ask the assistant to spell the part you need.
 
 ## Route voice through a headset or glasses
 
@@ -74,8 +82,12 @@ work stays in Assistant. To change routes, mute the companion, choose a device, 
 
 Pre-wake samples are processed in memory on the phone. The companion loads the three pinned ONNX models
 from the same Agency origin used for pairing. Wake detection continues during pending work and speech.
-A new wake interrupts the sound immediately and selects the request that was speaking or in view as the
-target for a spoken Stop. Ordinary speech starts a new request. Earlier results are saved in Assistant.
+The wake phrase opens a listening window while the current reply keeps playing. The updated
+backend checks overlapping speech before accepting a request. Side talk leaves playback alone.
+An answer or approval for the same request can start while the microphone is still recording.
+If the reply finishes immediately after the wake, the app still checks that clip against it.
+Asking to pause silences the speaker. A spoken Stop during active work targets the selected request.
+Update the backend and app together for this behavior. Earlier results are saved in Assistant.
 The app uses Android echo cancellation when the input route supports it. Physical lock-screen behavior and
 the audio routes exposed by the owner's Bluetooth glasses still require acceptance testing.
 

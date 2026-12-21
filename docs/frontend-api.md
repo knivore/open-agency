@@ -875,6 +875,17 @@ preloads, image requests, streamed model output and voice primaries with a backu
 uses the remaining request timeout and the original transcript, including saved tool receipts. It cannot
 re-execute a command. Successful recovery reports `cuda_failed_attempt_ms` in provider timings.
 
+If a local Ollama runner exits during non-streaming text inference, Agency
+can replay that inference once with the same payload and remaining time.
+The server must return HTTP 500 with only an error reporting a stopped
+runner or an unexpected EOF while running the model. A generic EOF, a
+partial answer or a lost network connection does not qualify. This retry
+requires `service_unavailable` in the retry policy and skips speculative
+preloads, image requests and voice primaries with a backup deadline.
+It preserves device settings and tool receipts. Successful recovery reports
+`runner_failed_attempt_ms` separately from CUDA recovery. A client should
+keep listening on the existing conversation stream during recovery.
+
 Browser chat should send `response_mode: "async"`. The backend returns `200 OK` after persisting the user message and
 includes a `stream_url`; the assistant response then arrives through `GET /conversations/{conversation_id}/stream`.
 Avoid long synchronous browser/proxy waits for LLM calls because model planning and tool use can exceed frontend reverse
@@ -979,7 +990,7 @@ review, queue receipt, or outcome takes priority over waiting audio. The user ca
 stop playback, or replay a reply from the chat controls.
 
 Start live voice to keep the microphone open. The browser retains enough audio to capture the start of speech,
-then uploads a WAV utterance after a pause. Starting to speak interrupts current reply audio. Ending the session
+then uploads a WAV utterance after a pause. Speech onset leaves playback running. Ending the session
 releases the microphone, clears unsent recordings, and stops playback. Assistant holds up to three waiting
 recordings and sends them in capture order as preceding upload receipts arrive. While a turn runs or a spoken
 request waits for review, live voice sends its user message ID in `stop_target` with `allow_followup=true`.
@@ -992,10 +1003,59 @@ Replaying the same Stop recording returns the same acknowledgment.
 When model turns overlap, Assistant keeps each pending request addressable through **Stop this turn**. Opening
 history restores pending recorded requests from their saved dispatch metadata. Spoken Stop targets the newest
 pending model turn, or the current voice review when it is waiting for approval.
+
+During playback or active work, pass `conversation_id` and `overlap_message_id` to the PCM preview
+route. This owner-scoped mode returns a decision only. `ignore` leaves the output alone, `quiet`
+stops sound, and `request` or `stop` lets the client submit the recording through its usual route.
+If the local wake detector opened a speech window during that answer, pass
+`wake_detected=true` on the first overlapping preview. Keep the target from the wake event
+even if playback ends before speech begins. Clear the cue on timeout or after that utterance,
+including discarded audio. Later speech receives an independent decision.
+A missing or late decision cannot interrupt a newer reply. When local evidence is inconclusive,
+Agency can use a bounded classification on a resident local Ollama model without tools.
+Paired clients include `overlap_message_id` in the WebSocket commit instead. The accepted result
+contains only `overlap_decision` for ignored or quiet-only audio. Handle this before reading
+the message. A valid overlapping clip in which the recognizer detects no speech returns
+`ignore` after device authorization is checked again. Keep playback running. Ordinary
+recordings without speech still return 422, as does invalid audio. For an accepted request read
+`result.message`. Other recordings retain the existing message, approval and Stop contracts.
+
+Keep device echo cancellation enabled. For streamed PCM and mono 16-bit WAV replies the API also
+keeps a short-lived reference to the authorized output in the serving process. Only
+overlaps targeting the same conversation and message can use it. The reference holds
+up to the first 24 seconds of output at 8–48 kHz, for at most eight replies per router.
+After the last retained chunk it expires within the buffered duration plus ten seconds
+(up to eight seconds of speech and two seconds for endpoint detection and delivery).
+The reference contains no microphone samples and has no retrieval endpoint or disk storage.
+During interruption screening only clips of up to two seconds use echo subtraction.
+Longer clips through eight seconds can use the same reference on a single, low-confidence
+dictation retry after the request has been accepted. A strong acoustic match lets the
+recognizer retry with less echo at 90% speed. The retry cannot turn an ignored clip into
+a request. An unsupported format, a different worker, an expired reference or an uncertain match
+use the existing recognition path. Clients need no protocol change.
+
+For complete overlaps over two seconds through eight seconds, desktop preview
+uses the same beam search as a paired commit. If an utterance starts with the
+configured name and the primary recognizer missed “Hey”, an installed secondary
+recognizer can check the original audio. The request must closely agree between
+the two recognizers. An address recovered this way requires a local model decision
+and cannot trigger the offline fallback. The original recording ID remains valid
+for retries. Neither preview nor an ignored commit returns an ambient transcript.
+
+When the socket advertises `supports_wake_hint: true` in `ready`, include `wake_detected: true`
+on an overlapping commit if the device opened that clip from a local wake trigger. Omit the
+field on ordinary follow-ups and older connections. This hint lets the local model consider
+a change of topic when the wake phrase itself was consumed on-device. It does not establish
+speaker identity, grant authority, bypass screening or add words to the transcript.
+When interrupting an active request, preserve the original `stop_target` alongside
+`overlap_message_id`. A Stop with a mismatched target returns 409. Do not retry it against a
+different request. A correction to completed speech can start a new turn without cancelling
+another pending review. Use the paired profile's `wake_name` when displaying spoken examples.
 Speech such as “Stop. Read only the Oak rows” or “Stop, then read only the Oak rows” cancels the targeted turn,
 closes its pending reviews, and starts the correction as a fresh async turn. Its response contains the correction
 message and stream URL plus the old `stopped_turn_id`. Replaying the recording returns the same correction turn.
-With a target, a leading “Stop and …” or “Stop, …” also starts a correction. A repeated “Stop, stop”
+With a target, a leading “Stop and …” or “Stop, …” can start a correction. During overlap,
+Agency screens ambiguous clauses for speech addressed to someone else first. A repeated “Stop, stop”
 or “Stop. Please.” cancels once without submitting another task. Omit `stop_target` for independent
 requests, including literal speech starting with those phrases.
 With the default `allow_followup=false`, supplying `stop_target` makes the upload a Stop-only request.
@@ -1074,8 +1134,11 @@ bearer header without the browser subprotocol.
    can use `POST /conversations/{conversation_id}/turns/{origin_message_id}/stop`. At commit, Agency transcribes
    the full clip and accepts it through the standard turn path. Request speech for the accepted transcript with
    `progress=received` to acknowledge receipt. This audio uses a fixed phrase and requires the saved voice transcript.
-   The browser plays it once for a new turn that is still working after a short delay, and cancels it on Stop or when
-   a final reply arrives. It resumes monitoring without repeating the acknowledgment after a reload. The speech
+   The paired browser requests it once if a new turn is still working after 650 ms. A ready answer or approval
+   skips an unstarted receipt. If “Request received” is audible, the browser shows the update immediately and
+   waits up to 1.6 seconds for the receipt to finish before playing the new audio. Stop, a new wake, changing
+   requests and manual playback take priority. The browser keeps processing decisions while waiting and
+   drops superseded prompts. Reloading resumes monitoring without replaying the acknowledgment. The speech
    endpoint also accepts `pending_approval=true` for a saved approval message. The backend checks the linked review
    before rendering, returns `409` after a decision, and stops streaming if the review closes during delivery. The
    companion uses this mode for approval playback and clears the control when the turn receives its decision.

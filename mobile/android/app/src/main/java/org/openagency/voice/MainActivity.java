@@ -170,6 +170,9 @@ public final class MainActivity extends Activity {
         replay.setVisibility(paired && VoiceService.running && !playback.isEmpty() ? View.VISIBLE : View.GONE);
         if (!playback.contentEquals(replay.getText())) replay.setText(playback);
         String messageId = VoiceService.spellableReplyId;
+        String target = VoiceService.spellTarget;
+        String spellLabel = messageId == null || target.isEmpty() ? "Spell reply" : "Spell " + target;
+        if (!spellLabel.contentEquals(spell.getText())) spell.setText(spellLabel);
         spell.setTag(messageId);
         spell.setVisibility(paired && VoiceService.running && messageId != null ? View.VISIBLE : View.GONE);
         String status = !pairingStatus.isEmpty() ? pairingStatus : VoiceService.status;

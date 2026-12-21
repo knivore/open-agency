@@ -11,6 +11,7 @@ from typing import Any
 
 from app.browser_runtime.model_result import browser_result_for_model
 from app.domain import ConversationMessage, ConversationMessageType, ConversationRole
+from app.domain.conversations import VOICE_FOLLOWUP_PREFIX, VOICE_INPUT_PREFIX
 from app.llm.base import ModelMessage, ModelToolCall
 from app.services.conversations.voice_photo import photo_observation
 from app.tools.names import make_tool_call_name
@@ -46,7 +47,7 @@ def is_requested_quotation(text: str, user_request: str) -> bool:
 
 
 def display_message_payload(message: ConversationMessage) -> dict[str, Any]:
-    """Bound legacy prompt-echo errors for display without changing stored data."""
+    """Prepare display-only fields without changing saved data or model context."""
     payload = message.model_dump(mode="json")
     text = message.plain_text or ""
     if (message.role == ConversationRole.ASSISTANT and message.message_type == ConversationMessageType.ASSISTANT_TEXT
@@ -56,6 +57,12 @@ def display_message_payload(message: ConversationMessage) -> dict[str, Any]:
         safe = detail + " The oversized legacy diagnostic is omitted from display; its stored record is retained."
         payload.update(plain_text=safe, content={"text": safe},
                        metadata={**payload["metadata"], "legacy_provider_error_omitted": True})
+    elif (message.role == ConversationRole.ASSISTANT and message.message_type == ConversationMessageType.ASSISTANT_TEXT
+          and not message.metadata.get("turn_handoff")):
+        from app.services.recorded_speech import reply_spelling_target
+
+        if (target := reply_spelling_target(text)) and target != text.strip().rstrip(".!?"):
+            payload["spell_target"] = target
     return payload
 
 
@@ -72,6 +79,56 @@ def history_for_active_turn(
                                             and item.metadata.get("turn_id") == turn_id)]
 
 
+def _compact_stopped_launches(
+        history: list[ConversationMessage], stopped: set[tuple[str, str]],
+        outcomes: dict[str, dict[str, Any]] | None,
+) -> list[ConversationMessage]:
+    """Replace superseded launch controls in replay, keeping actual tool and outcome evidence."""
+    launches = {
+        item.id: (turn, item.metadata.get("conversation_launch_approval_id")) for item in history
+        if item.message_type == ConversationMessageType.EXECUTION_STARTED
+        and isinstance(turn := item.metadata.get("turn_id"), str)
+        and (turn, item.execution_id) in stopped
+    }
+    if not launches:
+        return history
+    approved = {(turn, ref) for turn, ref in launches.values() if isinstance(ref, str) and ref}
+    # Only the proposal exchange becomes obsolete. A real tool receipt
+    # (including one from the same withdrawn turn) still belongs in context.
+    proposals = {
+        (turn, item.tool_call_id) for item in history
+        if item.message_type == ConversationMessageType.TOOL_RESULT and item.tool_call_id
+        and item.content.get("tool_id") == "agency.workflow.run"
+        and isinstance(result := item.content.get("result"), dict) and result.get("status") == "approval_requested"
+        and isinstance(turn := item.metadata.get("turn_id"), str)
+        and isinstance(review := result.get("approval_request_id"), str) and (turn, review) in approved
+    }
+    replay = []
+    for item in history:
+        turn = item.metadata.get("turn_id")
+        # Cancellation can be delivered before or after the correction is
+        # assembled. Keep the same context in either order. Never omit a
+        # completed result, a failure or an unrelated run.
+        if (item.message_type == ConversationMessageType.EXECUTION_COMPLETED
+                and isinstance(turn, str) and (turn, item.execution_id) in stopped
+                and outcomes and outcomes.get(item.id, {}).get("status") == "cancelled"):
+            continue
+        if (item.message_type == ConversationMessageType.APPROVAL_RESULT
+                and item.content.get("action") == "workflow_execution" and item.content.get("status") == "approved"
+                and isinstance(turn, str) and (turn, item.approval_request_id) in approved):
+            continue
+        if (item.message_type in {ConversationMessageType.TOOL_CALL, ConversationMessageType.TOOL_RESULT}
+                and item.content.get("tool_id") == "agency.workflow.run"
+                and isinstance(turn, str) and (turn, item.tool_call_id) in proposals):
+            continue
+        if item.id in launches:
+            item = item.model_copy(update={
+                "role": ConversationRole.ASSISTANT, "plain_text": "Stop requested for this run.",
+            })
+        replay.append(item)
+    return replay
+
+
 def build_model_messages(
         *,
         instructions: str | None,
@@ -83,20 +140,6 @@ def build_model_messages(
     messages: list[ModelMessage] = []
     pending_tool_call_ids: set[str] = set()
     delayed_messages: list[ConversationMessage] = []
-    completed_tool_call_ids = {item.tool_call_id for item in history
-                               if item.message_type == ConversationMessageType.TOOL_RESULT and item.tool_call_id
-                               and isinstance(item.content, dict) and item.content.get("tool_name")
-                               and item.content.get("result") is not None}
-    replayed_tool_calls = completed_tool_call_ids & {
-        item.tool_call_id for item in history if item.message_type == ConversationMessageType.TOOL_CALL
-        and isinstance(item.content, dict) and item.content.get("tool_name")
-    }
-    reviewed_tool_calls = {
-        item.content["tool_call_id"]: item.content
-        for item in history if item.message_type == ConversationMessageType.APPROVAL_RESULT
-        and isinstance(item.content, dict) and item.content.get("status") == "approved"
-        and isinstance(item.content.get("tool_call_id"), str) and item.content["tool_call_id"] in replayed_tool_calls
-    }
     requests_by_turn = {f"turn:{item.id}": item.plain_text or "" for item in history
                         if item.role == ConversationRole.USER}
     # A spoken Stop produces its own input and acknowledgement as well as
@@ -111,6 +154,8 @@ def build_model_messages(
     control_ids: set[str] = set()
     withdrawn: set[str] = set()
     if marked_turns:
+        stopped_runs: set[tuple[str, str]] = set()
+        latest_user_id = next(item.id for item in reversed(history) if item.role == ConversationRole.USER)
         voice_inputs = {f"turn:{item.id}": item.id for item in history if item.role == ConversationRole.USER
                         and item.metadata.get("input_modality") == "voice"}
         for item in history:
@@ -121,6 +166,29 @@ def build_model_messages(
                     and isinstance(turn, str) and turn in voice_inputs):
                 control_ids.update((item.id, voice_inputs[turn]))
                 withdrawn.add(target)
+                runs = item.metadata.get("stopped_workflow_execution_ids")
+                # Compact only for the correction submitted with this Stop.
+                # Later questions can still refer to the original review.
+                if (isinstance(runs, list) and voice_inputs[turn].startswith(VOICE_INPUT_PREFIX)
+                        and latest_user_id == VOICE_FOLLOWUP_PREFIX + voice_inputs[turn].removeprefix(VOICE_INPUT_PREFIX)):
+                    stopped_runs.update((target, run) for run in runs if isinstance(run, str) and run)
+        if stopped_runs:
+            history = _compact_stopped_launches(history, stopped_runs, workflow_outcomes)
+
+    completed_tool_call_ids = {item.tool_call_id for item in history
+                               if item.message_type == ConversationMessageType.TOOL_RESULT and item.tool_call_id
+                               and isinstance(item.content, dict) and item.content.get("tool_name")
+                               and item.content.get("result") is not None}
+    replayed_tool_calls = completed_tool_call_ids & {
+        item.tool_call_id for item in history if item.message_type == ConversationMessageType.TOOL_CALL
+        and isinstance(item.content, dict) and item.content.get("tool_name")
+    }
+    reviewed_tool_calls = {
+        item.content["tool_call_id"]: item.content
+        for item in history if item.message_type == ConversationMessageType.APPROVAL_RESULT
+        and isinstance(item.content, dict) and item.content.get("status") == "approved"
+        and isinstance(item.content.get("tool_call_id"), str) and item.content["tool_call_id"] in replayed_tool_calls
+    }
 
     def append_plain_message(item: ConversationMessage) -> None:
         if item.id in control_ids:

@@ -1483,6 +1483,21 @@ class AgentToolResolver:
                 tools.append(tool)
         return tools
 
+    async def resolve_main_agent_tools(self, agent: AgentDefinition | None, owner: str | None) -> list[ToolDefinition]:
+        from app.modules.runtime import discover
+
+        tools = await self.resolve_agent_tools(agent)
+        if not agent or not owner:
+            return tools
+        additions = await discover(owner)
+        if additions:
+            user = await self.context.user_repo.get(owner)
+            if user and "admin" in user.roles and user.status.value == "active":
+                ids = {tool.id for tool in tools}
+                names = {tool.name for tool in tools}
+                tools.extend(tool for tool in additions if tool.id not in ids and tool.name not in names)
+        return tools
+
     def main_agent_catalog_tools(self, policy: dict[str, Any]) -> list[ToolDefinition]:
         """Own all enabled app capabilities without changing operation policy."""
         from app.tools.builtins import builtin_catalog_tool_definitions

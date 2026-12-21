@@ -19,6 +19,8 @@ class BundledSkill:
     description: str
     body: str
     references: tuple[str, ...]
+    voice_reports: tuple[str, ...] = ()
+    table_columns: tuple[str, ...] = ()
 
 
 BUNDLED_SKILLS: dict[str, BundledSkill] = {}
@@ -34,7 +36,15 @@ def _bundled_skill(name: str) -> BundledSkill:
     if info.get("name") != name or not info.get("description"):
         raise ValueError(f"Bundled skill {name!r} needs a matching name and description.")
     references = tuple(dict.fromkeys(re.findall(r"\((references/[a-z0-9-]+\.md)\)", body)))
-    BUNDLED_SKILLS[name] = BundledSkill(name, info["description"], body.strip(), references)
+
+    def names(field: str) -> tuple[str, ...]:
+        values = info.get("metadata", {}).get(field, [])
+        if not isinstance(values, list) or not all(isinstance(value, str) and value.strip() for value in values):
+            raise ValueError(f"Bundled skill {name!r} needs a list of names for {field}.")
+        return tuple(value.strip().casefold() for value in values)
+
+    BUNDLED_SKILLS[name] = BundledSkill(name, info["description"], body.strip(), references,
+                                       names("voice-reports"), names("table-columns"))
     return BUNDLED_SKILLS[name]
 
 
@@ -121,7 +131,7 @@ _WORKFLOW_READBACK = _bundled_skill("workflow-readback")
 
 _CONNECTOR_SETUP = _bundled_skill("connector-setup")
 
-_CODING_WORKFLOW = _bundled_skill("local-coding-workflow")
+_TERMINAL_SKILLS = (_bundled_skill("local-coding-workflow"), _bundled_skill("report-shortages"))
 _SOURCE_INSPECTION = _bundled_skill("inspect-project-sources")
 
 _MODEL_SKILLS = tuple(_bundled_skill(name) for name in (
@@ -271,7 +281,7 @@ def bundled_skills_for(tool_ids: Iterable[str]) -> dict[str, BundledSkill]:
         skills.update({skill.name: skill for skill in _MODEL_SKILLS})
     skills.update({skill.name: skill for tool_id, skill in _MAIN_AGENT_SKILLS.items() if tool_id in visible})
     if "agency.command.run" in visible:
-        skills[_CODING_WORKFLOW.name] = _CODING_WORKFLOW
+        skills.update({skill.name: skill for skill in _TERMINAL_SKILLS})
     if "agency.browser.open" in visible:
         skills[_SOURCE_INSPECTION.name] = _SOURCE_INSPECTION
     return skills

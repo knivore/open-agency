@@ -96,6 +96,94 @@ virtual environment and set `AGENCY_LOCAL_PIPER_EXECUTABLE` to its executable an
 `AGENCY_LOCAL_PIPER_MODEL` to the local model path.
 [Piper CLI](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/CLI.md)
 
+### Check Ollama concurrency for live voice
+
+A single busy runner can keep a spoken correction waiting past Agency's
+decision deadline. Test two parallel requests when the machine has GPU
+memory to spare. This gives the same model room to interpret speech while
+it continues generating. The setting belongs to the Ollama server and can
+affect other applications that share it.
+
+For a temporary test where the normal Ollama server is stopped, start
+Ollama in its own terminal. Keep the usual network and model settings.
+
+```bash
+OLLAMA_NUM_PARALLEL=2 ollama serve
+```
+
+In a new PowerShell window on Windows use the following commands.
+
+```powershell
+$env:OLLAMA_NUM_PARALLEL = '2'
+ollama serve
+```
+
+Use the [working voice trial](../evals/README.md#check-speech-during-a-reply)
+and compare with the normal server. Confirm both requests use the intended
+local profile, the original stream finishes once and the correction arrives
+while that stream is active. On the tested laptop the 27B profile used
+roughly 18 GB with two 12,288-token slots versus 16 GB with one. Check
+placement with `ollama ps` and repeat under the actual camera or workflow
+load before keeping the change. To undo this temporary test, stop the
+test server, close its terminal and restart the usual Ollama application.
+
+#### Test two slots without changing Windows Ollama
+
+For a comparison using the installed Windows build, use a separate
+PowerShell terminal with an unused loopback port. Let ongoing work finish.
+Check `ollama ps` and free enough GPU memory for a second server before
+loading the model. Close any other test server using port 11439.
+
+```powershell
+$env:OLLAMA_HOST = "127.0.0.1:11439"
+$env:OLLAMA_NUM_PARALLEL = "2"
+$env:OLLAMA_NO_CLOUD = "1"
+ollama serve
+```
+
+Pass `--url http://host.docker.internal:11439` to the Docker Desktop
+[overlap trials](../evals/README.md#check-speech-during-a-reply).
+Check the server log for two slots with 12,288 context tokens each.
+Use Ctrl+C and close this test terminal when finished. These environment
+settings last only in that terminal. The desktop service on 11434 and
+the saved Agency profile keep their original configuration.
+
+On Docker Desktop with an NVIDIA GPU, the [separate Compose project](../docker/ollama-voice.compose.yml)
+starts a local Ollama server on loopback port 11439. It reads installed
+weights from disk and uses its own GPU memory. Let active work finish.
+If the normal server has a large model resident, wait for it to unload
+or stop the idle model first. Keep other GPU-heavy workloads closed for
+the initial comparison. Run from the repository root in PowerShell.
+
+```powershell
+$env:AGENCY_OLLAMA_MODELS = "$HOME/.ollama/models"
+$dc = @("compose", "-f", "docker/ollama-voice.compose.yml")
+$env:AGENCY_VOICE_SLOTS = "2"
+docker @dc up -d --wait
+docker @dc exec -T ollama ollama list
+```
+
+Use the actual models directory if it differs. The mount is read-only.
+Only the models directory is shared. Port 11439 accepts requests from
+local clients without authentication. The service uses the image's own
+Ollama version, which can differ from your Windows installation.
+
+Run the [concurrency trial](../evals/README.md#check-speech-during-a-reply)
+against `http://host.docker.internal:11439` from the Docker backend.
+An Agency model profile must explicitly point at that URL to use the
+service. Existing profiles keep their original server. To compare one
+slot, wait for the trial to finish, set `$env:AGENCY_VOICE_SLOTS = "1"`,
+repeat `docker @dc up -d --wait` and rerun the same trial. Check the
+loaded model and release the test service when finished.
+
+```powershell
+docker @dc exec -T ollama ollama ps
+docker @dc down
+Remove-Item Env:AGENCY_VOICE_SLOTS, Env:AGENCY_OLLAMA_MODELS
+```
+
+The Windows application can reload its original model on the next request.
+
 ### Warm the local Ollama model before a voice session
 
 Agency starts a best-effort load of the installed local Ollama model during authenticated voice capture or
@@ -203,8 +291,9 @@ Android users can also build the native voice companion and pair it through this
 
 Keep the Agency backend on loopback. Use a private HTTPS listener that forwards the companion page, pairing
 exchange, microphone WebSocket, event stream, speech playback, and Stop. The [Caddy companion snippet](../docker/voice-companion.Caddyfile)
-sets these routes on a dedicated origin. Create pairing codes, approve actions, and revoke devices in the owner’s
-normal Assistant session.
+sets these routes on a dedicated origin. For standalone companion setup, the conversation owner can issue an
+invitation through the authenticated `POST /conversations/{conversation_id}/voice/pairing` endpoint. Review
+actions and revoke devices from the owner’s signed-in workspace.
 
 The Docker launcher starts the companion relay at `http://127.0.0.1:8092`. It listens only on host loopback and
 passes the companion routes to the backend. To start it on an existing Docker deployment, run
@@ -236,8 +325,8 @@ headers when proxying to HTTP. [Caddy reverse proxy](https://caddyserver.com/doc
 From the host’s authorized Tailscale account, check existing listeners with `tailscale serve status`. If port
 8443 is available on the tailnet, run `tailscale serve --bg --https=8443 http://127.0.0.1:8092`.
 On Windows, run Tailscale Serve in an Administrator terminal. On the phone,
-open the resulting HTTPS URL with `/voice-companion` appended, create a fresh code in Assistant, and pair the
-device. To remove this listener, run `tailscale serve --https=8443 off` from the same account. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+open the resulting HTTPS URL with `/voice-companion` appended and enter an invitation from the conversation
+owner. To remove this listener, run `tailscale serve --https=8443 off` from the same account. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
 
 ### Enable hands-free voice on the paired companion
 

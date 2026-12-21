@@ -105,7 +105,7 @@ app_tools:
     id: "agency.speech.listen"
     name: "listen_speech"
     display_name: "Listen Speech"
-    description: "Listen to recorded audio and transcribe it into text with Agency's shared speech input capability. Use this when an agent receives an audio file, voice-note chunk, or base64 audio payload and needs normalized text before planning or tool use. Required input: exactly one of `file_path` or `audio_base64`. Optional inputs: `filename`, `model`, `language`, `prompt`, and `response_format`. Defaults to `whisper-1`, or `OPENAI_AUDIO_TRANSCRIPTION_MODEL` when configured. Side effect: sends audio to the configured speech-to-text provider."
+    description: "Listen to recorded audio and transcribe it into text with Agency's shared speech input capability. Use this when an agent receives an audio file, voice-note chunk, or base64 audio payload and needs normalized text before planning or tool use. Required input: exactly one of `file_path` or `audio_base64`. Optional inputs: `filename`, `model`, `language`, `prompt`, and `response_format`. Defaults to the configured audio transcription model. Side effect: sends audio to the configured speech-to-text provider."
     created_by: "agency"
     owned_by: "agency"
     tags: [ "catalog", "speech", "agent_assignable", "risk:low" ]
@@ -129,7 +129,7 @@ app_tools:
         mandatory: false
         type: "string"
         filled_by: "user_or_agent"
-        description: "OpenAI speech-to-text model such as `whisper-1` or `gpt-4o-mini-transcribe`."
+        description: "Optional speech-to-text model ID."
       language:
         mandatory: false
         type: "string"

@@ -204,3 +204,5 @@ database_exports/*.json
 
 # Canonical local connection and reviewed-improvement setup guide
 !/docs/local-access-and-improvement.md
+!/docs/module-manager.md
+!/docs/index.md

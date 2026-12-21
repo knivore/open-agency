@@ -5,6 +5,8 @@ import os
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
+from app.core.config import get_settings
+
 
 class OpenAIAudioConfigurationError(RuntimeError):
     pass
@@ -25,7 +27,7 @@ class OpenAIRealtimeTranscriptionService:
     async def create_session(
             self,
             *,
-            model: str = "whisper-1",
+            model: str | None = None,
             input_audio_format: str = "pcm16",
             language: str | None = None,
             prompt: str | None = None,
@@ -36,7 +38,7 @@ class OpenAIRealtimeTranscriptionService:
         if not self.api_key:
             raise OpenAIAudioConfigurationError("OPENAI_API_KEY is required to create realtime transcription sessions")
 
-        transcription: dict[str, Any] = {"model": model}
+        transcription: dict[str, Any] = {"model": model or get_settings().openai_realtime_transcription_model}
         if language:
             transcription["language"] = language
         if prompt:

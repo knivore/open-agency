@@ -11,14 +11,21 @@ from app.core.config import Settings, get_settings
 from .prompts import analysis_prompt
 
 
+class VisionConfigurationError(ValueError):
+    """A selected image provider lacks the configuration needed for analysis."""
+
+
 class VisionClient:
     def __init__(self, settings: Settings | None = None):
         self.settings = settings or get_settings()
 
     def analyse_image(self, image_bytes: bytes, *, media_type: str, question: str | None = None) -> dict[str, Any]:
         provider = self.settings.agency_vision_provider.strip().lower()
-        if provider == "openai" and self.settings.openai_api_key:
-            return self._analyse_with_openai(image_bytes, media_type=media_type, question=question)
+        if provider == "openai":
+            model = (self.settings.agency_vision_model or "").strip()
+            if not model or not self.settings.openai_api_key:
+                raise VisionConfigurationError("Configure AGENCY_VISION_MODEL and OPENAI_API_KEY for OpenAI vision.")
+            return self._analyse_with_openai(image_bytes, model=model, media_type=media_type, question=question)
         return self._analyse_locally(question=question)
 
     def _analyse_locally(self, *, question: str | None = None) -> dict[str, Any]:
@@ -36,15 +43,16 @@ class VisionClient:
             "confidence": "low",
         }
 
-    def _analyse_with_openai(self, image_bytes: bytes, *, media_type: str, question: str | None = None) -> dict[
-        str, Any]:
+    def _analyse_with_openai(
+            self, image_bytes: bytes, *, model: str, media_type: str, question: str | None = None,
+    ) -> dict[str, Any]:
         client = OpenAI(
             api_key=self.settings.openai_api_key,
             base_url=self.settings.openai_api_base_url,
         )
         image_b64 = base64.b64encode(image_bytes).decode("ascii")
         response = client.chat.completions.create(
-            model=self.settings.agency_vision_model or "gpt-4o-mini",
+            model=model,
             response_format={"type": "json_object"},
             messages=[
                 {

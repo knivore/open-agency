@@ -39,6 +39,7 @@ from .marketplace import create_marketplace_router
 from .mcp import create_mcp_router
 from .memory import create_memory_router
 from .models import create_models_router
+from .modules import create_modules_router
 from .observability import create_observability_router
 from .onecli import create_onecli_router
 from .operators import create_operators_router
@@ -91,6 +92,7 @@ def create_api_router(context: Optional[ApiContext] = None) -> APIRouter:
     router.include_router(create_vision_router(context))
     router.include_router(create_speech_router(context))
     router.include_router(create_models_router(context))
+    router.include_router(create_modules_router(context))
     router.include_router(create_onecli_router(context))
     router.include_router(create_marketplace_router(context))
     router.include_router(create_memory_router(context))

@@ -17,7 +17,8 @@ from app.runtime.native.state import SQLExecutionStore
 from app.services.approval_continuations import ApprovalContinuationRecovery
 from app.services.conversation_turn_control import (
     BackgroundInferenceDeferred, ConversationTurnStopped, background_inference_active, conversation_turn_active,
-    foreground_input, run_background_inference, run_stoppable, run_when_foreground_idle, stop_turn, turn_stopped,
+    foreground_input, run_background_inference, run_stoppable, run_when_foreground_idle, stop_turn,
+    track_foreground_response, turn_stopped,
 )
 from app.services.conversations.core import ConversationService, ConversationApprovalStateError
 from app.services.conversations.transcript import build_model_messages
@@ -102,6 +103,195 @@ class TurnControlTests(unittest.IsolatedAsyncioTestCase):
             release.set()
             background.cancel()
             await asyncio.gather(foreground, background, return_exceptions=True)
+
+    async def test_screened_request_keeps_active_voice_inference_through_dispatch_and_generation(self):
+        started, answering, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        attempts = 0
+
+        async def first():
+            nonlocal attempts
+            attempts += 1
+            started.set()
+            await finish.wait()
+
+        async def answer():
+            answering.set()
+            await finish.wait()
+
+        async def dispatch():
+            await run_stoppable(self.context, "chat", "turn:second", answer, foreground=True)
+
+        voice = asyncio.create_task(run_when_foreground_idle(first, voice_followup=True))
+        await asyncio.wait_for(started.wait(), 2)
+        with foreground_input(alongside_voice=True):
+            other = asyncio.create_task(dispatch())
+            track_foreground_response(other)
+        scheduled = asyncio.create_task(run_when_foreground_idle(AsyncMock(return_value="finished"), scheduled=True))
+        try:
+            await asyncio.wait_for(answering.wait(), 2)
+            await asyncio.sleep(0.25)
+            self.assertFalse(scheduled.done())
+            self.assertTrue(background_inference_active())
+        finally:
+            finish.set()
+            await asyncio.wait_for(asyncio.gather(voice, other, scheduled), 3)
+        self.assertEqual(attempts, 1)
+        self.assertEqual(scheduled.result(), "finished")
+        self.assertFalse(conversation_turn_active())
+
+    async def test_new_input_preempts_voice_followup_then_scheduled_work_resumes_last(self):
+        started, paused = asyncio.Event(), asyncio.Event()
+        speaking, interrupted, resume = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        order = []
+
+        async def scheduled():
+            if started.is_set():
+                order.append("scheduled")
+                return
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                paused.set()
+
+        async def followup():
+            if speaking.is_set():
+                await resume.wait()
+                order.append("voice")
+                return
+            speaking.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                interrupted.set()
+
+        job = asyncio.create_task(run_when_foreground_idle(scheduled))
+        await asyncio.wait_for(started.wait(), 2)
+        voice = asyncio.create_task(run_when_foreground_idle(followup, voice_followup=True))
+        try:
+            await asyncio.wait_for(asyncio.gather(speaking.wait(), paused.wait()), 2)
+            with foreground_input():
+                await asyncio.wait_for(interrupted.wait(), 2)
+                self.assertEqual(order, [])
+            resume.set()
+            await asyncio.wait_for(asyncio.gather(voice, job), 2)
+            self.assertEqual(order, ["voice", "scheduled"])
+            self.assertFalse(conversation_turn_active())
+        finally:
+            voice.cancel()
+            job.cancel()
+            await asyncio.gather(voice, job, return_exceptions=True)
+
+    async def test_interrupted_schedule_waits_for_a_gap_across_successive_turns(self):
+        started, cancelled, retried = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def infer():
+            if started.is_set():
+                retried.set()
+                return "finished"
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        request = AsyncMock(side_effect=infer)
+        job = asyncio.create_task(run_when_foreground_idle(request, scheduled=True))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            with foreground_input():
+                await asyncio.wait_for(cancelled.wait(), 2)
+            # Two short gaps separated by another turn must not add up to one long gap.
+            await asyncio.sleep(0.6)
+            with foreground_input():
+                await asyncio.sleep(0.2)
+            await asyncio.sleep(0.6)
+            self.assertFalse(retried.is_set())
+            self.assertEqual(await asyncio.wait_for(job, 2), "finished")
+            self.assertEqual(request.await_count, 2)
+        finally:
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+    async def test_stop_during_schedule_retry_delay_fences_next_attempt(self):
+        started, cancelled, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def infer():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        def check_running():
+            if stopped.is_set():
+                raise ConversationTurnStopped()
+
+        request = AsyncMock(side_effect=infer)
+        job = asyncio.create_task(run_when_foreground_idle(request, check_running=check_running, scheduled=True))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            with foreground_input():
+                await asyncio.wait_for(cancelled.wait(), 2)
+            await asyncio.sleep(0.25)
+            stopped.set()
+            with self.assertRaises(ConversationTurnStopped):
+                await asyncio.wait_for(job, 0.5)
+            request.assert_awaited_once()
+            self.assertFalse(background_inference_active())
+        finally:
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+    async def test_stop_during_voice_followup_releases_runner_without_retry(self):
+        entered, closed = asyncio.Event(), asyncio.Event()
+
+        async def infer():
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        request = AsyncMock(side_effect=infer)
+        turn = asyncio.create_task(run_stoppable(
+            self.context, "chat", "turn:origin", lambda: run_when_foreground_idle(request, voice_followup=True),
+        ))
+        await asyncio.wait_for(entered.wait(), 2)
+        await stop_turn(self.context, conversation_id="chat", origin_message_id="origin")
+        with self.assertRaises(ConversationTurnStopped):
+            await asyncio.wait_for(turn, 2)
+        self.assertTrue(closed.is_set())
+        request.assert_awaited_once()
+        self.assertFalse(conversation_turn_active())
+        self.assertFalse(background_inference_active())
+        self.assertEqual(await asyncio.wait_for(run_when_foreground_idle(AsyncMock(return_value="done")), 2), "done")
+
+    async def test_stopped_schedule_never_restarts_while_voice_reply_is_running(self):
+        started, stopped = asyncio.Event(), asyncio.Event()
+
+        def check_running():
+            if stopped.is_set():
+                raise ConversationTurnStopped()
+
+        async def infer():
+            started.set()
+            await asyncio.Event().wait()
+
+        voice = asyncio.create_task(run_when_foreground_idle(infer, voice_followup=True))
+        request = AsyncMock()
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            job = asyncio.create_task(run_when_foreground_idle(request, check_running=check_running))
+            await asyncio.sleep(0)
+            stopped.set()
+            with self.assertRaises(ConversationTurnStopped):
+                await asyncio.wait_for(job, 2)
+            request.assert_not_awaited()
+        finally:
+            voice.cancel()
+            await asyncio.gather(voice, return_exceptions=True)
+        self.assertFalse(conversation_turn_active())
 
     async def test_schedule_stop_closes_provider_and_rejects_a_racing_reply(self):
         for finish in (False, True):
@@ -226,6 +416,113 @@ class TurnControlTests(unittest.IsolatedAsyncioTestCase):
         await self.context.runtime_registry.register_workflow(visible.model_copy(update={"id": "inventory-night"}))
         self.assertIsNone(await service._find_visible_named_workflow("inventory check"))
         self.assertEqual((await service._find_visible_named_workflow("INVENTORY-DAY")).id, visible.id)
+
+    async def test_voice_workflow_hint_handles_a_split_title_without_relaxing_launch_recovery(self):
+        service = ConversationService(self.context)
+        visible = WorkflowDefinition(id="stock", name="Inventory Check", entrypoint="read",
+                                     metadata={"visible_to_main_agent": True, "protected_execution": True})
+        await self.context.runtime_registry.register_workflow(visible)
+        request = "run for inventory. Check workflow instead."
+        self.assertEqual((await service._workflow_launch_hint(request, spoken=True)).id, visible.id)
+        self.assertIsNone(await service._workflow_launch_hint(request, spoken=False))
+        self.assertIsNone(await service._workflow_launch_hint("run check workflow", spoken=True))
+        self.assertIsNone(await service._find_visible_named_workflow("for inventory check"))
+        profile = MainAgentProfile(name="Main", agent_id="main", default_workflow_id=visible.id)
+        self.assertIsNone(await service._recover_named_workflow_launch(
+            profile=profile, conversation_id="chat", origin_message_id="origin", user_request="Run for inventory check workflow"))
+        await self.context.runtime_registry.register_workflow(visible.model_copy(update={
+            "id": "private", "metadata": {"visible_to_main_agent": False}}))
+        self.assertEqual((await service._workflow_launch_hint(request, spoken=True)).id, visible.id)
+        await self.context.runtime_registry.register_workflow(visible.model_copy(update={"id": "duplicate"}))
+        self.assertIsNone(await service._workflow_launch_hint(request, spoken=True))
+
+    async def test_voice_catalog_suggestions_never_resolve_or_grant_a_launch(self):
+        service = ConversationService(self.context)
+        stock = WorkflowDefinition(id="stock", name="Inventory Check", entrypoint="read",
+                                   description="private details", metadata={
+                                       "visible_to_main_agent": True, "protected_execution": True, "inputs": ["date"]})
+        await self.context.runtime_registry.register_workflow(stock)
+        hidden = stock.model_copy(update={"id": "private", "metadata": {"visible_to_main_agent": False}})
+        await self.context.runtime_registry.register_workflow(hidden)
+        request = "run the inventory Keck workflow instead."
+        self.assertEqual(await service._spoken_review_choices(request), [
+            {"workflow_id": "stock", "name": "Inventory Check", "input_keys": ["date"]}])
+        self.assertIsNone(await service._workflow_launch_hint(request, spoken=True))
+        self.assertIsNone(await service._workflow_launch_hint(request, spoken=False))
+        self.assertIsNone(await service._recover_named_workflow_launch(
+            profile=MainAgentProfile(name="Main", agent_id="main", default_workflow_id=stock.id),
+            conversation_id="chat", origin_message_id="origin", user_request="Run the inventory Keck workflow"))
+        self.assertFalse((await service.list_approval_requests("chat"))["items"])
+        for words in ("Review the inventory check workflow", "Run workflow", "Run the weather workflow"):
+            self.assertEqual(await service._spoken_review_choices(words), [])
+        other = stock.model_copy(update={"id": "report", "name": "Inventory Deck"})
+        await self.context.runtime_registry.register_workflow(other)
+        self.assertEqual({row["workflow_id"] for row in await service._spoken_review_choices(request)},
+                         {"stock", "report"})
+        await self.context.workflow_repo.save(other.model_copy(update={
+            "metadata": {"visible_to_main_agent": True, "protected_execution": False}}))
+        self.assertEqual(await service._spoken_review_choices(request), [])
+        await self.context.workflow_repo.save(stock.model_copy(update={"id": other.id}))
+        self.assertEqual(await service._spoken_review_choices(request), [])
+
+    async def test_spoken_review_suggestions_do_not_truncate_large_or_crowded_results(self):
+        service = ConversationService(self.context)
+        request = "launch the travel expense workflow"
+        metadata = {"protected_execution": True, "visible_to_main_agent": True}
+        workflow = WorkflowDefinition(id="claims", name="Travel Expenses", entrypoint="check",
+                                      metadata={**metadata, "inputs": ["large" * 200]})
+        await self.context.runtime_registry.register_workflow(workflow)
+        self.assertEqual(await service._spoken_review_choices(request), [])
+        for index in range(4):
+            item = workflow.model_copy(update={"id": f"region-{index}", "name": f"Travel Expenses {index}",
+                                               "metadata": metadata})
+            await self.context.runtime_registry.register_workflow(item)
+        await self.context.workflow_repo.save(workflow.model_copy(update={"metadata": metadata}))
+        self.assertEqual(await service._spoken_review_choices(request), [])
+
+    async def test_weak_spoken_title_is_rechecked_after_stop_and_only_hints_at_a_review(self):
+        service = ConversationService(self.context)
+        original = "run for inventory, Keck workflow instead."
+        revised = "run the inventory check workflow instead."
+        workflow = WorkflowDefinition(id="stock", name="Inventory Check", entrypoint="read",
+                                      metadata={"visible_to_main_agent": True, "protected_execution": True})
+        await self.context.runtime_registry.register_workflow(workflow)
+
+        async def recheck():
+            self.assertTrue(await turn_stopped(self.context, "chat", "turn:origin"))
+            return revised
+
+        message = {"id": "voice-input:weak", "role": "user", "message_type": "user_text", "plain_text": "Stop.",
+                   "metadata": {"input_modality": "voice", "voice_stop_followup": original}}
+        with patch.object(ConversationService, "_schedule_queued_voice_response"):
+            result = await service.post_voice_stop("chat", "origin", message, recheck=recheck)
+        self.assertEqual(result["message"]["plain_text"], original)
+        self.assertEqual(result["message"]["metadata"]["voice_workflow_recheck"], revised)
+        self.assertIsNone(await service._workflow_launch_hint(original, spoken=True))
+        hint = await service._reviewed_voice_hint(original, revised)
+        self.assertEqual(hint.id, workflow.id)
+        self.assertFalse((await service.list_approval_requests("chat"))["items"])
+        for metadata in ({"visible_to_main_agent": True, "protected_execution": False},
+                         {"visible_to_main_agent": False, "protected_execution": True}):
+            await self.context.workflow_repo.save(workflow.model_copy(update={"metadata": metadata}))
+            self.assertIsNone(await service._reviewed_voice_hint(original, revised))
+
+        for change in ("launch the inventory check workflow instead.", "run the other check workflow instead.",
+                       "run the inventory check workflow if authorized.", "run the inventory check workflow tomorrow.",
+                       "run the inventory 300 workflow instead.", "run the inventory report workflow instead."):
+            self.assertIsNone(service._corroborated_title(original, change))
+
+    async def test_stop_during_workflow_outcome_controls_playback_only(self):
+        from app.services.conversations.voice_interruption import overlap_decision
+
+        outcome = ConversationMessage(conversation_id="chat", role=ConversationRole.SYSTEM,
+                                      message_type=ConversationMessageType.EXECUTION_COMPLETED,
+                                      plain_text="Workflow 'Inventory Check' completed.")
+        profile = MainAgentProfile(name="Jarvis", agent_id="main", default_workflow_id="inventory")
+        for phrase, expected in (("Stop.", "quiet"), ("Hey Jarvis, stop and read that again.", "request")):
+            self.assertEqual(await overlap_decision(self.context, profile, outcome, phrase), expected)
+        started = outcome.model_copy(update={"message_type": ConversationMessageType.EXECUTION_STARTED})
+        self.assertEqual(await overlap_decision(self.context, profile, started, "Stop."), "stop")
 
     async def test_contextual_rerun_creates_fresh_review_for_the_original_inputs(self):
         service = ConversationService(self.context)

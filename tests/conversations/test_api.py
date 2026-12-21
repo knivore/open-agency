@@ -455,6 +455,61 @@ class ConversationsApiTests(unittest.TestCase):
                 self.assertEqual(ws.receive_json()["type"], "accepted")
             transcribe.assert_called_once()
 
+    def test_live_camera_restricts_worker_and_rechecks_pairing_before_forwarding(self):
+        from app.domain import AgentDefinition
+        from app.api.routes.conversations.live_camera import LIVE_MODELS
+
+        owner, _ = self._voice_client_headers()
+        chat = "camera-device"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        invite = self.client.post(path + "/voice/pairing", json={"name": "Camera fixture"}, headers=owner).json()
+        device = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+
+        def connect(agent):
+            return self.client.websocket_connect(path + "/voice/input?live_agent=" + agent,
+                headers={"origin": "http://testserver"}, subprotocols=["agency.voice.browser.v1"])
+
+        agent = "live-test-renamed"
+        models = patch.dict(LIVE_MODELS, {agent: "publisher/duplex-vNext"}, clear=True)
+        models.start()
+        self.addCleanup(models.stop)
+        auth = {"type": "authenticate", "token": device["token"]}
+        frame = bytes(32000) + b"\xff\xd8jpeg"
+        ready = {"type": "ready", "agent": agent}
+        with patch("websockets.asyncio.client.connect") as open_worker:
+            for unsupported in ("untrusted", agent):
+                with connect(unsupported) as socket:
+                    socket.send_json(auth)
+                    with self.assertRaises(WebSocketDisconnect) as failure:
+                        socket.receive_json()
+                    self.assertEqual(failure.exception.code, 1008)
+            open_worker.assert_not_called()
+            self._run(self.context.agent_repo.create(AgentDefinition(
+                id=agent, name="Live test", metadata={"enabled": True, "duplex_model": LIVE_MODELS[agent]})))
+            worker = open_worker.return_value.__aenter__.return_value
+            worker.send = AsyncMock()
+            worker.recv = AsyncMock(return_value=json.dumps({**ready, "model": "stale-worker"}))
+            with connect(agent) as socket:
+                socket.send_json(auth)
+                with self.assertRaises(WebSocketDisconnect) as failure:
+                    socket.receive_json()
+                self.assertEqual(failure.exception.code, 1011)
+            worker.send.assert_awaited_once_with(agent)
+            worker.send.reset_mock()
+            worker.recv = AsyncMock(side_effect=[json.dumps({**ready, "model": LIVE_MODELS[agent]}), '{"type":"result"}'])
+            with connect(agent) as socket:
+                socket.send_json(auth)
+                self.assertEqual(socket.receive_json(), ready)
+                socket.send_bytes(frame)
+                self.assertEqual(socket.receive_json()["type"], "result")
+                self._run(self.context.api_token_repo.update(invite["device_id"], {"revoked_at": datetime.now(timezone.utc)}))
+                socket.send_bytes(frame)
+                with self.assertRaises(WebSocketDisconnect) as failure:
+                    socket.receive_json()
+                self.assertEqual(failure.exception.code, 1008)
+            self.assertEqual([call.args[0] for call in worker.send.await_args_list], [agent, frame])
+
     def test_desktop_preview_is_authenticated_and_creates_no_conversation_or_turn(self):
         headers, _ = self._voice_client_headers()
         readonly, _ = self._voice_client_headers(user_id="viewer", scopes=["conversations:read"])
@@ -556,6 +611,458 @@ class ConversationsApiTests(unittest.TestCase):
             preload.assert_called_once_with(standby=True)
 
         self.assertEqual(self.client.get(f"/conversations/{chat}/messages", headers=owner).json()["items"], [])
+
+    def test_overlapping_speech_is_scoped_and_side_talk_never_creates_a_turn(self):
+        owner, _ = self._voice_client_headers()
+        other, _ = self._voice_client_headers(user_id="other-overlap")
+        chat = "voice-overlap"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        source = ConversationMessage(
+            id="speaking", conversation_id=chat, role=ConversationRole.ASSISTANT,
+            message_type=ConversationMessageType.ASSISTANT_TEXT, plain_text="Your train leaves at nine on Friday.",
+            content={"text": "Your train leaves at nine on Friday."})
+        asyncio.run(self.context.conversation_message_repo.create(source))
+        invite = self.client.post(path + "/voice/pairing", json={"name": "Phone"}, headers=owner).json()
+        device = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+        media = {"content-type": "application/octet-stream"}
+        url = f"/conversations/voice/preview?conversation_id={chat}&overlap_message_id=speaking"
+        preview = RecordingTranscript("Your train leaves at 9 on Friday.", "en", "faster-whisper")
+        with (
+            patch("app.api.routes.conversations.core.local_transcript_preview_available", return_value=True),
+            patch("app.api.routes.conversations.core.preview_recording", return_value=preview) as recognize,
+            patch("app.api.routes.conversations.core.transcribe_recording", return_value=preview) as transcript,
+        ):
+            self.assertEqual(self.client.post(url, headers={**other, **media}, content=b"00").status_code, 404)
+            recognize.assert_not_called()
+            response = self.client.post(url, headers={**owner, **media}, content=b"00")
+            self.assertEqual(response.json(), {"decision": "ignore"})
+            self.assertEqual(response.headers.get("cache-control"), "no-store")
+            self.assertEqual(recognize.call_args.kwargs["hotwords"], "Main.")
+            self.assertTrue(recognize.call_args.kwargs["interruption"])
+            with patch("app.services.conversations.voice_interruption.classify_overlap", return_value="ignore") as judge:
+                for woke in (True, False):
+                    target = url + ("&wake_detected=true" if woke else "")
+                    self.assertEqual(self.client.post(target, headers={**owner, **media}, content=b"00").json(),
+                                     {"decision": "ignore"})
+                    self.assertIs(judge.call_args.kwargs["wake_detected"], woke)
+                    self.assertEqual(judge.call_args.kwargs["text"], preview.text)
+                judge.reset_mock()
+                self.assertEqual(self.client.post(url + "&wake_detected=true", headers={**other, **media},
+                                                  content=b"00").status_code, 404)
+                judge.assert_not_called()
+            with wave.open(io.BytesIO(recognize.call_args.args[0])) as clip:
+                self.assertEqual(clip.readframes(1000), b"00")
+            recognize.return_value = RecordingTranscript("Hey, Main, stop.", "en", "fixture")
+            self.assertEqual(self.client.post(url, headers={**owner, **media}, content=b"00").json(),
+                             {"decision": "quiet"})
+            with self.client.websocket_connect(path + "/voice/input",
+                    headers={"authorization": f"Bearer {device['token']}"}) as ws:
+                self.assertEqual(ws.receive_json()["type"], "ready")
+                with patch("app.services.conversations.voice_interruption.classify_overlap", return_value="ignore") as judge:
+                    for woke in (True, False):
+                        ws.send_bytes(b"00")
+                        ws.send_json({"type": "commit", "recording_id": str(uuid4()), "overlap_message_id": source.id,
+                                      **({"wake_detected": True} if woke else {})})
+                        self.assertEqual(ws.receive_json()["result"], {"overlap_decision": "ignore"})
+                        self.assertIs(judge.call_args.kwargs["wake_detected"], woke)
+                        self.assertEqual(judge.call_args.kwargs["text"], preview.text)
+                for phrase, decision in [("Your train leaves at 9 on Friday.", "ignore"), ("Stop.", "quiet"),
+                                         ("Hey Main, stop.", "quiet"), ("Stop, Sarah, that's mine.", "ignore")]:
+                    transcript.return_value = RecordingTranscript(phrase, "en", "faster-whisper")
+                    ws.send_bytes(b"00")
+                    ws.send_json({"type": "commit", "recording_id": str(uuid4()), "overlap_message_id": source.id})
+                    frame = ws.receive_json()
+                    self.assertEqual(frame["type"], "accepted")
+                    self.assertEqual(frame["result"], {"overlap_decision": decision})
+                    self.assertEqual(transcript.call_args.kwargs["hotwords"], "Main.")
+                    self.assertEqual(transcript.call_args.args[0], recognize.call_args.args[0])
+                disputed = RecordingTranscript("Air, Friday please.", "en", "fixture", uncertain_addressee=True)
+                recognize.return_value = transcript.return_value = disputed
+                with patch("app.services.conversations.voice_interruption.overlap_decision") as judge:
+                    response = self.client.post(url, headers={**owner, **media}, content=b"00")
+                    self.assertEqual(response.json(), {"decision": "ignore"})
+                    ws.send_bytes(b"00")
+                    ws.send_json({"type": "commit", "recording_id": str(uuid4()), "overlap_message_id": source.id})
+                    self.assertEqual(ws.receive_json()["result"], {"overlap_decision": "ignore"})
+                    judge.assert_not_called()
+                    transcript.side_effect = NoSpeechDetected("No speech.")
+                    ws.send_bytes(b"00")
+                    ws.send_json({"type": "commit", "recording_id": str(uuid4()), "overlap_message_id": source.id})
+                    self.assertEqual(ws.receive_json()["result"], {"overlap_decision": "ignore"})
+                    judge.assert_not_called()
+                    transcript.side_effect = UnclearSpeech("Unclear.")
+                    ws.send_bytes(b"00")
+                    ws.send_json({"type": "commit", "recording_id": str(uuid4()), "overlap_message_id": source.id})
+                    self.assertEqual(ws.receive_json()["code"], UnclearSpeech.code)
+                    transcript.side_effect = None
+                recognize.return_value = preview
+            with patch("app.services.conversations.voice_interruption.overlap_decision", side_effect=TimeoutError):
+                result = self.client.post(url, headers={**owner, **media}, content=b"00")
+                self.assertEqual(result.json(), {"decision": "ignore"})
+        self.assertEqual([m["id"] for m in self.client.get(path + "/messages", headers=owner).json()["items"]],
+                         [source.id])
+        self.assertEqual(_FakeModelClient.seen_message_contents, [])
+
+    def test_desktop_accepted_dictation_is_bound_to_the_clip_and_conversation(self):
+        from app.api.routes.conversations.live_voice import pcm_recording
+
+        headers, _ = self._voice_client_headers()
+        chat = "desktop-dictation"
+        for cid in (chat, "elsewhere"):
+            self.client.post("/conversations", json={"id": cid}, headers=headers).raise_for_status()
+        source = ConversationMessage(id="playing", conversation_id=chat, role=ConversationRole.ASSISTANT,
+                                     message_type=ConversationMessageType.ASSISTANT_TEXT, plain_text="The train is late.",
+                                     content={"text": "The train is late."})
+        asyncio.run(self.context.conversation_message_repo.create(source))
+        pcm = b"00" * 48000
+        accepted = RecordingTranscript("Hey Main, say only recent meeting.", "en", "faster-whisper",
+                                       recovered_address=True)
+        fresh = RecordingTranscript("A fresh recording.", "en", "faster-whisper")
+
+        def preview():
+            return self.client.post("/conversations/voice/preview", content=pcm,
+                                    headers={**headers, "content-type": "application/octet-stream"},
+                                    params={"conversation_id": chat, "overlap_message_id": source.id}).json()
+
+        def upload(key, audio=pcm, cid=chat):
+            return self.client.post(f"/conversations/{cid}/messages/audio", headers=headers,
+                                    files={"audio": ("voice-turn.wav", pcm_recording(audio), "audio/wav")},
+                                    data={"recording_id": key}).raise_for_status().json()["message"]
+
+        with (patch("app.api.routes.conversations.core.local_transcript_preview_available", return_value=True),
+              patch("app.api.routes.conversations.core.recognize_overlap", return_value=accepted),
+              patch("app.api.routes.conversations.core.transcribe_recording", return_value=fresh) as decode,
+              patch("app.services.conversations.voice_interruption.overlap_decision", return_value="request") as judge):
+            key = preview()["recording_id"]
+            message = upload(key)
+            self.assertEqual(message["plain_text"], accepted.text)
+            self.assertEqual(upload(key)["id"], message["id"])
+            decode.assert_not_called()
+            self.assertEqual(upload(preview()["recording_id"], audio=pcm + b"00")["plain_text"], fresh.text)
+            self.assertEqual(upload(preview()["recording_id"], cid="elsewhere")["plain_text"], fresh.text)
+            with patch("app.api.routes.conversations.core.monotonic", return_value=-100):
+                expired = preview()["recording_id"]
+            self.assertEqual(upload(expired)["plain_text"], fresh.text)
+            self.assertEqual(decode.call_count, 3)
+            for decision in ("ignore", "quiet", "stop"):
+                judge.return_value = decision
+                self.assertEqual(preview(), {"decision": decision})
+
+    def test_desktop_recovered_correction_requires_the_same_target(self):
+        from app.api.routes.conversations.live_voice import pcm_recording
+
+        headers, _ = self._voice_client_headers()
+        chat = "desktop-correction"
+        self.client.post("/conversations", json={"id": chat}, headers=headers).raise_for_status()
+        source = ConversationMessage(id="review", conversation_id=chat, role=ConversationRole.ASSISTANT,
+                                     message_type=ConversationMessageType.ASSISTANT_TEXT, plain_text="Please review.",
+                                     content={"text": "Please review."}, metadata={"turn_id": "turn:original"})
+        self._run(self.context.conversation_message_repo.create(source))
+        pcm = b"00" * 48000
+        name = self._run(self.context.main_agent_profile_repo.get("main-agent-profile")).name
+        recovered = RecordingTranscript(f"Hey {name}, stop and read the other file.", "en", "fixture",
+                                        recovered_address=True)
+        with (patch("app.api.routes.conversations.core.local_transcript_preview_available", return_value=True),
+              patch("app.api.routes.conversations.core.recognize_overlap", return_value=recovered),
+              patch("app.api.routes.conversations.core.transcribe_recording") as decode,
+              patch("app.services.conversations.voice_interruption.overlap_decision", return_value="stop"),
+              patch("app.services.conversations.core.ConversationService.post_voice_stop",
+                    return_value={"stopped_turn_id": "turn:original"}) as stop):
+            result = self.client.post("/conversations/voice/preview", content=pcm,
+                                      headers={**headers, "content-type": "application/octet-stream"},
+                                      params={"conversation_id": chat, "overlap_message_id": source.id}).json()
+            stop.assert_not_called()
+            self.assertIn("recording_id", result)
+
+            def upload(target):
+                return self.client.post(f"/conversations/{chat}/messages/audio", headers=headers,
+                                        files={"audio": ("live.wav", pcm_recording(pcm), "audio/wav")},
+                                        data={"recording_id": result["recording_id"], "stop_target": target})
+
+            self.assertEqual(upload("other").status_code, 409)
+            stop.assert_not_called()
+            self.assertEqual(upload("original").json()["stopped_turn_id"], "turn:original")
+            stop.assert_awaited_once()
+            decode.assert_not_called()
+
+    def test_device_wake_hint_alone_cannot_admit_ambient_audio(self):
+        from app.services.conversations.voice_interruption import classify_overlap
+        for phrase in ("Hey Jarvis", "Stop, Sarah, mind your step.", "What's six times seven?"):
+            decision = self._run(classify_overlap(None, text=phrase, name="Jarvis", reply="On Friday.",
+                                                  wake_detected=True))
+            self.assertEqual(decision, "ignore")
+
+    def test_named_pause_works_without_a_resident_model_and_cannot_swallow_new_tasks(self):
+        from app.services.conversations.voice_interruption import classify_overlap
+
+        def decision(text, **options):
+            return self._run(classify_overlap(None, text=text, name="Blue Jay", reply="Your route.", **options))
+
+        for control in ("Please pause the explanation.", "Mute.", "Pause the playback.",
+                        "Be quiet, please.", "Pause."):
+            self.assertEqual(decision("Hey Blue Jay, " + control), "quiet")
+            self.assertEqual(decision(control, wake_detected=True), "ignore")
+            self.assertEqual(decision("Hey Blue Jay, " + control, recovered_address=True), "ignore")
+        for task in ("Pause the workflow.", "Pause and read the next train time.", "Mute the TV."):
+            self.assertEqual(decision("Hey Blue Jay, " + task), "request")
+
+    def test_stop_keeps_the_addressee_and_task_together_for_the_judge(self):
+        from app.llm.ollama import OllamaModelClient
+        from app.services.conversations.voice_interruption import classify_overlap
+
+        profile = ModelProfileDefinition(id="local", name="Local", provider="ollama", model="fixture",
+                                         base_url="http://localhost:11434")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        with (patch.object(client, "resident_voice_runner", return_value=client),
+              patch.object(OllamaModelClient, "agenerate_structured") as judge):
+            for phrase, heard, intent, expected in (
+                ("Stop. Nina. That's mine.", "Nina. That's mine.", "ignore", "ignore"),
+                ("Stop. Nina, put it back.", "Nina, put it back.", "ignore", "ignore"),
+                ("Stop and check my calendar.", "Stop and check my calendar.", "request", "stop"),
+                ("Stop, then let me think.", "Stop, then let me think.", "quiet", "quiet"),
+                ("Please pause the explanation.", "Please pause the explanation.", "quiet", "quiet"),
+                ("She asked me to pause.", "She asked me to pause.", "ignore", "ignore"),
+                ("Stop signs are red.", "Stop signs are red.", "ignore", "ignore"),
+                ("Stop and listen to me, Mark.", "Stop and listen to me, Mark.", "ignore", "ignore"),
+            ):
+                for wake in (False, True):
+                    with self.subTest(phrase=phrase, wake=wake):
+                        judge.reset_mock()
+                        extract_listener = wake and phrase == "Stop. Nina, put it back."
+                        content = {"addressee": "", "intent": intent} if extract_listener else intent
+                        judge.return_value = ModelResponse(content=content, provider="ollama", model="fixture")
+                        self.assertEqual(self._run(classify_overlap(
+                            client, text=phrase, name="Jarvis", reply="", wake_detected=wake)), expected)
+                        judge.assert_awaited_once()
+                        self.assertNotIn("tools", judge.await_args.kwargs)
+                        self.assertEqual(json.loads(judge.await_args.args[0][-1].content)["heard"], heard)
+                        self.assertEqual(judge.await_args.kwargs["schema"]["type"], "object" if extract_listener else "string")
+
+    def test_device_wake_checks_listener_before_quiet_or_work(self):
+        from app.llm.ollama import OllamaModelClient
+        from app.services.conversations.voice_interruption import classify_overlap
+
+        profile = ModelProfileDefinition(id="local", name="Local", provider="ollama", model="fixture",
+                                         base_url="http://localhost:11434")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        with (patch.object(client, "resident_voice_runner", return_value=client),
+              patch.object(OllamaModelClient, "agenerate_structured") as judge):
+            for phrase, output, expected in (
+                ("Pause, Kay.", {"addressee": "Kay", "intent": "quiet"}, "ignore"),
+                ("Stop. Read this, Kay.", {"addressee": "Kay", "intent": "request"}, "ignore"),
+                ("When is Kay leaving?", {"addressee": "", "intent": "request"}, "request"),
+                ("Please pause, Blue Jay.", {"addressee": "blue jay", "intent": "quiet"}, "quiet"),
+                ("Pause, Kay.", {"intent": "quiet"}, "ignore"),
+                ("Pause, Kay.", {"addressee": None, "intent": "quiet"}, "ignore"),
+                ("Pause, Kay.", "quiet", "ignore"),
+                ("Pause, Kay.", '{"addressee":', "ignore"),
+            ):
+                with self.subTest(phrase=phrase, output=output):
+                    judge.reset_mock()
+                    judge.return_value = ModelResponse(content=output, provider="ollama", model="fixture")
+                    self.assertEqual(self._run(classify_overlap(
+                        client, text=phrase, name="Blue Jay", reply="", wake_detected=True)), expected)
+                    judge.assert_awaited_once()
+                    self.assertNotIn("tools", judge.await_args.kwargs)
+                    self.assertEqual(judge.await_args.kwargs["schema"]["required"], ["addressee", "intent"])
+
+    def test_overlap_judge_sees_final_question_but_echo_checks_the_full_reply(self):
+        from app.llm.ollama import OllamaModelClient
+        from app.services.conversations.voice_interruption import classify_overlap
+
+        profile = ModelProfileDefinition(id="local", name="Local", provider="ollama", model="fixture",
+                                         base_url="http://localhost:11434")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        question = "Would you like directions from the station or the hotel?"
+        middle = "The bookshop is just across from the river."
+        long_reply = "Travel update. " + "a " * 350 + middle + " b" * 350 + " " + question
+        with (patch.object(client, "resident_voice_runner", return_value=client) as resident,
+              patch.object(OllamaModelClient, "agenerate_structured", return_value=ModelResponse(
+                  content={"listener": "", "choice": "2/2", "intent": "request"},
+                  provider="ollama", model="fixture")) as judge):
+            self.assertEqual(self._run(classify_overlap(client, text=middle, name="Jarvis", reply=long_reply)),
+                             "ignore")
+            resident.assert_not_awaited()
+            for reply in (question, long_reply):
+                self.assertEqual(self._run(classify_overlap(
+                    client, text="The second one.", name="Jarvis", reply=reply)), "request")
+                messages = judge.await_args.args[0]
+                shown = json.loads(messages[-1].content)["reply"]
+                self.assertLessEqual(len(shown), 600)
+                self.assertTrue(shown.endswith(question))
+                self.assertTrue(shown.startswith(reply[:12]))
+                self.assertNotIn(middle, shown)
+
+    def test_short_answers_require_evidence_even_when_the_judge_guesses_a_position(self):
+        from app.llm.ollama import OllamaModelClient
+        from app.services.conversations.voice_interruption import classify_overlap
+
+        question = "I found plan_river.txt and plan_park.txt. Which should I use?"
+        profile = ModelProfileDefinition(name="Voice", provider="ollama", model="fixture",
+                                         base_url="http://localhost:11434")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        with (patch.object(client, "resident_voice_runner", return_value=client),
+              patch.object(OllamaModelClient, "agenerate_structured") as judge):
+            for phrase, listener, choice, intent, expected in (
+                ("The river one, please.", "", "plan_river.txt", "request", "request"),
+                ("The park one, please.", "", "2/2", "request", "request"),
+                ("The second one.", "", "2/2", "request", "request"),
+                ("The third one.", "", "3/2", "request", "ignore"),
+                ("The first one's wet.", "", "1/2", "request", "ignore"),
+                ("The driver one, please.", "", "1/2", "request", "ignore"),
+                ("The driver one, please.", "", "river", "request", "ignore"),
+                ("The driver one, please.", "", "driver", "request", "ignore"),
+                ("The driver one, please.", "", "", "request", "ignore"),
+                ("The river one, please.", "", "", "request", "request"),
+                ("Lee, the park one.", "Lee", "park", "request", "ignore"),
+                ("Can you repeat that?", "", "", "request", "request"),
+                ("Can you pause?", "", "", "quiet", "quiet"),
+                ("I meant next Thursday.", "", "", "request", "request"),
+                ("The park one.", "", None, "request", "ignore"),
+            ):
+                with self.subTest(phrase=phrase, choice=choice):
+                    judge.reset_mock()
+                    judge.return_value = ModelResponse(
+                        content=dict(listener=listener, choice=choice, intent=intent),
+                        provider="ollama", model="fixture")
+                    self.assertEqual(self._run(classify_overlap(
+                        client, text=phrase, name="Jarvis", reply=question)), expected)
+                    judge.assert_awaited_once()
+                    self.assertNotIn("tools", judge.await_args.kwargs)
+                    self.assertIn("choice", judge.await_args.kwargs["schema"]["required"])
+
+    def test_literal_number_as_an_ordinal_needs_matching_spoken_and_displayed_order(self):
+        from app.services.conversations.voice_interruption import _grounded_choice
+
+        question = "Which file should I read, `1-plan.txt` or `2-plan.txt`?"
+        self.assertTrue(_grounded_choice("1", "the first one", question))
+        self.assertTrue(_grounded_choice("2", "second please", question))
+        self.assertFalse(_grounded_choice("2", "the first one", question))
+        self.assertFalse(_grounded_choice("3", "the third one", question))
+        self.assertFalse(_grounded_choice("1", "the private one", question))
+        self.assertFalse(_grounded_choice("1", "the first one", "Choose 2-plan.txt or 1-plan.txt?"))
+        self.assertFalse(_grounded_choice("1", "the first one", "Choose 1-plan.txt or 3-plan.txt?"))
+
+    def test_only_addressed_or_woken_speech_gets_extra_time_on_a_busy_runner(self):
+        from app.llm.ollama import OllamaModelClient
+        from app.services.conversations import voice_interruption
+
+        profile = ModelProfileDefinition(id="local", name="Local", provider="ollama", model="fixture",
+                                         base_url="http://localhost:11434")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        real_timeout = asyncio.timeout
+        with (patch.object(client, "resident_voice_runner", return_value=client),
+              patch.object(voice_interruption, "background_inference_active") as busy,
+              patch.object(OllamaModelClient, "agenerate_structured", return_value=ModelResponse(
+                  content="ignore", provider="ollama", model="fixture")) as judge,
+              patch.object(voice_interruption.asyncio, "timeout", wraps=real_timeout) as deadline):
+            for running, wake, words, seconds in (
+                (False, True, "Please pass the salt.", 2),
+                (True, False, "Please pass the salt.", 5),
+                (True, True, "Please pass the salt.", 8),
+                (True, False, "Hey Jarvis please check tomorrow.", 8),
+            ):
+                busy.return_value = running
+                deadline.reset_mock()
+                self.assertEqual(self._run(voice_interruption.classify_overlap(
+                    client, text=words, name="Jarvis", reply="The train leaves at nine.", wake_detected=wake,
+                )), "ignore")
+                deadline.assert_called_once_with(seconds)
+            self.assertEqual(self._run(voice_interruption.classify_overlap(
+                client, text="Stop.", name="Jarvis", reply="", wake_detected=True,
+            )), "stop")
+            self.assertEqual(judge.await_count, 4)
+
+    def test_overlap_rejects_tool_calls_even_with_an_affirmative_decision(self):
+        from app.llm.ollama import OllamaModelClient
+        from app.services.conversations.voice_interruption import classify_overlap
+
+        profile = ModelProfileDefinition(id="local", name="Local", provider="ollama", model="fixture",
+                                         base_url="http://localhost:11434")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        with (patch.object(client, "resident_voice_runner", return_value=client),
+              patch.object(OllamaModelClient, "agenerate_structured") as judge):
+            question = "Shall we meet at the station or the library?"
+            judge.return_value = ModelResponse(content=dict(listener="", choice="library", intent="request"),
+                                               provider="ollama", model="fixture",
+                                               tool_calls=[ModelToolCall(id="unexpected", name="run_command", arguments={})])
+            self.assertEqual(self._run(classify_overlap(
+                client, text="Library, please.", name="Jarvis", reply=question)), "ignore")
+
+    def test_paired_overlap_takes_priority_only_when_a_new_request_is_accepted(self):
+        owner, _ = self._voice_client_headers()
+        chat = "overlap-priority"
+        self.client.post("/conversations", json={"id": chat}, headers=owner).raise_for_status()
+        self._run(self.context.conversation_message_repo.create(ConversationMessage(
+            id="speaking", conversation_id=chat, role=ConversationRole.ASSISTANT,
+            message_type=ConversationMessageType.ASSISTANT_TEXT, plain_text="The train leaves at nine.",
+            content={"text": "The train leaves at nine."})))
+        observations = []
+
+        def transcribe(*args, **kwargs):
+            observations.append(("decode", self.client.portal.call(conversation_turn_active)))
+            return RecordingTranscript("Voice fixture", "en", "fixture")
+
+        async def screen(*args):
+            observations.append(("screen", conversation_turn_active()))
+            return decision
+
+        async def dispatch(*args, **kwargs):
+            observations.append(("dispatch", conversation_turn_active()))
+            return {"message": {"id": "directed"}}
+
+        with (
+            self.client,
+            patch("app.api.routes.conversations.core.transcribe_recording", transcribe),
+            patch("app.services.conversations.voice_interruption.overlap_decision", screen),
+            patch.object(ConversationService, "post_message", dispatch),
+            self.client.websocket_connect(f"/conversations/{chat}/voice/input", headers=owner) as socket,
+        ):
+            self.assertEqual(socket.receive_json()["type"], "ready")
+            for decision in ("ignore", "quiet", "request"):
+                observations.clear()
+                socket.send_bytes(b"00")
+                socket.send_json({"type": "commit", "recording_id": str(uuid4()), "overlap_message_id": "speaking"})
+                frame = socket.receive_json()
+                self.assertEqual(frame["type"], "accepted", frame)
+                expected = [("decode", False), ("screen", False)]
+                if decision == "request":
+                    expected.append(("dispatch", True))
+                self.assertEqual(observations, expected)
+                self.assertFalse(self.client.portal.call(conversation_turn_active))
+
+    def test_directed_overlap_retry_keeps_one_message_and_reuses_the_original_recording_id(self):
+        owner, _ = self._voice_client_headers()
+        chat = "voice-recheck"
+        path = f"/conversations/{chat}"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}, headers=owner).status_code, 200)
+        source = ConversationMessage(
+            id="question", conversation_id=chat, role=ConversationRole.ASSISTANT,
+            message_type=ConversationMessageType.ASSISTANT_TEXT, plain_text="Which list?",
+            content={"text": "Which list?"})
+        self._run(self.context.conversation_message_repo.create(source))
+        rough = RecordingTranscript("Hey Main, write a note about the sun flower seeds.", "en", "fixture", -0.7)
+        better = RecordingTranscript("Hey Main, write a note about the sunflower seeds.", "en", "fixture", -0.4)
+        commit = {"type": "commit", "recording_id": str(uuid4()), "overlap_message_id": source.id}
+        results = []
+        with (
+            patch("app.api.routes.conversations.core.transcribe_recording", side_effect=[rough, better]) as decode,
+            self.client.websocket_connect(path + "/voice/input", headers=owner) as socket,
+        ):
+            self.assertEqual(socket.receive_json()["type"], "ready")
+            for _ in range(2):
+                for _ in range(11):
+                    socket.send_bytes(b"\x01\x00" * 3200)
+                socket.send_json(commit)
+                frame = socket.receive_json()
+                self.assertEqual(frame["type"], "accepted", frame)
+                results.append(frame["result"]["message"])
+        self.assertEqual(decode.call_count, 2)
+        self.assertEqual(results[0]["id"], results[1]["id"])
+        self.assertEqual(results[0]["plain_text"], better.text)
+        messages = self.client.get(path + "/messages", headers=owner).json()["items"]
+        self.assertEqual([m["plain_text"] for m in messages if m["role"] == "user"], [better.text])
 
     def test_voice_preview_stays_out_of_the_conversation_until_the_final_transcript(self):
         headers, _ = self._voice_client_headers()
@@ -664,7 +1171,76 @@ class ConversationsApiTests(unittest.TestCase):
             self.assertEqual(self.client.get(save("42") + "?spell=true", headers=device).status_code, 422)
             self.assertEqual(self.client.get(endpoint.replace(chat, "other") + "?spell=true", headers=device).status_code, 403)
             self.assertEqual(file.call_count, 2)
+            full_text = "The pickup location is **Garden Room**."
+            sentence = save(full_text)
+            save("The pickup location is Green Gate.", user=True)
+            save("The pickup location is Maple Hall or Garden Room.")
+            messages = self.client.get(path + "/messages", headers=owner).raise_for_status().json()["items"]
+            targets = [(m["plain_text"], m["spell_target"]) for m in messages if m.get("spell_target")]
+            self.assertEqual(targets, [(full_text, "Garden Room")])
+            response = self.client.get(sentence + "?spell=true&spell_target=Other", headers=device)
+            self.assertEqual(response.content, b"RIFF")
+            file.assert_called_with("The letters are G-A-R-D-E-N- -R-O-O-M.", pace_reply=True)
+            self.assertEqual(self.client.get(sentence, headers=device).content, b"RIFF")
+            file.assert_called_with(full_text, pace_reply=True)
+            stored = self._run(self.context.conversation_message_repo.get(sentence.split("/")[-2]))
+            self.assertEqual(stored.plain_text, full_text)
+            self.assertNotIn("spell_target", stored.model_dump())
         self.assertEqual(_FakeModelClient.seen_message_contents, [])
+
+    def test_authorized_file_replay_and_pcm_fallback_both_supply_the_next_overlap(self):
+        from app.api.routes.conversations.live_voice import pcm_recording
+
+        owner, _ = self._voice_client_headers()
+        chat = "file-playback"
+        path = f"/conversations/{chat}"
+        self.client.post("/conversations", headers=owner, json={"id": chat}).raise_for_status()
+        message = self._run(self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=chat, role=ConversationRole.ASSISTANT, message_type=ConversationMessageType.ASSISTANT_TEXT,
+            plain_text="Which train should I take?",
+        )))
+        endpoint = f"{path}/messages/{message.id}/speech"
+        standby = SimpleNamespace(wav=AsyncMock(return_value=pcm_recording(b"aa" * 8000)))
+        with (self.client as client,
+              patch.object(client.app.state, "piper_standby", standby, create=True),
+              patch("app.api.routes.conversations.core.start_pcm_reply", return_value=None),
+              patch("app.api.routes.conversations.core.synthesize_reply",
+                    return_value=(pcm_recording(b"bb" * 8000), "audio/x-wav")),
+              patch("app.api.routes.conversations.core.local_transcript_preview_available", return_value=True),
+              patch("app.api.routes.conversations.core.recognize_overlap", return_value=None) as recognize):
+            for mode, samples in (("file", b"aa" * 8000), ("pcm", b"bb" * 8000)):
+                response = client.get(endpoint, headers=owner, params={"format": mode})
+                self.assertEqual(response.content, pcm_recording(samples))
+                self.assertIn("no-store", response.headers["cache-control"])
+                preview = client.post("/conversations/voice/preview", content=b"00",
+                                      headers={**owner, "content-type": "application/octet-stream"},
+                                      params={"conversation_id": chat, "overlap_message_id": message.id})
+                self.assertEqual(preview.status_code, 204)
+                self.assertEqual(recognize.call_args.kwargs["playback"], (16000, samples))
+        standby.wav.assert_awaited_once()
+
+    def test_revoked_pairing_never_publishes_a_file_reference(self):
+        owner, _ = self._voice_client_headers()
+        chat = "revoked-file-playback"
+        path = f"/conversations/{chat}"
+        self.client.post("/conversations", headers=owner, json={"id": chat}).raise_for_status()
+        invite = self.client.post(path + "/voice/pairing", json={"name": "Phone"}, headers=owner).json()
+        paired = self.client.post("/conversations/voice/pair", json={"code": invite["code"]}).json()
+        device = {"authorization": f"Bearer {paired['token']}"}
+        message = self._run(self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=chat, role=ConversationRole.ASSISTANT, message_type=ConversationMessageType.ASSISTANT_TEXT,
+            plain_text="Which train should I take?",
+        )))
+
+        async def render(*args, **kwargs):
+            await self.context.api_token_repo.update(paired["device_id"], {"revoked_at": datetime.now(timezone.utc)})
+            return b"RIFF"
+
+        with (patch.object(self.client.app.state, "piper_standby", SimpleNamespace(wav=render), create=True),
+              patch("app.api.routes.conversations.core.PlaybackReferences.remember_wav") as remember):
+            response = self.client.get(f"{path}/messages/{message.id}/speech", headers=device)
+        self.assertEqual(response.status_code, 401)
+        remember.assert_not_called()
 
     def test_pcm_request_falls_back_to_the_existing_reply_file(self):
         chat = "fallback-reply-audio"
@@ -787,20 +1363,61 @@ class ConversationsApiTests(unittest.TestCase):
         async def one_event(*_args, **_kwargs):
             yield 'event: idle\ndata: {"event_type":"idle"}\n\n'
 
-        def snapshot(origin):
+        def snapshot(origin, headers=device):
             with patch.object(ConversationService, "stream_conversation_events", new=one_event):
-                response = self.client.get(path + f"/stream?voice_origin={origin.id}", headers=device)
+                response = self.client.get(path + f"/stream?voice_origin={origin.id}", headers=headers)
             self.assertEqual(response.status_code, 200)
             payload = json.loads(response.text.split("data: ")[-1].strip())
             self.assertEqual(payload["origin_message_id"], origin.id)
             self.assertNotIn("private fixture", response.text)
             self.assertNotIn("Read Supply List", response.text)
+            if headers == device:
+                self.assertNotIn("review_runs", payload)
+                self.assertNotIn(child.id, response.text)
+            else:
+                self.assertEqual(payload["review_runs"], {request_id: child.id} if payload["approval_ids"] else {})
             return payload["approval_ids"]
 
+        self.assertEqual(snapshot(voice, owner), [request_id])
+        self.assertEqual(snapshot(other, owner), [])
         self.assertEqual(snapshot(voice), [request_id])
         self.assertEqual(snapshot(other), [])
         speech = f"{path}/messages/{voice.id}/speech?format=pcm&workflow_approval_id={request_id}"
         self.assertEqual(self.client.get(speech.replace(voice.id, other.id), headers=device).status_code, 409)
+
+        from app.api.routes.conversations.live_voice import pcm_recording
+
+        cue = ("Approval requested. Inventory Check is waiting for a terminal command in Read Supply List. "
+               "Open Workflow Runs to review it.")
+        with (self.client as client,
+              patch.object(client.app.state, "piper_standby", None, create=True),
+              patch("app.api.routes.conversations.core.synthesize_reply",
+                    return_value=(pcm_recording(b"aa" * 16000), "audio/wav")),
+              patch("app.api.routes.conversations.core.local_transcript_preview_available", return_value=True),
+              patch("app.api.routes.conversations.core.recognize_overlap",
+                    return_value=RecordingTranscript(cue, "en", "fixture")) as recognize,
+              patch("app.services.conversations.voice_interruption.classify_overlap", return_value="quiet") as judge):
+            def preview(origin, wake=True):
+                response = client.post("/conversations/voice/preview", content=b"00",
+                                       headers={**owner, "content-type": "application/octet-stream"},
+                                       params={"conversation_id": chat, "overlap_message_id": origin, "wake_detected": wake})
+                return response.raise_for_status().json()["decision"]
+
+            client.get(speech.replace("format=pcm", "format=file"), headers=device).raise_for_status()
+            self.assertEqual(preview(voice.id), "ignore")
+            with client.websocket_connect(path + "/voice/input", headers=device) as socket:
+                self.assertEqual(socket.receive_json()["type"], "ready")
+                socket.send_bytes(b"00")
+                socket.send_json({"type": "commit", "recording_id": str(uuid4()), "overlap_message_id": voice.id,
+                                  "stop_target": voice.id, "wake_detected": True})
+                self.assertEqual(socket.receive_json()["result"], {"overlap_decision": "ignore"})
+            judge.assert_not_awaited()
+            self.assertEqual(preview(other.id), "quiet")
+            self.assertEqual(judge.await_args.kwargs["reply"], "")
+            recognize.return_value = RecordingTranscript("Please pause.", "en", "fixture")
+            for wake in (True, False):
+                self.assertEqual(preview(voice.id, wake=wake), "quiet")
+                self.assertEqual(judge.await_args.kwargs["reply"], "Workflow approval requested.")
 
         async def chunks():
             yield b"\x02\x01"
@@ -814,17 +1431,24 @@ class ConversationsApiTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.content, b"\x02\x01")
             self.assertEqual(self.client.get(speech, headers=device).status_code, 409)
-        speak.assert_awaited_once_with(
-            "Approval requested. Inventory Check is waiting for a terminal command in Read Supply List. "
-            "Open Workflow Runs to review it.", pace_reply=False, standby=None,
-        )
+        speak.assert_awaited_once_with(cue, pace_reply=False, standby=None)
         stream.close.assert_awaited_once()
         self.assertEqual(snapshot(voice), [])
+
+    def test_companion_camera_choices_follow_the_deployment(self):
+        profiles = {"meeting-room": {"label": "Voice & <video>", "model": "private/checkpoint"}}
+        with patch("app.api.routes.conversations.live_camera.CAMERA_PROFILES", profiles):
+            page = self.client.get("/voice-companion").text
+        self.assertIn('<option value="meeting-room">Voice &amp; &lt;video&gt;</option>', page)
+        self.assertNotIn("private/checkpoint", page)
 
     def test_companion_page_allows_its_microphone_and_serves_only_known_assets(self):
         response = self.client.get("/voice-companion")
         self.assertEqual(response.status_code, 200)
         self.assertIn("microphone=(self)", response.headers["permissions-policy"])
+        self.assertIn("camera=(self)", response.headers["permissions-policy"])
+        self.assertIn("Start live camera", response.text)
+        self.assertEqual(self.client.get("/voice-companion/live-camera.js").status_code, 200)
         self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])
         self.assertNotIn("wasm-unsafe-eval", response.headers["content-security-policy"])
         self.assertIn("Pair this device", response.text)
@@ -897,6 +1521,16 @@ class ConversationsApiTests(unittest.TestCase):
                        "Stopwatch and timer", "Stop reading the introduction.", "Please stop by the store."):
             self.assertIsNone(split_spoken_stop(phrase))
 
+    def test_named_stop_recognizes_only_the_configured_address(self):
+        for name in ("Jarvis", "Blue Jay", "R.2"):
+            for prefix in (f"Hey {name}, ", f"Hey, {name}! ", f"{name.upper()} "):
+                self.assertEqual(split_spoken_stop(prefix + "Stop.", wake_name=name), ("Stop.", None))
+                self.assertEqual(split_spoken_stop(prefix + "stop and use the other file.", wake_name=name),
+                                 ("stop.", "use the other file."))
+        for phrase in ("Hey Sarah, stop.", "Jarvison, stop.", "Hey Jarvis, stop by the store.", "Tell Jarvis, stop."):
+            self.assertIsNone(split_spoken_stop(phrase, wake_name="Jarvis"))
+        self.assertIsNone(split_spoken_stop("RX2 stop.", wake_name="R.2"))
+
     def test_voice_input_stop_closes_only_the_target_review(self):
         headers, _ = self._voice_client_headers()
         path = "/conversations/device-voice-stop"
@@ -926,6 +1560,25 @@ class ConversationsApiTests(unittest.TestCase):
         commit = {"type": "commit", "recording_id": str(uuid4()), "stop_target": "first", "allow_followup": True}
         calls_before = len(_FakeModelClient.seen_profile_ids)
         with patch("app.api.routes.conversations.core.transcribe_recording",
+                   return_value=RecordingTranscript("Stop, Sarah, that is my chair.", "en", "fixture")):
+            with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                self.assertEqual(socket.receive_json()["type"], "ready")
+                socket.send_bytes(b"\x02\x09")
+                socket.send_json({**commit, "recording_id": str(uuid4()), "overlap_message_id": prompt["id"]})
+                self.assertEqual(socket.receive_json()["result"], {"overlap_decision": "ignore"})
+        with patch("app.api.routes.conversations.core.transcribe_recording",
+                   return_value=RecordingTranscript("Hey, Main, stop!", "en", "fixture")):
+            with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                self.assertEqual(socket.receive_json()["type"], "ready")
+                socket.send_bytes(b"\x02\x09")
+                socket.send_json({**commit, "recording_id": str(uuid4()), "overlap_message_id": prompt["id"],
+                                  "stop_target": "second"})
+                self.assertEqual(socket.receive_json()["status"], 409)
+        self.assertEqual(self.client.get(path + "/messages", headers=headers).json()["items"], messages)
+        self.assertEqual({r["id"] for r in self.client.get(path + "/approval-requests", headers=headers).json()["items"]
+                          if r["status"] == "pending"}, set(reviews))
+        commit["overlap_message_id"] = prompt["id"]
+        with patch("app.api.routes.conversations.core.transcribe_recording",
                    return_value=RecordingTranscript("Stop. Stop, please.", "en", "fixture")) as transcribe:
             with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
                 self.assertEqual(socket.receive_json()["type"], "ready")
@@ -948,6 +1601,22 @@ class ConversationsApiTests(unittest.TestCase):
         updated = self.client.get(path + "/approval-requests", headers=headers).json()["items"]
         self.assertEqual({row["id"]: row["status"] for row in updated},
                          {reviews[0]: "cancelled", reviews[1]: "pending"})
+
+        # A correction to a completed answer cannot stop the still-open second review.
+        completed = stopped["result"]["assistant_message"]["id"]
+        phrase = "Hey Main, stop and tell me the other time."
+        with patch("app.api.routes.conversations.core.transcribe_recording",
+                   return_value=RecordingTranscript(phrase, "en", "fixture")):
+            with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
+                self.assertEqual(socket.receive_json()["type"], "ready")
+                socket.send_bytes(b"\x02\x09")
+                socket.send_json({**commit, "recording_id": str(uuid4()), "overlap_message_id": completed,
+                                  "stop_target": "second"})
+                fresh = socket.receive_json()["result"]
+                self.assertNotIn("stopped_turn_id", fresh)
+                self.assertEqual(fresh["message"]["plain_text"], "tell me the other time.")
+        updated = self.client.get(path + "/approval-requests", headers=headers).json()["items"]
+        self.assertEqual({row["id"] for row in updated if row["status"] == "pending"}, {reviews[1]})
 
     def test_recorded_speech_enters_main_agent_and_plays_only_in_its_conversation(self):
         for conversation_id in ("voice-chat", "other-chat"):
@@ -988,7 +1657,7 @@ class ConversationsApiTests(unittest.TestCase):
                                              params={"progress": "received"}).status_code, 404)
             self.assertEqual(self.client.get(f"/conversations/voice-chat/messages/{assistant['id']}/speech",
                                              params={"progress": "received"}).status_code, 404)
-        speech.assert_called_once_with("I got your request. I'll let you know when I have an update.", pace_reply=False)
+        speech.assert_called_once_with("Request received.", pace_reply=False)
 
     def test_workflow_speech_uses_the_queued_receipt_then_the_saved_outcome(self):
         workflow = WorkflowDefinition(id="voice-report", name="Daily report", entrypoint="manual",
@@ -1032,7 +1701,8 @@ class ConversationsApiTests(unittest.TestCase):
             self.assertEqual(completion.content["final_output"], {"rows_checked": 6, "briefing": "Six rows checked."})
             self.assertEqual(self.client.get(f"/conversations/report-chat/messages/{completion.id}/speech").status_code, 200)
         self.assertEqual([call.args[0] for call in speech.call_args_list],
-                         ["Queued workflow 'Daily report'.", "Workflow 'Daily report' completed. Six rows checked."])
+                         ["Queued workflow 'Daily report'.", "The Daily report workflow completed. Six rows checked."])
+        self.assertEqual(completion.plain_text, "Workflow 'Daily report' completed. Six rows checked.")
 
         # Only labels from the preceding owned workflow are sent to the local recognizer.
         path = "/conversations/report-chat/messages/audio"

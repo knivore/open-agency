@@ -1,0 +1,25 @@
+# Optional local NVIDIA runner for concurrent speech and generation.
+# Use a separate Compose project so its lifecycle cannot affect the main stack.
+name: open-agency-voice-model
+services:
+  ollama:
+    image: ollama/ollama:0.40.16
+    gpus: all
+    environment:
+      OLLAMA_NUM_PARALLEL: ${AGENCY_VOICE_SLOTS:-2}
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_MODELS: /models
+    volumes:
+      - type: bind
+        source: ${AGENCY_OLLAMA_MODELS:?Set AGENCY_OLLAMA_MODELS to the installed Ollama models directory}
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:11439:11434"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 5

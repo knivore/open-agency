@@ -55,6 +55,8 @@ final class AgencyClient implements AutoCloseable {
     static final class Clip {
         final UUID id = UUID.randomUUID();
         final String stopTarget;
+        String overlapMessage;
+        boolean woke;
         final byte[] photo;
         final List<byte[]> chunks = new ArrayList<>();
 
@@ -297,6 +299,7 @@ final class AgencyClient implements AutoCloseable {
         volatile WebSocket socket;
         int sent;
         boolean ready;
+        boolean supportsWakeHint;
         boolean previews;
         int maxPhotoBytes;
         boolean committed;
@@ -331,6 +334,8 @@ final class AgencyClient implements AutoCloseable {
                     }
                     JSONObject frame = new JSONObject().put("type", "commit").put("recording_id", clip.id.toString());
                     if (clip.stopTarget != null) frame.put("stop_target", clip.stopTarget).put("allow_followup", true);
+                    if (clip.overlapMessage != null) frame.put("overlap_message_id", clip.overlapMessage);
+                    if (clip.overlapMessage != null && clip.woke && supportsWakeHint) frame.put("wake_detected", true);
                     if (!socket.send(frame.toString())) throw new IOException("Audio connection ended.");
                     commitSent = true;
                 }
@@ -351,7 +356,8 @@ final class AgencyClient implements AutoCloseable {
                         synchronized (clip) {
                             socket = connection;
                             ready = true;
-                            previews = frame.optBoolean("transcript_preview");
+                            supportsWakeHint = frame.optBoolean("supports_wake_hint");
+                            previews = clip.overlapMessage == null && frame.optBoolean("transcript_preview");
                             maxPhotoBytes = frame.optInt("max_photo_bytes");
                             flush();
                         }

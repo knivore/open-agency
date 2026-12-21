@@ -38,6 +38,12 @@ button.quiet { width: auto; padding: 5px 0 5px 8px; border: 0; font-weight: 500;
 .dot[data-state="listening"] { background: #1764a0; }
 .recorder { margin-top: 18px; padding: 14px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .recorder button + button { margin-top: 9px; }
+#live { display: grid; gap: 12px; margin-top: 14px; }
+#camera { margin-top: 9px; }
+#live #cancel-task { margin-top: 0; }
+.recorder:has(#live:not([hidden])) :is(.wave, #record, #new-request, #hands-free) { display: none; }
+.recorder:has(#live:not([hidden])) label[for="camera-agent"] { margin-top: 0; }
+#camera-preview { width: 100%; max-height: 42vh; border-radius: 8px; background: #18181b; }
 .wave {
   display: flex; align-items: center; justify-content: center; gap: 4px;
   width: 84px; height: 84px; margin: 6px auto 22px; background: #e9e9ed; border-radius: 14px;

@@ -1,5 +1,6 @@
 import {PcmPlayback} from './pcm-playback.js';
 import {HandsFree} from './hands-free.js';
+import {LiveCamera} from './live-camera.js';
 
 const protocol = 'agency.voice.browser.v1';
 const storageKey = 'open-agency.voice-companion';
@@ -27,6 +28,7 @@ const turns = new Map(restored.map((item) => [item.origin, item]));
 const turnStreams = new Map();
 let turn = turns.get(saved?.selectedOrigin) ?? Array.from(turns.values()).at(-1) ?? null;
 let capture = null;
+let camera = null;
 let handsFree = null;
 let pendingClip = null;
 let stoppingTurn = null;
@@ -34,8 +36,11 @@ let audioUrl = null;
 let spelling = false;
 let replyLoad = null;
 let replyContext = null;
+let outputEnabled = false;
+let outputRevision = 0;
 let pcmPlayback = null;
 let acknowledgmentTimer = null;
+let acknowledgment = null;
 let loadingAudio = false;
 let busy = false;
 let notice = secureOrigin ? '' : 'Open the companion on your server’s HTTPS address to pair and record.';
@@ -62,7 +67,7 @@ function remember() {
 function renderRequestPicker() {
   const items = Array.from(turns.values()).reverse();
   byId('requests').hidden = items.length < 2;
-  requestPicker.disabled = Boolean(capture || pendingClip || busy || stoppingTurn);
+  requestPicker.disabled = Boolean(capture || stoppingTurn || (!pendingClip?.overlap && (pendingClip || busy)));
   if (items.length !== requestPicker.options.length ||
       items.some((item, index) => requestPicker.options[index].value !== item.origin)) {
     requestPicker.replaceChildren(...items.map((item) => new Option('', item.origin)));
@@ -83,13 +88,18 @@ function render() {
   if (!secureOrigin) pair.querySelector('button').disabled = true;
   byId('voice').hidden = !device;
   byId('forget').hidden = !device;
-  record.disabled = busy || Boolean(handsFree || pendingClip || stoppingTurn);
+  byId('camera').textContent = camera ? 'End live camera' : 'Start live camera';
+  byId('camera').disabled = !camera && Boolean(!byId('camera-agent').value || busy || capture || handsFree || pendingClip || stoppingTurn);
+  byId('camera-agent').disabled = Boolean(camera);
+  byId('live').hidden = !camera;
+  byId('handoff').disabled = !camera?.ready || busy || Boolean(pendingClip || stoppingTurn);
+  record.disabled = busy || Boolean(camera || handsFree || pendingClip || stoppingTurn);
   record.textContent = capture?.node ? 'Finish recording' : turn && !turn.done ? 'Speak Stop' : 'Record';
   newRequest.hidden = !turn || turn.done || Boolean(handsFree || capture);
-  newRequest.disabled = busy || Boolean(pendingClip || stoppingTurn);
+  newRequest.disabled = busy || Boolean(camera || pendingClip || stoppingTurn);
   renderRequestPicker();
   handsFreeButton.textContent = handsFree ? 'Mute microphone' : 'Enable hands-free';
-  handsFreeButton.disabled = !handsFree && Boolean(capture || pendingClip || busy);
+  handsFreeButton.disabled = !handsFree && Boolean(camera || capture || pendingClip || busy);
   handsFreeButton.setAttribute('aria-pressed', String(Boolean(handsFree)));
   byId('discard').hidden = !capture && !pendingClip;
   byId('discard').disabled = busy && !capture;
@@ -97,18 +107,21 @@ function render() {
   byId('stop').hidden = !turn || turn.done;
   byId('stop').disabled = Boolean(capture || pendingClip || busy || stoppingTurn);
   playApprovalButton.hidden = turn?.done || !activeReview(turn);
-  playApprovalButton.disabled = loadingAudio || Boolean(capture || pendingClip || stoppingTurn);
-  playApprovalButton.textContent = pcmPlayback?.playing && !pcmPlayback.paused ?
+  playApprovalButton.disabled = loadingAudio || Boolean(capture || recordingBlocksOutput() || stoppingTurn);
+  playApprovalButton.textContent = (!acknowledgment && pcmPlayback?.playing && !pcmPlayback.paused) || !speaker.paused ?
     'Pause approval request' : 'Play approval request';
   const recording = capture?.node || capture?.handsFree;
+  const playing = (pcmPlayback?.playing && !pcmPlayback.paused) || !speaker.paused;
   const micState = handsFree?.state;
   byId('indicator').dataset.state = recording ? 'recording' : handsFree ? 'listening' :
     busy || (turn && !turn.done) ? 'busy' : 'ready';
-  const listening = micState === 'starting' ? 'Opening hands-free microphone' :
+  const listening = camera ? 'Live camera session' : micState === 'starting' ? 'Opening hands-free microphone' :
     micState === 'request' ? 'Listening for your request' : micState === 'followup' ? 'Listening for a follow-up' :
     handsFree ? `Listening for “Hey ${device.wake_name || 'JARVIS'}”` : 'Ready to record';
   const activeStatus = turn && !turn.done && turn.status;
-  byId('status').textContent = recording ? 'Recording' : capture ? 'Opening microphone' : busy ? 'Submitting recording' :
+  const recordingStatus = playing ? 'Speaking and recording' : 'Recording';
+  const submittingStatus = pendingClip?.overlap ? 'Checking for an interruption' : 'Submitting recording';
+  byId('status').textContent = recording ? recordingStatus : capture ? 'Opening microphone' : busy ? submittingStatus :
     pendingClip ? 'Recording ready to retry' : activeStatus && micState !== 'request' ?
       (handsFree ? `${activeStatus} · ${listening}` : activeStatus) : listening;
   byId('preview').hidden = !capture?.preview;
@@ -119,10 +132,11 @@ function render() {
   byId('reply').textContent = turn?.reply ?? '';
   byId('play').hidden = !turn?.replyId;
   byId('play').disabled = loadingAudio;
-  const playing = (pcmPlayback?.playing && !pcmPlayback.paused) || !speaker.paused;
+  if (camera) camera.muted = playing || loadingAudio;
   byId('spell').hidden = !turn?.replyId || !turn.spellable;
+  byId('spell').textContent = turn?.spellTarget ? `Spell ${turn.spellTarget}` : 'Spell reply';
   byId('spell').disabled = Boolean(loadingAudio || playing || capture || pendingClip);
-  byId('play').textContent = playing ? 'Pause reply' : 'Play reply';
+  byId('play').textContent = playing && !acknowledgment ? 'Pause reply' : 'Play reply';
   byId('error').hidden = !(notice || speechNotice);
   byId('error').textContent = notice || speechNotice;
 }
@@ -152,6 +166,12 @@ function sayError(error, duringPlayback = false) {
   if (duringPlayback) speechNotice = message;
   else notice = message;
   render();
+  if (duringPlayback) byId('error').scrollIntoView({block: 'nearest'});
+}
+
+function playbackError(error, action) {
+  if (error.name === 'AbortError') return;
+  sayError(error.name === 'NotAllowedError' ? new Error(`Audio was blocked. Select ${action} to listen.`) : error, true);
 }
 
 pair.addEventListener('submit', async (event) => {
@@ -218,7 +238,8 @@ async function connectClip(clip) {
       throw new Error('This server does not support the companion audio format.');
     }
     clip.ready = true;
-    if (ready.transcript_preview && capture === clip) {
+    clip.supportsWakeHint = ready.supports_wake_hint === true;
+    if (ready.transcript_preview && !clip.overlap && capture === clip) {
       socket.addEventListener('message', ({data}) => {
         if (capture !== clip || typeof data !== 'string') return;
         let frame;
@@ -339,10 +360,23 @@ function canStartHandsFreeClip() {
   return device && handsFree && !capture && !pendingClip && !busy && !stoppingTurn;
 }
 
-function beginHandsFreeClip() {
+function overlapTarget() {
+  if (!turn || (turn.done && !pcmPlayback?.playing && speaker.paused && !loadingAudio)) return null;
+  return turn.replyId || activeReview(turn)?.messageId || turn.origin;
+}
+
+function recordingBlocksOutput() {
+  // While screening an interruption, keep playing the selected answer.
+  const clip = capture ?? pendingClip;
+  return Boolean(clip && !clip.overlap);
+}
+
+function beginHandsFreeClip(wake) {
   if (!canStartHandsFreeClip()) return false;
+  // The last syllable can finish while the detector is confirming speech.
+  const atWake = wake?.turn === turn && wake?.revision === outputRevision ? wake.overlap : null;
   const clip = {handsFree: true, id: crypto.randomUUID(), chunks: [], bytes: 0, stopTarget: turn?.origin,
-                allowFollowup: true};
+                allowFollowup: true, overlap: overlapTarget() ?? atWake, outputRevision, woke: Boolean(wake)};
   capture = clip;
   connectDuringCapture(clip);
   return true;
@@ -361,14 +395,20 @@ async function toggleHandsFree() {
   if (handsFree) { muteHandsFree(); return; }
   if (!device || capture || pendingClip || busy) return;
   void unlockReplyAudio();
+  let wake;
   const listener = new HandsFree({
-    changed: render,
+    changed() {
+      if (listener.state !== 'request') wake = null;
+      render();
+    },
     wake() {
+      // A wake hit only opens the microphone window. commit() switches
+      // playback after the server accepts a real utterance.
       if (!canStartHandsFreeClip()) return false;
-      stopOutput();
+      wake = {turn, revision: outputRevision, overlap: overlapTarget()};
       return true;
     },
-    begin: beginHandsFreeClip,
+    begin: () => beginHandsFreeClip(wake),
     audio(bytes) {
       const clip = capture;
       if (!clip?.handsFree) return;
@@ -419,6 +459,8 @@ async function commit() {
         const response = socketFrame(clip.socket, 60000);
         clip.socket.send(JSON.stringify({
           type: 'commit', recording_id: clip.id,
+          ...(clip.overlap ? {overlap_message_id: clip.overlap} : {}),
+          ...(clip.overlap && clip.woke && clip.supportsWakeHint ? {wake_detected: true} : {}),
           ...(clip.stopTarget ? {stop_target: clip.stopTarget, allow_followup: clip.allowFollowup} : {}),
         }));
         const frame = await response;
@@ -426,30 +468,45 @@ async function commit() {
           throw new RequestError(frame.detail || 'Agency could not transcribe that recording.', frame.status || 422);
         }
         if (!device || pendingClip !== clip) return;
+        const superseded = clip.overlap && (clip.outputRevision !== outputRevision || clip.stopTarget !== turn?.origin);
+        if (frame.result.overlap_decision) {
+          if (frame.result.overlap_decision === 'quiet' && !superseded) stopOutput();
+          pendingClip = null;
+          return;
+        }
         const {message, assistant_message: reply, stopped_turn_id: stoppedId} = frame.result;
         const stopped = stoppedId && turns.get(stoppedId.slice('turn:'.length));
         if (stopped && !stopped.done) {
           markStopped(stopped);
           turnStreams.get(stopped.origin)?.abort();
         }
-        resetPlayer();
-        turn = turns.get(message.id) ?? {
+        const accepted = turns.get(message.id) ?? {
           origin: message.id, cursor: message.id, transcript: message.plain_text, status: 'Agency is working',
         };
-        turns.set(turn.origin, turn);
+        if (clip.spokenHandoff) accepted.spokenHandoff = true;
+        turns.set(accepted.origin, accepted);
         if (stoppedId && reply) {
-          turn.done = true;
-          turn.reply = reply.plain_text;
-          turn.replyId = reply.id;
-          turn.spellable = canSpell(reply);
+          accepted.done = true;
+          accepted.reply = reply.plain_text;
+          accepted.replyId = reply.id;
+          setSpelling(accepted, reply);
         }
         pendingClip = null;
+        // Keep the accepted correction in the request list. A newer manual
+        // selection or replay owns the speaker until the user changes it.
+        if (superseded) {
+          remember();
+          void watchTurn(accepted);
+          return;
+        }
+        resetPlayer();
+        turn = accepted;
         remember();
         if (turn.done) {
           void playReply(true);
         } else {
           void watchTurn(turn);
-          scheduleAcknowledgment(turn);
+          if (!camera) scheduleAcknowledgment(turn);
         }
         return;
       } catch (error) {
@@ -511,15 +568,12 @@ async function watchTurn(current) {
           } else {
             continue;
           }
-          if (current.done) {
-            if (turn === current) stopOutput();
-            remember();
-            render();
-            // Only the selected request can speak on its own.
-            if (turn === current && stoppingTurn !== current) void playReply(true);
-            return;
+          remember();
+          render();
+          if (turn === current && (current.done || previousReview !== activeReview(current)?.id)) {
+            void announceUpdate(current);
           }
-          updateReviewPlayback(current, previousReview);
+          if (current.done) return;
         }
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -557,6 +611,7 @@ function applyTurnMessage(current, message) {
       current.reply = message.plain_text;
       current.replyId = message.id;
       current.spellable = false;
+      current.spellTarget = null;
       current.done = true;
     }
   }
@@ -578,7 +633,7 @@ function applyTurnMessage(current, message) {
       (message.message_type === 'assistant_text' && !message.metadata.turn_handoff)) {
     current.reply = message.plain_text;
     current.replyId = message.id;
-    current.spellable = canSpell(message);
+    setSpelling(current, message);
     current.done = true;
   }
 }
@@ -607,19 +662,36 @@ function activeReview(current) {
   return id ? {id, messageId: current.origin, workflow: true} : null;
 }
 
-function updateReviewPlayback(current, previousReview) {
-  const review = activeReview(current);
-  const changed = turn === current && previousReview !== review?.id;
-  if (changed) stopOutput();
-  remember();
+async function announceUpdate(current) {
+  const review = current.done ? null : activeReview(current);
+  // Keep reading turn events while an audible receipt finishes. Never queue a
+  // Stop behind it or wait for a receipt that hasn't started playing yet.
+  if ((review || current.replyId) && acknowledgment && pcmPlayback?.playing) {
+    const revision = outputRevision;
+    let timer;
+    await Promise.race([acknowledgment, new Promise(resolve => { timer = setTimeout(resolve, 1600); })]);
+    clearTimeout(timer);
+    if (revision !== outputRevision || turn !== current ||
+        (review && (current.done || activeReview(current)?.id !== review.id))) return;
+  }
+  // Carry a pending quiet command across the automatic receipt → answer
+  // transition only. A manual replay or a different turn supersedes it.
+  const clip = capture ?? pendingClip;
+  const sameOutput = clip?.overlap && clip.stopTarget === current.origin && clip.outputRevision === outputRevision;
+  resetPlayer();
+  if (sameOutput) clip.outputRevision = outputRevision;
   render();
-  if (changed && review) void playReview(true);
+  if (stoppingTurn === current) return;
+  if (review) void playReview(true);
+  else if (current.done) void playReply(true);
 }
 
-function canSpell(message) {
+function setSpelling(current, message) {
   const text = message.plain_text?.trim() ?? '';
-  return message.message_type === 'assistant_text' && text.length <= 24 &&
-    /^[a-z]+(?: [a-z]+)*[.!?]?$/i.test(text) && text.replace(/[.!?]$/, '').length >= 2;
+  const target = message.spell_target;
+  current.spellTarget = target && text.includes(target) ? target : null;
+  current.spellable = message.message_type === 'assistant_text' && (Boolean(current.spellTarget) ||
+    (text.length <= 24 && /^[a-z]+(?: [a-z]+)*[.!?]?$/i.test(text) && text.replace(/[.!?]$/, '').length >= 2));
 }
 
 function waitingStatus(current) {
@@ -637,9 +709,11 @@ function resetPlayer() {
 }
 
 function stopOutput() {
+  outputRevision++;
   speechNotice = '';
   clearTimeout(acknowledgmentTimer);
   acknowledgmentTimer = null;
+  acknowledgment = null;
   if (handsFree?.state === 'followup') handsFree.rearm();
   const playback = pcmPlayback;
   pcmPlayback = null;
@@ -659,18 +733,23 @@ function scheduleAcknowledgment(current) {
   // Fast replies can speak for themselves. Replay and reconnect never schedule this message again.
   acknowledgmentTimer = setTimeout(() => {
     acknowledgmentTimer = null;
-    if (turn !== current || current.done || current.status !== 'Agency is working' || capture || pendingClip ||
+    if (turn !== current || current.done || current.status !== 'Agency is working' || recordingBlocksOutput() ||
         document.hidden) return;
-    void playStream(current, {messageId: current.origin, progress: 'received'}).catch((error) => {
+    const receipt = playStream(current, {messageId: current.origin, progress: 'received'}).catch((error) => {
       if (turn === current && [401, 403].includes(error.status)) sayError(error);
+    });
+    acknowledgment = receipt;
+    receipt.then(() => {
+      if (acknowledgment === receipt) acknowledgment = null;
     });
   }, 650);
 }
 
 async function unlockReplyAudio() {
+  outputEnabled = true;
   try {
-    if (!replyContext && window.AudioContext) replyContext = new AudioContext();
-    if (replyContext?.state === 'suspended') {
+    if ((!replyContext || replyContext.state === 'closed') && window.AudioContext) replyContext = new AudioContext();
+    if (replyContext && replyContext.state !== 'running') {
       await Promise.race([replyContext.resume(), new Promise((resolve) => setTimeout(resolve, 400))]);
     }
   } catch {
@@ -678,16 +757,14 @@ async function unlockReplyAudio() {
   }
 }
 
-async function loadReply(current, prefetched = null, spell = false) {
-  if (!current?.replyId || loadingAudio || audioUrl) return;
+async function loadReply(current, source) {
+  if (loadingAudio || audioUrl) return;
   const controller = new AbortController();
   replyLoad = controller;
   loadingAudio = true;
   render();
   try {
-    const audio = prefetched ?? await request(endpoint(`/messages/${encodeURIComponent(current.replyId)}/speech${spell ? '?spell=true' : ''}`), {
-      signal: controller.signal,
-    });
+    const audio = typeof source === 'string' ? await request(source, {signal: controller.signal}) : source;
     const blob = await audio.blob();
     if (replyLoad !== controller || turn !== current) return;
     audioUrl = URL.createObjectURL(blob);
@@ -702,7 +779,24 @@ async function loadReply(current, prefetched = null, spell = false) {
 }
 
 async function playStream(current, {messageId = current.replyId, progress = null, review = false, workflowApproval = null, spell = false} = {}) {
-  if (replyContext?.state !== 'running') return null;
+  // Resume a previously unlocked output after a device interruption. A Stop
+  // or change of request while resume is pending must cancel both playback paths.
+  if (outputEnabled && replyContext?.state !== 'running') {
+    const revision = ++outputRevision;
+    await unlockReplyAudio();
+    if (revision !== outputRevision || turn !== current || recordingBlocksOutput() || document.hidden) return true;
+  }
+  const path = endpoint(`/messages/${encodeURIComponent(messageId)}/speech`);
+  const query = new URLSearchParams();
+  if (spell) query.set('spell', 'true');
+  if (progress) query.set('progress', progress);
+  if (review) query.set('pending_approval', 'true');
+  if (workflowApproval) query.set('workflow_approval_id', workflowApproval);
+  if (replyContext?.state !== 'running') {
+    if (progress) return;
+    await loadReply(current, query.size ? `${path}?${query}` : path);
+    return;
+  }
   const playback = new PcmPlayback(replyContext, () => {
     if (pcmPlayback !== playback) return;
     loadingAudio = !playback.playing;
@@ -712,13 +806,10 @@ async function playStream(current, {messageId = current.replyId, progress = null
   loadingAudio = true;
   render();
   try {
-    const query = new URLSearchParams({format: 'pcm', verify_completion: 'true'});
-    if (spell) query.set('spell', 'true');
-    if (progress) query.set('progress', progress);
-    if (review) query.set('pending_approval', 'true');
-    if (workflowApproval) query.set('workflow_approval_id', workflowApproval);
+    query.set('format', 'pcm');
+    query.set('verify_completion', 'true');
     const {signal} = playback.controller;
-    const speech = () => request(endpoint(`/messages/${encodeURIComponent(messageId)}/speech?${query}`), {signal});
+    const speech = () => request(`${path}?${query}`, {signal});
     const response = await speech();
     if (turn !== current || pcmPlayback !== playback) return true;
     if (response.headers.get('content-type')?.startsWith('audio/pcm')) {
@@ -749,47 +840,64 @@ async function playStream(current, {messageId = current.replyId, progress = null
 }
 
 async function playReview(automatic = false) {
+  if (automatic && (camera || !outputEnabled)) return;
   const current = turn;
   const review = activeReview(current);
-  if (!review || current.done || stoppingTurn === current || loadingAudio || capture || pendingClip || document.hidden) return;
+  if (!review || current.done || stoppingTurn === current || loadingAudio || recordingBlocksOutput() || document.hidden) return;
+  if (!automatic) outputRevision++;
+  if (!automatic && acknowledgment) resetPlayer();
   try {
+    if (!speaker.paused) { speaker.pause(); return; }
     if (pcmPlayback?.playing) { await pcmPlayback.toggle(); return; }
-    if (!automatic) await unlockReplyAudio();
-    if (turn !== current || current.done || stoppingTurn === current || activeReview(current)?.id !== review.id ||
-        capture || pendingClip || document.hidden) return;
+    if (!automatic) outputEnabled = true;
     speechNotice = '';
-    await playStream(current, {messageId: review.messageId, review: !review.workflow,
-                               workflowApproval: review.workflow ? review.id : null});
+    // Check pending status again on every replay, even after file playback.
+    if (audioUrl) resetPlayer();
+    const result = await playStream(current, {messageId: review.messageId, review: !review.workflow,
+                                             workflowApproval: review.workflow ? review.id : null});
+    if (result !== true && turn === current && activeReview(current)?.id === review.id &&
+        !recordingBlocksOutput() && audioUrl) await speaker.play();
   } catch (error) {
     // A decision can be saved before its stream event reaches the browser.
-    if (turn === current && !['AbortError', 'NotAllowedError'].includes(error.name) && error.status !== 409) sayError(error, true);
+    if (turn === current && activeReview(current)?.id === review.id && error.status !== 409) playbackError(error, 'Play approval request');
   }
 }
 
-async function playReply(automatic = false, spell = false) {
-  if (!turn?.replyId || loadingAudio || (automatic && (capture || pendingClip))) return;
+async function playReply(automatic = false, spell = false, announced = false) {
+  if (automatic && (!outputEnabled || document.hidden)) return;
+  if (camera && automatic && !announced) {
+    const target = turn;
+    if (target?.spokenHandoff) camera.announce(() => {
+      if (turn === target && !document.hidden) void playReply(true, false, true);
+    });
+    return;
+  }
+  if (!turn?.replyId || loadingAudio || recordingBlocksOutput()) return;
   if (spell && (!turn.spellable || capture || pendingClip)) return;
+  if (!automatic) outputRevision++;
+  if (!automatic && acknowledgment) resetPlayer();
   if (!speaker.paused) { speaker.pause(); return; }
   const current = turn;
   try {
     if (pcmPlayback?.playing && !pcmPlayback.paused) { await pcmPlayback.toggle(); return; }
-    // A paused or cached spelling must never replace the original reply on replay.
-    if (spelling !== spell) resetPlayer();
+    // A completed file can outlive the server's echo reference. Refresh it on
+    // hands-free replay, but keep the current position on pause and resume.
+    // Waiting until replay also preserves wake cues heard on the last syllable.
+    if (spelling !== spell || (handsFree && audioUrl && speaker.ended)) resetPlayer();
     spelling = spell;
     if (pcmPlayback?.playing) { await pcmPlayback.toggle(); return; }
-    if (!automatic) await unlockReplyAudio();
-    if (turn !== current || capture || spelling !== spell) return;
+    if (!automatic) outputEnabled = true;
+    if (turn !== current || recordingBlocksOutput() || spelling !== spell) return;
     speechNotice = '';
     render();
     if (!audioUrl) {
-      if (automatic && window.AudioContext && replyContext?.state !== 'running') return;
       const result = await playStream(current, {spell});
-      if (result === true || turn !== current || capture) return;
-      await loadReply(current, result, spell);
+      if (result === true || turn !== current || recordingBlocksOutput()) return;
+      if (result) await loadReply(current, result);
     }
-    if (turn === current && !capture && !pendingClip && audioUrl) await speaker.play();
+    if (turn === current && !recordingBlocksOutput() && audioUrl) await speaker.play();
   } catch (error) {
-    if (turn === current && error.name !== 'AbortError' && (error.name !== 'NotAllowedError' || !automatic)) sayError(error, true);
+    if (turn === current) playbackError(error, 'Play reply');
   }
 }
 
@@ -797,7 +905,7 @@ async function stopTurn() {
   const current = turn;
   if (!current || current.done || stoppingTurn) return;
   stoppingTurn = current;
-  stopOutput();
+  resetPlayer();
   render();
   try {
     await request(endpoint(`/turns/${encodeURIComponent(current.origin)}/stop`), {method: 'POST'});
@@ -814,6 +922,7 @@ async function stopTurn() {
 }
 
 function forget(message = '') {
+  camera?.stop();
   for (const controller of turnStreams.values()) controller.abort();
   turnStreams.clear();
   muteHandsFree();
@@ -821,6 +930,7 @@ function forget(message = '') {
   resetPlayer();
   void replyContext?.close().catch(() => {});
   replyContext = null;
+  outputEnabled = false;
   turns.clear();
   turn = null;
   stoppingTurn = null;
@@ -831,6 +941,30 @@ function forget(message = '') {
   code.focus();
 }
 
+byId('camera').addEventListener('click', () => {
+  if (camera) return camera.stop();
+  stopOutput();
+  void unlockReplyAudio();
+  notice = '';
+  const current = new LiveCamera(message => {
+    camera = null;
+    notice = message;
+    render();
+  }, (chunks, spokenHandoff = false, overlap = null) => {
+    if (!device || busy || pendingClip) return;
+    pendingClip = {id: crypto.randomUUID(), chunks, spokenHandoff, woke: spokenHandoff, ...overlap,
+      bytes: chunks.reduce((n, chunk) => n + chunk.byteLength, 0)};
+    void commit();
+  });
+  current.enableWake = device.wake_name?.trim().toLowerCase() === 'jarvis';
+  current.overlapContext = () => ({overlap: overlapTarget(), outputRevision, stopTarget: turn?.origin, allowFollowup: true});
+  camera = current;
+  render();
+  const url = new URL(endpoint('/voice/input'), location.href);
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.searchParams.set('live_agent', byId('camera-agent').value);
+  void current.start(url, device.token, protocol).catch(error => current.stop(error.message));
+});
 record.addEventListener('click', () => {
   if (capture?.node) void finishRecording();
   else void startRecording().catch(sayError);
@@ -854,14 +988,18 @@ byId('stop').addEventListener('click', () => void stopTurn());
 byId('play').addEventListener('click', () => void playReply());
 byId('spell').addEventListener('click', () => void playReply(false, true));
 for (const event of ['playing', 'pause', 'ended']) speaker.addEventListener(event, render);
-speaker.addEventListener('ended', () => handsFree?.followup());
+speaker.addEventListener('ended', () => {
+  if (turn?.done && turn.replyId) handsFree?.followup();
+});
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;
-  if (turn && !turn.done) stopOutput();
+  camera?.stop();
+  if (acknowledgment || (turn && !turn.done)) stopOutput();
   muteHandsFree();
   if (capture) discard();
 });
 window.addEventListener('pagehide', () => {
+  camera?.stop();
   stopOutput();
   muteHandsFree();
   if (capture || pendingClip) discard();

@@ -13,11 +13,11 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from app.services.piper_speech import PiperReplyVoice, configured_piper_voice
-from app.services.recorded_speech import speakable_reply
+from app.services.recorded_speech import piper_reply_text, speakable_reply
 
 logger = logging.getLogger(__name__)
 PROGRESS_CUES = {
-    "received": "I got your request. I'll let you know when I have an update.",
+    "received": "Request received.",
     "waiting": "I'm still waiting for an update.",
     "tool": "A tool is still running. I'll let you know when I have the result.",
 }
@@ -139,9 +139,7 @@ class PiperStandby:
         voice = await asyncio.to_thread(configured_piper_voice)
         if voice is None:
             return None
-        spoken = await asyncio.to_thread(
-            speakable_reply, text, code_words_first=True, whole_dollars=pace_reply and voice.english,
-        )
+        spoken = await asyncio.to_thread(piper_reply_text, text, pace_english=pace_reply and voice.english)
         try:
             async with asyncio.timeout(30):
                 stream = await self.start(voice, spoken)
@@ -198,9 +196,7 @@ async def start_pcm_reply(text: str, *, pace_reply: bool,
     if piper is None and binary is None:
         return None
     if piper is not None:
-        spoken = await asyncio.to_thread(
-            speakable_reply, text, code_words_first=True, whole_dollars=pace_reply and piper.english,
-        )
+        spoken = await asyncio.to_thread(piper_reply_text, text, pace_english=pace_reply and piper.english)
         command = (*piper.command, "--output-raw")
         if standby is not None:
             stream = await standby.start(piper, spoken)

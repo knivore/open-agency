@@ -70,6 +70,19 @@ class WorkflowToolExecutor:
             return await self._execute_system_workflow_tool(tool, arguments, context)
         if tool.implementation.target == SYSTEM_GRAPH_TOOL_TARGET and tool.id in _GRAPH_WORKING_SET_TOOL_IDS:
             return await self._execute_graph_working_set_tool(tool, arguments, context)
+        if tool.implementation.target == "agency.system.managed_module":
+            from app.modules.runtime import execute
+
+            api = getattr(context.api_tool_runtime_executor, "context", None)
+            if (not api or not context.actor_user_id or context.workflow_id is not None
+                    or not context.execution_id.startswith("conversation-tool-")):
+                raise ToolExecutionError("Managed modules require an authenticated main agent conversation.")
+            user = await api.user_repo.get(context.actor_user_id)
+            if not user or "admin" not in user.roles or user.status.value != "active" or not any(
+                p.enabled and p.agent_id == context.agent_id for p in await api.main_agent_profile_repo.list()
+            ):
+                raise ToolExecutionError("Module access denied.")
+            return await execute(tool, arguments, context.actor_user_id)
         if tool.implementation.target.startswith(_SYSTEM_TOOL_TARGET_PREFIX):
             # Extended system workflow tools share the workflow routing namespace,
             # but their implementations live in the API runtime rather than a

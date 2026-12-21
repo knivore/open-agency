@@ -1,5 +1,7 @@
 """Expose pending execution reviews for an authorized conversation voice turn."""
 
+from dataclasses import dataclass
+
 from app.api.context import ApiContext
 from app.domain import ConversationMessage, ConversationMessageType, ConversationRole, Execution, ExecutionStatus
 from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID
@@ -22,6 +24,20 @@ def _workflow_name(execution: Execution) -> str | None:
     return title if 0 < len(title) <= 100 else None
 
 
+def spoken_workflow_result(execution: Execution, summary: str) -> str:
+    """Use the saved launch name and keep the exact result or failure details."""
+    name = _workflow_name(execution)
+    if not name:
+        return summary
+    # An initial "Workflow" can sound like "work for". Move the label
+    # behind the name only on the system's standard completion notice.
+    prefix = f"Workflow '{name}' {execution.status.value}."
+    if not summary.startswith(prefix):
+        return summary
+    title = name if name.casefold().endswith(" workflow") else f"{name} workflow"
+    return f"The {title} {execution.status.value}." + summary[len(prefix):]
+
+
 def _review_prompt(root: Execution, execution: Execution, tool_id: str | None) -> str:
     root_name = _workflow_name(root)
     child_name = _workflow_name(execution) if execution.id != root.id else None
@@ -35,9 +51,15 @@ def _review_prompt(root: Execution, execution: Execution, tool_id: str | None) -
     return f"Approval requested. {name} is waiting for {action}. Open Workflow Runs to review it."
 
 
+@dataclass(frozen=True)
+class VoiceWorkflowReview:
+    execution_id: str
+    prompt: str
+
+
 async def pending_voice_workflow_reviews(
         context: ApiContext, *, owner: str | None, conversation_id: str, origin_id: str,
-) -> dict[str, str]:
+) -> dict[str, VoiceWorkflowReview]:
     if not owner or await turn_stopped(context, conversation_id, f"turn:{origin_id}"):
         return {}
 
@@ -64,6 +86,8 @@ async def pending_voice_workflow_reviews(
                 approval = await store.get_approval_request(request_id)
                 if (approval and approval.get("status") == "pending" and approval.get("execution_id") == execution.id
                         and approval.get("tool_id") == pending.get("tool_id")):
-                    reviews[request_id] = _review_prompt(root, execution, pending.get("tool_id"))
+                    reviews[request_id] = VoiceWorkflowReview(
+                        execution.id, _review_prompt(root, execution, pending.get("tool_id")),
+                    )
     # Stop can land while reading the wait and approval records.
     return reviews if not await turn_stopped(context, conversation_id, f"turn:{origin_id}") else {}

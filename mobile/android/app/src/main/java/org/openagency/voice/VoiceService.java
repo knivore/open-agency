@@ -61,6 +61,7 @@ public final class VoiceService extends Service {
     static volatile String reply = "";
     static volatile String replayLabel = "";
     static volatile String spellableReplyId;
+    static volatile String spellTarget = "";
     static volatile String microphoneRoute = "";
     static volatile String replyRoute = "";
     static volatile boolean listenNowAvailable;
@@ -101,16 +102,19 @@ public final class VoiceService extends Service {
     private AgencyClient.Clip unconfirmed;
     private boolean followupAvailable;
     private String captureStage;
+    private String listeningOverlap;
     private String notice;
     private String playbackNotice;
 
     private static final class Playing {
         final Turn turn;
         final String cue;
+        final String message;
         final VoiceOutput output;
 
-        Playing(Turn turn, String cue, VoiceOutput output) {
+        Playing(Turn turn, String message, String cue, VoiceOutput output) {
             this.turn = turn;
+            this.message = message;
             this.cue = cue;
             this.output = output;
         }
@@ -168,6 +172,7 @@ public final class VoiceService extends Service {
         reply = "";
         replayLabel = "";
         spellableReplyId = null;
+        spellTarget = "";
         microphoneRoute = "";
         replyRoute = "";
         status = "Loading the local wake detector";
@@ -223,6 +228,7 @@ public final class VoiceService extends Service {
             notice != null ? notice : playbackNotice != null ? playbackNotice :
             selected != null && selected.stage != null ? selected.stage : ARMED;
         replayLabel = replayLabel();
+        spellTarget = selected == null ? "" : selected.spellTarget;
         spellableReplyId = spellableReply();
         listenNowAvailable = canListenNow();
         getSystemService(NotificationManager.class).notify(NOTIFICATION, notification());
@@ -403,6 +409,9 @@ public final class VoiceService extends Service {
                         // Only the capture thread opens an utterance. A button press never restarts the microphone.
                         listenRequested = false;
                         if (canRecord()) {
+                            // A button press is intentional. A detector hit only
+                            // opens capture until accept() confirms a new request.
+                            if (requested) stopOutput();
                             target = listenForSpeech(true);
                             woke = true;
                         }
@@ -512,20 +521,24 @@ public final class VoiceService extends Service {
 
     private synchronized String listenForSpeech(boolean explicitWake) {
         String target = playing != null ? playing.turn.origin : selected == null ? null : selected.origin;
+        // A wake can land on the last syllable, before the two speech frames
+        // needed to start a clip. Keep its context through that gap.
+        listeningOverlap = playing != null ? playing.message : selected != null && selected.pending ? selected.origin : null;
         notice = null;
-        if (explicitWake) {
-            if (selected != null) selected.audible = false;
-            stopOutput();
-        }
         setCaptureStage(explicitWake ? "Listening for your request" : "Listening for a follow-up");
         return target;
     }
 
     private synchronized AgencyClient.Clip beginClip(String target, boolean woke) throws IOException {
-        transcript = "";
-        reply = "";
         unconfirmed = null;
         var clip = new AgencyClient.Clip(target, woke ? ATTACHED_PHOTO.getAndSet(null) : null);
+        if (playing != null) listeningOverlap = playing.message;
+        clip.overlapMessage = listeningOverlap;
+        clip.woke = woke;
+        if (clip.overlapMessage == null) {
+            transcript = "";
+            reply = "";
+        }
         client.begin(clip, this::preview);
         setCaptureStage("Recording your request");
         return clip;
@@ -537,6 +550,7 @@ public final class VoiceService extends Service {
 
     private synchronized void setCaptureStage(String stage) {
         captureStage = stage;
+        if (stage == null) listeningOverlap = null;
         publish();
     }
 
@@ -580,6 +594,17 @@ public final class VoiceService extends Service {
         try {
             if (reconnect) client.begin(clip, this::preview);
             var receipt = client.commit(clip, this::preview);
+            if (receipt.has("overlap_decision")) {
+                synchronized (this) {
+                    if (closing) return;
+                    if ("quiet".equals(receipt.optString("overlap_decision")) && playing != null
+                            && playing.turn.origin.equals(clip.stopTarget)) stopOutput();
+                    unconfirmed = null;
+                    awaitingReceipt = false;
+                    publish();
+                }
+                return;
+            }
             var message = receipt.getJSONObject("message");
             var turn = new Turn(message.getString("id"), message.optString("plain_text"));
             synchronized (this) {
@@ -725,9 +750,11 @@ public final class VoiceService extends Service {
         turn.reply = message == null ? "Stop requested." : message.optString("plain_text");
         turn.replyId = message == null ? null : message.optString("id");
         String phrase = turn.reply.trim();
+        String target = message == null ? "" : message.optString("spell_target", "");
+        turn.spellTarget = phrase.contains(target) ? target : "";
         turn.spellable = message != null && "assistant_text".equals(message.optString("message_type"))
-            && phrase.length() <= 24 && phrase.matches("[A-Za-z]+( [A-Za-z]+)*[.!?]?")
-            && phrase.replaceAll("[.!?]$", "").length() >= 2;
+            && (!turn.spellTarget.isEmpty() || (phrase.length() <= 24 && phrase.matches("[A-Za-z]+( [A-Za-z]+)*[.!?]?")
+            && phrase.replaceAll("[.!?]$", "").length() >= 2));
         checkpoint();
         if (selected != turn) return;
         stopOutput();
@@ -750,11 +777,16 @@ public final class VoiceService extends Service {
     }
 
     private void play(Turn turn, String message, String mode, String cue, boolean manual) {
-        if (closing || failed || (!turn.audible && !manual) || selected != turn || captureStage != null || awaitingReceipt) return;
+        if (closing || failed || (!turn.audible && !manual) || selected != turn) return;
+        // An answer or approval can arrive while the same turn's microphone
+        // window is open or its speech is being screened. Speak it exactly once.
+        if (captureStage != null && listeningOverlap == null) return;
+        if (awaitingReceipt && (unconfirmed == null || unconfirmed.overlapMessage == null
+                || !turn.origin.equals(unconfirmed.stopTarget))) return;
         stopOutput();
         if (mode == null) turn.stage = "Speaking reply";
         if ("spell".equals(mode)) turn.stage = "Spelling reply";
-        var sound = new Playing(turn, cue, new VoiceOutput(getCacheDir(), audioRoute, this::reportReplyRoute));
+        var sound = new Playing(turn, message, cue, new VoiceOutput(getCacheDir(), audioRoute, this::reportReplyRoute));
         playing = sound;
         sound.output.attach(speaker.submit(() -> speak(sound, message, mode)));
     }
@@ -847,6 +879,7 @@ public final class VoiceService extends Service {
         if (!failed) status = "Microphone muted";
         replayLabel = "";
         spellableReplyId = null;
+        spellTarget = "";
         attachPhoto(null);
         microphoneRoute = "";
         replyRoute = "";

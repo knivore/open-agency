@@ -831,6 +831,43 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(replies[1]["history_message_count"], 1)
         self.assertEqual(replies[2]["shadow_evaluation"], "omitted_for_voice")
 
+    async def test_distinct_ollama_profiles_skip_only_shared_local_shadow_inference(self) -> None:
+        class LocalClient(_TextModelClient):
+            local_inference_configured = True
+
+            @property
+            def base_url(self):
+                return self.profile.base_url
+
+        self.context.llm_provider_registry.register("ollama", LocalClient)
+        model = await self.context.model_profile_repo.get("routing-test-model")
+        model = model.model_copy(update={"provider": "ollama", "base_url": "http://localhost:11434/"})
+        await self.context.model_profile_repo.save(model)
+        profile = await self.setup.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Answer briefly.", model_profile_id=model.id,
+        ))
+        for shadow, port, skip in [(True, 11434, True), (True, 11435, False), (False, 11434, False)]:
+            with self.subTest(shadow=shadow, port=port), patch.dict(os.environ, {
+                "MAIN_AGENT_ROUTER_ENABLED": "true",
+                "MAIN_AGENT_ROUTER_SHADOW_MODE": str(shadow),
+                "MAIN_AGENT_ROUTER_FAST_PATH_ENABLED": "false",
+                "MAIN_AGENT_ROUTER_CACHE_ENABLED": "false",
+                "MAIN_AGENT_ROUTER_MODEL_PROFILE_ID": "router-model",
+                "MODEL_PROVIDER_ALLOWED_HOSTS": "localhost",
+            }):
+                reset_settings_cache()
+                LocalClient.structured_calls = 0
+                await self.context.model_profile_repo.save(model.model_copy(update={
+                    "id": "router-model", "model": "smaller", "base_url": f"http://localhost:{port}",
+                }))
+                _, _, metadata = await self.service._resolve_direct_reply_routing(
+                    profile=profile, model_profile=model, conversation=None, conversation_id="test",
+                    user_message="Check the Study sensors.", tools=[],
+                )
+                self.assertEqual(LocalClient.structured_calls, 0 if skip else 1)
+                if skip:
+                    self.assertEqual(metadata["shadow_evaluation"], "omitted_for_shared_ollama_endpoint")
+
     async def test_typed_shadow_skips_speculative_inference_on_the_reply_ollama_profile(self) -> None:
         with patch.dict(os.environ, {
             "MAIN_AGENT_ROUTER_ENABLED": "true",

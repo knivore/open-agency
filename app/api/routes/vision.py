@@ -9,7 +9,7 @@ from typing import Optional
 
 from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import resolve_current_user_if_present
-from app.vision.vision_client import VisionClient
+from app.vision.vision_client import VisionClient, VisionConfigurationError
 
 
 class AnalyseSnapshotRequest(BaseModel):
@@ -30,7 +30,10 @@ def create_vision_router(context: Optional[ApiContext] = None) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="imageBase64 must be valid base64") from exc
-        result = VisionClient().analyse_image(image_bytes, media_type=payload.media_type, question=payload.question)
+        try:
+            result = VisionClient().analyse_image(image_bytes, media_type=payload.media_type, question=payload.question)
+        except VisionConfigurationError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
         return {"analysis": result}
 
     return router

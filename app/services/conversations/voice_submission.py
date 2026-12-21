@@ -24,9 +24,14 @@ _STOP_PREFIX = re.compile(
 )
 
 
-def split_spoken_stop(text: str) -> tuple[str, str | None] | None:
+def split_spoken_stop(text: str, *, wake_name: str = "") -> tuple[str, str | None] | None:
     """Recognize a Stop command followed by a separate instruction."""
     text = text.strip()
+    # A recognizer can insert punctuation around the configured wake name.
+    # Never strip an arbitrary addressee from someone else's command.
+    if wake_name.strip():
+        name = re.escape(wake_name.strip())
+        text = re.sub(rf"^(?:hey[\s,.!?]+)?{name}[\s,.:;!?–—-]+", "", text, count=1, flags=re.I)
     # Only called for a targeted interruption. Speech recognition can split
     # repeated Stops or a trailing "please" into separate sentences.
     pos = 0

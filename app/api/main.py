@@ -22,6 +22,7 @@ from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import resolve_current_user
 from app.api.routes import create_api_router
 from app.api.routes.voice_companion import VOICE_COMPANION_PATHS, create_voice_companion_router
+from app.api.routes.modules import ASSETS as MODULE_ASSETS
 from app.core.config import get_settings
 from app.core.time import utc_now
 from app.modules.registry import validate_expected_optional_modules
@@ -46,7 +47,7 @@ from app.services.main_agent_workflow_monitor import MainAgentWorkflowMonitorSer
 from app.services.recorded_speech import (
     TranscriptionUnavailable,
     local_transcript_preview_available,
-    warm_local_transcription_model,
+    recheck_address_audio, warm_local_transcription_model,
 )
 from app.services.streamed_speech import PiperStandby, warm_speech_cues
 
@@ -93,7 +94,7 @@ def _is_public_http_request(request: Request) -> bool:
     path = request.url.path.rstrip("/") or "/"
     if request.method.upper() == "OPTIONS" or path in PUBLIC_API_PATHS:
         return True
-    if request.method.upper() == "GET" and path in VOICE_COMPANION_PATHS:
+    if request.method.upper() == "GET" and (path in VOICE_COMPANION_PATHS or path in MODULE_ASSETS):
         return True
     # Webhook trigger tokens and optional signatures authenticate these exact ingress routes.
     if request.method.upper() == "POST" and path.startswith("/triggers/webhooks/"):
@@ -418,6 +419,7 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                     app.state.piper_standby = PiperStandby()
                     async with asyncio.TaskGroup() as speech:
                         speech.create_task(warm_speech_cues())
+                        speech.create_task(asyncio.to_thread(recheck_address_audio))
                         speech.create_task(app.state.piper_standby.maintain())
                 except TranscriptionUnavailable:
                     # Voice requests retain their normal retry and error handling.

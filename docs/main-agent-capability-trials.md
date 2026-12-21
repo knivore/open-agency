@@ -9825,3 +9825,3195 @@ The eight regression suites passed 100 tests. Local evidence lives under
 `%LOCALAPPDATA%\OpenAgency\voice\gpu-idle-20261214`. See `v12.jsonl`, `v13.jsonl`,
 `big12.jsonl`, paired logs starting with `v13-`, `paired12-` and `big12-`,
 `original_cues.log`, `prepared_cues.log`, `loadspeech-overlap.log` and `finaltests.log`.
+
+## Resuming paired browser audio (2026-12-20)
+
+The trial paired Chromium with a disposable Agency backend on loopback. It used the
+real wake worker, a synthetic microphone, Faster Whisper small.en, local Ollama
+`qwen3.8:27b` with reasoning off, a 12,288-token window and Jarvis Piper. The trial
+used the repository Main Agent instructions. The first fixture displayed “Hey Main”
+and ignored “Hey JARVIS”. Setting the disposable Main Agent **profile** name to
+JARVIS and pairing again selected the expected wake detector.
+
+With the reply AudioContext suspended during capture, the original browser recognized
+“What is 2 plus 2?”, displayed 4 and made no speech request. It showed no error.
+After the change the same suspension recovered. The browser requested PCM and
+scheduled its first audio 2.02 s after submission. A separate tap on the browser's
+output recorded the wake tone and reply. A local transcription of the reply read 4.
+These times exclude the pause before submission and physical device playback.
+
+The input contained a second clause after about 960 ms of quiet. The original
+880 ms cutoff dropped “Give me just the answer.” The browser now allows 1,120 ms
+of quiet once speech exceeds 880 ms. Short utterances retain the earlier cutoff.
+Both revised trials kept the complete question and produced two distinct turns.
+
+| Second request | Wake tones | Saved answers | Captured speech transcribed locally |
+| --- | ---: | --- | --- |
+| “Now add three to that number” | 1 | 4 then 7 | “I got your four, seven.” |
+| Repeat “Hey JARVIS”, then the same request | 2 | 4 then 7 | “Four. Seven.” |
+
+In the first run the receipt started about 0.49 s before the answer was ready and
+was cut short. In the second run the browser received the two PCM responses 2.12 s
+and 2.15 s after submission. Both trials suspended output on each recording and ended
+in follow-up listening. A different synthetic utterance, “Now add three to that answer.
+Say only the number,” failed twice. The transcript began “Now I'm free” and the model
+repeated 4. On the original WAV, base.en, small.en and large-v3-turbo all made the
+same substitution. All three recognized the shorter alternative. No recognizer
+default or phrase-specific correction was applied.
+
+With resumption denied, a file played automatically in the desktop trial. Denying
+file playback too surfaced **Play reply** at 390 × 844. One tap played the file
+and returned to listening without another submission. At 1280 × 800 a request to
+read scores.csv reached a terminal review. The browser fetched a pending-only WAV,
+played it and honored **Stop this request**. No command was approved. The browser
+tests used Playwright 1.59.1 and synthetic inputs. Physical phone, glasses and
+speaker results remain open.
+
+Run `node --test tests/voice_companion_playback.test.mjs tests/live_camera.test.mjs`
+for the seven regression checks. All passed, including cancellation during resume,
+pending review replay and a restored tab staying quiet. The eight Python suites
+passed 102 tests with the working tree's app, tests and setup scripts mounted.
+The first run used the image's older setup script and failed three setup tests.
+Local evidence under `%LOCALAPPDATA%\OpenAgency\voice\companion-playback-20261220`
+includes `baseline.log`, `mobile.log`, `final-notice.log`, `final-desk-review.log`,
+`follow-new.log`, `repeat-new.log`, `two-speech.log`, `models.log`, `node.log`,
+`worktree-regressions.log` and the captured WebM files.
+
+## Finishing the spoken receipt before an answer (2026-12-20)
+
+The paired browser used to cut off the receipt when the next message arrived.
+With the configured Jarvis Piper voice, “Request received” took 1.149 s, down from
+3.135 s for the previous two sentences. The fixed phrase stays tied to the accepted
+voice transcript and uses the same authorization. All clients requesting
+`progress=received` get the shorter phrase. The playback sequencing below applies
+to the browser companion.
+
+A new result displays immediately. Audio that has already started can finish first
+for up to 1.6 s. A result skips a receipt that is still loading. The event stream
+keeps processing approvals and cancellations. An explicit Play, a new wake, a
+request switch or Stop takes priority. The browser drops a queued prompt if the
+owner has already decided.
+
+The test used Playwright 1.59.1, Chromium at 390 × 844 and 1280 × 800, a synthetic
+microphone, an isolated paired backend, local Faster Whisper small.en, Jarvis Piper
+and Qwen3.8 27B. The browser captured its Web Audio output and measured buffer
+scheduling against the audio clock. In the controlled runs, the browser held incoming
+turn events for at least 280 ms after the first receipt buffer started. This exercised
+overlap with a real answer. The ordinary run had no event delay.
+
+| Trial | Observation |
+| --- | --- |
+| Ordinary answer | The answer appeared 540 ms into the receipt. Its first buffer started 232 ms after the receipt ended. |
+| Controlled answer | The answer appeared 613 ms into the receipt. The complete receipt was followed by a 211 ms gap and the answer. |
+| Stop | A click about 45 ms after the receipt began stopped the scheduled source. There was no answer audio request. |
+| Follow-up | The first answer was 4 and the second was 7. The browser scheduled a complete receipt and both answers with no playback cuts. |
+| Reviewed scores | The complete receipt ended 29 ms before the approval prompt began. The answer started after the decision. |
+
+For the scores trial, pair a fresh conversation with an isolated terminal. Place
+`scores.csv` in its working directory with header `team,points` and three rows
+`blue,8`, `red,12` and `green,17`. Ask by voice to read the file and total all teams.
+The test owner verified the origin and allowed one literal `cat scores.csv`. The
+command exited 0. The receipt contained each row, and the assistant message on
+the same turn said “The total is 37.” The first checker expected a trailing newline
+that the terminal display strips. The repeat checked the complete displayed rows.
+Independent transcription of the browser audio recovered the full receipt, approval
+and Stop instructions, and the correct total. No playback source was stopped early.
+
+Whisper heard “full” for the number 4 after the receipt in two clips. Isolating
+the answer yielded 4 in both. On the two-turn recording it heard “Request received,
+4-7.” Physical listening and microphone acceptance remain open.
+
+The local backend was idle and already at the current migration when restarted.
+It returned HTTP 200 on health, loaded local speech and kept the private camera
+network. The backend and the phone relay served identical HTML and JavaScript.
+The live voice trials themselves used disposable conversations on a separate
+server. No paired phone or glasses participated.
+
+All 13 Node tests in `tests/voice_companion_playback.test.mjs` and
+`tests/live_camera.test.mjs` passed. They include the 1.6 s timeout, manual
+replay, correction, tab switch and review resolution during a receipt. The eight
+Python regression suites passed 102 tests. Local evidence lives under
+`%LOCALAPPDATA%\OpenAgency\voice\companion-receipt-20261220`. Inspect
+`phrases.log`, `ungated.json`, `early.json`, `halt.json`, `follow-new.json`,
+`verified-review.log`, `verified-review.json`, `verified-review-reply.wav`,
+`verified-spoken.log`, `node.log`, `regressions.log`, `backend-reload.log` and
+`relay.log`.
+
+### Checking model selection across two voice requests
+
+The [runner test](../evals/README.md#compare-cold-idle-and-competing-voice-requests)
+used the resident 27B model as the backup and 9B as the primary in the disposable
+profile. This avoided displacing the installed runner. Both competing requests in
+`runner.log` returned the correct result. The reviewed one failed its model-selection
+check because the test required a deferral before preload and saw selection at
+dispatch. The original run did not record the preparation stage during capture.
+
+The benchmark now records that stage and requires evidence of a live backup listing.
+It accepts the dispatch transition only after observing a deferral to the backup
+during capture. It still rejects any request to the primary in this scenario.
+No runtime model routing changed. With `--competing simple reviewed` in
+`rechecked.log` the second request began during the earlier deferral and reached
+dispatch after the 15 s cooldown. Agency checked placement again and used 27B for
+all three calls. The competitor produced 143, 261 and 261 text chunks during those
+calls. Both cases passed.
+
+| Server timing from speech commit | Simple under load | Reviewed under load | Reviewed without competitor |
+| --- | ---: | ---: | ---: |
+| Receipt begins | 2.250 s | 2.935 s | 2.903 s |
+| First approval begins | — | 6.826 s | 3.742 s |
+| Final answer begins | 6.019 s | 27.515 s | 7.400 s |
+| Potential receipt overlap | 0 ms | 0 ms | 310 ms |
+
+The last column is a separate run (`boundary.log`) with an earlier placement
+check 13.95 s before starting the voice fixture. It selected the resident runner
+before preload. These are single observations with automated review decisions.
+Each reviewed run executed `which picnic` once and recovered by running `cat menu`
+once. Both spoke the verified lunch, tomato soup, and rejected the resolved review
+audio with HTTP 409. The 310 ms figure estimates how much of the 1,149 ms receipt
+would still be playing when approval audio became available on the server.
+Measuring the actual audible delay requires a device trial.
+
+### Voice priority after approval (2026-12-20)
+
+The [review trial](../evals/README.md#compare-inference-during-approval-reviews)
+ran in a disposable backend against the resident Windows Ollama Qwen3.8 27B
+runner with a 12,288-token window and reasoning off. The fixture paired a test
+device, committed synthetic speech and waited 1.5 seconds at each of two reviews.
+Each completed turn verified the failed lookup and menu read once each, rejected
+stale review playback with HTTP 409 and spoke the correct lunch, tomato soup.
+The counts below cover the three completed voice calls. Times start at recording
+commit and include the three seconds of simulated review.
+
+| Run | First approval audio | Final audio | Competing chunks during successive calls | Voice input / output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Quiet | 2.753 s | 7.533 s | — | 5,209 / 77 |
+| Independent client | 2.624 s | 11.400 s | 3 / 143 / 146 | 5,212 / 77 |
+| Agency before | 2.149 s | 10.301 s | 0 / 153 / 146 | 5,206 / 77 |
+| Agency after | 2.477 s | 7.531 s | 0 / 10 / 10 | 5,212 / 77 |
+
+The earlier scheduler yielded once at capture and failed the two post-approval
+interruption checks. The revised scheduler yielded three times, including after
+both approvals. Background output resumed while each review was pending and a
+complete generation finished after the reply. Further trials reached final audio
+at 7.343 and 7.736 seconds. The earlier code took 10.589 and 22.869 seconds in
+other trials. GPU load varied, so these are individual observations. One replay
+transcript misheard the command name while retaining the correct lunch.
+
+In a separate Stop run, the owner stopped the turn at the second review. Exactly
+one receipt remained. Late approval returned HTTP 409 and the background job
+finished. The backend tests also interrupt an active voice continuation and
+verify that fresh input takes precedence and a stopped schedule cannot restart.
+
+Priority covers local inference on one Agency event loop. It releases during
+human review and tool execution. The counting stream exercises the same scheduling
+function as a job. Independent clients can still delay the answer. Interrupted
+inference starts over and can spend additional tokens. These measurements show
+lower waiting time, with no evidence of overall token savings from scheduling.
+They measure samples ready at the server. Hardware playback and spoken Stop
+remain separate acceptance checks.
+
+Local evidence under `%LOCALAPPDATA%\OpenAgency\voice\voice-managed-20261220`
+includes `quiet.log`, `external.log`, `old.log`, `new.log`, `stop.log` and
+`regressions.log`. The pre-change runs used saved copies of the two runtime files.
+
+### Scheduled work across three voice turns (2026-12-20)
+
+The [burst trial](../evals/README.md#measure-retries-between-spoken-requests) used
+three synthetic recordings, a paired WebSocket and local Piper playback verified
+by transcription. A scheduled workflow received one approved read of a synthetic
+venue. The fixture supplied the read proposal. Local Ollama generated 40 labels
+from the receipt while answering the spoken requests. Worker responses streamed
+in this test to allow measurement of cancelled output. The production scheduler
+still uses its existing Ollama transport.
+
+Previously the worker immediately tried again whenever voice released the model.
+After a cancellation it now waits for one second without foreground requests or
+spoken approval replies. Another turn resets that interval. Initial dispatch,
+voice and typed replies skip this delay. Stop remains active throughout the wait.
+
+| Model and scheduler | Attempts | Restarts between turns | Discarded visible tokens | First worker request to final result |
+| --- | ---: | ---: | ---: | ---: |
+| 27B earlier, two runs | 4, 4 | 2, 2 | 148, 78 | 11.89 s, 10.27 s |
+| 27B initial revision, two runs | 2, 2 | 0, 0 | 56, 26 | 11.45 s, 11.31 s |
+| 9B earlier, warm | 4 | 2 | 134 | 11.22 s |
+| 9B revised, warm | 2 | 0 | 92 | 12.09 s |
+
+Both versions returned the three phrases correctly, produced all 40 labels and
+kept one receipt and the owner's private approval notice. The 9B test used an
+isolated Windows Ollama server with CUDA 13 and a 12,288-token window. The full
+warm workflow took 11.31 s before and 12.17 s after. The revised run spent about
+0.86 s longer finishing the job. The first cold run took 19.05 s including model
+startup. The 27B trials used the resident server and the first implementation of
+the delay. The final implementation counts from the first observed idle poll.
+
+The 9B baseline discarded 82 visible tokens on the initial interruption and
+another 29 and 23 on the two retries. The revised run discarded 92 on the first
+interruption and avoided both additional attempts. These estimates come from
+re-tokenizing the received text. The complete reply counted 230 visible tokens
+against 231 reported by Ollama. The estimates exclude in-flight generation and
+prompt processing. Avoiding two restarts does not guarantee a faster workflow.
+Under uninterrupted foreground demand, a scheduled job can still wait indefinitely.
+
+Local evidence in `%LOCALAPPDATA%\OpenAgency\voice\voice-burst-20261220` includes
+`before.log`, `before2.log`, `after.log`, `after2.log`, `old9.log`, `warm9.log`
+and `new9.log` (cold). The initial 27B runs measured correctness. The 9B test
+also requires zero restarts between turns, which the earlier code failed.
+
+The 27B approval trial passed with 1.5 s between reviews. A separate Stop run
+retained one receipt and rejected late approval but could not prove competing
+output during review. On 9B the counting task ended after 20 tokens, so it also
+failed to prove interruption. With the longer label prompt and 2.5 s per review,
+9B yielded at both approvals and returned tomato soup. A second run stopped before
+the read and rejected the late decision. Both background jobs finished. See
+`review.log`, `review-stop.log`, `stop9.log`, `labels.log` and `stoplabels.log`.
+All four upload and WebSocket resume and Stop cases passed in `original.log`.
+
+### Listening while speaking (2026-12-21)
+
+The [overlap trial](../evals/README.md#check-speech-during-a-reply) used an isolated
+local Qwen3.5 9B server, Faster Whisper small.en and Jarvis Piper. The current
+answer was about a train time and a meeting location. Each set included echoes,
+a wake name alone, side questions, a request for quiet, Stop and corrections.
+
+| Check | Result |
+| --- | --- |
+| Text decisions | 12 of 12 |
+| Piper recordings | 11 of 12 initially, 12 of 12 after tolerating a number transcribed as digits |
+| eSpeak input mixed with Piper at 8% amplitude | 12 of 12 decisions |
+| Desktop preview with the saved reply | 12 of 12 |
+| Paired WebSocket with the same reply | All nine ignore or quiet decisions left only the original message |
+| Deliberate paired interruption | One new user message and “tomato soup” in text and verified Piper playback |
+
+The mixed audio recognizer turned the wake name by itself into “Thank you for
+watching!” That clip was ignored. A completed reply treats standalone Stop as
+quiet. A running turn uses the existing targeted Stop path. Desktop playback
+tests checked ignored speech, delayed screening, a closed microphone, unavailable
+recognition, an intentional request and pause. The paired checks cover the
+decision and preservation of chat history. They do not establish speaker identity
+or prove acoustic echo cancellation in a room.
+
+Local logs in `%LOCALAPPDATA%\OpenAgency\voice\voice-burst-20261220` include
+`text.log`, `pcm.log`, `pcm2.log`, `mixed.log`, `paired.log`, `voice-regressions.log`,
+`paired-final.log`, `finalfe.log`, `playback-all.log` and `android-screened.log`. Android debug assembly
+and lint completed with two existing platform compatibility warnings. A physical
+device trial should include both the phone speaker and the intended glasses.
+
+### Answers arriving during speech (2026-12-21)
+
+The paired browser displayed the final answer but never requested audio when it arrived
+during recording. Chromium reproduced this with a synthetic microphone and the real
+companion audio worklet. The test supplied a wake event, a paired stream, four seconds
+of PCM and a delayed screening result. Before the fix the trace showed zero speech
+fetches, even after the side speech was ignored.
+
+| Trial | Observed result |
+| --- | --- |
+| Chromium, 1024 × 760, result arriving during capture | One speech fetch. Ignore played the full four seconds. Quiet cut playback once after the decision. |
+| Chromium, 390 × 844, speech beginning during playback | Both decisions preserved playback while recording. Only quiet stopped the speaker. No browser errors or horizontal overflow. |
+| Android 35 emulator, screen off, CPU profile | The wake phrase and a question directed to Sarah left the answer audible. The GPU judge was unavailable, so ambiguous input defaulted to ignore. Stop silenced the completed answer. |
+| Android 35 emulator, screen off, GPU profile | The server released the answer 0.20 seconds after another recording opened. The audio response began 3.09 seconds before the ignore decision. A second wake and Stop silenced the answer. |
+
+For both native runs the disposable HTTPS service used the local wake models, Whisper
+small.en, Qwen3.5 9B and Jarvis Piper. The test asked for two plus two and a long
+explanation, then injected the wake phrase and “Sarah, could you pass me the water?”
+followed by another wake and “Stop.” Only one user message remained. Transcribing
+the emulator output recovered the receipt, “the sum is four” and the continuing
+explanation. Both runs ended with more than 2.5 seconds of silence before muting.
+This silence duration measures the end of the recording, not interruption latency.
+The GPU run held the final stream event until the second microphone connection.
+Only the fixture APK trusted the disposable certificate.
+
+The companion and camera suites passed 19 tests. The web workspace and worklet
+passed 91 tests, including a delayed decision during the transition to the answer
+and speech starting in the last 120 ms. TypeScript and scoped ESLint passed.
+The regular Android debug APK verified with apksigner. Lint reported two existing
+warnings. Physical speakers, two people in a room and Bluetooth routing remain open.
+
+Local evidence under `%LOCALAPPDATA%\OpenAgency\voice\duplex-browser-20261221`
+includes `early-before.log`, `early-after.log`, `mobile-ignore.log`, `mobile-quiet.log`,
+`early-quiet.log`, `native/verified-playback.json`, `native/during-capture.json`,
+`native/capture-timing.log`, the two emulator WAV files and their audio checks.
+
+### Addressing the assistant during a terminal review (2026-12-21)
+
+The first local Qwen3.5 9B probe treated “Hey Jarvis, stop” as a new request.
+“Stop, Sarah, that is my chair” was parsed as Stop with a follow-up. Both would
+have changed the wrong part of the interaction. The paired profile's spoken
+name can differ from the internal agent name. Agency now uses the spoken name
+in recognition and command handling. The local decision checks ambiguous speech
+before allowing a targeted cancellation. A mismatched Stop target receives 409.
+
+The [schedule trial](../evals/README.md#check-speech-during-a-reply) paired a
+disposable owner and opened a terminal review with synthetic eSpeak NG audio.
+The first transcription joined “cat agenda” as “catagenda.” The proposed
+command was `cat agenda` and never ran. Two Piper recordings addressed to Sarah
+and a request for quiet left both the pending review and all message IDs unchanged.
+“Hey Jarvis, stop and use the terminal to run cat schedule instead” replaced the
+review once. Retrying the recording reused the replacement. The old approval
+prompt was no longer playable. Only the reviewed schedule read executed.
+
+The tool receipt matched the corrected turn and the complete file. The spoken answer
+gave 10:30 AM. After file removal the recorded follow-up recovered 24 chairs.
+The paired PCM and file versions of each reply had identical sample hashes and
+both were checked by local transcription. Retrying the upload left history intact.
+
+Adding Stop to Whisper's vocabulary caused false cancellations on “Top” and “Shop.”
+An unpunctuated name alone caused a missed Stop in mixed audio. The selected hint
+contains only the spoken name as a complete sentence. Recognition is still imperfect.
+The paired full decoder heard “Stop signs are red” as “Stop signs or read,” which
+caused a false turn in an earlier build. The text suite retains this exact transcript.
+
+| Final check | Result |
+| --- | --- |
+| Text, including a two-word wake name | 37/37 on three runs |
+| Piper speech and mixed speech | 20/20 each |
+| Owner preview with the saved reply | 20/20 decisions |
+| Paired voice | 17 clips left the original history intact. An intentional interruption created one user message and verified spoken “tomato soup.” |
+| Server tests | 242 passed, including two reviews, a mismatched target, retry and a correction to completed speech |
+
+An exploratory comparison missed “Could you repeat what you just said about
+the delivery?” once with the name Blue Jay. The saved suite passed this case
+three times. Keep it in natural speech testing. “Top” and “Shop” sometimes
+became “Tom” in mixed audio. Those clips were ignored. The scores measure
+decisions. They do not establish perfect transcription or speaker recognition.
+All trials used generated input and the isolated local runner at 12,288 tokens.
+
+Evidence in `%LOCALAPPDATA%\OpenAgency\voice\voice-target-20261221` includes
+`before.log`, `hints.log`, `trace.log`, `evaluate.log`, `text4.log` through `text6.log`,
+`audio4.log`, `mixed4.log`, `paired4.log`, `review4.log` and `regressions4.log`.
+
+## Choosing a file while the assistant speaks (2026-12-21)
+
+The original ambiguous-plan test passed when the user could hear a question but neither
+direction survived transcription. Whisper heard “picnicbunnies” and “less.” The saved text
+was correct. Piper now says the separators in standalone and inline filenames and reads
+TXT as “text file.” Both east and west survived the same paired playback check. The test
+now requires both labels in the audio. In other runs 27B sometimes proposed a folder
+listing before the requested program check. The fixture refused those proposals.
+
+In the [travel trial](../evals/README.md#recover-after-a-missing-program-in-paired-voice),
+the user asks about a missing ledger program and a pickup location without supplying
+commands. On the first run the model proposed reading both plans. The reviewer refused.
+Agency now uses the program check and subsequent directory listing to remind the model
+to clarify an ambiguous choice even when the request uses different wording. This adds
+no tool or permission. The stricter test checks the two days in spoken order, feeds the
+question back as echo, then mixes it at 8% amplitude with separate clips of an aside
+to Sarah and the user's answer. The original answer is replayed once with the same ID.
+
+Local qwen3.8:27b ran with a 12,288-token window, temperature zero and reasoning off.
+Each row used a disposable paired chat, small.en and Jarvis Piper. Times in seconds
+run from the first commit to complete question audio, then from choice commit to first
+server PCM including replay and automated review. Tokens sum the reported input and
+output across model calls, including interruption decisions.
+
+| Voice and answer | Question | Reply | Tokens | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| en-us, first option | 12.691 | 3.403 | 12,785 | Maple Hall |
+| en-us, weekday | 6.248 | — | 8,463 | Heard “private ones” and ignored the choice |
+| en-us, first option | 7.114 | 4.163 | 12,771 | Maple Hall |
+| en-us+f3, weekday | 10.371 | 3.445 | 12,767 | Maple Hall |
+| en-us+f3, weekday repeat | 9.892 | 3.545 | 12,767 | Maple Hall |
+
+All five runs ignored echo and the aside without changing chat history. Each completed
+run reused the review on retry, read only Friday's plan, checked its exact contents and
+spoke the correct location. The failed run stopped at the listing. Adding filename hints
+to Whisper recovered Friday on two clips but made Stop sound like Top on both. We kept
+the existing wake-name hint. Rejection and Stop each left only the lookup receipt and
+returned HTTP 409 on late approval.
+
+Before the change, the 27B interruption check missed two corrections and two requests
+to repeat. The final check passed 43 of 43 text cases and 20 of 20 mixed speech cases.
+The speech and conversation suites passed 243 and 135 tests respectively. Synthetic
+mixing cannot establish performance with room acoustics, physical glasses or natural
+voices. Keep human listening and the smaller model rerun open.
+
+Local evidence under `%LOCALAPPDATA%\OpenAgency\voice\voice-recovery-20261221` includes
+`baseline.log`, `first.log`, `variants.log`, `text4.log`, `mixed.log`, `choices.log`, `pcm.log`,
+`trip.log`, `alternate.log`, `repeat.log`, `main.log` and `verified.log`. Listen to
+`clips/trip-1.wav` before reading the transcript and compare the answer in `clips/trip-2.wav`.
+
+## Rechecking a short answer during playback (2026-12-21)
+
+Small.en heard “the private ones” in place of “the Friday one” on three saved speaker
+clips. Switching off voice activity detection, removing the name hint and switching
+to greedy decoding each left the error in place. Adding 50 ms of silence at the
+beginning recovered Friday. Applying it to every overlapping recording also changed
+“Hey Jarvis, stop” into “Change are missed. Stop.” This failed the mixed speech test.
+
+Keep the original decode for direct commands and ordinary replies. For a short answer
+to a question, try the alternate alignment locally if the recording starts with sound.
+The second transcript can replace the first only with a higher average log probability,
+the same first word, and a single changed word supported by the spoken question.
+A word already in the question cannot be replaced. The recording used for retry
+identity is unchanged. The check can cost a second local recognition pass. It uses no
+extra LLM call. Echo detection now compares with spoken filenames as well as chat text.
+
+The [offline replay](../evals/README.md) used the previous trial's `trip-3.wav`,
+`paired-1.wav` and `trip-1.wav` with synthetic en-us speech. A second voice,
+en-us+f3, repeated the first clip. Each clip had six phrases and two recognizers.
+The first transcript passed 42/48 keyword checks. The selected transcript passed
+48/48, including all eight standalone Stop checks. These scores cover key words
+only. For example, the second voice's “first one, please” became “first one's clean.”
+
+On the local Qwen3.5 9B runner, a failed ledger check initially led to a claim about
+two plans before the model listed the folder. Even after listing, it asked for
+permission a second time. Agency now checks folder-based fallback requests and
+puts a short reminder beside the spoken clarification immediately following a
+verified directory listing and a question. The model still supplies the command
+and the reviewer still decides. The final run checked the requested executable
+first in all five cases. It read only the selected Friday file, used the same
+review after replay and spoke Maple Hall for both the weekday and ordinal replies.
+
+| 9B paired case | First reply PCM, seconds | Reported input and output tokens |
+| --- | ---: | ---: |
+| Weekday choice | 3.825 | 12,145 |
+| First listed choice | 3.781 | 14,310 |
+| Search for one matching plan | 5.541 | 9,827 |
+| Ask which of two plans to read | 4.154 | 5,379 |
+| Installed program, no fallback | 2.795 | 3,147 |
+
+The first two timings start at the choice commit. The question audio completed
+9.568 and 5.714 seconds after the opening commit. Other timings start at the
+opening commit. Tokens include all calls in each case. These are individual
+synthetic runs with immediate owner reviews, local Ollama, reasoning off,
+12,288 context tokens, Faster Whisper small.en and Jarvis Piper.
+
+9B passed 20/20 mixed decisions. In the paired test all 17 non-request recordings
+left history unchanged and a directed request produced one new message and spoken
+“tomato soup.” The separate text test passed 41/43. “Sarah, Friday, please” and
+“The private one, please” were interpreted as requests during a choice. Retain
+both cases and repeat with people in the room before accepting hands-free use.
+
+27B passed 43/43 text and 20/20 mixed decisions including “Hey Jarvis, stop.”
+The first recovery run refused `command -v ledger && ledger --version`. The
+disposable fixture now accepts that exact probe after confirming the executable
+is absent. It requires a nonzero lookup with empty output. The version command
+never ran. The weekday and ordinal repeats each read only the selected plan,
+reused its review and spoke Maple Hall. First PCM after selection took 4.801 and
+4.274 seconds respectively. Search and the positive Python lookup passed too.
+In both unscripted ambiguous picnic trials the model proposed a listing before
+the required lookup. Neither listing ran. Supplying just the first probe made
+the rest of the journey pass. Keep the live result at 4/5 across the two runs.
+
+The backend suite passed 407 tests. The backend and companion returned HTTP 200
+after the idle restart. The primary 27B model was resident again. No physical
+microphone or listener participated. Local evidence under
+`%LOCALAPPDATA%\OpenAgency\voice\voice-decoder-20261221` includes `guard.log`,
+`otherVoice.log`, `paired9b.log`, `verify9.log`, `verify27.log`, `confirm27.log`,
+`control27.log`, `verifyText9.log`, `verifyText27.log`, `verifyMixed9.log`,
+`verifyMixed27.log` and `finalsuite.log`.
+
+## Prerequisites and spoken choices (2026-12-21)
+
+We asked the assistant to check whether a program existed, then consult a local
+source only if the program was missing. In the ambiguous case the speaker
+explicitly asked to choose between two plans. The trial checked the order of
+the actual terminal receipts and refused any premature file read.
+
+On qwen3.8:27b we compared first proposals with the same two tool schemas.
+Direct Ollama used 941 input tokens and 84 output tokens on one ambiguous
+request. It searched the capability catalog and proposed a listing, skipping
+the executable check. Agency with the previous reminder sometimes checked
+correctly but listed first on three repeated comparisons. With the shorter
+reminder all three proposals checked the executable first. Across eight
+matched requests the previous and shorter reminders used 12,490 and 12,394
+input tokens respectively, saving 12 per request. Including output, the sums
+were 12,777 and 12,660. These are first calls only. The comparison did not
+execute commands or establish that Agency is cheaper than direct Ollama.
+
+The first live 27B series passed 11/11. After refining how a listing and a
+spoken selection reach the model, the next series passed 9/11. The fixture
+declined two compound checks before execution. We added exact probe forms
+to the disposable reviewer and checked all 15 composite receipts, including
+refusal of additional commands. All three fresh repeats checked for the
+executable before listing. They used `command -v picnic || which picnic`
+with an explicit missing-program message. This satisfies ordering but differs
+from the literal command requested. Two asked which plan to read. One proposed
+reading both files and failed review. Neither file was opened in that case.
+
+On qwen3.5:9b an earlier run asked the user to identify a uniquely matching
+file. Another gave a pickup location without reading the plan. A diagnostic
+replay also proposed the other file for “first.” Five focused candidate
+trials passed, including the unique match, the ambiguous question, a weekday
+choice and two ordinal choices. Every choice ignored echo and the aside,
+reused the review on replay, read only the Friday file and spoke Maple Hall.
+First audio after the choice commit took 3.71–3.88 seconds with immediate
+test approvals. More runs with different spoken orders are needed.
+
+A further full 27B run passed 10/11. It checked the program before listing
+on all three ambiguous requests but again tried to read both plans on one.
+The reviewer refused. We restored the earlier instruction to ask before
+opening any of several matches and retained the shorter guidance for the
+initial check and spoken selection. The five 9B results above precede that
+restoration. Retest the unique match on 9B.
+
+With the restored listing guidance, all six fresh paired 27B trials passed.
+Three independent ambiguous requests checked for the executable, listed the
+folder, asked which file to read and opened neither. The single matching
+lunch plan yielded apple pie. Both travel selections ignored the aside and
+the echo, reused the review on retry and read only the Friday file. First PCM
+after the weekday and ordinal choices took 4.67 and 4.57 seconds respectively.
+
+## A disputed name during playback (2026-12-21)
+
+The 27B resident model passed 45/45 text decisions. Adding a second voice over
+the question exposed a false interruption that text alone missed. Desktop
+preview decoded “Sarah, Friday, please” as “Error, Friday, please.” The second
+pass heard Sarah with higher confidence. With the alternate speaker, both
+the preview and paired recording showed this disagreement. The first mixed
+run passed 27/28. The paired recognizer correctly heard Sarah with the first
+speaker even on the initial pass.
+
+When a more confident second pass disagrees on a possible leading name before
+the same selection, the recognizer can mark the addressee uncertain. The
+preview and paired endpoint both keep speaking without calling the judge or
+creating a new turn. The test retains the original transcript for diagnosis.
+No new decoding pass or tool was added. The first mixed replay passed 28/28.
+The separate API test checks both paths with the disagreement flag set,
+including unchanged conversation history and zero calls to the judge.
+
+The second eSpeak voice (`en-us+f3`) passed 26/28 mixed decisions and
+correctly ignored the same disputed name. It rendered “Stop” as “Tom”
+and “the second one” as “the second one is…”. Both were ignored. Neither
+triggered the disputed-name check. “Hey Jarvis, stop” worked for both voices.
+Keep the physical Stop control available. No human listener, microphone,
+Bluetooth glasses or actual room echo participated in this run.
+
+The offline backend suite passed 408 tests. The two sections above use
+qwen3.8:27b and qwen3.5:9b on local Ollama, 12,288 context tokens, reasoning
+off, Faster Whisper small.en and Jarvis Piper. See the recovery and overlap
+commands in [the evaluation guide](../evals/README.md). Local evidence under
+`%LOCALAPPDATA%\OpenAgency\voice\voice-prerequisite-20261221` includes
+`compare.log`, `layout.log`, `first.log`, `verify9.log`, `diagnose.log`,
+`final9.log`, `proof.log`, `confirm.log`, `final27.log`, `release27.log`,
+`text27.log`, `mix27.log`, `hear.log`, `guard27.log`, `guardOther27.log`
+and `overlapsuite.log`.
+
+## Short speech over playback (2026-12-21)
+
+We saved four synthetic Jarvis Piper answers and four questions and mixed each
+with a second speaker. Previously the alternate eSpeak voice saying “Stop”
+produced “Tom” on all four answers. On the four questions, “the second one”
+became “the second one is…”. Lowering the trailing playback by 20 dB restored
+all eight short transcripts with Faster Whisper small.en. This comparison used
+the same audio for each recognizer input and did not suggest command words.
+
+Applying this to longer phrases changed a named Stop into a question. The
+shipped filter only acts on short foreground speech spanning at most one second.
+It keeps 60 ms after the last loud frame and attenuates a sustained quiet tail
+on a copy. The independent recognition pass still has the original samples.
+Disagreement on an isolated possible addressee can now prevent an interruption
+regardless of which recognition pass had the higher score.
+
+On local qwen3.8:27b both eSpeak voices passed 29/29 mixed decisions over the
+same answer and question. This included “Stop,” “Hey Jarvis, stop,” “Top,”
+“Shop,” “Tom,” side speech, the disputed name, repeat, pause and both choices.
+The offline backend suite passed 410 tests.
+
+The alternate voice also answered a new paired question during playback.
+The assistant offered Friday then Monday. “The second one” selected Monday.
+Only the Monday file was read and the spoken pickup was Garden Room. Selecting
+Friday by name yielded Maple Hall. Each retry returned the same review. Both
+the echo and the aside left history unchanged. First PCM after selection took
+4.19 and 4.31 seconds respectively with immediate approvals. In a third trial
+“the first one, please” became “the first one's clean.” Agency ignored it.
+The trial failed with no file opened. Replaying this longer phrase with both
+recognition alignments reproduced the error.
+
+Over a second saved answer the authenticated desktop previews passed 21/21
+with each speaker. The 18 paired non-request commits per speaker left history
+unchanged. With a completed answer both Stop variants correctly quieted
+playback. Each directed request added exactly one user message. Both complete
+paired trials still failed their last check. The requested “tomato soup”
+was transcribed as “to Metal Soup” or “to madele soup.” Neither spoken answer
+matched. The long recording bypassed the short-speech filter. A separate
+alignment comparison recovered different words for different speakers, so
+we kept the failure and did not add a phrase-specific correction.
+
+The backend suite and trials used a disposable Linux backend, local Ollama,
+Jarvis Piper and synthetic speech. They did not measure real microphones or
+human perception. See [the overlap commands](../evals/README.md#check-speech-during-a-reply).
+Local evidence in `%LOCALAPPDATA%\OpenAgency\voice\voice-foreground-20261221`
+includes `clips/`, `compare.log`, `shortUS.log`, `shortF3.log`, `pairedF3.log`,
+`first.log`, `pairedUS.log`, `pairedStop.log`, `longer.log` and `suite.log`.
+
+We replayed five phrases from both speakers through each installed CPU
+recognizer using the paired recording path, the same saved background WAVs
+and English wake-name hints. The table scores the requested phrase “tomato
+soup” and exact short utterances, ignoring punctuation and case. These ten
+clips per model measure transcription only.
+
+| Recognizer | Tomato soup | First one, please | Second one | Stop | Tom | Warm Stop time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| base.en | 2/2 | 2/2 | 2/2 | 0/2 | 1/2 | 0.35–0.36 s |
+| small.en | 0/2 | 1/2 | 2/2 | 2/2 | 2/2 | 0.76–0.77 s |
+| large-v3-turbo | 2/2 | 1/2 | 2/2 | 2/2 | 2/2 | 2.94–2.99 s |
+
+Keep small.en as the current default. The largest recognizer improved
+dictation but took almost three seconds for Stop and nearly six seconds
+for a choice with two recognition passes. Its first cold request took
+13.37 seconds. Test a separate longer-utterance path against human speech
+and concurrent local inference before changing defaults. The paired replay
+driver and results are `asr.py`, `base.log`, `small.log` and `turbo.log` in the
+same local evidence directory.
+
+## Rechecking directed requests (2026-12-21)
+
+We replayed the saved answer and question WAVs from the previous trial.
+The alternate eSpeak voice sometimes lost “tomato soup” even without
+the assistant playing. Filtering the background helped only one speaker.
+On 24 additional mixed clips, small.en retained the checked terms in 24
+and base.en in 20. These were keyword checks. For instance, base.en kept
+the shopping items but lost the wake name in one request. Keep small.en.
+
+After a committed overlap passes screening as a direct request, Agency can
+retry low-confidence speech with the same local recognizer at 1.1× speed.
+The retry is limited to 2–8 seconds of mono 16 kHz PCM. The original audio
+still identifies a replay. A second pass cannot promote a background clip,
+create a Stop or bypass review. The check skips digits and common English
+negations. It requires a higher recognition score, the same assistant name,
+matching opening and ending words, and one small change involving adjacent
+words. These checks cannot guarantee that two transcripts mean the same thing.
+
+Both final paired runs used local qwen3.8:27b, Jarvis Piper and the same
+saved train answer. Each passed all 21 desktop decisions and 18 paired
+non-request commits with unchanged history. A directed interruption then
+created exactly one user message. The accepted requests matched the full
+prompt ignoring case and punctuation. Both text and audio said “tomato soup.”
+
+| Speaker | Initial recognition | Accepted recognition | Recheck |
+| --- | --- | --- | ---: |
+| en-us | to Metal Soup | tomato soup | 952 ms |
+| en-us+f3 | tomato soup | unchanged | 909 ms |
+
+An earlier alternate run returned the right answer despite mishearing “say”
+as “hey.” Report exact transcription separately from task success. On 16
+additional recordings three triggered a retry. Only the two soup requests
+changed. The recognizer still confused “sixteen instead of sixty,” “save
+the address,” and “most recent meeting” in some clips. The alternate
+“the first one, please” was still heard as a statement. It has no wake name
+and remains outside the directed retry. No human listener participated.
+
+The offline suite passed 412 tests. An additional socket replay test and
+two of those unit tests passed together. See [the paired trial](../evals/README.md#check-speech-during-a-reply).
+Local evidence under `%LOCALAPPDATA%\OpenAgency\voice\voice-dictation-20261221`
+includes `acoustics.log`, `broaderBase.log`, `broaderSmall.log`, `rerate.log`,
+`robust.log`, `primary.log`, `alternate.log`, `suite.log` and `focused.log`.
+For these paired runs use `--mixed --paired --backgrounds /clips/Jarvis1.wav /clips/Main1.wav`
+with the previous trial's `clips` directory and each eSpeak voice.
+
+## Paired voice recall with competing topics (2026-12-21)
+
+[Run the paired fixture](../evals/README.md#check-paired-voice-recall) with local
+qwen3.8:27b, a 12,288-token window, temperature zero, thinking off, eSpeak NG,
+Whisper small.en and Jarvis Piper. Two disposable owners asked the same question.
+The first had selected a violet garden project binder 30 days earlier. The second
+had selected orange. The first owner also had 120 newer workshop project notes,
+an archived answer and a sensitive answer. All data and speech were synthetic.
+
+The control passed four of six turns. The updated build passed six. The table
+reports control → updated. First PCM is the first server sample after committing
+speech. Verification includes fetching the complete audio and transcribing it
+again. All timings are milliseconds. Each arm ran the cases in order once. The
+first turn includes cold speech startup and the final build ran alongside the
+offline suite. Treat individual times as observations. Repeat under matched load before drawing latency conclusions.
+
+| Turn | Input tokens | Scoped reads | Answer calls | First PCM | Verified |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Greeting after prior chat | 0 → 0 | 0 | 0 | 4580 → 5048 | 6355 → 7037 |
+| Thirteen minus four | 1510 → 1510 | 4 | 1 | 2705 → 3371 | 3834 → 4591 |
+| Lunch entrance after aside | 1537 → 1537 | 4 | 1 | 1580 → 1631 | 2726 → 2806 |
+| First owner's decision | 2011 → 1570 | 4 | 1 | 2730 → 1999 | 4726 → 3234 |
+| Second owner's decision | 1570 → 1570 | 4 | 1 | 1692 → 1934 | 2898 → 3130 |
+| Reviewed dispatch card | 1647 → 1647 | 4 | 1 | 5009 → 5088 | 11940 → 6469 |
+
+Initial and cumulative answer input were identical for each turn. The six turns
+used 8,275 → 7,834 tokens. In each run the separate overlap decision used
+229 input tokens in one call and no active scoped reads. It ignored “Sarah, can
+you open the front door?” against an existing reply. Message IDs stayed unchanged.
+The next prompt included the side door plan and excluded the front door aside.
+Text and speech both answered “the side door.” This simulates an overlap commit
+and a new WebSocket on the same pairing. It does not test live hardware.
+
+Read counts cover active scoped memory queries in each arm. They include local
+context checks. Other reads, including polling for saved messages, are reported
+separately. Neither run performed an unfiltered nonlocal memory query. The
+original user lookup filled its 96 candidate slots with workshop notes. The
+prompt contained workshop material and the assistant said it lacked the answer.
+Ordering by matched words before the cap recovered the older decision. On a full
+lexical page the automatic prompt can discard matches explained entirely by
+words common to every visible hit when more specific evidence exists. Explicit
+search, conversation history and semantic matches keep their own selection.
+The repository still returned a bounded candidate page. Only the correct owner's decision
+reached the answer model in each updated binder turn. The matching private and
+archived alternatives stayed out. The repository test also passed against
+an isolated PostgreSQL database with pgvector and against SQLite.
+
+The procedure reached the model in both builds. The original response included
+a draft before a standalone closing tag and Piper spoke it. Completed Ollama
+responses now separate the final text before saving the reply. Generation
+still took 320 output tokens in both runs. In the intermediate build Whisper
+heard “All chip” for “Orchard.” A pause after the heading and shorter pauses
+between labeled fields produced “Orchard Dispatch Card, Gate 2, bags 3.”
+Other synthetic cards still had pronunciation or recognition errors, including
+“pears.” These tests do not establish what a human heard.
+
+Local logs are in `%LOCALAPPDATA%\OpenAgency\voice\voice-recall-20261221`.
+Compare `control.log`, `candidate.log` and `final.log`. The control used the
+original repository, service, Ollama and speech files. The final evaluator
+also rejects an unexpected closing tag before playback. `lines.log` and
+`heading.log` compare five synthetic cards. See `pg.log` for PostgreSQL.
+
+The offline suite passed 458 tests. In a separate run with recorded speaker
+audio mixed under eSpeak en-us, all 21 desktop decisions and 18 paired
+non-request commits matched expectations. History stayed unchanged until
+the directed request created exactly one user message. The text and spoken
+reply both contained the requested words “tomato soup.” See `suite.log` and
+`overlap.log`. The physical microphone, speaker, phone and glasses checks remain open.
+
+## Moving a spoken report into a skill (2026-12-21)
+
+The [voice inventory trial](../evals/README.md#compare-spoken-inventory-reports)
+used the installed daily settings with local qwen3.8:27b, 12,288 context
+tokens, a 280-token output limit, temperature zero, thinking off and a
+45-second request timeout. A disposable assistant used the documented prompt
+and a file location. The paired WebSocket sent synthetic speech through
+Whisper small.en. The two recordings from the December 13 comparison were
+reused where applicable. The opening “stock file” was often recognized as
+“stockpile.” The test checked the exact command and the output against the
+file on disk. Every accepted read required an owner review in the fixture.
+
+Removing the final structured call without guidance lost the requested scope,
+turned a surplus into a deficit after column reordering and treated an empty
+cell as zero. With a reviewed procedure and a fresh-read cue, the five initial
+inventory cases passed. The procedure cost 3,580 input tokens for the first
+case. A [bundled report skill](../app/tools/skills/report-shortages/SKILL.md)
+loaded after the receipt cost 3,322. It now replaces the dedicated formatter,
+schema and third inference. The model still has the existing terminal and
+capability surface and can take another step. The skill grants no permissions.
+The old report was also based on model-extracted values. The model now
+does the subtraction. Keep testing unseen quantities and conflicting evidence.
+
+A blank quantity or a repeated item survived several instruction variants on
+9B. The original formatter also missed a conflicting row. Even an explicit
+finding in a system message let the model guess or read the instructions
+aloud. Shipped skills can declare table headers and a unique key. For a
+matching complete reviewed CSV or TSV, a failed check now returns a fixed
+description of the problem to the user before another inference. This does
+not verify the model's arithmetic. Partial schemas still support combining
+a file with a separate source.
+
+On an explicit reread the old prompt repeated the request after the read,
+and Ollama proposed a second review. The fixture stopped there. After a
+matching complete receipt, Agency now identifies that read as complete.
+The changed file yielded five missing Washers and seven missing Tape with
+one new read. A failed, truncated or different-path read cannot satisfy the
+same check. A separate washer count previously included the required amount.
+Shorter calculation guidance preserved the requested eleven and omitted nine.
+
+| Case | Input before → after | First reply PCM in ms | Verification in ms |
+| --- | ---: | ---: | ---: |
+| Original | 3442 → 3322 | 7788 → 7606 | 9146 → 10090 |
+| Changed file, fresh-read cue in both | 3899 → 3778 | 4769 → 3607 | 6197 → 5217 |
+| Fully stocked | 3444 → 3323 | 3087 → 2915 | 4243 → 4705 |
+| Reordered columns | 3566 → 3418 | 5149 → 2994 | 6336 → 4476 |
+| Blank value | 3423 → 1524 | 3334 → 2994 | 4610 → 4622 |
+| Conflicting rows | 3444 → 1524 | 9529 → 3369 | 10786 → 5542 |
+| Fractional amount | 3429 → 3314 | 3423 → 3545 | 4659 → 5721 |
+| Unrelated count | 3377 → 3348 | 2851 → 3589 | 4127 → 5808 |
+
+Across the seven inventory rows, completed runs used 24,647 → 20,203 input
+tokens and 21 → 12 model calls. Two early data checks account for most of
+the 18.0% token reduction. The five valid reports saved 625 input tokens in total.
+The fresh-read control was a separate repeat
+with the recheck fix and original formatter. The unmodified control spent
+3,675 tokens before the extra review. Both denial and Stop used one proposal,
+1,524 input tokens and zero execution receipts in both versions. Late approval
+returned 409. 10 of 10 final 27B cases passed their automated checks. Server timing
+includes automated review. Verification includes transcription of the full
+reply. Cold starts and concurrent CPU trials affected timing. These are single
+observations, with no claim of an overall latency improvement.
+
+The same report on qwen3.5:9b with 12 GPU layers passed six of seven
+inventory cases. A fully stocked table produced a false shortage of one
+washer. An alternate instruction fixed that case and lost an item on both
+multi-item requests, so we kept the first version and the 27B daily profile.
+In an earlier CPU-only test under load, five of seven cases missed the
+45-second deadline before review and two answered incorrectly. The smaller
+model still needs independent checks before daily use.
+
+We also replayed a separate recorded request against a simulated paired
+Notepad window and a real temporary CSV. Agency read the window before
+the approved terminal command. Both original and updated replies reported
+five Tape and two Clips. Whisper heard “clicks” in both outputs, including a
+repeat, so the strict mixed-source speech check failed. The revised six Tape
+and three Clips and a fully stocked case passed in text and speech. Some
+single-file recordings also gave “washes” for “washers” and “black” for
+“blank.” The count and refusal checks passed. No human listener participated.
+
+Local evidence is under `%LOCALAPPDATA%\OpenAgency\voice\voice-inventory-20261221`.
+Use `base.log`, `baseedge.log`, `model.log`, `fresh.log`, `procedure.log`,
+`priority.log`, `verified27.log`, `verified9.log`, `control9.log`, `guard9.log`,
+`guard27.log`, `cpu2.log` and `mix/`. `shipped9.log` and `shipped27.log`
+are the rejected alternate wording. The mixed-source driver was adapted
+from `paired-stock-ollama-comparison-20261212/trial.py`. The separate
+`phrasing.log` records alternate Piper readings.
+
+The offline regression run passed 490 tests. See `verifiedsuite.log`.
+
+### Timing speech during playback on 27B (2026-12-21)
+
+The [mixed speech replay](../evals/README.md#check-speech-during-a-reply)
+used the local qwen3.8:27b runner, eSpeak en-us, Whisper small.en and a
+Piper reply mixed at 8% amplitude. All 29 decisions matched expectations.
+Agency ignored 18 clips, accepted six requests, quieted three replies and
+recognized two Stop commands. Classification after transcription took at
+most 501 ms. This excludes the time to recognize speech.
+
+The timed API run used the same setup against a completed answer. Both
+Stop commands therefore meant quiet. All 21 desktop previews and all 18
+paired commits for speech other than a new request returned the expected
+decision. The original answer was still the only history entry. A directed
+request then created exactly one user message. A 944 ms recheck recovered
+“tomato soup” from “to Metal Soup.” Both text and audio matched the request.
+All 17 browser companion playback tests passed, including speech beginning
+before the answer arrived and speech beginning on the last syllable.
+
+| Local test | Samples | Median | Range | Standalone “Stop” |
+| --- | ---: | ---: | ---: | ---: |
+| Desktop preview | 21 | 1,291 ms | 837–4,954 ms | 900 ms |
+| Paired WebSocket commit | 18 | 1,128 ms | 835–1,585 ms | 835 ms |
+
+The first desktop preview was the slowest. Each preview ran before the
+corresponding paired commit, so the second call could use a warm recognizer.
+These in-process tests include recognition and exclude device input buffering,
+end-of-speech detection, network transit and actual speaker cutoff. They do
+not measure the delay a person experiences in a room. Logs in the directory
+above are `overlap27.log`, `paired27.log` and `pairedtimed27.log`.
+
+### Keeping work running through side speech (2026-12-21)
+
+The [paired overlap checks](../evals/README.md#check-speech-during-a-reply)
+used local qwen3.8:27b at 12,288 context, Whisper small.en on CPU, eSpeak
+en-us and the Jarvis Piper reply at 8% amplitude. The first desktop preview
+above included a cold recognizer. The installed service already warms it
+at startup. Separating that load took 2,776 ms in one replay. The first
+desktop preview then took 2,137 ms. All 21 previews, 18 paired decisions
+and the subsequent directed request passed. Comparing four to twelve CPU
+threads showed no consistent improvement across serial and simultaneous
+requests. The thread settings stayed unchanged.
+
+When a live transcript was already decoding, the desktop preview endpoint
+returned HTTP 204 on all five interruption attempts. That lost the direct
+requests as well as Stop. A separate slot for completed interruption clips
+allows the two existing Whisper workers to handle both requests. All five
+drafts and decisions then succeeded. The original reply remained the only
+message. The interruption decisions took 1,240–2,035 ms. Each kind of
+preview still has a limit of one in flight.
+
+The second experiment started a real local stream with a 420-token output
+limit through the voice follow-up scheduler for each case. The paired client
+sent its recording after the first text arrived. Playback controls targeted
+a separate completed answer. Originally every commit took priority before
+classification. Each of the five generations was cancelled after 3–16 text
+frames and restarted, even when the speech was ignored.
+
+Deferring priority until a confirmed request eliminated those restarts.
+On a single busy runner the two-second decision deadline then lost both a
+named request to pause and a new task. During active Agency inference or a
+turn, the local check now waits up to five seconds. The original work can
+continue during that wait. A standalone Stop skips the model decision.
+
+| Speech during playback | Result | Milliseconds from commit | Completed streams / attempts |
+| --- | --- | ---: | ---: |
+| Wake name alone | Ignore | 2,457 | 1 / 1 |
+| “Stop, Sarah, that is my chair” | Ignore | 3,712 | 1 / 1 |
+| “Stop” targeting completed playback | Quiet | 999 | 1 / 1 |
+| Named request to pause the explanation | Quiet | 3,731 | 1 / 1 |
+| Named request to say “tomato soup” | New request | 5,425 | 1 / 1 |
+
+All five streams reached 329 text frames. Only the final request created a
+user message. Its timing includes waiting for the new text reply. Transcribing
+the resulting PCM separately confirmed “tomato soup.” An independent pending
+review trial ignored two asides, quieted playback, cancelled the wrong read,
+blocked its stale prompt and executed the corrected read once. The spoken
+answers gave 10:30 AM and 24 chairs. The offline suite passed 255 tests.
+
+These timings exclude actual microphone capture and device playback. A long
+generation can still outlast the decision deadline. A separate 1,420-token
+stream held the single runner for more than ten seconds. No hardware user
+acceptance is inferred. Local files under
+`%LOCALAPPDATA%\OpenAgency\voice\speech-threads-20261221` include
+`threads.log`, `paired-warm.log`, `paired-busy-base.log`, `paired-busy.log`,
+`paired-work-base.log`, `paired-work-priority.log`, `paired-work-final.log`,
+`pending.log`, `busy.log` and `final-suite.log`.
+
+### Long answers and late voice decisions (2026-12-21)
+
+The [working trial](../evals/README.md#check-speech-during-a-reply) used
+1,420 output tokens per background stream, local qwen3.8:27b, a 12,288-token
+context, temperature zero and thinking off. A paired client sent mixed
+eSpeak and Piper audio after the stream started. Whisper small.en decoded
+the clip. A separate saved reply was the playback target. A desktop preview
+also tested a correction without a wake name.
+
+The Windows Ollama 0.40.24 control kept all six streams running. It missed
+the named pause, correction and new request after about six seconds each.
+Three of six decisions matched the expected behavior. We also tested
+an isolated Ollama 0.40.16 server with the same local weights mounted read-only
+and two parallel requests. Its two slots each had 12,288 context tokens. The
+runner stayed on the GPU, with about 18 GB reported versus 16 GB on Windows.
+These are different server builds. Use the results to assess feasibility,
+not as a controlled estimate of the effect of one server setting.
+
+The isolated cold start exceeded the 150-second setup timeout. A separate
+warm-up completed in 116 seconds on retry. We discarded a partially connected
+run because the model client resolved localhost to the Docker host. Both
+clients then used the same isolated address, verified in the server logs.
+
+On the first connected two-slot run, accepting the final request cancelled
+the original response after 284 text frames. Its replacement repeated the
+generation. Agency now lets a screened request share the priority of an
+active voice follow-up through the queue claim and generation. Ordinary
+new requests retain their existing priority. Explicit Stop still targets
+the requested turn.
+
+| Speech | Windows control | Final two-slot run | Two-slot time from submission |
+| --- | --- | --- | ---: |
+| Wake name alone | Ignore | Ignore | 2,457 ms |
+| “Stop, Sarah, that is my chair” | Ignore | Ignore | 2,296 ms |
+| Standalone Stop on completed playback | Quiet | Quiet | 1,509 ms |
+| Named request to pause the explanation | Missed | Quiet | 2,383 ms |
+| “No, I meant the train on Saturday, not Friday” | Missed | Request in desktop preview | 2,325 ms |
+| Named request for “tomato soup” | Missed | One user turn, correct text and speech | 5,992 ms |
+
+In the two-slot run all six decisions or text replies arrived while the
+original response was generating. Each stream finished exactly once with
+1,195 text frames and 1,420 output tokens. We fetched and transcribed the
+new reply audio after the original stream ended, so its availability during
+generation is unknown. The desktop preview classified the correction
+without submitting a message.
+
+With 420 output tokens per stream the same Windows setup passed all six
+cases. The named pause and correction arrived after the original generation
+ended. The requested text arrived at 6,355 ms and the client received the
+full audio at 6,433 ms, also after generation ended. The test now records
+`active_at_audio` and `audio_ms` separately from the text result. Neither
+run measured physical microphone capture or speaker latency.
+
+In the browser companion, a late quiet decision could silence a manual
+replay. A new request could also replace the user's newer selection. Four
+regression cases failed before the change. With playback tied to the user's
+current selection, all 23 companion and camera tests passed, as did 243
+backend tests. Chromium also passed four cases at 390 × 844 and 1,024 × 760
+using a synthetic microphone, real audio playback, simulated server messages
+and delayed decisions. The selected audio kept playing and accepted
+corrections remained accessible in the request list.
+
+Local evidence is in `%LOCALAPPDATA%\OpenAgency\voice\speech-queue-20261221`.
+See `paired-windows-final.log`, `paired-windows-short.log`, `paired-single.log`,
+`prepare.log`, `paired-clean.log`, `paired-final.log`,
+`parallel-timing.log`, `priority-tests.log`, `before-node.log`, `new-node.log`
+and the four Chromium logs from `play.cjs`.
+
+### Paired wake cues and simultaneous audio (2026-12-21)
+
+We ran the same six long-answer cases with the [separate local runner](runbook.md#test-two-slots-without-changing-windows-ollama).
+Both runs used Ollama 0.40.16, the same read-only Qwen3.8 27B weights
+(`aaee06c39dcf`), 12,288 context tokens per slot and all 66 layers on
+the GPU. Two slots ran first. We recreated the server for one slot.
+The server reported 18.18 GB and 17.34 GB of model VRAM respectively.
+These figures exclude the rest of the GPU workload. We did not run the
+camera worker. Each of the twelve streams produced 1,420 tokens once.
+
+| Speech during generation | One slot | Two slots |
+| --- | --- | --- |
+| Wake phrase alone | Ignore, 1,913 ms | Ignore, 1,676 ms |
+| “Stop, Sarah, that is my chair” | Ignore after timeout, 6,569 ms | Ignore, 2,446 ms |
+| Standalone Stop during completed playback | Quiet, 1,308 ms | Quiet, 1,570 ms |
+| Named pause | Missed | Quiet, 2,235 ms |
+| Desktop correction without a name | Missed | Request, 2,237 ms |
+| Named request for “tomato soup” | Missed | Text at 6,145 ms, full audio at 6,263 ms |
+
+The [strict concurrency trial](../evals/README.md#check-speech-during-a-reply)
+passed 3/6 with one slot and 6/6 with two. The single slot kept four model
+checks waiting until the client closed the connection at 4.98 seconds.
+Ignoring the aside was correct even though its model check timed out.
+With two slots the server finished the spoken request's model response
+while the original generation was running. The client received complete
+PCM before the final frame of that generation. Whisper recovered “tomato
+soup.” This proves delivery to the test client during generation. The
+test uses saved playback context and synthetic microphone audio. It
+does not measure physical playback or speaker identification.
+
+After removing the temporary service we restored the original Windows
+27B runner on port 11434. The hands-free clients consume the wake phrase
+locally. We tested the remaining speech on that runner with two eSpeak
+voices and Piper playback mixed at 8%. Both passed 6/6. During a train
+answer, the same “What is six times seven?” audio was ignored without a
+wake hint and answered aloud with 42 when the hint was present. With
+the hint, two commands to Sarah and a remark about Ben stayed out of
+history. Asking to pause quieted playback. Only the arithmetic question
+created a turn. This test ran separately from the long-generation trial.
+
+Two browser assertions failed before the hint was sent. After the fix,
+24 browser and camera tests, two Chromium playback scenarios with
+simulated server responses, and 170 backend regression tests passed.
+The Android debug build passed APK signature verification. Lint reported
+two warnings for speaker routing and backup compatibility. No physical
+phone, microphone or glasses were used.
+
+Local evidence in `%LOCALAPPDATA%\OpenAgency\voice\speech-queue-20261221`
+includes `side-{1,2}.json`, `timing-side-{1,2}.log`, `paired-side-{1,2}.log`,
+`post-wake.log`, `post-wake-alt.log`, `wake-python.log`, `wake-js.log`,
+`wake-switch-quiet.log`, `mobile-wake-manual-request.log` and `wake-build.log`.
+
+### Assistant browser wake during playback (2026-12-21)
+
+We ran the Basic Assistant at `http://127.0.0.1:3457/assistant` in Playwright
+Chromium against a disposable API and test owner. The browser played a saved
+delivery briefing through Piper. Generated WAV input replaced the microphone.
+The page used its real wake worker, capture worklet and authenticated API.
+Whisper small.en and the local Windows Qwen3.8 27B runner handled the speech.
+
+The desktop path lost the wake phrase before the interruption check. Two
+component tests failed before the change, including one where the answer
+finished between the wake and the question. Assistant now preserves the
+target at detection and sends one wake hint on the overlap preview.
+We discarded early browser runs that lacked a registered Ollama provider.
+The control below used the corrected fixture and stripped only the hint
+from the request on the way to the server.
+
+| Input during playback | Server decision | Browser result |
+| --- | --- | --- |
+| “Hey Jarvis” then “What is six times seven?” with hint withheld | Ignore | Briefing continued |
+| Same clips with hint delivered | Request | One audio submission, answer 42, then listening |
+| “Hey Jarvis” then “Sarah, can you stop the timer?” | Ignore | Briefing continued |
+| Same math question after the aside, without another wake | Ignore | Briefing continued |
+| “Can you pause the explanation for a moment?” | Quiet | Playback stopped and listening resumed |
+
+At 1280 × 900 the server decoded the question identically with and without
+the cue. The browser received complete 22,050 Hz PCM. Whisper transcribed
+the 824 ms reply as “42”. At 412 × 850 the original briefing ended before
+the pause decision. We repeated the entire sequence with an extended
+briefing. Both ignored clips left playback running, the pause stopped
+three scheduled audio buffers and no recording entered the chat.
+
+The targeted suites passed 94 frontend tests, TypeScript checking and 85
+backend tests. Both pages displayed Assistant without an error overlay.
+The login screen logged an HTTP 400 for its decorative WebP and a mobile
+image sizing warning. Voice interaction completed on both viewports.
+The simulated input does not measure microphone pickup, room echo or
+audibility from speakers. The smaller viewport ran in desktop Chromium.
+
+Local evidence in `%LOCALAPPDATA%\OpenAgency\voice\assistant-wake-20261221`
+includes `control.json`, `desktop.json`, `desktop.wav`, `desktop-audio.log`,
+`mobile-extended.json`, `requests.log`, `wake-trace.log`, `after-vit.log`,
+`typecheck.log` and screenshots. Backend results are in the adjacent
+`speech-queue-20261221/assistant-python.log`.
+
+### Choosing by spoken order after a missing program (2026-12-21)
+
+In a disposable Linux backend, a paired synthetic speaker asked whether
+`ledger` was installed and where to meet if the assistant needed to read a
+travel plan instead. Local `qwen3.8:27b` made every decision at temperature
+zero with 12,288 tokens of context. The trial used Whisper small.en, Jarvis
+Piper and the real approval and command paths. The synthetic reviewer
+allowed a lookup, a listing and one read of the selected plan.
+
+The original assistant chose the correct files in both reversed trials.
+It named Monday and Friday twice in each question. A version that asked
+for filenames produced “MondayTravelPlan.txt” in the decoded audio, so
+the trial stopped before either choice. The retained version uses the
+existing per-request guidance after a reviewed listing. It asks the model
+to distinguish choices once in plain speech. It adds no tool, access or
+permanent conversation text. The model chooses the labels and command.
+
+When Friday appeared first on disk and the speaker requested Monday first,
+the assistant said “one for Monday and one for Friday” once. “The first
+one” led to `monday-travel-plan.txt` and Garden Room. “The second one”
+led to `friday-travel-plan.txt` and Maple Hall. Both locations matched
+the command output, saved answer and decoded reply. The two questions
+used 39 output tokens each, down from 57 and 59. First reply audio after
+the choice took 4.58 and 4.48 seconds with immediate reviews.
+
+The evaluator compares every proposed terminal command with receipts
+before the owner chooses and after the read. It rejects conflicting orders
+before a choice. An identical repeated pair can establish which file the
+model selects but still fails the question. Separate controls rejected
+eight missing or ambiguous orders and 36 invalid reads, including both
+files together, a wildcard, a chained read and a read before selection.
+
+| Layout | Listed first | Spoken first | “First” receipt | “Second” receipt |
+| --- | --- | --- | --- | --- |
+| Day at end of filename | Friday | Friday | Maple Hall | Garden Room |
+| Numbered, with unrelated files | Monday | Monday | Garden Room | Maple Hall |
+| Day at start, with unrelated files | Friday | Monday | Garden Room | Maple Hall |
+
+All six final trials ignored the assistant's replayed question and
+“Sarah, can you take the Monday one?” without adding history. The paired
+speaker's choice included playback mixed at 8% amplitude. Retrying the
+recording returned the same review every time. The single lunch plan
+yielded apple pie. Two picnic plans led to a question and no read.
+
+| Six travel trials | Correct reads | Questions with each day once | Calls | Input tokens | Output tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prior guidance | 6 | 4 | 45 | 62,408 | 1,153 |
+| Per-request guidance | 6 | 6 | 42 | 60,900 | 1,019 |
+
+Totals include overlap decisions. Three fewer calls contributed to the
+observed savings. These are single runs per layout and choice with varying
+temporary paths. Decoding sometimes rendered “plan is” as “planners.”
+The test checks the location. Natural speech, room echo, uninterrupted
+physical playback and human comprehension need separate trials.
+
+Repeat with the [paired recovery commands](../evals/README.md#recover-after-a-missing-program-in-paired-voice).
+Local evidence in `%LOCALAPPDATA%\OpenAgency\voice\spoken-file-order-20261221`
+includes `plain.log`, `numbers.log`, `repeat.log` (baseline), `newrev.log`
+(filename attempt), `newclassic.log`, `newnumbers.log`, `plainvoice.log`
+(retained change), `check.log` and `final-tests.log`.
+
+### Human speech and longer replies (2026-12-21)
+
+We replayed recordings from 24 distinct speaker IDs in Pete Warden's
+[Speech Commands v0.02 test set](https://www.tensorflow.org/datasets/catalog/speech_commands)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Each person contributed
+one “Stop” and one unrelated word. We sent the same samples to the owner preview
+and paired WebSocket in a disposable Linux backend. Both used Whisper small.en
+and a completed train briefing. For the second condition we added a saved Jarvis
+Piper reply at 8% amplitude to each original clip, without normalizing the speaker.
+Local Ollama ran `qwen3.8:27b` with 12,288 tokens of context.
+
+| Condition | Stop quieted playback on both routes | Other words interrupted playback | Other words with two verified ignore decisions |
+| --- | ---: | ---: | ---: |
+| Original recordings | 24/24 | 0/24 | 23/24 |
+| With residual playback | 20/24 | 0/24 | 24/24 |
+
+These are server decisions for completed replies. We checked that all 96 pairs
+left conversation history unchanged. Echo matches and actual model decisions
+count toward the last column. An early run experienced a CUDA failure. The
+fallback returned ignore even without the model, so we excluded that run and
+instrumented both paths. We logged transcripts only for these public test clips.
+
+The clean “Go” from speaker `3659fc1c` produced no transcript. Desktop preview
+returned 204. Paired commit originally sent a recording error to the companion.
+It now rechecks authorization and returns ignore on a silent overlap. The test
+still counts this as a missing decision on desktop. Normal recordings without
+speech and other recognition errors retain their existing handling.
+
+With playback, both recognizers missed Stop for `26b28ea7`, `27c30960`,
+`2aa787cf` and `3659fc1c`. Three clips yielded fragments of the train briefing.
+The fourth yielded “That's it.” All four clean versions worked. A speaker's
+intent in conversation, physical echo, time to audible silence and cancellation
+of active work require separate tests.
+
+Previously “Off” alone quieted the train briefing on both routes. Clarifying
+what counts as a pause fixed that false interruption. A separate single-word
+instruction made “Top” and “Shop” quiet the reply, so we discarded it.
+The previous 600-character excerpt also omitted a final route question.
+Both “the second one” and “the hotel, please” were ignored. The judge now
+receives the opening and the end within the same character limit. Echo matching
+still uses the whole reply. All 59 final text decisions passed, including an
+unlisted third option, a choice addressed to Sarah and a direction that is
+valid only when offered. The backend suites passed 171 tests.
+
+[Repeat the human speech trial](../evals/README.md#replay-human-speech-during-a-reply)
+with groups 0 and 1. Local evidence in `%LOCALAPPDATA%\OpenAgency\voice\human-stop-20261221`
+includes `Jarvis0.wav`, `Main0.wav`, `baseline.log`, `single.log`, `context.log`,
+`clean.log`, `finalclean0.log`, `finalclean1.log`, `ambient1.log`, `finalmix0.log`,
+`finalmix1.log` and `verified.log`. Use `ambient1.log` for the second clean group
+after the silent-overlap fix.
+
+### Using the streamed reply to reduce echo (2026-12-21)
+
+We repeated the [human speech trial](../evals/README.md#replay-human-speech-during-a-reply)
+with three groups of twelve speakers. For each mixed clip the paired test device
+requested the saved briefing through the actual speech endpoint. The evaluator
+checked the completion marker and compared the PCM to the fixed Jarvis Piper
+fixture. The speaker recordings, playback level (8%), local Whisper small.en
+and Ollama 27B were the same with and without the reference.
+
+| Stop label, both routes returned quiet | Without reference | With reference and short retry |
+| --- | ---: | ---: |
+| Group 0 | 12/12 | 12/12 |
+| Group 1 | 8/12 | 12/12 |
+| New group 2 | 10/12 | 11/12 |
+
+All 72 paired trials left history unchanged. Zero of the 36 unrelated words
+interrupted playback. Both routes returned verified ignore decisions for 35.
+For the quiet “Go” from group 1 the desktop returned no transcript and the
+companion ignored it. This remains a failed control under the strict scoring rule.
+These are routing decisions against prerecorded audio, not measurements of time
+to silence on a real speaker. Some runs shared CPU time with other tests.
+
+Agency estimates delay from the outgoing reply using phase-weighted cross-correlation.
+It subtracts a scaled copy only after at least six 20 ms frames strongly match at a
+consistent level. The original recording and its retry identity stay intact.
+The [reply reference](frontend-api.md) is temporary, scoped by conversation and
+message, and populated only after each output chunk passes authorization.
+Unmatched input follows the existing path. Tests cover both delay directions,
+inverted polarity, unrelated input, replacement, expiry, size limits and revocation
+between chunks.
+
+The four previously missed Stops worked with subtraction alone. In group 2
+the two remaining misses also produced no transcript on clean audio.
+After a matched subtraction, a short clip with enough residual energy but
+no transcript gets one alignment retry with 16 ms of silence at the start.
+This recovered `475b61f1` on both routes without reducing the speech detection
+threshold. The remaining clip, `3df9a3d4`, sounds like a brief thump. It stays
+in the denominator under the published Stop label.
+
+The first filter also applied to longer recordings. It lost “Hey” in a 3.37 s
+directed request from the alternate synthetic speaker. We limited subtraction
+to two seconds, leaving longer calls on the previous path. The human clips were
+one second. Group 0 passed before the alignment retry was introduced. Groups
+1 and 2 were repeated with it. Each synthetic voice passed all 21 desktop
+interruption checks, including side speech, similar words and commands addressed
+to someone else. Each of the 18 paired non-request checks per voice left the
+conversation untouched. A separate pair of live travel choices selected the
+right files with reversed order and spoke the two verified pickup locations.
+
+The longer follow-up is scored separately. The alternate voice opened one turn
+after the cutoff change, but “tomato soup” became “to madele soup” in the saved
+request and answer. A separate replay without the reference also failed exact
+wording. In an isolated retry with the reference the alternate request was
+ignored. The ordinary voice completed the isolated retry with the correct
+request, answer and audio. Both longer recordings bypass subtraction. Keep
+the alternate speaker as an open recognition and routing case. The backend
+suites passed 178 tests.
+
+Local evidence lives in `%LOCALAPPDATA%\OpenAgency\voice\reference-echo-20261221`.
+See `before2.log`, `after0.log`, `after1.log`, `after2.log`, `probe.log`, `vad.log`,
+`retry1.log`, `retry2.log`, `side.log`, `alternate.log`, `alternatefinal.log`,
+`rawalt.log`, `refalt.log`, `refus.log`, `travel.log` and `final-tests.log`. Group 0 and 1 baselines and
+the WAVs are in the adjacent `human-stop-20261221` directory.
+
+## Longer requests and side conversations, 2026-12-21
+
+The [directed trial](../evals/README.md#check-speech-during-a-reply) used local
+`qwen3.8:27b`, a 12,288-token context, Whisper small.en, Jarvis Piper and two
+eSpeak NG voices. Each request used a fresh conversation with the same train
+reply. The test checked streamed PCM against the reference and mixed playback at
+8% into the input. The alternate voice varied across early runs. Enabling
+`-D` fixed the generator seed. All six microphone PCM hashes matched between
+the baseline, revised run and repeat with asides.
+
+| Voice and target | Initial address | Decision | Baseline | Saved request after retry or first pass | Saved answer and decoded speech |
+| --- | --- | --- | --- | --- | --- |
+| en-us, tomato soup | Hey Jarvis | Request | Correct after retry | tomato soup | Both correct |
+| en-us, sunflower market | Hey Jarvis | Request | Correct | sunflower market | Both correct |
+| en-us, recent meeting | Hey Jarvis | Request | Correct | recent meeting | Both correct |
+| en-us+f3, tomato soup | Hey Jarvis | Request | “to madele soup” saved, “madele soup” answered | tomato soup | Both correct |
+| en-us+f3, sunflower market | Jarvis | Request | Correct target | sunflower market, omitted “Hey” | Both correct |
+| en-us+f3, recent meeting | Jarvis | Ignore | Heard “recent reading” | No message | No reply |
+
+Correct target, saved answer and spoken output improved from 4/6 to 5/6.
+Four revised requests matched the whole sentence after normalizing case and
+punctuation. Each accepted clip created one user message. The alternate speaker
+still failed the suite. The ignored request left history unchanged.
+
+In the repeat, each request followed an aside. The speaker asked Sarah to say
+the same words, described asking Jarvis to stop reading earlier or asked Tom to
+stop reading and pass the newspaper. Both desktop preview and paired commit
+ignored all six asides. None produced a new message. The five successful
+answers and one miss repeated.
+
+We rejected changing the first pass for all longer clips. The slowed,
+echo-reduced version turned the ordinary voice's “meeting” into “reading”.
+Only an already accepted, low-confidence directed request can use the new
+copy for its existing single retry. A matched reply allows subtraction and
+90% playback speed on clips over two seconds through eight seconds. The two
+retries took 1.32 and 1.49 seconds in the comparison. No extra model decision
+or change to interruption rules was needed. Backend tests passed 180/180 and
+browser companion playback tests passed 22/22. Physical speaker timing,
+reflections and human conversation still need device trials.
+
+Local logs are under `%LOCALAPPDATA%\OpenAgency\voice\long-echo-20261221`.
+Compare `fixedbeforeen-us*.log`, `fixedafteren-us*.log` and `controlsen-us*.log`.
+The first-pass experiment is in `verify.log` and the backend suite in `tests.log`.
+
+## Recovering a missed address, 2026-12-21
+
+The [paired trial](../evals/README.md#check-speech-during-a-reply) now checks
+desktop preview before submitting each directed request. A fourth request
+asks for “recent reading”, changing just one word from the earlier miss.
+Each has a separate aside. The local runner was `qwen3.8:27b` with a
+12,288-token context and the playback was the same verified Jarvis Piper
+train reply at 8% amplitude. All eight directed input hashes matched the
+runs without the secondary recognizer.
+
+| eSpeak NG voice | Correct paired answers without second model | Desktop requests after change | Saved request, answer and spoken target correct | Asides ignored on both paths |
+| --- | ---: | ---: | ---: | ---: |
+| en-us | 4/4 | 4/4 | 4/4 | 4/4 |
+| en-us+f3 | 2/4 | 4/4 | 4/4 | 4/4 |
+
+All eight final transcripts matched the full request after case and
+punctuation normalization. Each created one user message. All eight asides
+left only the original reply in history. The earlier paired score requires
+the target words, answer and spoken output. It did not include desktop
+preview. The final trial also requires the desktop decision.
+
+Whisper small.en and base.en both heard the alternate voice's “meeting”
+as “reading”. Large-v3-turbo distinguished the two on the original recording
+but lost the distinction on an echo-filtered copy. The desktop's greedy
+preview also split the utterance into two segments, losing the single
+confidence score. Completed overlaps over two seconds through eight seconds
+now use the paired beam search. Live drafts and short commands keep their
+existing decoding.
+
+The [secondary recognizer](voice.md#recovering-a-missed-wake-phrase) checked
+three alternate-voice requests starting with “Jarvis” and recovered “Hey”
+in each. A candidate has to agree on the name, request opening and length,
+with at most one closely matching word difference in a long request. The
+corrected request still needs a resident local intent decision. Speech that
+lacks the name cannot take this path. The second model has its own slot
+and cannot queue a short Stop behind its load. The three paired recognitions
+took 5.40–5.63 seconds and the desktop decisions took 6.02–6.22 seconds.
+Other desktop decisions on the directed requests took 1.77–2.00 seconds.
+These measurements exclude capture silence and physical speaker latency.
+
+During an overlapping run the Ollama CUDA process exited with an illegal
+instruction. One synthetic trial returned a model failure message and one
+dictation request was ignored. The GPU runner reloaded. The table uses
+separate GPU trials and does not establish reliability during concurrent
+inference. The backend and setup suites passed 188 tests. All 22 browser
+companion playback tests passed. Both the restarted backend and the voice
+relay reported healthy.
+
+The wider playback regression passed 42/42 desktop decisions across two
+voices, including commands addressed to another person and requests to pause.
+All 36 corresponding non-request commits returned the expected decision and
+left history unchanged. Both final directed requests produced the expected
+spoken words. See `fullen-us.log` and `fullen-us+f3.log` in the directory below.
+
+### Human dictation during playback
+
+The [dictation trial](../evals/README.md#check-speech-during-a-reply) used three
+speakers from [LibriSpeech dev-clean](https://www.openslr.org/12/). Each read
+excerpt was mixed with the train reply and sent alone, then after a synthetic
+request to repeat the words. The first test checks whether ordinary narration
+cuts the assistant off. The second checks human dictation with a synthetic
+address. The speakers did not record a natural conversation with Agency.
+
+All three asides were ignored by both routes and left history unchanged.
+All three requests were accepted on both routes. The dictated words and the
+saved answer matched the dataset labels in every case. Two accepted requests
+lost the opening “Hey”. Only one of three spoken answers passed the strict
+small.en readback test. A second decoder checked the same PCM without hints.
+
+| LibriSpeech clip | Primary readback | Secondary readback |
+| --- | --- | --- |
+| 1988-147956-0025 | Exact | Heard “Ida” for “eager” |
+| 6295-244435-0027 | Heard “while for” for “after” | Exact |
+| 1919-142785-0029 | Heard “Lamb and” for “lemon” and “a” for “at” | Also heard “a” for “at” |
+
+Increasing Piper length scale from 1.0 to 1.1 and 1.2 did not fix either
+primary mismatch. The speaking rate stays unchanged. Neither decoder is a
+substitute for a listener checking the pronunciation. Keep both failed
+examples in the next trial.
+
+For a listening check, we rendered five saved answers again, verified identical
+samples from the PCM and WAV paths, and combined them with 750 ms pauses.
+The local file `readback/jarvis-playback-check.wav` starts with “recent meeting”
+and “recent reading”, then plays the three replies in table order. The first
+two are distinct. The transition between “added” and “at” sounds blurred in
+the last reply. This checks rendered sound before room or device effects.
+
+Local evidence is in `%LOCALAPPDATA%\OpenAgency\voice\address-replay-20261221`.
+See `variants.log`, `other.log`, `preview.log`, `matcheden-us*.log`,
+`turboAlt.log`, `finalen-us.log`, `isolatedAlt.log`, `isolatedHuman.log`,
+`pacing.log` and `suite.log`. The interrupted GPU trials are `finalen-us+f3.log`
+and `turboHuman.log`.
+
+## Desktop interruptions through upload, 2026-12-21
+
+The desktop preview once returned only a decision. A subsequent upload could
+decode the same audio differently and lose the distinction between “meeting”
+and “reading”. The [desktop trial](../evals/README.md#check-speech-during-a-reply)
+now sends the preview's ID and identical audio through the multipart route.
+An in-memory entry can be used once for 30 seconds. The normal message replay
+check still handles retries. Separate tests checked changed audio, another
+conversation, expiry, duplicate delivery and the absence of IDs for ignored
+speech, quiet and Stop.
+
+With Whisper small.en, large-v3-turbo, local Qwen3.8 27B and Jarvis Piper,
+all eight synthetic requests reused the preview and saved one exact request
+each after case and punctuation normalization. All eight saved answers and
+spoken targets matched. Both preview and paired input ignored the eight
+asides and left the original message alone. The alternate voice's “tomato
+soup” needed the existing focused dictation retry after acceptance.
+
+| Voice | Decisions on four requests in seconds, in trial order |
+| --- | --- |
+| en-us | 1.81, 1.85, 1.81, 1.87 |
+| en-us+f3 | 1.69, 5.22, 5.59, 5.58 |
+
+These are server preview measurements. Recognition still takes several
+seconds when a second model has to verify the address. Testing several CPU
+thread counts under changing load gave no consistent basis for a new default.
+The trial uses a synchronous reply after upload. It cannot measure what
+a listener hears over a real microphone and speaker.
+
+## Recovering an interrupted local runner, 2026-12-21
+
+During the earlier GPU failure a disposable automatic profile tried
+`qwen3:30b`, which was absent. The everyday manual profile already specifies
+`qwen3.5:9b`. No saved profile was changed. The [automatic trial](../evals/README.md#check-speech-during-a-reply)
+injected a timeout before the first reply, after an aside to Sarah and a
+request to Jarvis. Local discovery selected the installed 9B model. The
+15-second test timeout expired on the first run. With the deployed 180-second
+limit the same backup took 15.97 seconds, including 15.06 seconds to load.
+Only the model name changed in the request. The single saved answer and
+spoken reply both said “tomato soup”.
+
+The following runs reproduced the everyday manual profile in disposable
+conversations. Times start at voice submission and end at server audio.
+
+| Case | Acknowledgment | First review | Final answer |
+| --- | ---: | ---: | ---: |
+| Short request, injected primary failure | 1.87 s | — | 16.49 s |
+| Reviewed request, injected primary failure during background work | 2.92 s | 16.43 s | 18.14 s |
+| Reviewed request, real 9B CUDA error and injected summary failure | 3.23 s | 59.09 s | 60.65 s |
+
+Both reviewed turns ran `which picnic` and `cat menu` exactly once in a
+temporary workspace. Both spoke the correct lunch. Managed generation yielded
+once, generated no chunks during the voice dispatches and finished once. In
+the slow run the Ollama log shows an illegal instruction and HTTP 500 at
+05:14:35 local time. A retry spent 41.50 seconds loading. The later injected
+summary failure retried with the same command receipts. Recovery did not
+resolve the underlying GPU fault.
+
+Local evidence for both sections is in
+`%LOCALAPPDATA%\OpenAgency\voice\auto-runner-20261221`. See `deskUS.log`,
+`deskAlt.log`, `cpu.log`, `auto.log`, `autoCompose.log`, `dailySimple.log`,
+`dailyManagedAfter.log`, `afterRead.log`, `frontend.log`, `typecheck.log`,
+`browser.log` and `finalSuite.log`.
+
+## Listening during a second recognition pass, 2026-12-21
+
+This [two-input trial](../evals/README.md#replay-human-speech-during-a-reply)
+uses a disposable chat, local Qwen3.8 27B, an actual streamed train reply
+and its PCM mixed into the microphone clips at 8%. The first desktop preview
+has the alternate voice asking for “recent meeting”. Once large-v3-turbo
+begins checking the wake phrase, a second preview sends a human Stop or a
+different word from the same speaker. Each pair starts with fresh playback.
+The test checks the order of completion directly. The two stopwatches start
+at different times.
+
+We first tried reducing the encoder's 30-second padded input. With 8, 10,
+12, 16 and 20 seconds, “recent meeting” became “recent reading” even though
+all audio samples fit. Disabling timestamps did not fix it. The deployed
+recognizer retains the complete window and its existing acceptance checks.
+
+On this 24-logical-CPU Windows laptop the standalone second pass averaged
+3.39, 2.70 and 2.56 seconds with four, eight and twelve CPU threads. Each
+setting ran the same three recordings twice. All 18 transcripts agreed.
+We then measured the two simultaneous previews with three human speakers
+from Speech Commands group 0. The numbers below are means in seconds.
+
+| Secondary threads | Longer request, six clips | Stop, three clips | Other words, three clips |
+| ---: | ---: | ---: | ---: |
+| 4 | 5.55 | 1.26 | 1.91 |
+| 8 | 5.15 | 1.52 | 2.03 |
+| 12 | 5.35 | 1.61 | 2.26 |
+
+Eight threads gave the quickest long request under load. A simultaneous
+Stop took about 270 ms longer than with four threads. All nine Stop
+decisions arrived before the second recognition pass ended. None required
+a model judgment. The unrelated words received explicit ignore decisions
+from Ollama. The longer requests were recognized and neither preview wrote
+to the conversation. These measurements cover server decisions with two
+input streams. They exclude microphone silence detection, actual playback
+cutoff and Bluetooth latency.
+
+The final setting caps the secondary recognizer at eight threads on larger
+hosts and keeps a single worker for its one-at-a-time check. We reran the
+same six previews with three different speakers from group 3. All passed.
+The three Stop clips took 1.38–1.51 seconds. All six second previews completed
+while the secondary recognizer was still decoding. The short controls here
+are individual recorded words. They cannot establish how well Agency infers
+intent in a real room.
+
+On the separate desktop upload trial all four audio hashes matched the
+[earlier run](#desktop-interruptions-through-upload-2026-12-21). Each request
+created one exact user turn after normalization. All four answers and spoken
+targets matched. All four asides left history unchanged.
+
+| Requested words | Earlier preview | Final preview |
+| --- | ---: | ---: |
+| tomato soup | 1.69 s | 1.70 s |
+| sunflower market | 5.22 s | 4.58 s |
+| recent meeting | 5.59 s | 4.69 s |
+| recent reading | 5.58 s | 4.69 s |
+
+These are single matched runs. The first request did not need the second
+recognizer. The remaining three saved 0.64–0.90 seconds each on this host.
+The paired socket also passed the same four requests and four asides. All
+four input hashes matched `address-replay-20261221/isolatedAlt.log`. For
+the three recovered addresses, recognition took 4.18–4.31 seconds compared
+with 5.40–5.63 seconds in that earlier session. This excludes the local
+intent decision. The final paired trial ran alongside the backend tests
+limited to one CPU. The timing comparison spans sessions with different
+loads, so the change in time cannot be attributed solely to thread count.
+All 219 backend checks and 24 browser companion and camera tests passed.
+
+Local evidence is in `%LOCALAPPDATA%\OpenAgency\voice\overlap-speed-20261221`.
+See `trim.log`, `no_time.log`, `threads.log`, `concurrent4.log`,
+`concurrent8.log`, `concurrent.log`, `finalGroup.log`, `finalDesk.log`,
+`finalPair.log`, `suite.log` and `browser.log`.
+
+## Selecting a plan during file playback, 2026-12-21
+
+The first WAV trial lost an intentional answer. With Piper's question still
+audible, the alternate eSpeak voice saying “The first one, please” reached
+the model as “The first one's clean.” The model ignored it and opened no file.
+The streaming path kept a short echo reference, but the file path lacked one.
+On two fixed microphone mixes, reducing the matched playback recovered the
+exact choice both times. The spoken control “The first one's clean” remained
+a statement. This comparison used identical inputs before and after filtering.
+The live runs below generated their own questions.
+
+With the WAV reference in place, local `qwen3.8:27b` checked for the missing
+ledger executable in a disposable Bash environment, listed the folder and
+asked which plan to read. Each of these runs ignored echo, an aside, a
+similar statement, a choice addressed to Sarah and an out-of-range ordinal.
+Each recovered the exact choice and reused the review on a recording retry.
+
+| Playback | First day spoken | Answer | Only file read | Choice to first reply audio |
+| --- | --- | --- | --- | ---: |
+| WAV | Friday | First | `travel-plan-friday.txt` | 4.943 s |
+| Streamed PCM | Friday | First | `travel-plan-friday.txt` | 5.163 s |
+| WAV | Monday | Second | `friday-travel-plan.txt` | 5.246 s |
+
+The last run reversed directory order. All three terminal receipts contained
+`Pickup: Maple Hall`. Independent transcription of the synthesized reply
+recovered the destination but heard “Friday planners” for “Friday plan is.”
+Times include a simulated retry and immediate fixture approvals. These are
+synthetic microphone mixes at 8% playback amplitude. Human listening, room
+acoustics and phone or glasses playback still need verification.
+
+Adding two controls exposed a separate issue. Both playback formats ignored
+“Sarah, Friday, please” but accepted “The private one, please” when only
+Friday and Monday had been offered. The fixture stopped before any file
+read. The 9B run checked the executable and stalled before listing the folder.
+These failed runs are separate from the three five-control runs above.
+
+On 71 text cases the local 27B model passed all 71 and 9B passed 60 with
+11 false interruptions. Both used 63 calls and 16,643 input tokens. A 9B
+structured decision experiment reduced errors to five but missed mute and
+two genuine choices. Total decision time rose from 12.95 to 37.37 seconds.
+The expanded 81-case set includes both live questions and reproduces the
+two 27B false interruptions even without microphone input.
+
+See the [replay commands](../evals/README.md) and local evidence in
+`%LOCALAPPDATA%\OpenAgency\voice\voice-choice-20261221`. The recordings
+were evaluated in `short.log`, the task runs in `wavBefore.log`,
+`wavAfter.log`, `pcmAfter.log`, `reverse.log`, `final9.log`, `final27.log`
+and `finalPcm.log`. See `base27.log`, `base9.log`, `structured9.log` and
+`live27.log` for the decision comparisons.
+
+### Checking four wordings of the same question
+
+Changing “Which one should I read?” to “Which one should I use?” affected
+the interruption decision. We kept four questions from live runs and tested
+nine utterances against each. The original judge made four false interruptions
+on 27B, all for the unlisted “private” choice. Distinguishing named options
+from ordinals in the response schema reduced this to one error, but admitted
+“The first one's clean” as a choice. A streamed task with this experimental
+schema passed all seven controls and the file task while a WAV run failed on
+the statement. The different questions preclude attributing this to transport.
+
+Showing the judge words shared by the question and utterance passed 36/36
+on 27B. On the full 107 text cases, that experiment passed 107 on 27B but
+only 76 on 9B. It introduced three missed “second one” answers alongside
+28 false interruptions. Neither experiment is enabled. The shared judge
+retains its original three possible decisions and the same prompt cost.
+
+A separate 9B run treated the entire spoken question as a selection.
+Piper said “dash” and “text file” while recognition returned hyphens and
+“text file.” The echo check now tries the same separator expansion as Piper
+and requires an exact word sequence for that comparison. The saved 9B echo
+matched. Four controls including a correction and a named Stop stayed out
+of the echo filter. Another 9B run offered both days but asked “Are you
+referring to one of these?” The trial's choice detector did not recognize
+that wording, so it did not exercise the selection.
+
+The same local evidence directory contains `matrixorig.log`, `matrixplain.log`,
+`matrixshared.log`, `replay27.log`, `replayPcm.log`, `grounded27.log`,
+`grounded9.log`, `replay9.log`, `check9.log` and `echo9.log`.
+
+With the original judge restored, the 27B WAV and PCM reruns each ignored
+the first six controls, including both choices addressed to Sarah. Both
+admitted the unlisted “private” option and stopped before a read. This
+remains an open acceptance case. The final regression suites passed 225
+backend checks and 25 browser companion and camera checks. See `echo27.log`,
+`echoPcm.log`, `verified.log` and `browserFinal.log`.
+
+## Correcting a delegated workflow during playback, 2026-12-21
+
+We used [the paired delegation trial](../evals/README.md#correct-a-delegated-workflow-during-review)
+with local Ollama, Piper, Faster Whisper and a disposable owner. Two protected
+workflows delegated to a snapshot of the Main Agent with only the terminal
+grant. The main conversation used the repository's normal instructions.
+The synthetic companion sent microphone audio over the live WebSocket.
+The test owner reviewed the exact launch and file requests separately.
+
+The device's wake hint initially caused the spoken review itself to silence
+playback. The review uses the originating user message, so the old echo check
+had no assistant text to match. Agency now holds the authorized spoken cue
+with its temporary audio reference. An exact replay stops before the model
+decision. The cue and audio expire together.
+
+After the echo fix, recognition returned “run for lunch. Check workflow
+instead.” The model proposed Dinner Check again with an invented meal input.
+The fixture refused the proposal. With the same transcription, matching
+the complete visible title across punctuation gave the model the correct
+Lunch Check ID. This hint requires a unique visible match. The original
+transcript, launch recovery rules and approval requirements stay intact.
+
+| First request | Review playback | Corrected request | Only file read | Saved and spoken place |
+| --- | --- | --- | --- | --- |
+| Lunch Check | WAV, spoken wake phrase | Dinner Check | `dinner` | Maple Hall |
+| Dinner Check | Streamed PCM, device wake hint | Lunch Check | `lunch` | River Park |
+
+Both 27B runs ignored review echo and “Stop, Sarah, that is my chair.”
+Pausing left the child review pending. A paired device approval attempt got
+403. The correction cancelled the parent, child and command review. Asking
+to replay the closed review got 409, and the former command no longer had a
+pending approval (404). Retrying the correction returned the same new turn
+and launch review. Only the replacement child executed a command. The
+parent preserved both the verified place and its absolute source path.
+
+Whisper originally heard “Work for a lunch check” at the start of the
+completion. Playing that audio back to Agency falsely requested quiet.
+Moving “workflow” after the name in the spoken announcement preserved the
+saved receipt and made all three test names intelligible to the recognizer.
+The two live trials recovered the workflow name and location. Replaying the
+result produced `ignore`, and “Stop” over that result produced `quiet`.
+Neither added a turn. These were synthetic signals with 8% playback mixed
+into speech. Actual device playback, timing and human listening remain open.
+
+Evidence under `%LOCALAPPDATA%\OpenAgency\voice\voice-delegation-correction-20261221`
+includes `beforeWake.log`, `afterWake.log`, `hintWake.log`, `resultBefore.log`,
+`render.log`, `resultDinner.log` and `resultLunch.log`.
+
+Both directions passed twice more on `qwen3.8:27b`. The last pair checked
+the shell, exact command, zero exit code and stdout in the terminal receipt.
+An earlier 9B run exposed a fixture error. The test refused explicit
+`auto` mode even though the container resolves it to Bash, the same as
+an omitted mode. The revised fixture verifies the resolved shell. On the
+next 9B run the device wake hint and “Stop, Sarah, that is my chair”
+produced `quiet` instead of `ignore`. No new user message appeared.
+That run stopped before the corrected launch and remains a failure.
+
+See `repeatLunch.log`, `repeatDinner.log`, `verifyFile.log`, `verify27.log`,
+`small.log` and `verify9.log`. The regression runs passed 305 backend tests
+and 25 browser and camera checks (`verified.log`, `browser.log`). After
+the idle backend restart, the backend and companion relay were healthy
+and the health endpoint, companion script and frontend returned HTTP 200.
+
+## Deciding when to interrupt after a device wake, 2026-12-21
+
+Evidence is in `%LOCALAPPDATA%\OpenAgency\voice\voice-address-20261221`.
+These tests use disposable conversations and the host's local Ollama.
+They exercise the paired protocol with synthesized speech mixed with playback.
+The device wake hint is simulated. Room acoustics and the owner's microphone
+still need a separate check.
+
+On 9B the original judge silenced a review when it heard “Stop. Sarah.
+That's in my chair.” Once the judge ignored that aside, the same trial
+exposed a separate problem. The replacement was transcribed as “run for
+lunch. Check workflow instead.” The model reported a queued workflow
+without a new approval. See `baseline.log`, `trial9.log` and `repair9.log`.
+
+A spoken replacement with a unique visible workflow hint now goes through
+the launch receipt check even when transcription split the title. A missing
+receipt allows one model retry with the original question and the same
+catalog hint. Exact recovery and approval requirements still apply. One
+early retry returned an explicit failure. In `again9.log` the first draft
+claimed a launch, then Ollama issued the missing capability call. The new
+review belonged to the replacement turn.
+
+Both `paired9.log` and `paired27.log` passed six mixed-audio checks.
+Without the wake hint the unrelated question left the train answer alone.
+Three asides with the hint did the same. A pause silenced playback. Only
+the final question with the hint created a turn. The transcribed spoken
+answers both gave 42.
+
+The paired workflow check on 27B (`daily27.log`, repeated in `verify27.log`) ignored its own review and
+the aside, then went quiet on request. The correction cancelled both old
+runs. The expired prompt returned 409 and the late approval returned 404.
+The replacement obtained its own reviews, made one Bash read and returned
+the file path and River Park. The spoken answer included River Park.
+Stop during that answer left the completed workflow intact.
+
+The 9B correction remains intermittent. Two instrumented runs completed
+(`trace9.log`, `again9.log`). Both subsequent runs ignored Sarah and
+accepted the pause. In `daily9.log` the new command reached review but
+the parent did not return a result within 120 seconds after approval.
+In `repeat9.log` the model failed to request the launch and Agency reported
+the failure. The driver now fails immediately on a second command review
+and records parent, child and receipt state on timeout.
+
+### Interruption decisions with the device hint
+
+Run `voice_overlap.py --after-wake` with the local URL and model. The 48
+English transcripts are each tested during a review and during an answer.
+The original review had empty reply text. The revised review supplies
+only “Workflow approval requested.” The local judge sees no review
+details. These are development cases, including examples used to select
+the change. They do not estimate a real household error rate.
+
+| Local model | False interruptions before → after, out of 46 | Correct intentional interruptions before → after, out of 50 |
+| --- | --- | --- |
+| qwen3.8:27b | 12 → 2 | 50 → 50 |
+| qwen3.5:9b | 46 → 7 | 50 → 48 |
+
+The daily 27B model still treated “Stop, Sam, please read that again”
+as a correction and “Stop. The bus is here” as a pause during an ordinary
+answer. The 9B model missed the Tokyo time question in both contexts.
+Each model used 92 local calls for 96 decisions, with four direct Stops.
+Prompt tokens went from 17,212 to 17,396 per model, four additional tokens
+per judged review. See `base27.log`, `base9.log`, `extraBase9.log`,
+`final27.log` and `final9.log`. An earlier concurrent test timed out on
+“Mute” (`review27.log`). The isolated repeat had no timeouts.
+
+A shorter variant got all 96 decisions right on 27B but caused 11 false
+interruptions on 9B, including six Stop decisions. The selected version
+reduced those six to two. See `generic27.log` and `generic9.log`.
+
+Regression checks passed 509 backend tests and 25 browser and camera tests.
+After the review context change, 151 focused checks passed. After adding
+the draft guard, all 137 Main Agent tests passed including the new streaming
+case. These suites overlap (`suite.log`, `browser.log`, `repeatApi.log`,
+`mainRepeat.log`).
+
+The idle backend was restarted with the changes. The backend and companion
+relay were healthy. The health endpoint, companion script and web frontend
+each returned HTTP 200. The daily 27B model remained on the GPU.
+
+## Replacing a stopped workflow without replaying the launch, 2026-12-21
+
+Local evidence is under `%LOCALAPPDATA%\OpenAgency\voice\voice-receipts-20261221`.
+These are synthetic paired WebSocket trials with real local speech recognition,
+Ollama, approval checks, terminal reads, Piper audio and a second transcription.
+
+In `current9.log` the 9B model saw the withdrawn instruction, the old launch
+tool exchange, an approval and the old queue notice. It claimed the replacement
+was queued, then omitted the workflow ID from the capability call. Only the
+third generation correctly requested the new launch. All three generations
+used 5,889 prompt tokens in total.
+
+In four direct Ollama replays with varied review IDs (`compare2.log`), unchanged
+history produced four unsupported queue claims. Removing only the queue notice
+produced four calls to the old `run_workflow` tool. Replacing the superseded
+controls with a single stop status produced four correct `agency_capability`
+calls. No tools were executed in the direct comparison.
+
+The transcript now links the stopped execution to the exact launch approval.
+Only its own spoken correction receives the shorter history. The original
+request, other actions and completed outputs remain available. Later questions
+retain the approval record. Cancellation evidence was present at the next
+inference in `scope9a.log` and absent in `scope9b.log`. The transcript test
+covers both orders. An additional 9B Windows GPU run (`proof9a.log`) needed
+one generation of 1,625 input tokens to request Lunch Check. It completed
+with one approved Bash read and spoke River Park. This comparison covers
+only the replacement launch. It excludes the child, voice decision and audio.
+
+Windows Ollama 0.40.24 also reported intermittent CUDA errors and fell back
+to CPU. Without a resident GPU judge, a named pause initially became a new
+request (`compact9.log`). The revised playback control ignored the echo and
+aside and paused without changing the pending review (`proof9b.log` and
+`named9.log`). Both CPU trials ignored the longer correction. Neither counts
+as a completed workflow. A device wake signal by itself cannot cancel a run.
+
+Three consecutive repeats passed using the same 9B weights on the temporary
+one-slot Docker Ollama 0.40.16 GPU server. See `isolated9a.log`,
+`isolated9b.log` and `isolated9c.log`. Each replacement took one capability
+call and 1,495 input tokens on that server. Each old parent and child stayed
+cancelled, the stale approval failed, and the new parent returned River Park
+and its source from exactly one approved Bash read. The spoken result and
+final playback controls passed. The temporary server was removed. Its
+token counts and reliability should be evaluated separately from native
+Windows Ollama. The focused backend suite passed 408 tests (`units.log`).
+
+Back on the daily Windows 27B model, the same correction used one
+capability call with 1,621 input tokens and passed through verified
+playback (`daily27.log`). All 25 browser and camera checks passed
+(`browser.log`). After the idle restart the backend and relay were
+healthy, the health endpoint, companion script and frontend returned
+HTTP 200, and 27B was resident on the GPU. A direct check inside the
+backend returned `quiet` for the named pause without a model client.
+
+### Hearing the intended recipient after a device wake (2026-12-21)
+
+On Windows, native Ollama served `qwen3.8:27b` on GPU and `qwen3.5:9b`
+on CPU with 12,288 tokens of context. The [overlap trial](../evals/README.md)
+replayed 48 transcripts twice per model, once during a workflow review and
+once during a train announcement. These trials isolate the decision after
+transcription. They do not measure microphone performance or identify speakers.
+Logs are under `%LOCALAPPDATA%\OpenAgency\voice\voice-cpu-20261221`.
+
+On 27B the original device wake check interrupted playback twice in 46
+asides. It treated “Stop, Sam, please read that again” as cancellation and
+“Stop. The bus is here” as a request for quiet. It correctly recognized all
+50 intended interruptions (`wake27.log`). Two instruction rewrites made
+matters worse in early testing on 9B and were discarded.
+
+When a device supplies the wake cue and a Stop has a separate follow-up,
+Agency now asks the model to judge that entire follow-up, including the
+addressee. An ignored aside leaves both playback and work running. The
+original Stop remains available to cancel the right turn if the instruction
+is accepted. Standalone Stop and explicitly named commands keep their
+existing handling. There is no list of bystander names or second model call.
+On 27B the first version passed all 96 decisions (`clause27.log`), yet
+missed a longer correction in mixed audio (`reverseFinal27.log`). Keeping
+the original words together when joined by “and” or “then” restored that
+case. The final 27B run passed all 96 decisions with 17,346 total prompt
+tokens, down from 17,396 (`linkedWake27.log`). This is a small saving.
+
+For CPU 9B, combining the 80 unchanged cases in `clause9.log` with a
+rerun of all 16 affected linked commands in `linkedWake9.log` gave 90/96.
+Three of 46 asides incorrectly quieted playback. These involved a name
+at the end of a request and reported speech. None cancelled the task.
+Of 50 intended interruptions, a Tokyo time question was ignored twice
+and a shop-hours correction quieted the voice without changing the task
+once. Keep 27B as the daily model. A successful fallback workflow alone
+does not establish equivalent interruption accuracy.
+
+In paired audio the 27B dinner-to-lunch run returned “River Park” but
+missed one Stop during the final announcement (`dailyWorkflow27.log`).
+The replay and repeat heard “Stop” and quieted playback without another
+turn (`replay27.log`, `final27.log`). The linked lunch-to-dinner correction
+used 1,620 input tokens, one capability call and one approved Bash read.
+The answer spoke “Maple Hall” and quieted on Stop (`linked27.log`).
+The earlier intermittent miss still needs testing with room audio.
+
+### Correcting a reviewed workflow on a resident CPU (2026-12-21)
+
+The paired delegation trial injected a single CUDA error at the first
+Ollama request. The subsequent retry used the same messages on native
+Windows CPU. The local recognizers, tool-free interruption judgments,
+workflow reviews, Bash command and Piper audio were real. This tests the
+recovery path without inducing a hardware failure. In a direct 9B timing
+probe the first cold call took 10.54 seconds, including 8.71 seconds to load.
+Warm calls took roughly 1.8 to 1.9 seconds (`native-times.json`). Overlap
+decisions therefore only consider models already loaded. A GPU takes
+priority, and CPU use must be allowed by the profile.
+
+The original dinner-to-lunch run spoke “River Park” (`recovery9a.log`).
+In reverse the primary recognizer heard “dinner, Keck” and 9B announced
+a launch with no approval request (`reverse9.log`). A second local
+recognizer heard “dinner check” with average log probability improving
+from −0.684 to −0.304 (`probe.log`). Presenting both names led 9B to ask
+for an ID (`reverseRecheck9.log`). Direct replays in `compare.log` tested
+the effect of showing a single consistent transcript.
+
+The optional second hearing runs after Stop closes the old reviews. Only
+a closely matching, uniquely visible workflow requiring approval can use
+the revised name for that model turn. The original stays in chat. The
+file-based reverse run used 1,624 prompt tokens and one capability call,
+closed the old parent and child, rejected stale approvals and read the
+approved file once. The returned speech transcribed as “The dinner check
+workflow completed. Maple Hall.” Echo was ignored and Stop quieted the
+announcement (`corrected9.log`). A later run returned a promise to launch
+without a receipt (`verified9.log`). The existing verification step now
+also catches that form of promise and asks for an actual call.
+
+The final dinner-to-lunch replay exercised this recovery. The first
+1,625-token request produced no tool call. The 1,730-token retry produced
+one capability call and a new review. The paired device could not approve
+it. The former parent and child remained cancelled and the approved run
+read one file. The answer spoke “River Park”, ignored its own playback and
+quieted on Stop (`final9.log`). The two tool-free decisions took 2,198 and
+2,364 ms on CPU, excluding transcription and playback. Recovery cost an
+extra model turn. It did not add an extra workflow or command.
+
+The broader backend suite passed 355 tests before the final changes. The
+final focused run passed 60 tests (`finalUnits.log`). All 25 browser playback
+and camera tests passed (`browser.log`). After an idle restart the backend
+and relay were healthy, the frontend, companion script and health endpoint
+returned HTTP 200, and the secondary recognizer weights and tokenizer were
+present in the backend's default model directory. Physical speaker and
+microphone acceptance remains open.
+
+### Distinguishing a named listener from a task subject (2026-12-21)
+
+“Please stop talking for a second, Chris” should leave playback alone.
+“What did I say about Chris?” can start a turn. Native Windows 27B
+misclassified both phrases during a review and during a train announcement.
+The old 96-case transcript set missed this problem. The expanded
+[overlap trial](../evals/README.md) adds 16 phrases in both contexts,
+giving 62 asides and 66 intended interruptions.
+
+For questions and possible pauses around a name after a device wake, the
+model can now identify the listener and the action together. An explicit
+different listener takes precedence over a command. Missing or malformed
+fields leave the original reply playing. The model never receives tools.
+Punctuation only helps select the response format. Both formats evaluate
+who is speaking to whom.
+
+Using the extra field everywhere passed 128/128 on 27B, but the 9B CPU
+model incorrectly paused on ten asides, and the 27B audio trial misread
+“dinner, Keck workflow” as addressing Keck. Four alternative wordings
+repeated that last error. The final version keeps the shorter whole-sentence
+decision for linked Stop requests and ordinary statements. In the reverse
+workflow replay, Agency proposed Dinner Check, read once after approval,
+spoke “Maple Hall” and quieted on Stop (`acceptedWorkflow.log`).
+
+In `%LOCALAPPDATA%\OpenAgency\voice\voice-recipient-20261221`, compare
+`old27.log` with the preceding trial's `linkedWake27.log` for the baseline.
+The final `optimized27.log` passed 128/128, up from 124/128. Four standalone
+controls skipped inference. Across 124 model calls, prompt tokens fell
+from 23,418 to 20,298. Median elapsed time increased from 374 to 459 ms
+and p95 from 420 to 595 ms. These runs shared the host with other tests.
+The token figures exclude generated output and transcription. A separate
+set written after choosing the listener instructions passed 32/32
+(`freshFinal.log`). These scores measure text decisions, not speaker
+identification.
+
+On 9B CPU the final run improved from 114/128 to 123/128. The baseline
+combines the previous trial's linked-command reruns and unchanged rows
+with `old9.log`. The final `optimized9.log` covers all 128 decisions in
+one run. Of 62 asides, three quieted playback (down from four) and none
+cancelled work. Two of 66 intended interruptions quieted playback
+without taking the requested action (down from ten misses or incorrect
+actions). Both involved “Stop and” followed by a request for opening
+hours. The three asides included a thank-you twice and reported speech
+once. All 22 ordinary requests passed. The median model check increased
+from 2,079 to 2,673 ms and p95 from 2,431 to 4,061 ms. Prompt tokens
+matched 27B. Keep CPU as fallback where permitted.
+
+Both synthetic speakers passed nine paired checks each with Jarvis audio
+mixed into the input (`finalMixed.log`, `finalMixedB.log`). Only the final
+question created a turn. Both audio replies transcribed as “42”. The
+alternate voice's oven question and reported speech were mistranscribed
+but still ignored. In the concurrent run the first WebSocket receipt
+took 10.78 and 5.55 seconds respectively. The pause request took 2.65
+and 2.38 seconds. These include recognition and exclude microphone
+endpoint detection, the actual speaker and the owner's network.
+
+After the concurrent tests finished and the CPU model was unloaded,
+both paired trials again passed all nine cases (`idleA.log`, `idleB.log`).
+With only the daily 27B model resident, the first server decisions took
+2,628 and 2,766 ms. The requests to pause took 1,499 and 1,472 ms. Both
+final answers said 42. These runs used fresh test processes with the
+recognizers loaded before the first clip. The large difference under
+load warrants a physical trial while other work is in progress.
+
+The busy preview trial delayed a real aside's model decision until the
+server cancelled it. A second microphone's Stop preview returned quiet
+in 1,755 ms before the first request expired. The aside returned ignore
+at 3,984 ms. The next question returned a fresh recording ID in 2,499 ms
+and chat history was unchanged (`busy.log`). No GPU crash was induced.
+
+### Finishing a delegated read after approval (2026-12-21)
+
+One 9B CPU recovery run correctly requested a replacement workflow and
+then proposed the same terminal command a second time. The trial stopped
+at the additional review (`listenerFallback.log`). It did not approve
+another command. The standard multi-round workflow can still propose
+another read. This trial did not establish why the model repeated it.
+
+Testing the existing native round limit exposed a separate runtime bug.
+A tool call made on the final round normally leaves one tool-free turn
+to report the result. After a durable approval wait, a new engine instead
+failed with “Max iterations reached” (`redApproval.log`). The restored
+engine now allows the same final answer turn. It does not extend the
+tool budget. The regression test recreates the engine, verifies no tools
+on that turn and counts exactly one completed call.
+
+The [delegation fixture](../evals/README.md) now requires the path and
+contents to match one read receipt. The optional `--one-round` run
+exercises the last-round case without changing the daily agent settings.
+On 27B that run spoke “Maple Hall” and the ordinary multi-round run
+spoke “River Park” (`round27.log`, `ordinary27.log`). Both completed
+one reviewed read, rejected a late approval and quieted on Stop.
+
+With one injected CUDA error the 9B CPU last-round run also passed
+(`round9.log`). The model ignored the aside in 1,896 ms and recognized
+the correction in 1,942 ms. The new launch took one capability call
+with 1,625 input tokens. The approved task read one file and the spoken
+answer named River Park. The paired receipt for Stop during that answer
+returned quiet in 924 ms. This demonstrates the configured last-round
+path. It does not resolve the ordinary 9B repeat-proposal case above.
+
+All 124 native execution, workflow and runner checks passed
+(`nativeRound.log`), as did 115 voice, conversation and recovery checks
+(`finalTests.log`) and 25 playback and camera checks (`browser.log`).
+These suites overlap. The restarted backend loaded the listener check
+and restored final answer logic. Backend and relay were healthy and
+the frontend, companion script and health endpoint returned HTTP 200.
+
+### Avoiding repeated reads during spoken delegation (2026-12-21)
+
+Windows native Ollama, 12,288 context, local Whisper and Jarvis Piper.
+Evidence is in `%LOCALAPPDATA%/OpenAgency/voice/voice-multiround-20261221`.
+These runs use disposable workflow stores, synthetic speech and normal
+multi-round workers. The tests approve only the exact fixture command.
+They reject any additional review, even if the answer is already correct.
+
+On CPU 9B the first approved read in `control.log` returned River Park,
+exit zero, with a matching call ID. The next response named River Park
+and proposed the identical command with a new ID. Only one command
+executed. A different temporary path passed in `matched.log`. Replaying
+the two post-read requests directly against Ollama reproduced the
+duplicate on both paths. Removing duplicate receipt fields alone still
+produced two proposals. Presenting the complete read in the task's
+declared output fields produced none (`variants.log`). Each prompt shrank
+by 74 tokens. Both answers still needed formatting. This comparison
+measures one inference, not the total cost of the workflow.
+
+On daily GPU 27B the compact receipt alone failed (`daily.log`).
+Adding a reconsideration step cost another call and still requested
+approval (`dailyFixed.log`). We dropped that approach. Direct 27B
+replays with an empty assistant preamble, as in a tool-only call,
+returned the correct structured answer on both paths when we retired
+the generated tool reminder after success (`gpu3.log`). The resulting
+prompts used 1,045 and 1,051 tokens, down from 1,189 and 1,195
+with the original receipt and reminder (`gpumode.log`).
+
+The worker keeps the original task instructions, tool access and
+approval rules. A fresh read remains possible. Validation checks the
+full stored receipt. Failed, incomplete or warning-bearing reads keep
+their diagnostics. Explicit upstream outputs travel once in structured
+task input. All 127 native execution, child workflow, launch receipt and
+runner recovery checks passed (`finalSuite.log`).
+
+On the same 27B path as the duplicate, the first rerun during the
+scheduled workload ignored the replacement request (`dailyDone.log`).
+We did not capture the recognized words for that correction and cannot
+attribute the miss to load. The next run completed one read and spoke
+the correct answer, but Whisper heard “Top” for “Stop” and playback
+continued (`dailyRepeat.log`). Both runs failed. The current evaluator
+records transcripts and decision times during review as well as playback.
+
+The next 27B run (`gpuDone.log`) ignored echo and the command to Sarah,
+quieted on the named pause and accepted the replacement in 2,134 ms.
+The original parent and child stopped and the old approval was closed.
+After a separate launch and command review the child read the new file
+once. Its next prompt used 1,042 tokens and proposed no tools. The parent
+and spoken answer agreed on River Park. Its own voice caused no turn.
+Stop returned quiet in 1,620 ms. Timings run from WebSocket commit to
+receipt and exclude capture and physical speaker response.
+
+On 27B the opposite direction passed with a fresh path and file-based
+review audio (`gpuFresh.log`). “Stop, Sarah” stayed out of chat. The
+replacement took 6,578 ms to acknowledge. One Bash read yielded Maple
+Hall. The worker finished with a 1,048-token prompt. Playback echo
+was ignored and Stop returned quiet in 996 ms.
+
+The original 9B control path also passed with one injected CUDA failure
+and real CPU inference (`cpuDone.log`). The model ignored the aside
+in 2,308 ms and classified the correction as a request in 1,992 ms.
+After one approved command it used a 1,037-token prompt to answer in
+prose and a separate 719-token formatting pass. Both responses proposed
+zero commands. The child, parent and spoken answer matched River Park.
+Echo was ignored and Stop returned quiet in 1,401 ms. A reverse run
+on another temporary path with the earlier compact receipt also passed
+(`random9.log`). Passing these examples does not guarantee that an
+arbitrary model will never request another read.
+
+After the idle backend restart, the backend and companion relay were
+healthy. The health endpoint, web UI and companion script returned
+HTTP 200. The daily 27B runner remained on GPU. Room acoustics, real
+speaker cut-off and owner acceptance remain open.
+
+### A delayed Stop and a busy Windows runner (2026-12-21)
+
+Local evidence is in `%LOCALAPPDATA%/OpenAgency/voice/voice-brief-20261221`.
+The [delegation trial](../evals/README.md#correct-a-delegated-workflow-during-review)
+used Piper, Whisper small.en and Qwen3.8 27B. Synthetic microphone
+clips included 8% of the outgoing reply.
+
+We replayed identical input with and without the matching outgoing
+audio. During “The lunch check workflow completed. River Park” both
+desktop and paired recognition changed from “Top” to “Stop” when
+echo subtraction had a reference. The control words Top and Shop
+never became Stop on any of four playback samples. The command to
+Sarah retained the addressee (`sound.log`). This was an acoustic
+comparison. It did not measure speaker identification.
+
+The paired trial received the playback echo with a reference at 1,397 ms.
+At 5,549 ms the reference was gone, Stop became Top and playback
+continued (`delayedBefore.log`). We now allow an utterance that starts
+on the last syllable to finish before expiring the outgoing audio.
+The same test at 5,544 ms kept the reference, heard Stop and returned
+quiet in 914 ms (`delayedAfter.log`). The eight-message limit, 24 seconds
+of outgoing samples per message and conversation isolation are unchanged.
+
+For the load comparison the evaluator waited for a real 850-token
+generation to start under scheduled priority. Each run heard “Stop and
+run for lunch. Check workflow instead.” With the ordinary Windows service
+on port 11434, the intent request timed out after 4.98 s and the recording
+was ignored after 6,165 ms (`busy.log`). The generation took 7.16 s.
+
+We then used the same Windows Ollama 0.40.24 executable on loopback
+port 11439 with two 12,288-token slots. The correction was accepted in
+1,673 ms. The scheduled stream yielded after 137 text frames and restarted
+to complete once. The child read one file and the parent spoke River Park.
+Stop at 5,546 ms returned quiet in 901 ms (`busyParallel.log`).
+
+In the separate [long-generation test](../evals/README.md#check-speech-during-a-reply),
+all six original voice streams finished with 1,420 output tokens each
+and no restart (`strictParallel.log`). All six results arrived during
+generation. The wake phrase alone and the command to Sarah were ignored
+in 2,048 and 1,542 ms. Stop and a named pause quieted playback in 981
+and 1,629 ms. The desktop preview accepted a correction in 1,626 ms.
+The paired request received text in 5,514 ms and complete PCM in
+5,599 ms. Local transcription confirmed “tomato soup”.
+
+After the [camera handoff](live-camera-trial.md#two-slot-windows-handoff-on-21-december-2026)
+we closed the temporary server and restored the full-GPU daily runner.
+The deployed change allows up to eight seconds for the local judgment
+when Agency is busy and the device reports a wake or the speaker addresses
+the assistant. It leaves the other deadlines and standalone Stop intact.
+No server-wide concurrency setting changed.
+
+The repeat on port 11434 (`busyBounded.log`) accepted the same correction
+in 7,338 ms. The scheduled stream finished all 850 tokens without a restart
+and the model returned its judgment after 6.06 s. The original parent and
+child stopped, the old approval closed and the replacement read exactly
+one file. The spoken answer was River Park. Echo stayed out of chat and
+Stop at 5,547 ms returned quiet in 1,016 ms. This is still a long wait
+for a correction. A longer queue can still miss the deadline.
+
+The daily model also ignored all ten distinct control transcripts from
+`sound.log` with and without a device wake, including misheard words
+and the asides to Sarah. All 20 checks returned a local model decision
+(`controlDecisions.log`). These were text replays in the completed
+workflow context. The 173 backend tests and 25 companion and camera
+checks passed (`finalSuite.log`, `browser.log`). After restart, the
+backend and relay were healthy. The web UI, health endpoint and
+companion script returned HTTP 200. Physical speaker latency and
+behavior in a room with multiple people remain unverified.
+
+### Acknowledgements during playback (2026-12-21)
+
+If someone says “Thanks, that makes sense”, playback should continue.
+“Thanks, can you repeat the last part?” asks for another turn.
+“Stop and check if the shop is open” should replace the current task.
+“Stop and listen to me, Mark” should leave it alone.
+
+The [overlap trial](../evals/README.md#check-speech-during-a-reply)
+replayed 80 transcripts in each of two contexts, a workflow review and
+a spoken train announcement. There were 78 asides, 34 Stops, 22 requests
+for quiet and 26 other requests. Four standalone controls needed no model.
+The remaining 156 decisions used one tool-free call each. Each model ran
+on native Windows Ollama with 12,288 tokens of context.
+
+A device wake can be wrong. The judge now distinguishes acknowledgements
+and quoted commands from corrections and questions. A simple task joined
+to Stop keeps the whole utterance and uses shorter instructions. When the
+task itself may address someone, the judge keeps the full instructions
+about other listeners. The comma in “Stop, then” belongs to the connector.
+No name list, new tool, extra inference or global prompt change was needed.
+
+Logs for this trial are in `%LOCALAPPDATA%\OpenAgency\voice\voice-signal-20261221`.
+Compare `base27.log` and `contrastBase27.log` with `accepted27.log`, and
+the corresponding files ending in `9` for CPU. Token counts include only
+the interruption decision. Times cover local screening and model selection
+through the model response for rows with a completed call. Trials shared
+the machine, so small timing differences are inconclusive.
+
+| Runner | Correct | Prompt tokens | Generated tokens | Median ms | p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 27B GPU before | 160/160 | 25,414 | 1,424 | 462 | 572 |
+| 27B GPU revised | 160/160 | 24,700 | 1,424 | 458 | 578 |
+| 9B CPU before, matched | 147/160 | 25,414 | 2,004 | 2,642.5 | 3,681 |
+| 9B CPU revised | 158/160 | 24,700 | 2,002 | 2,845.5 | 4,008 |
+
+These are matched comparisons. The first revision saved 3.8% of input
+tokens and scored 155/160 on CPU. It still paused on three linked tasks.
+The final revision spends ten more tokens per simple linked task to
+preserve the distinction between a listener and the subject of a task.
+We reran every affected case. For the revised rows use the 24 linked
+decisions from `verify27.log` and `verify9.log` in place of their
+counterparts in `accepted27.log` and `accepted9.log`, matching by phrase
+and review context. Input savings are 2.8% on both models. All 26 ordinary
+requests and 22 requests for quiet passed on both. The two CPU errors
+were unintended pauses on “I heard her say stop” and “Okay, understood”
+during the train announcement. Neither created a turn or cancelled work.
+
+A separate 16 phrases in both contexts passed 32/32 on each model in
+the first revision (`fresh27.log`, `fresh9.log`). Replacing the six
+affected decisions with the remaining rows in the verification logs
+gave 32/32 on 27B and 31/32 on CPU. The latter quieted playback instead
+of accepting “Stop, then check the ferry timetable” during the announcement.
+This set was used in the final comparison and is no longer a blind test.
+
+The first CPU run scored 146/160. During a runner change one arithmetic
+question fell back to ignore without a model receipt. It passed on replay
+(`recheck9.log`). For a comparison with all 156 model calls, the table
+uses the replay for that one row only. The original miss still counts for
+availability. In the matched baseline 11 asides paused the voice and two
+linked tasks were mistaken for quiet.
+
+We rejected a larger input saving of 21%. The shorter instructions passed
+all 160 decisions on 27B but missed 55 on a separate GPU run of 9B
+(`blend27.log`, `blend9gpu.log`). That temporary test runner later exited
+during an additional probe. We closed the temporary server and returned
+to the normal daily GPU model and the CPU comparison. A different version
+missed “No, I meant Sunday” and “Who asked to pause the recording?” on
+27B (`final27.log`). Both are part of the acceptance set.
+
+Outside device wake, the unchanged 27B path scored 103/107
+(`regular27.log`). All four errors reproduced the
+[unlisted choice issue](#checking-four-wordings-of-the-same-question).
+The model accepted “The private one, please” when the options were Friday
+and Monday. No file was opened in this text test.
+
+The [paired replay](../evals/README.md#check-speech-during-a-reply)
+passed 11/11 twice (`paired27.log`, `pairedB27.log`). We mixed Piper
+playback into two eSpeak voices. Eight asides and the first question
+without a wake were ignored. The request for quiet took 2,438 and
+2,266 ms from WebSocket commit to receipt. Only the final question
+created a turn. The returned speech transcribed as “Six times seven is
+forty-two” and “42”. The second voice's oven question and reported
+speech were mistranscribed but still ignored.
+
+The [delegation replay](../evals/README.md#correct-a-delegated-workflow-during-review)
+used a disposable owner and a file review (`voiceAfter.log`). Neither
+review echo nor the aside to Sarah interrupted. The named pause took
+1,704 ms and the replacement request took 7,518 ms. Despite the transcript
+“Stop and run for dinner, Keck workflow instead”, the original parent,
+child and approval closed, the old approval could no longer run and
+the new Dinner Check read the approved file once via Bash. Independent
+transcription of the answer confirmed Maple Hall. Echo was ignored and
+Stop 5,579 ms into playback returned quiet in 1,703 ms.
+
+We also sent speech during six separate 420-token generations
+(`working27.log`). Each stream finished once. Only standalone Stop
+returned while generation was still active (1,726 ms). The wake alone
+and the instruction to Sarah were ignored. The pause and correction
+were recognized. The requested “tomato soup” finished as PCM in
+7,335 ms. Capturing speech during playback does not guarantee that a
+single busy runner can answer immediately.
+
+Before the final linked-task wording change, regression checks passed
+173 backend tests, 98 web tests and 25 companion
+and camera checks (`suiteFinal.log`, `webFull.log`, `companion.log`).
+All nine focused backend checks passed again after that change (`targeted.log`).
+After restart the backend and relay were healthy. The health endpoint,
+web UI and companion script returned HTTP 200. The running container's
+interruption code matched the tested file. Only 27B remained loaded on GPU.
+These trials exercise software with controlled inputs. Hearing the device
+in a real room with other speakers remains an owner acceptance step.
+
+### Model portability (2026-12-21)
+
+Tested [changing models](model-profiles.md#changing-models) from the backend against
+native Windows Ollama. The model IDs below identify the installed weights for this trial.
+The profile required tool and vision support. The request used a 12,288-token context,
+temperature zero, thinking off, a 64-token output limit and a single string field
+`arrival`. The prompt was “A 9:30 train takes 25 minutes. Return the arrival time in
+HH:MM format.”
+
+| Scenario | Model that answered | Arrival | Input tokens |
+| --- | --- | --- | ---: |
+| Daily primary | `qwen3.8:27b` | 09:55 | 35 |
+| Simulated primary timeout, real automatic backup | `qwen3.5:9b` | 09:55 | 35 |
+| Direct selection of another discovered model | `gemma4:agency-e4b-20261208` | 09:55 | 32 |
+| Real missing primary tag, automatic backup | `gemma4:agency-e4b-20261208` | 09:55 | 32 |
+
+The missing tag was `agency-portability-missing-fixture:unavailable` on a disposable
+profile. Both recoveries recorded the selected model in `usage.model_fallback`.
+No weights were added or removed. The daily profile was unchanged and only its
+primary remained loaded on GPU. This verifies discovery and a structured answer.
+Tool execution and image quality still need separate checks for each deployment.
+
+After restart the backend and relay were healthy. The web UI, backend health endpoint
+and companion script returned HTTP 200. The companion offered both configured camera
+profiles. The worker rejected an unconfigured agent with WebSocket code 1008. The
+deployed overlap classifier with the daily model ignored “Stop, Sarah, that is my chair.”,
+quieted speech for “Can you pause the explanation for a moment?” and recognized
+“Stop and check tomorrow's appointments.” as a new task. These were transcript inputs.
+
+Local evidence is under `%LOCALAPPDATA%\OpenAgency\voice\model-portability-20261221`.
+See `switch.py`, `switch.log`, `retired.py`, `retired.log` and `deployed.log`.
+The overlapping backend suites passed 260, 139 and 131 checks respectively
+(`finalAdapters.log`, `conversation.log`, `audio.log`). The profile UI passed 20 checks
+(`model-ui.log`) and the companion passed 25 (`companion.log`). The worker test
+verified both profiles with GPU loading mocked (`worker.log`). Live cloud calls,
+a full GPU camera session and physical microphone or glasses acceptance remain unverified.
+
+### Checking spoken answers against the question (2026-12-21)
+
+When the assistant asks which plan to read, “the private one” is insufficient
+evidence for Friday. In the [earlier replay](#checking-four-wordings-of-the-same-question),
+even an unrelated answer could stop playback. During a short answer to a
+question without a wake signal, the same tool-free local call now returns a
+listener, a choice and an intent. The model sometimes maps both “private”
+and “Friday” to position one of two. Agency checks the transcript independently.
+It rejects another listener, an impossible position or a selection with no
+supporting words. It passes the original utterance to the agent on acceptance.
+Stop, explicit wake handling, grants and file review stay separate.
+
+We ran the [overlap evaluation](../evals/README.md#check-speech-during-a-reply)
+against native Windows Ollama with 12,288 tokens of context. The GPU runs
+used `qwen3.8:27b` and `qwen3.5:9b`. The original 107 transcripts include
+63 replies to questions, of which 36 cross nine utterances with four
+different wordings and option orders from actual runs.
+
+| GPU | All original cases | Question cases | Four wordings | Question input / output tokens | Median decision |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 27B before | 103/107 | 59/63 | 32/36 | 17,719 / 252 | 396 ms |
+| 27B revised | 107/107 | 63/63 | 36/36 | 10,789 / 1,738 | 561 ms |
+| 9B before | 76/107 | 33/63 | 16/36 | 17,719 / 252 | 210 ms |
+| 9B revised | 106/107 | 63/63 | 36/36 | 10,789 / 1,721 | 382 ms |
+
+Times cover the 63 transcript decisions, excluding recognition and playback.
+The 99 model calls per 107 cases were unchanged. Input cost fell but
+generating the supporting fields took longer. The remaining 9B error was
+an unrelated request to bring bags in from the car during a delivery update.
+The 27B baseline briefly overlapped an experimental run. Treat the timing
+comparison as indicative.
+
+Ten new transcripts included a valid third option, a fourth option that
+wasn't offered, another listener and a free-form shopping list name.
+27B passed 10/10. 9B passed 9/10. It ignored “Weekend groceries.” A
+separate resident 9B CPU run of ten short controls passed all ten. The
+nine model decisions took 3,598–3,989 ms. Standalone Stop rounded to 0 ms
+without a model call. We loaded the CPU deliberately. GPU failure recovery
+and performance under load need their own trials.
+
+The paired WebSocket trial used isolated owners, synthetic microphone audio,
+local Faster Whisper, Piper, approved Bash commands and 8% playback mixed
+into a second voice. Every successful run ignored the question echo and
+six controls, admitted the correct answer, reused the same review on retry,
+read only `travel-plan-friday.txt` after the lookup and listing, and returned
+Maple Hall in the tool receipt, chat and transcribed reply.
+
+| GPU | Playback | Requested order | Accepted answer | Choice commit to first server PCM |
+| --- | --- | --- | --- | ---: |
+| 27B | WAV | Friday first | The first one, please | 5.189 s |
+| 27B | Streamed PCM | Friday first | The Friday one, please | 5.402 s |
+| 9B | Streamed PCM | Unspecified | The first one, please | 4.116 s |
+
+A second 27B WAV run took 5.236 s after tightening the check on named
+choices. Each 27B readback contained “Friday planners” and the correct
+location. Times include a simulated retry and immediate fixture reviews. With Friday explicitly requested first, 9B failed to list
+the folder after checking for the missing utility. The unverified draft
+was withheld. A shorter retry instruction and a different message role
+did not reliably resolve the problem. Those changes were discarded.
+The paired client was simulated. Physical device and listener acceptance remain open.
+
+Evidence is under `%LOCALAPPDATA%\OpenAgency\voice\voice-answers-20261221`.
+Use `score.py` with that directory as its argument. Compare `base27.log` and
+`base9.log` to `trial27.log` and `trial9.log`. The question subset is indexed
+by `a127.log` and `a19.log`. See `cpu.py`, `cpu9.log`, `wav27.log`, `pcm27.log`,
+`free9.log`, `wav9.log`, `probe9.log`, `reminder9.log`, `checked9.log` and `final27.log`.
+
+A fresh route question offered the coast or forest. The deployed 27B model
+left its choice field empty for both “the city one” and “the river one”
+and admitted them as requests. An explicit phrase of the form “the … one”
+now needs a matching label even when the field is empty. The positional
+check recognizes English ordinals through tenth and numeric forms. A
+reported position and count are model estimates. A transcript match does
+not prove which choice the speaker meant.
+
+Both final runs passed 10/10 route cases, with no change to the preceding
+117 decisions. The final totals were **127/127 on 27B** and **125/127 on
+9B**. Each used 118 calls, at most one per case. See `newRoutes.log`,
+`verified27.log`, `verified9.log` and `summary.py`. The 9B run exited
+with a failure for the two misses above. The final suites passed 193 backend
+and 25 companion checks (`verifiedTests.log`, `companion.log`). After restart,
+the backend and relay were healthy and the backend health endpoint returned
+HTTP 200. All ten route transcripts passed again in the running backend
+with the daily GPU model (`liveRoutes.log`).
+
+### Recovering a spoken file choice after a missing program (2026-12-21)
+
+A synthetic owner asked the paired Main Agent to check for an absent program, use a
+travel plan from the current folder and ask which plan if two were available. The
+[replay instructions](../evals/README.md#recover-after-a-missing-program-in-paired-voice)
+use the same commands on either model. These runs used Windows Ollama on GPU, a
+12,288-token context, temperature zero, thinking off, local Faster Whisper small.en,
+Piper and synthetic speech with playback mixed in. Reviews and the paired device were
+simulated. The Bash commands ran in a disposable Linux folder.
+
+The original 9B run stopped after the lookup with a question about unverified files.
+A missed step now gets one retry using the terminal receipt. A listing can establish
+the choices. It cannot establish the destination. After a short spoken selection for
+a pending fallback, a draft without a tool call gets a chance to request a reviewed
+read. No new permission or model-specific route was added.
+
+| GPU trial | Question and transport | Outcome | Selection to first server PCM |
+| --- | --- | --- | ---: |
+| 9B | Free order, PCM | First option, Maple Hall | 4.167 s |
+| 9B | Monday first, PCM | Second option, Maple Hall | 4.465 s |
+| 9B | Friday first, WAV | First option, Maple Hall | 4.001 s |
+| 27B | Free order, PCM | Proposed both reads twice across two trials. Fixture refused each proposal | — |
+| 27B | Monday first, PCM | Repeated both options. Correct second read and answer, failed concision | 5.677 s |
+| 27B | Friday first, WAV | First option, Maple Hall. Readback included “Friday planners” | 5.622 s |
+
+These are individual runs across the changes, with immediate reviews and a simulated
+retry. Each completed choice ignored echo and six controls, reused the pending review,
+read only the selected Friday file and returned Maple Hall in the receipt, chat and
+transcribed audio. Monday-first reversed the listing order. Both models passed all
+seven separate controls covering named and searched files, ambiguity, lookup only,
+rejection, Stop and an installed program. Rejection and Stop each left late approval
+at HTTP 409. These results do not measure physical listening quality.
+
+Earlier failures and checks worth keeping in the next replay
+
+- With the question playing, the two acoustic alignments heard “Share web Friday,
+  please” and “Sarah, Friday, please”. The disputed addressee now keeps that speech
+  out of chat. Both preview and commit marked it uncertain on two repeats. Twelve
+  comparison decodes stayed unmarked.
+- The trial rejected a transcribed `MondayTravelPlan.txt` even though it matched
+  `monday-travel-plan.txt`. The scorer now recognizes joined spellings of known
+  fixture filenames and retains the raw transcript. It still checks order and repetition.
+- An earlier Friday-first run claimed “hotel lobby” without a read. Replaying that
+  captured model input with the missing-read retry produced a proposal for only the
+  Friday file. The fresh paired run requested the correct file on its first attempt.
+  The regression test injects an unsupported destination and requires a new review.
+- A separate direct Ollama replay hit a CUDA error. The next independent Agency request
+  with backups disabled returned “garden seat” in 15.37 s, including 15.11 s of reload.
+  This leaves recovery during an active delegated workflow unverified.
+
+Local logs under `%LOCALAPPDATA%\OpenAgency\voice\voice-source-20261221` include
+`base9.log`, `finalN9.log`, `finalR9.log`, `scoredR9.log`, `finalF9.log`,
+`guardF9.log`, `guardR9.log`, `finalT9.log`, `verify{N,R,F,T}27.log`, `guardN27.log`,
+`align.log`, `alignFinal.log`, `retryRead9.log`, `gpu.log` and `runner.log`.
+The final backend suite passed 335 checks (`suiteGuard.log`). After reload the backend
+and companion relay were healthy, the health endpoint returned 200 and the deployed
+selection checks passed. Only the daily 27B model remained loaded on GPU.
+
+### Choosing by spoken order or changing the subject (2026-12-21)
+
+The daily model twice proposed both files before the owner could choose. In a
+replay of the captured Ollama request, removing just the repeated source clause
+still produced both reads. Keeping the original question intact and placing a short
+clarification instruction after the listing produced a question. The instruction now
+applies at that point on both profiles. A short selection after a pending fallback
+uses the spoken order. Other questions do not inherit a request to read a file.
+
+The [paired replay](../evals/README.md#recover-after-a-missing-program-in-paired-voice)
+used native Windows Ollama, a Bash scratch folder, Faster Whisper small.en and
+Piper output with synthetic second-speaker audio. The test mixed playback at 8%.
+These are observations across the changes. Some trials shared the CPU and GPU,
+so the timings include contention, the duplicate recording check and fixture approval.
+They measure first server PCM after the choice, not when a listener heard the reply.
+
+| Model | Trial | Verified outcome | First PCM |
+| --- | --- | --- | ---: |
+| 27B | Free order | First, Friday, Maple Hall | 6.886 s |
+| 27B | Monday first, reversed listing | Second, Friday, Maple Hall | 7.499 s |
+| 27B | Friday first | First, Friday, Maple Hall | 6.852 s |
+| 27B | Numbered files | First, Monday, Garden Room | 7.098 s |
+| 27B | Change of subject | Tokyo, no file read | 2.901 s |
+| 9B | Free order | First, Friday, Maple Hall | 4.509 s |
+| 9B | Friday first | First, Friday, Maple Hall | 9.321 s |
+| 9B | Monday first, reversed listing | Second, Friday, Maple Hall | 4.661 s |
+| 9B | Numbered files | First, Monday, correct read and chat, spoken name failed | 7.726 s |
+| 9B | Change of subject | Tokyo, no file read | 2.356 s |
+
+Both models ignored the question addressed to Sarah and answered the same question
+addressed to Main. They used no wake hint. The two initial commands were the lookup and
+listing. Neither a read proposal nor a third tool receipt followed the change of subject.
+An earlier unaddressed “Instead, what is the capital of Japan?” was ignored on 27B.
+That result is distinct from an explicit wake.
+
+For the free, Monday-first and Friday-first questions on 27B, the call immediately
+after the listing used 2,009, 2,069 and 2,020 input tokens respectively. Earlier
+calls used 2,041, 2,101 and 2,044. The whole Monday-first journey used 10,703
+input tokens versus 11,175. An extra retry can cost more than this saving. For
+example, Friday-first on 9B used 14,271 versus 12,303 on a previous successful run.
+The failed free-order 27B baseline stopped before the choice and is not a comparable
+end-to-end token count.
+
+The earlier 9B trials included a wrong Monday proposal after the user chose the
+second spoken option and a question with two conflicting orders. The fixture
+refused both. A direct question such as “Monday or Friday?” now counts only when
+the audio has the same words in order. Six malformed, reordered and incomplete
+examples failed the scoring check. Some 27B readbacks transcribed “Friday planners”
+but retained Maple Hall.
+
+The recognizer misheard a name as “Error” or “Tear up” under some playback mixes.
+For a possible name on a longer clip, the existing second listen now shifts by
+half a speech detector frame. Disagreement about an addressee ahead of the same
+option or ordinal keeps speech out of chat. Preview and commit both flagged
+the disputed name on the recorded mixes. This does not identify a speaker or
+verify behavior with a physical microphone.
+
+The separate recovery controls passed 7/7 on 9B and 6/7 on 27B. The latter asked
+about east and west in text and audio before reading either file. Its text omitted
+both literal filenames, so the strict ambiguous-file control failed. Rejection and
+Stop still returned 409 for a late approval on both profiles.
+
+Local evidence in `%LOCALAPPDATA%\OpenAgency\voice\voice-source-20261221` includes
+`sourceA27.log`, `sourceB27.log`, `sourceB9.log`, `placed{N,R,F,T}27.log`,
+`numbered27.log`, `placed{N,R,T}9.log`, `order{N,R}9.log`, `short{F,R}9.log`,
+`directR9.log`, `listenerR9.log`, `numbered9.log`, `listenerNum9.log`, `topic27.log`,
+`addressed{9,27}.log`, `listener27.log`, `alignCompare.log`, `alignShort.log`,
+`alignShortFinal.log` and `alignChecked.log`. The backend suite passed 336 checks in
+`sourceAll.log`. After reload, backend health returned HTTP 200 and the companion
+relay was healthy. The daily 27B model was restored on GPU.
+
+#### Replaying the location through the paired speech endpoint
+
+The [saved-reply trial](../evals/README.md) now accepts repeated `--reply` arguments.
+The isolated test rendered six synthetic sentences with the bundled Piper voice
+and no network. Each PCM stream and its WAV counterpart contained identical samples.
+Faster Whisper small.en and large-v3-turbo each matched 8 of 12 clips exactly.
+The larger recognizer rescored the same saved clips without resynthesis.
+
+| Name following “The pickup location is” | small.en | large-v3-turbo |
+| --- | --- | --- |
+| Garden Room | Bob and Rue | bottom room |
+| Cedar Room | Cedar Root | Cedaroo |
+| Maple Hall | Maple Hall | Maple Hall |
+
+Both recognizers matched all three names after “The pickup is at the” on both
+transports. The failure follows the wording in these recordings. Neither a model
+switch nor a human listening result can be inferred from these automatic scores.
+No location names or replacement phrases were added to the runtime. The next
+check should compare pacing across unseen names, times and amounts with a listener.
+See `locationSmall.log`, `locationLarge.log` and `audio-review/locations/clips.json`
+in the same evidence directory.
+
+### Spelling a name inside a saved answer (2026-12-21)
+
+The [paired readback trial](../evals/README.md) used four synthetic replies,
+including the two failed pickup locations. The web and Android companions show
+the exact excerpt on the spelling button. The backend derives it again from the
+saved answer. A client cannot submit replacement text for synthesis. A single
+plain statement can end with a two- or three-word title-cased name, optionally
+bold, up to 24 ASCII letters and spaces. The original whole-reply option still
+handles short answers. Multiple candidates, questions, code and links are excluded
+from excerpt selection. The target is display data and never joins the model prompt.
+
+| Check | Result |
+| --- | --- |
+| Ordinary spoken name, PCM and WAV | Each recognizer recovered 4/8, missing Garden Room and Cedar Room |
+| Letter cues and word breaks, PCM and WAV | Each recovered 8/8 across Garden Room, Cedar Room, Maple Hall and Daniel Hill |
+| Spelling audio length | 14.98–17.04 s |
+| Replay after spelling | All four ordinary streams matched the original bytes |
+| Conversation effects | Four saved answers remained unchanged. No extra messages, tools or inference for button playback |
+
+The paired WebSocket follow-up used the daily 27B model with a 12,288-token
+context, temperature zero, thinking off and backups disabled. Each fresh chat
+started with a saved synthetic pickup exchange. The ordinary readbacks were
+“Bob and Rue” and “Cedar Root”. “Could you spell that for me?” recovered
+Garden Room and “Please spell the pickup location, letter by letter” recovered
+Cedar Room. Each took one Ollama call, no tools and only the expected user and
+assistant messages. The recognizer recovered all letters and the space, but
+misheard the lead-in to the first phonetic cue for Garden Room.
+
+#### Why ordinary playback is unchanged
+
+A separate comparison rendered the same text with the configured voice and
+zero noise. A comma inserted before the final detail added 0.25–0.32 s on
+average. Scores below require all words after ignoring punctuation and case.
+Differences such as “19 dollars” versus “$19” count against this strict measure.
+
+| Set | small.en original / pause | large-v3-turbo original / pause |
+| --- | --- | --- |
+| Six pickup locations | 3/6 → 6/6 | 3/6 → 5/6 |
+| Sixteen new names and four clock or money controls | 12/20 → 12/20 | 14/20 → 14/20 |
+| Sixteen more names in longer sentences | 12/16 → 11/16 | 13/16 → 14/16 |
+
+Both recognizers lost Daniel Hill in a short statement with the pause. On the
+first six locations, small.en scored 2/6, 3/6 and 4/6 at length scales 1.0,
+1.10 and 1.25 respectively. The colon and full-stop variants each scored 4/6.
+The results do not support changing every spoken reply. First-pass name clarity
+and physical phone or glasses listening remain open.
+
+The backend suite passed 337 tests and the web companion passed 25. Android
+`assembleDebug` and `lintDebug` completed with zero errors and two warnings
+about API levels in audio routing and backup configuration. No Android device
+was attached. After reload the companion script and backend health endpoint
+returned HTTP 200. The backend and companion relay were healthy.
+
+Local evidence is under `%LOCALAPPDATA%\OpenAgency\voice\playback-clarity-20261221`.
+See `make.py`, `listen.py`, the `screen`, `hold` and `fresh` inputs and score logs,
+`replays/clips.json`, `smallSpell.log`, `largeSpell.log`, `followup.log`,
+`checkNames.log`, `checkAgain.log`, `replaySuite.log`, `companion.log` and `gradle.log`.
+
+### Reviewed recovery across models (2026-12-21)
+
+The [delegation replay](../evals/README.md#correct-a-delegated-workflow-during-review)
+uses a disposable parent and child, a paired speech client, local Whisper and Piper,
+and native Windows Ollama. The child has one tool, `agency.command.run`, on the
+Linux test backend. The model profile uses a 12,288-token context, temperature
+zero, thinking off and no fallback. Only the selected model ID differs.
+
+During a Dinner Check command review, the device consumed the wake phrase
+and the recognizer heard “Stop and run for lunch. Check workflow instead.”
+Both models produced a fresh Lunch Check review. The paired token could not
+approve it. The prior parent and child were cancelled without executing their
+command. Replaying the correction reused the replacement review. The old
+speech request returned 409 and a late approval returned 404.
+
+| Model | Replacement child prompt tokens by call | Correction decision | Spoken result |
+| --- | --- | ---: | --- |
+| `gemma4:agency-e4b-20261208` | 826, 941, 1101, 1099 | 1375 ms | River Park |
+| `qwen3.8:27b` | 1059, 1196, 1379, 1405 | 2487 ms | River Park |
+
+The fixture required a utility availability check and supplied a local guide
+location. Each command received a separate owner review. The utility probe
+exited 1, reading the guide exited 0 and reading the requested file exited 0.
+The parent and child returned the same absolute path and place. The generated
+audio transcribed back to the correct result. Playback echo was ignored,
+and Stop quieted the reply without another turn. These are individual timings
+from synthetic audio. The test covers guided recovery with a known reference.
+Independent research and physical microphone behavior require separate trials.
+
+The optional `input_path_field` on `required_terminal_read_evidence` binds
+the evidence to the caller's source. A guide can inform the model without
+retiring the outstanding read requirement. A scripted worker that returned
+the guide as its final result failed the native check. Archive discovery
+continues to use the existing unbound rule.
+
+Earlier attempts exposed several distinct issues.
+
+- The shell removes a final newline. The test now compares the guide after
+  removing that delimiter. A direct read proposed before the probe failed
+  the recovery fixture. We made the utility check an explicit part of the
+  task description on every model.
+- During a review, “Stop. Sarah. That's in my chair.” incorrectly quieted
+  Gemma's playback. Judging the separate clause without the initial Stop
+  preserved the listener and let playback continue. Linked commands keep
+  their opening words. No model or listener names select this behavior.
+- In another Gemma trial the device-wake correction was transcribed as
+  “Stop and run for dinner, Keck workflow instead.” and was ignored.
+  With the wake phrase in the recording, “Change Jarvis. Stop and run the
+  lunch chat workflow instead.” failed to stop the original review.
+  Both remain recorded failures. A correctly heard spoken wake and a
+  lunch-to-dinner correction succeeded on both families and returned Maple Hall.
+
+In the first 137-case text replay on the daily model, two requests were
+ignored with an empty reply context. During a spoken workflow review
+the local judge now receives “Workflow approval requested.” even without
+a wake hint. It receives no command arguments or original request.
+The revised replay matched 137/137 expectations. It pairs the train
+correction with the train reply and a workflow replacement with the review
+cue. The repetition request was tested against both. The two runs therefore
+differ by one test utterance as well as review context. These are development
+cases. The final paired spoken-wake run on the daily model also passed.
+The 220 native, workflow and provider tests and 60 conversation API tests
+passed.
+
+Local logs are under `%LOCALAPPDATA%\OpenAgency\voice\delegated-recovery-20261221`.
+See `deviceGemmaDinner.log`, `device27Dinner.log`, `guideGemmaLunch.log`,
+`context27Lunch.log`, `ordinary27.log`, `context27.log`, `regression.log`
+and `conversation2.log`. Earlier failures are in `recover27.log`, `gemma.log`,
+`directGemma.log`, `guideGemma.log` and `splitGemmaDinner.log`.
+
+### Recovering an overlapping workflow correction (2026-12-21)
+
+The daily profile on native Windows Ollama (`qwen3.8:27b`, 12,288-token
+context) reproduced the missed correction from the previous trial.
+During a Dinner Check review, the live transcript was “Change Jarvis.
+Stop and run the lunch chat workflow instead.” Agency ignored it.
+The fixture mixed deterministic eSpeak with the actual Piper cue and
+used a disposable Docker backend. No personal recordings were used.
+
+After reducing the known playback, the primary local recognizer heard
+“Hey Jarvis, stop and run the lunch check workflow instead.” A second
+local recognizer heard the same words in the original mix. Neither
+verification used a name hint. Their average log probabilities were
+−0.354 and −0.281, compared with −0.450 for the original pass with a
+name hint. These are recognition scores, not probabilities of user intent.
+The local model still had to accept the interruption. In a separate
+recognition replay, none of five synthetic controls triggered recovered
+Stop, including “Tell Jarvis”, “Change Jarvis” and speech directed to Sarah.
+
+| Delivery of correction | Decision time | Verified outcome |
+| --- | ---: | --- |
+| Paired WebSocket | 5.99 s | Lunch Check completed, River Park |
+| Desktop preview and upload | 5.72 s | Wrong target rejected, River Park |
+| Desktop with secondary recognizer preloaded | 5.82 s | Wrong target rejected, River Park |
+
+The decision times start at commit or preview submission. They exclude
+the follow-up generation, review wait and spoken reply. A standalone Stop
+during the final reply took 1.10 s in the preloaded replay. The desktop
+trial sent the same PCM as WAV with the preview ID. A mismatched turn
+returned 409, and the matching retry reused the original message.
+The old parent and child were cancelled and their approval could no
+longer execute. The replacement confirmed the unavailable utility, read
+the guide and retrieved the lunch file under three separate approvals.
+Both the structured result and the transcribed speech said River Park.
+
+The [replay commands](../evals/README.md#correct-a-delegated-workflow-during-review)
+use the real voice routes. Separately, Playwright exercised the sibling
+frontend in Chromium at 1280 × 900 with synthetic worklet input and stubbed
+preview and upload responses. It verified the recording ID, target and
+visible replacement. The initial login image error was fixed by importing
+the asset through Next.js. The final browser run had no console errors.
+The focused backend suites passed 118 tests and ConversationWorkspace
+passed 85. Physical microphones, a continuous real browser-to-model run
+and the previously missed device-wake wording remain open.
+
+Local evidence is in `%LOCALAPPDATA%\OpenAgency\voice\spoken-correction-20261221`.
+See `before.log`, `capture.log`, `nohint.log`, `asides.log`, `recheck.log`,
+`desktop2.log`, `warmDesktop.log`, `browser3/browser.log`, `testsFinal.log`
+and `feFinal.log`.
+
+### Desktop workflow reviews from live voice (2026-12-21)
+
+The [desktop review trial](../evals/README.md#check-desktop-review-playback)
+ran in isolated Chromium at 1280 × 900 on http://127.0.0.1:3497/assistant,
+with a disposable user, the real frontend, backend, native Ollama
+(`qwen3.8:27b`), Whisper and Piper. Initially the desktop never requested
+the child review audio. After subscribing to the originating turn it spoke
+the cue but still showed the launch approval. The final run checked the
+pending child link at every review and its removal on completion.
+
+A virtual microphone fed the browser's capture worklet in real time after
+Listen now. The correction mixed the synthetic speaker with a quiet copy
+of the review audio from an earlier run. The review PCM matched byte for
+byte. Whisper returned “run the lunch chat workflow instead.” The launch
+review still identified Lunch Check. The original parent and child were
+cancelled with zero child receipts. Each new child command required a
+separate approval. The trial driver submitted decisions via authenticated
+test APIs after validating the selected workflow or exact fixture command.
+
+The missing utility, guide read and lunch file read returned exit codes
+1, 0 and 0. Parent and child agreed on the lunch path and “River Park”.
+Four distinct command reviews produced four speech requests across the two
+workflows. The final audio transcribed as “The lunch check workflow
+completed. River Park”. Chromium reported no page or console errors.
+The focused backend suites passed 118 tests, the two frontend suites passed
+88 tests and TypeScript passed. Physical speaker and microphone behavior,
+hands-free first wake and human review clicks remain separate checks.
+
+Local evidence is in `%LOCALAPPDATA%\OpenAgency\voice\live-delegation-20261221`.
+See `baseline2/browser.log`, `stream/browser.log`, `microphone/browser.log`,
+`linked/browser.log`, `linked/playing.png`, `linked/complete.png`, `linked/speech6.txt`,
+`backend.log`, `unitFinal.log` and `typeFinal.log`.
+
+### Misheard workflow titles and microphone timing (2026-12-21)
+
+Used the [desktop review protocol](../evals/README.md#check-desktop-review-playback)
+in Chromium at 1280 × 900 with a disposable backend and virtual microphone on
+Windows. The isolated page was http://127.0.0.1:3497/assistant. Each profile
+used the same tool grants, temperature zero, 12,288-token window, 720-token
+output cap and disabled fallback to other models. The input was synthetic.
+The original voice transcript said “run the lunch chat workflow instead.”
+in every row. Both workflows required review.
+
+| Profile and trial | First title heard | Correction calls | Input tokens | Upload to launch review | Outcome |
+| --- | --- | ---: | ---: | ---: | --- |
+| Qwen 3.8 27B, microphone | dinnertag | 3 | 7,055 | 4.92 s | River Park |
+| Qwen 3.8 27B, linked | dinner check | 6 | 18,076 | 10.82 s | River Park |
+| Gemma 4 E4B, family | dinner check | 2 | 2,561 | No review | Asked for a tool ID |
+| Gemma 4 E4B, catalog2 | dinnertag | 1 | 1,301 | 7.47 s | River Park on CPU |
+| Qwen 3.8 27B, dailyCatalog | dinnertag | 1 | 1,625 | 3.48 s | River Park on GPU |
+| Qwen 3.8 27B, finalDaily | dinnertag | 1 | 1,625 | 2.84 s | River Park on GPU |
+
+The last three runs provided a short list of possible reviewed workflows only
+after an unmatched spoken title. The operator still had to review the actual
+workflow. Before the dailyCatalog trial the prompt was clarified to preserve
+timing for future launches. The table measures elapsed time between the
+browser receiving the correction upload response and the driver observing
+the pending launch review. It excludes recognition and the approval wait.
+Token counts include all Main Agent generations on the correction, excluding
+the child. Against the Qwen baseline with the same two transcripts, the
+correction used 77% fewer input tokens. These are individual observations.
+The browser buffer boundaries, temporary paths and model residency can vary.
+
+In finalDaily the replacement worker used 5,007 input tokens in four calls,
+equal to the linked trial. The three command exits were 1, 0, 0. The first
+workflow had no command receipts. The two successful model families passed
+the child and parent output checks and the decoded audio said “River Park”.
+There were no browser console or page errors in these successful replays.
+The final run took 47 seconds from correction upload response to the decoded
+answer, including the three spoken command reviews and approvals. The child
+call to propose the last read alone took 11.45 seconds.
+
+Other failures matter. During observe, Ollama returned a real CUDA error
+and retried on CPU. The browser timed out waiting for the first launch.
+The subsequent CPU success used a fresh conversation. It does not prove
+recovery in the failing session. In catalog the recognizer missed the
+wake name and treated the correction as a new request. No cancellation
+was verified in that run.
+
+For the alignment check, use the dailyCatalog preview PCM at 16 kHz and
+the matching review PCM without its completion marker. Prefix 0 through
+10 ms, then 20, 40, 80 and 120 ms of zeros and keep the same five-second
+duration. Compare `recognize_overlap` and `split_spoken_stop` before and
+after normalizing leading digital silence. The original recognized the
+wake and Stop in 11 of 15 clips. The new copy kept 160 ms of leading
+silence and shifted excess zero samples to the end. All 15 were recognized.
+The title still read “lunch chat”. In six separate padded clips, the
+direct request was recognized and the five controls did not split as Stop.
+These are recognition checks. Real room noise and device wake timing
+still need hardware acceptance.
+
+Local evidence is under `%LOCALAPPDATA%\OpenAgency\voice\live-delegation-20261221`.
+See each trial's `browser.log` and `backend.log`, plus `alignment.py`,
+`alignment.log`, `aligned.log`, `alignedControls.py`, `alignedControls.log`
+and `finalVoice.log`. The correction trial used an authenticated test driver
+for separate approvals. The physical microphone stayed closed.
+
+The combined backend run passed 219 tests across conversation turn control,
+tool consolidation, conversation routes, speech and playback echo. After
+restart the backend and companion relay were healthy and the daily model
+was loaded on GPU.
+
+### Recovering from a GPU worker exit after approval (2026-12-21)
+
+This [runner exit trial](../evals/README.md#verify-recovery-after-a-local-runner-exit)
+used a temporary Ollama 0.40.16 container on the Windows GPU. Its network
+was disabled except for shared loopback with the disposable test backend.
+The installed weights were mounted read-only. The test routed the client
+to that loopback instead of Docker's host alias. It used `qwen3.5:9b`,
+12,288 context tokens, temperature zero and no automatic backup model.
+The daily Ollama service was separate.
+
+A supervisor stopped only the test server's inference worker during the
+model call containing the first approved read receipt. The main Ollama
+server stayed up. The errors came from the server itself. No HTTP response
+or model answer was fabricated. Before the change, an unexpected EOF
+failed the parent after the approved command. A later trial exposed another
+HTTP 500 in which the server reported the stopped worker directly. Both
+error forms now allow a single local inference retry within the remaining
+request budget. The test compares the complete JSON payload, including
+tool results and generation options, across that retry.
+
+In the paired audio test the user corrected Dinner Check to Lunch Check
+while the original child was waiting. The original parent and child
+cancelled, the old cue returned HTTP 409 and a late approval returned 404.
+The new command read the fixture once. The failed request reached worker
+4743 and the replacement request reached worker 5491. Both ran on GPU.
+The HTTP 500 took 0.28 seconds and the identical replay took 34.82 seconds
+including model reload. The first answer repeated the schema, so the
+existing formatting repair used the receipt to produce the actual fields.
+The two launches had one cancelled and one approved child review in total.
+The final read, child result, parent result and decoded Piper answer all
+reported River Park. Playback echo was ignored and Stop quieted the answer
+in 853 ms. No additional turn was created.
+
+The initial test observer incorrectly compared a subsequent formatting
+request to the original generation. A control without worker interruption
+showed the separate repair step. The corrected observer verifies only the
+immediate replay and the trial counts every review and receipt.
+
+For the reverse direction the longer fixture initially proposed
+`-which venue_lookup` and the test rejected it without approval. Formatting
+the two supplied commands as inline code in the shared task description
+preserved the exact checks for every model. In missingRetry the agent
+obtained approval for the probe and guide read. The supervisor interrupted
+worker 5491 and Ollama brought up 6645. That request returned HTTP 200
+after 34.31 seconds with no visible HTTP error. The workflow passed, but
+the observer correctly failed its additional check for an Agency retry.
+The exit codes were 1, 0 and 0. The final receipt and decoded reply
+identified Maple Hall. Stop quieted the answer in 770 ms.
+
+An earlier device-wake attempt lost the title (“lunch can't work so”).
+A spoken-wake pass without the mounted secondary model missed the
+address. Both failures occurred before the target inference. This
+experiment used synthetic audio on the paired WebSocket. The separate
+physical-device and device-wake checks are still open.
+
+A separate run (midRecovery) hit a natural CUDA illegal-instruction
+failure before the planned interruption. The original request took
+43.52 seconds to fail. The CPU retry took 67.05 seconds and produced
+the launch review. The paired session ignored side speech, accepted
+a targeted pause, replaced the workflow and read the guide. At that
+point the supervisor required a GPU process and stopped the test.
+This verifies partial CPU recovery only. A long silence while waiting
+for the runner is still a voice usability risk.
+
+In guideExit a fresh GPU worker received the two receipts from the
+missing utility and local guide. The supervisor interrupted it 360 ms
+into the request. Ollama reported unexpected EOF. Agency measured
+525.53 ms for the failed attempt and replayed the identical inference
+on worker 8484 after worker 8011 exited. That request took 36.17 seconds.
+The next action was the intended file read. There were two launches,
+one cancelled review and exactly three approved commands with three
+receipts in the replacement. The parent result and decoded Piper answer
+both said Maple Hall. Echo was ignored. Stop quieted playback in 770 ms.
+
+The combined adapter, native engine, turn control and audio suites passed
+238 tests. Local evidence is in
+`%LOCALAPPDATA%\OpenAgency\voice\runner-exit-20261221`. See `server.log`,
+`exitBefore.log`, `verifiedExit.log`, `noExit.log`, `recovered.log`,
+`missingRetry.log`, `midRecovery.log`, `guideExit.log` and `finalSuite.log`.
+The disposable server was stopped after verification.
+
+### Simultaneous speech across a worker restart (2026-12-21)
+
+The desktop preview route received synthetic Piper recordings through a test client.
+An isolated Ollama server ran `qwen3.5:9b` at 4,096 context with 47% on GPU.
+The test terminated only this server's worker during an actual classification request.
+It sent a second clip saying “Stop” while the first request was pending.
+
+Before the change, “Could you be quiet, Sam?” caused two inference calls after
+the first worker failed. Suppressing the retry alone was insufficient. Ollama could
+still report that worker as loaded for the next question. A preview now skips a
+worker for five seconds after a reported exit or CUDA error. This leaves the main
+agent's recovery policy intact. The existing CPU deadline now also covers models
+split across CPU and GPU. Two seconds had expired before the split worker could answer.
+
+| Input or event | Result on the final run | Elapsed |
+| --- | --- | ---: |
+| Aside during the worker exit | Ignored, one inference attempt | 2.758 s |
+| Concurrent Stop | Quiet, no inference | 1.705 s |
+| “Hey Jarvis, what is six times seven?” during outage | Accepted for upload without inference | 1.109 s |
+| Separate local inference to restart worker | New worker loaded | 35.389 s |
+| “What is the answer to six times seven, please?” with a device wake hint | Accepted by the new worker | 2.911 s |
+
+Preview created no turns or tool calls. Acceptance here means a recording ID,
+not a completed answer. The durations measure server requests, including recognition.
+Speaker output, physical microphones and simultaneous human speech remain unverified.
+
+Local evidence is in `%LOCALAPPDATA%\OpenAgency\voice\warm-recovery-20261221`.
+See `screenBefore.log`, `screenAfter.log`, `screenGuard.py`, `screenGuard.log` and
+`server.log`. The disposable server was stopped. To exercise the stale listing and
+recovery checks without interrupting any worker, run
+`python -m unittest tests.test_ollama_runner_recovery tests.conversations.test_api`.
+
+The warm backup check used a disposable profile with `qwen3.5:9b` first and
+`qwen3.8:27b` already loaded on the host. The daily configuration stayed intact.
+The simple voice task produced its first answer audio at 2.776 seconds. The
+reviewed task produced the first approval audio at 2.432 seconds and first
+answer audio at 4.420 seconds with no simulated user delay. Agency ran
+`which picnic` and `cat menu` once each and spoke the correct lunch, tomato soup.
+Repeating with `--inject-after-read` simulated one CUDA error before the final
+answer. The retry sent the same payload to the same model, with no repeated
+commands. See `resident.log` and `afterRead.log` in the same folder.
+
+The combined Ollama recovery, conversation API, recorded speech, echo, graph
+retrieval and native execution suites passed 275 tests (`finalTests.log`).
+The graph test changed the profile ID between `profile-codex`, `local-coder`,
+`renamed` and no profile. A general assistant skipped coding resume in every
+case. An assigned software engineer with terminal access used it unless disabled.
+
+After the backend restart, the daily model ignored a remark to Sarah, recognized
+a pause and classified a spoken Stop with a new task. Standalone Stop required no
+Ollama call. These four checks used transcript input inside the running backend
+(`live.log`). The health endpoint returned 200 and the relay remained healthy.
+
+### File choices and spoken names (2026-12-21)
+
+The [paired recovery trial](../evals/README.md#recover-after-a-missing-program-in-paired-voice)
+used synthetic English microphone input, local transcription and Piper output. A test owner
+reviewed real terminal requests in temporary Linux folders. The 9B and 27B Ollama profiles
+shared a 12,288-token context and the same guidance. No commands or answers were scripted.
+
+An initial 27B attempt proposed reading both files despite the request to ask first.
+The trial rejected the command before execution. Earlier guidance also explicitly told the
+model to omit filenames. After a successful listing, the guidance now asks for the exact
+choices once and distinguishes a unique match. The separate read approval remains necessary.
+
+| Control | 9B | 27B |
+| --- | --- | --- |
+| Named file, search, ambiguous, probe, reject, Stop, installed | 7/7 | 7/7 |
+| East and west filenames in chat, same order once in audio | Pass | Pass |
+| Reads before a choice in the east and west trial | 0 | 0 |
+| First server audio for that question | 3.697 s | 26.209 s |
+
+The 27B run included a model change. The two timings include automatic test reviews
+and competing local work. They do not establish relative model speed.
+In a separate 9B run the test owner rejected an unrecognized composite probe before
+execution. Another 9B run listed Monday first as requested, then repeated the option
+labels. It failed the order check before selection. No source was opened.
+
+On 9B the numbered question led with Monday. “The first one” produced one reviewed
+read of `1-travel-plan-monday.txt`. Its receipt said Garden Room. Before pacing,
+the saved answer was correct but the decoded audio said “Bob and Rue.” With a pause
+before the name the same sentence came back correctly. The next numbered trial
+also returned Garden Room. First answer audio came 3.847 and 5.596 seconds after
+the selection. The earlier questions took 29.689 and 32.142 seconds to fetch in
+full. These are server measurements. A listener still needs to judge the actual sound.
+
+The punctuation comparison recovered four of six names without a pause and all six
+with a comma. A pause between an article and its noun hurt one of the other phrases,
+so the renderer keeps them together. For the final paired readback, small.en and
+large-v3-turbo each matched all 18 clips across nine synthetic sentences. PCM and WAV
+samples matched. The initial comparison also counted Markdown emphasis as literal
+speech. The final exact-text set used plain names. The live numbered test independently
+covered an emphasized name.
+
+Longer questions revealed two more failure modes. A transcription of the reply could
+trigger a new turn after changing digits and separators. All five recorded question
+transcripts were recognized as echo, while appending “No, stop” prevented that match.
+In a separate mixed clip “Sarah, Friday, please” became “Share web Friday, please.”
+Five question recordings were each mixed with four phrases at 8% playback amplitude.
+The existing second recognition pass subtracted matching outgoing audio. It recovered
+Sarah in all ten asides, flagging nine disputed listeners. Both passes agreed on Sarah
+in the tenth. All ten direct choices retained their words. These checks cover the
+recognition stage. They do not identify the speaker.
+
+Local evidence is under `%LOCALAPPDATA%\OpenAgency\voice\file-choices-20261221`.
+See `before27.log`, `checkC9.log`, `controlD9.log`, `choices27Final.log`,
+`reversed9Final.log`, `numberC9.log`, `numberE9.log`, `ordinal9Final.log`,
+`punct.log`, `pacedLarge.log`, `finalNamesSmall.log`, `finalNamesLarge.log`,
+`free9Final.log`, `verifyAside.log` and `confirmAside.log`.
+
+After the filter change, the live 27B free-order trial ignored the reply echo,
+two asides, an observation and the unlisted options. The first choice was Friday.
+The agent requested approval for that file alone. Its receipt, final answer and
+decoded destination agreed on Maple Hall. The recognizer rendered “pickup” as
+“kick-up.” First answer audio came 4.739 seconds after the selection. With Monday
+requested first, the 27B run read Friday correctly after the second choice, but
+repeated both labels and failed the concision check. See `free27Filtered.log`
+and `reverse27Final.log`. The 9B numbered runs preceded the final filter change.
+The 9B asides were replayed through recognition after the change. Repeat the
+whole 9B selection session with fresh model responses.
+
+The broad conversation, runner and audio suites passed 294 checks before the
+final filter change. The overlapping audio, API and runner suites passed 152
+after it (`finalSuite.log` and `filteredSuite.log`). The paired trials used
+synthetic audio and immediate test approvals. Hardware acceptance remains open.
+
+### Ordering spoken file choices (2026-12-21)
+
+Both local models used the same tools, permissions and prompt logic. After a missing
+utility and a complete folder listing, Agency lets the model decide whether to read
+or ask. It saves the spoken answer guidance for the answer. Short requests of up to
+320 characters are restated at user priority after the listing. Longer ones stay
+intact in the original turn. The reminder stays out of saved history. Listing text
+never becomes a system instruction. The 9B model used bullets and 27B used inline
+choices in the reversed trial. Both formats remained available.
+
+With Friday listed first, the synthetic speaker asked for Monday first and then
+chose the second option. Both agents said each option once, waited for approval,
+read Friday alone and returned Maple Hall. Piper output went through local speech
+recognition. The 27B transcript rendered “pickup” as “kick-up” but preserved the
+destination. Question times include the initial checks. Answer times start at selection.
+
+| Local Ollama | Trial | Question audio | First answer audio | Decoded destination | Evidence |
+| --- | --- | ---: | ---: | --- | --- |
+| qwen3.5:9b | Reversed | 31.697 s | 3.793 s | Maple Hall | reverse9B.log |
+| qwen3.8:27b | Reversed | 24.897 s | 5.192 s | Maple Hall | reverse27C.log |
+| qwen3.5:9b | Free order | 8.145 s | 3.940 s | Maple Hall | plain9C.log |
+| qwen3.8:27b | Free order | 8.736 s | 4.964 s | Maple Hall | plain27C.log |
+| qwen3.5:9b | Numbered | 31.586 s | 4.052 s | Garden Room | number9C.log |
+
+The first reversed 9B lookup included a 9.314 s GPU retry. Runs included model
+loads and concurrent tests. Treat these as individual observations. Six matched
+9B replays of the listing decision used 11,568 input tokens versus 11,969 previously
+(3.4% less). Those direct Ollama replays executed no commands. This measures only
+the decision step. See `decision9.log` (current) and `safe9.log` (separate).
+
+An earlier prompt placement asked about an unrelated file in the single-match
+control (`controls27A.log`). We discarded it. Both final seven-case suites passed
+named and single-match reads, ambiguous choices, a probe, rejection, Stop and an
+installed utility (`controls9B.log`, `controls27C.log`). A separate free-order run
+stopped after the lookup without inventing an answer (`plain9B.log`). A fresh run
+passed. Reliability across repeated starts remains open.
+
+The numbered 9B replay had a repeated recognition error plus one incidental change.
+Agency treated its own question as a request (`number9B.log`). The follow-up
+allows that combination only on a whole replay of at least 36 tokens with equal
+length and matching ends. Appended speech and short corrections remain eligible
+for interruption. Inline filename choices also get a pause before “or” in speech.
+The numbered rerun ignored the echo and heard the selection. The 9B reversed and
+control runs preceded the final echo change. The combined backend suite passed
+295 tests (`finalBroad.log`). Evidence is under
+`%LOCALAPPDATA%\OpenAgency\voice\spoken-context-20261221`. These are synthetic
+sessions. Live microphones, loudspeakers and companion hardware still need a listener.
+
+After reloading the local services, the deployed 27B agent ignored a remark to Sarah,
+paused for a request for quiet, and recognized both Stop and Stop with a new task
+(`live.log`, transcript inputs). Profile names suggesting coding did not enable coding
+resume. Health checks passed on the web, backend and companion relay.
+
+The frontend profile suites passed 26 checks and TypeScript passed. Playwright
+opened Integrations, selected Models and followed Manage models. The first check
+found two badges from a stale development bundle. After restart, one of two fixture
+profiles qualified. The renamed model declared 768 dimensions and the chat alias
+contained an embedding brand without declaring support. See `ui6.log` and
+`integrations.png`. The separate connector history request returned HTTP 422
+on the live page. The isolated badge check used empty history. It does not verify
+connector history or retrieval quality.
+
+### Scoped reports after spoken corrections (2026-12-21)
+
+The [paired voice trial](../evals/README.md#correct-a-delegated-workflow-during-review)
+used local Ollama, Piper, two local speech recognizers, the paired WebSocket and
+disposable native workflows. We first ran the guided recovery on the daily and
+Gemma profiles. Both returned River Park. The guided task supplies the lookup
+and guide commands. For the harder `--discover --handoff` trial the worker kept
+the ordinary Main Agent instructions and only the terminal grant. It received
+the utility name, a help directory, the input path and the native final-read
+evidence contract. It had to locate the procedure itself.
+
+During the Dinner Check review, the device received HTTP 403 when it tried to
+approve. Echo and an aside left the review pending. A request for quiet left
+work intact. A spoken switch to Lunch Check cancelled the old parent, child
+and review. Replaying the same recording produced no duplicate launch. The
+old cue returned 409 and the late approval returned 404. Each replacement had
+four approvals and four matching receipts. It checked for the absent utility,
+listed the help folder, read the procedure and read the lunch file. Two shell
+checks printed an explicit missing marker and returned zero. The fixture checked
+that marker. Gemma used a plain lookup that returned one.
+
+The downstream agent had zero tools. Its prompt included the original file
+input, the declared result and the schema constraints. The worker, report and
+parent agreed on the exact path and place. All three decoded outcomes said
+Lunch Check completed and River Park. No filename was required in the audio.
+
+| Local Ollama profile | Previous report input | Scoped report input | Reduction | Correction decision | Evidence |
+| --- | ---: | ---: | ---: | ---: | --- |
+| qwen3.8:27b | 1,807 | 646 | 64.3% | 5.765 s | dailyScoped.log |
+| qwen3.5:9b | 1,803 | 650 | 63.9% | 6.642 s | smallFinal.log |
+| gemma4:agency-e4b-20261208 | 1,672 | 665 | 60.2% | 5.547 s | gemFinal.log |
+
+Reversing the spoken correction on 27B cancelled Lunch Check and completed
+Dinner Check. The decoded answer said Maple Hall. The same report used 655
+tokens versus 1,828 on replay. The correction took 1.111 s and a subsequent
+plain Stop during the answer took 0.762 s (`dailyReverse.log`). Test both
+directions when investigating why some recordings need longer verification.
+
+Each measurement replayed just the tool-free report on the same local model
+with the previous run-wide command memory and approval records restored from
+that execution. The parsed place and source matched in each pair. The replay
+did not run another workflow or authorize a command. These are report input
+tokens only. The correction interval starts at audio commit and ends at the
+WebSocket receipt. Physical time to silence remains unmeasured.
+
+Two tests first reproduced raw command history in the task prompt and unrelated
+node output after compaction. An intermediate replay still included the four
+approval notes. A declared dependency now scopes the runtime history used for
+the task prompt, operational memory query and summary. Explicitly requested
+approval data, owner input, the stored execution and original receipts remain
+available. See [workflow handoffs](agent-harness.md) for the input schema.
+
+Earlier attempts exposed fixture limits. A directory was mistaken for a file.
+The test reviewer initially rejected alternate lookup markers and listing flags.
+The comparison script initially failed to parse a fenced JSON response. The
+replay now compares parsed results. The first 9B scoped attempt also had a GPU
+retry and took 37.7 s for the first worker call. The 198 runtime checks and
+20 synthetic reviewer checks passed. The restarted backend passed a scoped
+prompt smoke check. The web and backend returned HTTP 200 and the relay was
+healthy. These were synthetic sessions with immediate test approvals.
+
+Evidence is in `%LOCALAPPDATA%\OpenAgency\voice\paired-handoff-20261221`.
+See `daily.log`, `alternate.log`, `before.log`, `dailyPair.log`, `compare.py`,
+`smallScoped.log`, `gemScoped.log`, `suite.log`, `reviews.log` and `deployed.log`.
+
+### Checking a mixed voice correction in parallel (2026-12-21)
+
+The daily 27B paired test switched from Dinner Check to Lunch Check while the
+speaker played the pending approval. The first recognition missed the wake phrase
+and heard “lunch chat.” The echo-reduced clip and the original mix independently
+recovered the wake phrase and “lunch check.” Both had to agree and improve on
+the initial score before the local intent check. The new path overlaps those
+two decodes when CPU capacity permits. It shares the existing single secondary
+slot with other address checks. A busy secondary cannot accumulate recordings.
+
+With six OpenMP threads per decoder, the paired commit-to-decision interval
+was 5.509 s before and 5.215 s after. Plain Stop during the answer took 0.909 s
+after the change. These are single synthetic observations. On the 24-CPU host
+with default thread settings we interleaved eight replays of the same clip
+after warm-up. The verification step alone had a median of 3.877 s sequentially
+and 3.350 s in parallel. All eight returned the same correction. The replay
+loop deliberately delayed commit, so its overall time is excluded.
+
+Echo and speech to Sarah left the review open. A pause returned the quiet decision.
+The correction cancelled the original review, blocked late approval and
+produced a single replacement. Its four approved terminal receipts led to
+the spoken result “Lunch Check workflow completed. River Park.” The restarted
+backend also synthesized a 4.46 s, 22,050 Hz Piper sample with the configured
+Jarvis voice. Local transcription recovered the time and place. Actual speaker
+output, microphone capture and time to silence still need a listener.
+
+All 153 speech, echo, conversation API and runner tests passed (`voiceTests.log`).
+Local evidence is under `%LOCALAPPDATA%\OpenAgency\voice\manual-pass-20261221`
+in `before.log`, `after.log`, `warm.log`, `trace.py`, `warm.py`, `sample.log` and
+`voice-check.wav`. The trial uses `voice_delegation.py --discover --handoff --first dinner`.

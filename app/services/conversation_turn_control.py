@@ -9,14 +9,16 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
 from app.domain import ConversationMessage, ConversationMessageType, ConversationRole
 
 STOP_PREFIX = "turn-stop:"
+_SCHEDULE_RETRY_IDLE_SECONDS = 1.0
 _ACTIVE: dict[tuple[str, str], set[asyncio.Task]] = {}
 _FOREGROUND: set[asyncio.Task] = set()
+_VOICE_FOLLOWUPS: set[asyncio.Task] = set()
 _BACKGROUND_INFERENCE: set[asyncio.Task] = set()
 APPROVAL_FOLLOWUP: ContextVar[str | None] = ContextVar("approval_followup", default=None)
 SCHEDULED_INFERENCE: ContextVar[Callable[[], None] | None] = ContextVar("scheduled_inference", default=None)
@@ -32,39 +34,52 @@ class BackgroundInferenceDeferred(Exception):
 
 def conversation_turn_active() -> bool:
     loop = asyncio.get_running_loop()
-    return _foreground_turn_active() or any(
+    return _active_here(_FOREGROUND) or _active_here(_VOICE_FOLLOWUPS) or any(
         task.get_loop() is loop and not task.done() for tasks in _ACTIVE.values() for task in tasks
     )
 
 
-def _foreground_turn_active() -> bool:
+def _active_here(tasks: set[asyncio.Task]) -> bool:
     loop = asyncio.get_running_loop()
-    return any(task.get_loop() is loop and not task.done() for task in _FOREGROUND)
+    return any(task.get_loop() is loop and not task.done() for task in tasks)
 
 
 @contextmanager
-def foreground_input() -> Iterator[None]:
-    """Prioritize committed input until dispatch. The socket can outlive many turns."""
+def _track_current(tasks: set[asyncio.Task]) -> Iterator[None]:
     task = asyncio.current_task()
-    if task is None or task in _FOREGROUND:
+    if task is None or task in tasks:
         yield
         return
-    _FOREGROUND.add(task)
+    tasks.add(task)
     try:
         yield
     finally:
-        _FOREGROUND.discard(task)
+        tasks.discard(task)
+
+
+def foreground_input(*, alongside_voice: bool = False):
+    """Prioritize committed input until dispatch. The socket can outlive many turns."""
+    if alongside_voice and _active_here(_VOICE_FOLLOWUPS):
+        # A screened request can run beside the reply that was already
+        # generating. Both still take precedence over scheduled inference.
+        return _track_current(_VOICE_FOLLOWUPS)
+    return _track_current(_FOREGROUND)
+
+
+def _response_priority() -> set[asyncio.Task]:
+    """Carry the submitting task's priority across the queue claim and generation."""
+    return _VOICE_FOLLOWUPS if asyncio.current_task() in _VOICE_FOLLOWUPS else _FOREGROUND
 
 
 def track_foreground_response(task: asyncio.Task) -> None:
     """Cover the async handoff, including time spent claiming a queued recording."""
-    _FOREGROUND.add(task)
-    task.add_done_callback(_FOREGROUND.discard)
+    priority = _response_priority()
+    priority.add(task)
+    task.add_done_callback(priority.discard)
 
 
 def background_inference_active() -> bool:
-    loop = asyncio.get_running_loop()
-    return any(task.get_loop() is loop and not task.done() for task in _BACKGROUND_INFERENCE)
+    return _active_here(_BACKGROUND_INFERENCE)
 
 
 async def run_background_inference(operation, *, interactive_active=conversation_turn_active):
@@ -88,23 +103,45 @@ async def run_background_inference(operation, *, interactive_active=conversation
             _BACKGROUND_INFERENCE.discard(request)
 
 
-async def run_when_foreground_idle(operation, *, check_running: Callable[[], None] | None = None):
-    """Retry only inference. A stopped schedule must exit even while voice stays busy."""
+async def run_when_foreground_idle(operation, *, check_running: Callable[[], None] | None = None,
+                                   voice_followup: bool = False, scheduled: bool = False):
+    """New input takes priority over voice replies, which take priority over background work.
+
+    Reserve only the model call. Human review and tool execution can take arbitrarily
+    long, and only inference can safely be repeated after yielding.
+    """
     def foreground_busy():
         if check_running is not None:
             check_running()
-        return _foreground_turn_active()
+        return _active_here(_FOREGROUND) or (not voice_followup and _active_here(_VOICE_FOLLOWUPS))
 
-    while True:
-        while foreground_busy():
-            await asyncio.sleep(0.1)
-        try:
-            result = await run_background_inference(operation, interactive_active=foreground_busy)
-        except BackgroundInferenceDeferred:
-            continue
-        if check_running is not None:
-            check_running()
-        return result
+    # Only an interrupted schedule needs a quiet interval. A fresh call can
+    # start immediately. Keep polling Stop during the interval and reset it
+    # when another turn arrives, without delaying the turn itself.
+    loop = asyncio.get_running_loop()
+    interrupted = False
+    idle_since = None
+    with _track_current(_VOICE_FOLLOWUPS) if voice_followup else nullcontext():
+        while True:
+            busy = foreground_busy()
+            if busy:
+                idle_since = None
+                await asyncio.sleep(0.1)
+                continue
+            if scheduled and interrupted:
+                if idle_since is None:
+                    idle_since = loop.time()
+                if loop.time() - idle_since < _SCHEDULE_RETRY_IDLE_SECONDS:
+                    await asyncio.sleep(0.1)
+                    continue
+            try:
+                result = await run_background_inference(operation, interactive_active=foreground_busy)
+            except BackgroundInferenceDeferred:
+                interrupted = True
+                continue
+            if check_running is not None:
+                check_running()
+            return result
 
 
 def marker_id(conversation_id: str, turn_id: str) -> str:
@@ -192,8 +229,9 @@ async def run_stoppable(context, conversation_id: str, turn_id: str, operation, 
     watcher = asyncio.create_task(watch())
     key = (conversation_id, turn_id)
     _ACTIVE.setdefault(key, set()).add(task)
+    priority = _response_priority()
     if foreground:
-        _FOREGROUND.add(task)
+        priority.add(task)
     try:
         done, _ = await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
         if watcher in done:
@@ -206,7 +244,7 @@ async def run_stoppable(context, conversation_id: str, turn_id: str, operation, 
             raise ConversationTurnStopped("Assistant turn was stopped by the user") from None
         raise  # Shutdown/interruption must not be misreported as user Stop.
     finally:
-        _FOREGROUND.discard(task)
+        priority.discard(task)
         _ACTIVE[key].discard(task)
         if not _ACTIVE[key]:
             _ACTIVE.pop(key, None)

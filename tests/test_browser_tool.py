@@ -14,10 +14,33 @@ from app.api.context import create_test_api_context
 from app.domain import AgentDefinition, ModelProfileDefinition
 from app.llm.ollama import OllamaModelClient
 from app.tools.definitions import build_tool_catalog_specs
-from app.tools.implementations.browser import open_browser
+from app.tools.implementations.browser import open_browser, screenshot_and_analyse
 
 
 class BrowserVisionToolTests(unittest.IsolatedAsyncioTestCase):
+    @patch.dict("os.environ", {"AZURE_OPENAI_VISION_DEPLOYMENT": "  "})
+    def test_legacy_vision_requires_a_deployment_before_capturing(self):
+        with (patch("app.tools.implementations.browser.get_browser_runtime_client") as browser,
+              patch("app.tools.implementations.browser._upload_browser_screenshot") as upload,
+              patch("app.tools.implementations.browser._get_llm_client") as azure):
+            result = screenshot_and_analyse("What do you see?", session_id="brs_fixture")
+            self.assertEqual(result["status"], "error")
+            self.assertIn("AZURE_OPENAI_VISION_DEPLOYMENT", result["error"])
+            azure.assert_not_called()
+            upload.assert_not_called()
+            browser.assert_not_called()
+
+    @patch.dict("os.environ", {"AZURE_OPENAI_VISION_DEPLOYMENT": " my-vision-slot "})
+    def test_legacy_vision_uses_the_operator_deployment(self):
+        with (patch("app.tools.implementations.browser.get_browser_runtime_client") as browser,
+              patch("app.tools.implementations.browser._upload_browser_screenshot"),
+              patch("app.tools.implementations.browser._get_llm_client") as azure):
+            browser.return_value.action.return_value = {"screenshot_base64": base64.b64encode(b"image").decode()}
+            generate = azure.return_value.chat.completions.create
+            generate.return_value.choices[0].message.content = "A square."
+            self.assertEqual(screenshot_and_analyse("What shape?", session_id="brs_fixture"), "A square.")
+            self.assertEqual(generate.call_args.kwargs["model"], "my-vision-slot")
+
     async def test_assigned_ollama_receives_owned_screenshot_without_azure_or_artifact_upload(self):
         context = create_test_api_context()
         context.llm_provider_registry.register("ollama", OllamaModelClient)

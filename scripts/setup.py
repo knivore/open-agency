@@ -341,8 +341,7 @@ async def _prompt_for_model_profile(context: ApiContext) -> str:
         ],
         default_value="openai",
     )
-    model_default = "gpt-4.1-mini" if provider == "openai" else "llama3.1:8b"
-    model = _prompt_text_required("Model name", default=model_default)
+    model = _prompt_text_required("Model name")
     api_key: str | None = None
     base_url: str | None = None
     if provider == "openai":

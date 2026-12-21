@@ -31,6 +31,8 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       APP_ENV: development
+      AGENCY_MODULE_DB: /app/data/modules/packages.sqlite3
+      AGENCY_MODULE_SOURCES: ${AGENCY_MODULE_SOURCES:-}
       REQUIRE_DATABASE: "true"
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/agency
       DATABASE_HOST: postgres
@@ -38,6 +40,11 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      AGENCY_VISION_PROVIDER: ${AGENCY_VISION_PROVIDER:-local}
+      AGENCY_VISION_MODEL: ${AGENCY_VISION_MODEL:-}
+      AZURE_OPENAI_VISION_DEPLOYMENT: ${AZURE_OPENAI_VISION_DEPLOYMENT:-}
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
       AGENCY_INTERNAL_API_KEY: ${AGENCY_INTERNAL_API_KEY:-}
       WHATSAPP_BRIDGE_URL: http://whatsapp-bridge:8020
       BROWSER_RUNTIME_URL: http://browser-runtime:8010
@@ -72,7 +79,10 @@ services:
       MAIN_AGENT_WORKFLOW_MONITOR_TERMINAL_LOOKBACK_SECONDS: ${MAIN_AGENT_WORKFLOW_MONITOR_TERMINAL_LOOKBACK_SECONDS:-86400}
       MAIN_AGENT_WORKFLOW_MONITOR_FINDING_RETENTION_DAYS: ${MAIN_AGENT_WORKFLOW_MONITOR_FINDING_RETENTION_DAYS:-60}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_AUDIO_TRANSCRIPTION_MODEL: ${OPENAI_AUDIO_TRANSCRIPTION_MODEL:-whisper-1}
+      OPENAI_REALTIME_TRANSCRIPTION_MODEL: ${OPENAI_REALTIME_TRANSCRIPTION_MODEL:-whisper-1}
       AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR: ${AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR:-/app/data/local-speech/small.en}
+      AGENCY_LOCAL_TRANSCRIPTION_RECHECK_DIR: ${AGENCY_LOCAL_TRANSCRIPTION_RECHECK_DIR:-/app/data/local-speech/large-v3-turbo}
       AGENCY_LOCAL_PIPER_MODEL: ${AGENCY_LOCAL_PIPER_MODEL:-/app/data/local-speech/jarvis-medium/jarvis-medium.onnx}
       AGENCY_LOCAL_PIPER_EXECUTABLE: ${AGENCY_LOCAL_PIPER_EXECUTABLE:-/opt/piper/bin/piper}
       AGENCY_VOICE_WAKE_ASSETS_DIR: ${AGENCY_VOICE_WAKE_ASSETS_DIR:-}
@@ -156,6 +166,7 @@ services:
       - ./alembic.ini:/app/alembic.ini:rw
       - ./docs:/app/docs:rw
       - local_speech_models:/app/data/local-speech:ro
+      - module_packages:/app/data/modules
       # OneCLI owns this CA; the backend only needs a read-only view for TLS verification.
       - onecli_app_data:/app/data/onecli:ro
       # Local trusted-dev runtime control. Docker socket access is host-level authority.
@@ -630,6 +641,7 @@ services:
       retries: 10
 
 volumes:
+  module_packages:
   local_speech_models:
   whatsapp_sessions:
   browser_runtime_data:

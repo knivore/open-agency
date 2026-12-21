@@ -49,6 +49,8 @@ class CommitVoiceRecording(BaseModel):
     recording_id: UUID
     language: str | None = Field(None, pattern=r"^[a-z]{2,3}$")
     stop_target: str | None = Field(None, min_length=1, max_length=128)
+    overlap_message_id: str | None = Field(None, min_length=1, max_length=128)
+    wake_detected: StrictBool = False
     allow_followup: StrictBool = False
 
 
@@ -122,6 +124,7 @@ async def stream_voice_input(
         "type": "ready", "encoding": "pcm_s16le", "sample_rate_hz": SAMPLE_RATE, "channels": 1,
         "max_audio_seconds": MAX_AUDIO_SECONDS, "max_frame_bytes": MAX_FRAME_BYTES,
         "idle_seconds": IDLE_SECONDS, "transcript_preview": preview_available,
+        "supports_wake_hint": True,
         "max_photo_bytes": MAX_VOICE_PHOTO_BYTES,
     })
     pcm = bytearray()

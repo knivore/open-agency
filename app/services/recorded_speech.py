@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import wave
 from array import array
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
 from io import BytesIO
@@ -32,9 +33,15 @@ if TYPE_CHECKING:
 MAX_RECORDING_BYTES = 10 * 1024 * 1024
 logger = logging.getLogger(__name__)
 _PREVIEW_SLOT = BoundedSemaphore(1)
+# An ordinary partial transcript can still be decoding after its caller
+# disconnects. Let a completed interruption use the other Whisper worker.
+_INTERRUPTION_SLOT = BoundedSemaphore(1)
+_ADDRESS_SLOT = BoundedSemaphore(1)
+_ADDRESS_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-address")
 _MODEL_LOAD_LOCK = Lock()
 _COMPOSE_SPEECH_MODEL_DIR = Path("/app/data/local-speech/small.en")
-_SPOKEN_FILE_EXTENSION = re.compile(r"([\w][\w.-]*)\.(ics|csv|tsv)", re.IGNORECASE)
+_ADDRESS_MODEL_DIR = _COMPOSE_SPEECH_MODEL_DIR.with_name("large-v3-turbo")
+_SPOKEN_FILE_EXTENSION = re.compile(r"([\w][\w.-]*)\.(ics|csv|tsv|txt)", re.IGNORECASE)
 _WHOLE_DOLLARS = re.compile(
     r'(?<![^\s("“])\$(0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})'
     r'(?=$|\s|[.,!?;:)"”](?!\w))(?!\s+(?:hundred|thousand|million|billion|trillion|[kmbt]|dollars?)\b)',
@@ -121,10 +128,32 @@ class RecordingTranscript:
     text: str
     language: str | None
     provider: str
+    avg_logprob: float | None = None
+    uncertain_addressee: bool = False
+    recovered_address: bool = False
 
 
-@lru_cache(maxsize=1)
-def _load_transcription_model(directory: Path) -> WhisperModel:
+def _available_cpus() -> int:
+    try:
+        count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+        if hasattr(os, "sched_getaffinity"):
+            count = min(count, len(os.sched_getaffinity(0)))
+        return count
+    except OSError:
+        return 0
+
+
+def _address_threads() -> int:
+    # Zero preserves the engine's default, including an operator's OpenMP setting.
+    if os.environ.get("OMP_NUM_THREADS"):
+        return 0
+    count = _available_cpus()
+    # Leave at least half of a larger host for the primary decoder, speech and local inference.
+    return min(8, count // 2) if count >= 10 else 0
+
+
+@lru_cache(maxsize=2)
+def _load_transcription_model(directory: Path, *, address_check: bool = False) -> WhisperModel:
     # Faster Whisper can fetch a tokenizer when it is absent from local weights.
     # A configured offline recognizer must have all of its assets on disk.
     if not (directory / "tokenizer.json").is_file():
@@ -136,8 +165,10 @@ def _load_transcription_model(directory: Path) -> WhisperModel:
             "Install requirements-local-speech.txt or rebuild the Docker backend with AGENCY_INSTALL_LOCAL_SPEECH=true."
         ) from exc
     try:
-        return WhisperModel(str(directory), device="cpu", compute_type="int8",
-                            local_files_only=True, num_workers=2)
+        # The address slot admits one request. Only the primary has a simultaneous
+        # live draft and interruption, so a second worker is redundant here.
+        return WhisperModel(str(directory), device="cpu", compute_type="int8", local_files_only=True,
+                            num_workers=1 if address_check else 2, cpu_threads=_address_threads() if address_check else 0)
     except (OSError, RuntimeError, ValueError) as exc:
         raise TranscriptionUnavailable("The configured local transcription model could not be loaded.") from exc
 
@@ -154,23 +185,187 @@ def warm_local_transcription_model() -> None:
         _local_transcription_model(Path(configured).expanduser().resolve())
 
 
+def _reserve_address_model() -> Path | None:
+    settings = get_settings()
+    directory = Path(settings.agency_local_transcription_recheck_dir or _ADDRESS_MODEL_DIR).expanduser()
+    primary = settings.agency_local_transcription_model_dir
+    if (not primary or not (directory / "tokenizer.json").is_file()
+            or directory.resolve() == Path(primary).expanduser().resolve()
+            or not _ADDRESS_SLOT.acquire(blocking=False)):
+        return None
+    return directory
+
+
+def _check_reserved_address(directory: Path, recording: bytes | None, language: str | None,
+                            hotwords: str | None) -> RecordingTranscript | None:
+    try:
+        # The slot serializes this load independently of the primary model lock.
+        model = _load_transcription_model(directory.resolve(), address_check=True)
+        if recording is not None:
+            return _transcribe_local(recording, directory, language=language, beam_size=5,
+                                     hotwords=hotwords, model=model)
+    except (InvalidRecording, TranscriptionUnavailable, OSError, ValueError, RuntimeError):
+        if recording is None:
+            logger.warning("Could not warm the secondary local speech model.")
+    finally:
+        _ADDRESS_SLOT.release()
+    return None
+
+
+def recheck_address_audio(recording: bytes | None = None, *, language: str | None = None,
+                          hotwords: str | None = None) -> RecordingTranscript | None:
+    """Use a separately installed local recognizer. Never queue a Stop behind its cold load."""
+    if directory := _reserve_address_model():
+        return _check_reserved_address(directory, recording, language, hotwords)
+    return None
+
+
+def begin_address_recheck(recording: bytes, language: str | None) -> Future[RecordingTranscript | None] | None:
+    """Overlap independent decodes only when there is room for both CPU workers."""
+    cpus = _available_cpus()
+    threads = os.environ.get("OMP_NUM_THREADS")
+    if cpus < 10 or (threads and (not threads.isdecimal() or int(threads) > cpus // 2)):
+        return None
+    # Reserve before submission. Even when the primary rejects the candidate
+    # early, a second recording cannot queue behind the unused verification.
+    directory = _reserve_address_model()
+    if directory is None:
+        return None
+    try:
+        return _ADDRESS_WORKER.submit(_check_reserved_address, directory, recording, language, None)
+    except RuntimeError:
+        _ADDRESS_SLOT.release()
+        return None
+
+
 def local_transcript_preview_available() -> bool:
     configured = get_settings().agency_local_transcription_model_dir
     return bool(configured and (Path(configured).expanduser() / "tokenizer.json").is_file())
 
 
-def preview_recording(recording: bytes, *, language: str | None = None) -> RecordingTranscript | None:
-    """Use greedy decoding and skip previews when the backend already has one in flight."""
+def wake_name_hint(name: str) -> str:
+    # End the name like a complete utterance. An unfinished prompt can change
+    # short words, and suggesting the Stop command itself causes false stops.
+    name = name.strip().rstrip(".")
+    return (name.title() if name.isupper() else name) + "." if name else ""
+
+
+def reduce_playback_tail(recording: bytes) -> bytes:
+    """Attenuate quiet residual playback after a short foreground utterance."""
+    # Live capture sends mono PCM. Leave longer turns and other formats to
+    # their normal decoder, including validation of incomplete recordings.
+    rate = 16000
+    if len(recording) > 3 * rate * 2 + 1024 or recording[:4] != b"RIFF":
+        return recording
+    try:
+        with wave.open(BytesIO(recording), "rb") as source:
+            if (source.getnchannels(), source.getsampwidth(), source.getframerate()) != (1, 2, rate):
+                return recording
+            raw = source.readframes(len(recording) // 2)
+    except (EOFError, wave.Error):
+        return recording
+    if not raw or len(raw) % 2:
+        return recording
+    samples = array("h", raw)
+    frame = rate // 50  # 20 ms
+    energy = [sum(x * x for x in samples[i:i + frame]) for i in range(0, len(samples), frame)]
+    # Keep the last foreground frame (within ~17 dB of peak RMS) plus
+    # 60 ms for the end of the syllable. Never gate a gap between words.
+    threshold = max(energy) * 0.14 ** 2
+    active = [i for i, value in enumerate(energy) if value >= threshold]
+    # Limit this to brief interjections. Ignore isolated clicks and preserve
+    # longer utterances, even if the capture includes substantial pre-roll.
+    if len(active) < 5 or active[-1] - active[0] >= 50:
+        return recording
+    start = (active[-1] + 4) * frame
+    tail = samples[start:]
+    if len(tail) < 8 * frame or sum(x * x for x in tail) <= len(tail) * (0.0035 * 32768) ** 2:
+        return recording
+    # Preserve duration and the original capture. Apply -20 dB only to
+    # the decoder's copy, without teaching it any expected commands.
+    samples[start:] = array("h", (round(x / 10) for x in tail))
+    output = BytesIO()
+    with wave.open(output, "wb") as target:
+        target.setparams((1, 2, rate, 0, "NONE", ""))
+        target.writeframes(samples.tobytes())
+    return output.getvalue()
+
+
+def faster_speech_copy(recording: bytes) -> bytes | None:
+    """Make a 10% faster alignment for a bounded second listen to live PCM."""
+    rate = 16000
+    if not 2 * rate * 2 <= len(recording) <= 8 * rate * 2 + 1024:
+        return None
+    try:
+        with wave.open(BytesIO(recording), "rb") as source:
+            if (source.getnchannels(), source.getsampwidth(), source.getframerate()) != (1, 2, rate):
+                return None
+            raw = source.readframes(len(recording) // 2)
+    except (EOFError, wave.Error):
+        return None
+    if len(raw) % 2 or not 2 * rate * 2 <= len(raw) <= 8 * rate * 2:
+        return None
+    # Linear interpolation on a separate copy preserves the capture and its replay ID.
+    samples = array("h", raw)
+    faster = array("h")
+    for offset in range(0, (len(samples) - 1) * 10, 11):
+        i, part = divmod(offset, 10)
+        faster.append(round((samples[i] * (10 - part) + samples[i + 1] * part) / 10))
+    output = BytesIO()
+    with wave.open(output, "wb") as target:
+        target.setparams((1, 2, rate, 0, "NONE", ""))
+        target.writeframes(faster.tobytes())
+    return output.getvalue()
+
+
+def prepare_overlap_audio(recording: bytes, *, half_frame: bool = False) -> bytes:
+    """Give the recognizer a quiet lead-in when a live clip starts during playback."""
+    with wave.open(BytesIO(recording), "rb") as source:
+        rate = source.getframerate()
+        if source.getnchannels() != 1 or source.getsampwidth() != 2:
+            return recording
+        # A short interjection can straddle two 32 ms speech detector frames.
+        # Shift by half a frame to check missed speech or an uncertain address.
+        lead = rate * 16 // 1000 if half_frame else rate // 20
+        first = source.readframes(lead)
+        rest = source.readframes(len(recording) // 2)
+        samples = array("h", first + rest if half_frame else first)
+        # Keep existing quiet pre-roll. Match the capture worklet's minimum RMS.
+        if sum(x * x for x in samples) <= len(samples) * (0.0035 * 32768) ** 2:
+            return recording
+        output = BytesIO()
+        with wave.open(output, "wb") as target:
+            target.setparams((1, 2, rate, 0, "NONE", ""))
+            target.writeframesraw(bytes(2 * lead))
+            target.writeframesraw(first)
+            target.writeframesraw(rest)
+        return output.getvalue()
+
+
+def is_overlap_dictation(recording: bytes) -> bool:
+    """Live overlap routes wrap 16 kHz mono signed PCM in a 44-byte WAV header."""
+    return 2 * 32000 < len(recording) - 44 <= 8 * 32000
+
+
+def preview_recording(recording: bytes, *, language: str | None = None,
+                      hotwords: str | None = None, interruption: bool = False) -> RecordingTranscript | None:
+    """Keep drafts and brief interjections fast, with one in-flight preview of each kind."""
     configured = get_settings().agency_local_transcription_model_dir
-    if not recording or not configured or not _PREVIEW_SLOT.acquire(blocking=False):
+    slot = _INTERRUPTION_SLOT if interruption else _PREVIEW_SLOT
+    if not recording or not configured or not slot.acquire(blocking=False):
         return None
     try:
         directory = Path(configured).expanduser().resolve()
-        return _transcribe_local(recording, directory, language=language, beam_size=1)
+        # The desktop screens a complete overlapping utterance. Use the
+        # same search as a paired commit for longer requests so a segment
+        # split in greedy decoding cannot hide the address confidence.
+        beam = 5 if interruption and is_overlap_dictation(recording) else 1
+        return _transcribe_local(recording, directory, language=language, beam_size=beam,
+                                 **({"hotwords": hotwords} if hotwords else {}))
     except (InvalidRecording, TranscriptionUnavailable):
         return None
     finally:
-        _PREVIEW_SLOT.release()
+        slot.release()
 
 
 def transcribe_recording(recording: bytes, *, language: str | None = None,
@@ -189,21 +384,25 @@ def transcribe_recording(recording: bytes, *, language: str | None = None,
 
 def _transcribe_local(
         recording: bytes, directory: Path, *, language: str | None, beam_size: int, hotwords: str | None = None,
+        model: WhisperModel | None = None,
 ) -> RecordingTranscript:
-    model = _local_transcription_model(directory)
+    if model is None:
+        model = _local_transcription_model(directory)
     from av.error import FFmpegError
 
     try:
         segments, info = model.transcribe(BytesIO(recording), language=language, beam_size=beam_size, vad_filter=True,
                                           **({"hotwords": hotwords} if hotwords else {}))
-        transcript = " ".join(segment.text.strip() for segment in segments).strip()
+        parts = list(segments)
+        transcript = " ".join(segment.text.strip() for segment in parts).strip()
     except (FFmpegError, ValueError) as exc:
         raise InvalidRecording("The audio recording could not be decoded.") from exc
     except (OSError, RuntimeError) as exc:
         raise TranscriptionUnavailable("The local speech engine could not finish transcribing the recording.") from exc
     if not transcript:
         raise NoSpeechDetected("No speech was detected in the recording.")
-    return RecordingTranscript(text=transcript, language=info.language, provider="faster-whisper")
+    score = getattr(parts[0], "avg_logprob", None) if len(parts) == 1 else None
+    return RecordingTranscript(text=transcript, language=info.language, provider="faster-whisper", avg_logprob=score)
 
 
 def _transcribe_windows(recording: bytes, *, language: str | None) -> RecordingTranscript:
@@ -316,27 +515,56 @@ def _speak_letters(match: re.Match[str], *, code_words_first: bool) -> str:
     return match["cue"] + separator + ". Space. ".join(spoken_words)
 
 
-def spell_saved_reply(text: str) -> str | None:
-    """Render a short saved name through the same letter cues as a spoken spelling request."""
+def reply_spelling_target(text: str) -> str | None:
+    """Offer an exact, bounded excerpt. Never guess between several names."""
     phrase = text.strip()
-    if not 2 <= len(phrase) <= 24 or not re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+)*[.!?]?", phrase):
+    if len(phrase) <= 24 and re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+)*[.!?]?", phrase):
+        words = phrase.rstrip(".!?")
+        return words if len(words) >= 2 else None
+    # A single plain sentence can end in a name, optionally emphasized by
+    # the model. Leave questions, lists, code and alternative choices alone.
+    if len(phrase) > 240:
         return None
-    letters = phrase.rstrip(".!?").upper()
-    if len(letters) < 2:
+    match = re.fullmatch(
+        r"(?:[A-Z][a-z]+ )?(?:[a-z]+ )+(?P<bold>\*\*|)(?P<name>[A-Z][a-z]+(?: [A-Z][a-z]+){1,2})(?P=bold)[.!]?",
+        phrase,
+    )
+    return match["name"] if match and len(match["name"]) <= 24 else None
+
+
+def spell_saved_reply(text: str) -> str | None:
+    """Render the displayed target through the same letter cues as a spoken spelling request."""
+    target = reply_spelling_target(text)
+    if not target:
         return None
-    return "The letters are " + "-".join(letters) + "."
+    return "The letters are " + "-".join(target.upper()) + "."
+
+
+def spoken_file_separators(text: str) -> str:
+    return text.replace("-", " dash ").replace("_", " underscore ")
 
 
 def speakable_reply(text: str, *, code_words_first: bool = False, whole_dollars: bool = False) -> str:
     html = MarkdownIt("commonmark", {"html": False}).enable("table").render(text)
     document = BeautifulSoup(html, "html.parser")
-    for code in document.find_all("code"):
-        if "$" in code.get_text():
+    for element in document.find_all(("code", "li", "p", "strong", "em")):
+        if element.name == "code" and "$" in element.get_text():
             whole_dollars = False  # Preserve shell arguments and other literal syntax.
-        filename = _SPOKEN_FILE_EXTENSION.fullmatch(code.get_text()) if code.parent.name != "pre" else None
+        if element.parent.name == "pre" or len(element.contents) != 1 or not isinstance(element.contents[0], str):
+            continue
+        filename = _SPOKEN_FILE_EXTENSION.fullmatch(element.get_text())
         if filename:
+            # Piper can merge the distinguishing words of two similar filenames.
+            gap = element.next_sibling
+            if element.name == "code" and isinstance(gap, str) and gap.strip().casefold() == "or":
+                other = gap.next_sibling
+                if other and other.name == "code" and _SPOKEN_FILE_EXTENSION.fullmatch(other.get_text()):
+                    # Separate the two options so the listener hears the conjunction.
+                    gap.replace_with(". Or ")
+            stem = spoken_file_separators(filename[1])
             letters = " ".join(filename[2].upper())
-            code.replace_with(f"{filename[1]}, with the {letters} extension")
+            suffix = "text file" if filename[2].lower() == "txt" else f"with the {letters} extension"
+            element.string = f"{stem}, {suffix}"
     for table in document.find_all("table"):
         headings = [cell.get_text(" ", strip=True) for cell in table.select("thead th")]
         spoken_rows = []
@@ -348,6 +576,16 @@ def speakable_reply(text: str, *, code_words_first: bool = False, whole_dollars:
                 spoken_rows.append(", ".join(field.rstrip(".") for field in fields))
         if spoken_rows:
             table.replace_with(". ".join(spoken_rows) + ".")
+    # A short heading followed by labeled fields can arrive as one Markdown paragraph.
+    # Give the heading a full pause and separate the fields without splitting prose or code.
+    for paragraph in document.find_all("p"):
+        if paragraph.find(("code", "a")):
+            continue
+        lines = paragraph.get_text().strip().splitlines()
+        if (len(lines) >= 3 and re.fullmatch(r"[\w '’&-]{1,80}", lines[0])
+                and all(re.fullmatch(r"[\w '’&-]{1,40}:\s+\S.*", line) for line in lines[1:])):
+            fields = [line if line.endswith((".", "!", "?", ",")) else line + "," for line in lines[1:-1]]
+            paragraph.string = lines[0].rstrip() + ". " + " ".join([*fields, lines[-1]])
     # Keep a pause between headings, paragraphs, and list items in the synthesized reply.
     # A Markdown soft line wrap inside a paragraph still belongs to the same sentence.
     for block in document.find_all(("p", "li", "h1", "h2", "h3", "h4", "h5", "h6")):
@@ -387,10 +625,24 @@ def _validate_reply_wav(audio: bytes, *, piper_rate: int | None = None) -> None:
             raise ValueError("Empty or silent WAV audio")
 
 
+def piper_reply_text(text: str, *, pace_english: bool) -> str:
+    """Keep streamed and saved replies on the same pronunciation and pacing."""
+    spoken = speakable_reply(text, code_words_first=True, whole_dollars=pace_english)
+    if pace_english:
+        # Separate a short final name from the lead-in. Reuse the bounded
+        # spelling excerpt so commands, links and lists stay intact.
+        name = reply_spelling_target(text)
+        if name and spoken.rstrip(".!").endswith(" " + name):
+            prefix, _, ending = spoken.rpartition(" " + name)
+            # Keep the article and its noun together in the same breath.
+            if prefix.split()[-1].casefold() not in {"a", "an", "the"}:
+                return f"{prefix}, {name}{ending}"
+    return spoken
+
+
 def synthesize_reply(text: str, *, pace_reply: bool = False) -> tuple[bytes, str]:
     if piper := configured_piper_voice():
-        # Piper can blur short letters before “as in”. Lead with the full code word.
-        speakable = speakable_reply(text, code_words_first=True, whole_dollars=pace_reply and piper.english)
+        speakable = piper_reply_text(text, pace_english=pace_reply and piper.english)
         try:
             wav = subprocess.run(
                 [*piper.command, "--output-file", "-"], input=speakable.encode("utf-8"),

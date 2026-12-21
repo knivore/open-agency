@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, model_validator
 from typing import Any, Literal
 
+from app.core.config import get_settings
 from app.runtime.native.errors import ToolExecutionError
 
 
@@ -25,9 +26,9 @@ class TranscribeAudioInput(BaseModel):
         default="audio.webm",
         description="Filename to use when audio_base64 is provided.",
     )
-    model: str = Field(
-        default="whisper-1",
-        description="OpenAI speech-to-text model, for example whisper-1 or gpt-4o-mini-transcribe.",
+    model: str | None = Field(
+        default=None,
+        description="Optional model ID. By default use the configured audio transcription model.",
     )
     language: str | None = Field(
         default=None,
@@ -65,7 +66,7 @@ def transcribe_audio(
             "file_path": file_path,
             "audio_base64": audio_base64,
             "filename": filename,
-            "model": model or os.getenv("OPENAI_AUDIO_TRANSCRIPTION_MODEL") or "whisper-1",
+            "model": model or get_settings().openai_audio_transcription_model,
             "language": language,
             "prompt": prompt,
             "response_format": response_format,

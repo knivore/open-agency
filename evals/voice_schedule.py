@@ -18,7 +18,7 @@ from app.llm.ollama import OllamaModelClient
 from app.services.conversations.core import ConversationService
 from app.services.main_agent_setup.prompt_doc import extract_prompt_from_doc
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
-from app.services.recorded_speech import transcribe_recording
+from app.services.recorded_speech import synthesize_reply, transcribe_recording
 from ollama_reports import calculation_stdout, fixture_command
 from paired_readback import render
 from paired_speech import _live, paired_client
@@ -44,8 +44,9 @@ def room_directory():
     return "\n".join(lines)
 
 
-def recording(text):
-    return subprocess.check_output(["espeak-ng", "-v", "en-us", "-s", "158", "--stdout", text], timeout=15)
+def recording(text, *, voice="en-us", deterministic=False):
+    options = ["-D"] if deterministic else []
+    return subprocess.check_output(["espeak-ng", *options, "-v", voice, "-s", "158", "--stdout", text], timeout=15)
 
 
 def matches(index, text):
@@ -55,7 +56,29 @@ def matches(index, text):
     return bool(re.search(pattern, text, re.I))
 
 
-def correct_pending_read(client, path, owner, device, totals=False, verify=False):
+def check_asides(client, path, owner, device, pending):
+    def snapshot():
+        messages = client.get(path + "/messages", headers=owner).raise_for_status().json()["items"]
+        reviews = client.get(path + "/approval-requests", headers=owner).raise_for_status().json()["items"]
+        return [m["id"] for m in messages], {r["id"]: r["status"] for r in reviews}
+
+    before = snapshot()
+    if before[1] != {pending["approval_request"]: "pending"}:
+        raise RuntimeError("Expected one active review")
+    for phrase, expected in [
+        ("Stop, Sarah, that is my chair.", "ignore"),
+        ("Sarah, can you stop the timer?", "ignore"),
+        ("Hey Jarvis, can you pause the explanation for a moment?", "quiet"),
+    ]:
+        response = _live(client, path, owner, device, synthesize_reply(phrase)[0], {},
+                         stop_target=pending["message"]["id"], overlap_message_id=pending["assistant_message"]["id"])
+        unchanged = before == snapshot()
+        print(json.dumps(dict(phrase=phrase, decision=response.get("overlap_decision"), unchanged=unchanged)), flush=True)
+        if response != {"overlap_decision": expected} or not unchanged:
+            raise RuntimeError("Side speech or quiet changed the request or its pending review")
+
+
+def correct_pending_read(client, path, owner, device, totals=False, verify=False, overlap=False):
     mistaken = _live(client, path, owner, device, recording(REQUEST.replace("schedule", "agenda")), {})
     previous = mistaken["approval_request"]
     if not previous:
@@ -70,8 +93,12 @@ def correct_pending_read(client, path, owner, device, totals=False, verify=False
     request = GUEST_REQUEST if totals else "Stop and use the terminal to run cat schedule instead. When does the workshop begin?"
     if verify:
         request = request.replace("How many", "Then verify the calculation in the terminal using Bash arithmetic with echo. How many")
-    correction = recording(request)
     target = dict(stop_target=mistaken["message"]["id"], recording_id=str(uuid4()))
+    if overlap:
+        check_asides(client, path, owner, device, mistaken)
+        request = "Hey Jarvis, " + request
+        target["overlap_message_id"] = mistaken["assistant_message"]["id"]
+    correction = recording(request)
     fresh = _live(client, path, owner, device, correction, {}, **target)
     replay = _live(client, path, owner, device, correction, {}, **target)
     if (fresh["message"]["id"] != replay["message"]["id"] or not fresh["approval_request"]
@@ -86,7 +113,7 @@ def correct_pending_read(client, path, owner, device, totals=False, verify=False
     return fresh, previous
 
 
-def trial(context, chat, correct, rooms=False, totals=False, verify=False):
+def trial(context, chat, correct, rooms=False, totals=False, verify=False, overlap=False):
     client, path, owner, device = paired_client(context, chat)
 
     def rows():
@@ -102,7 +129,7 @@ def trial(context, chat, correct, rooms=False, totals=False, verify=False):
         source = GUESTS if totals else room_directory() if rooms else SCHEDULE
         Path("schedule").write_text(source, encoding="utf-8")
         if correct:
-            first, previous = correct_pending_read(client, path, owner, device, totals, verify)
+            first, previous = correct_pending_read(client, path, owner, device, totals, verify, overlap)
         else:
             first = _live(client, path, owner, device, recording(ROOM_REQUEST if rooms else REQUEST), {})
         origin = first["message"]
@@ -130,8 +157,10 @@ def trial(context, chat, correct, rooms=False, totals=False, verify=False):
             raise RuntimeError("No approval given. Expected only the fixture read.")
         client.post(f"/conversations/approval-requests/{review['id']}/approve", headers=owner,
                     json={"user_id": chat.created_by_user_id, "reason": "Read synthetic schedule only."}).raise_for_status()
-        [receipt] = [row["content"] for row in rows() if row["message_type"] == "tool_result"]
-        if (receipt["tool_id"] != "agency.command.run" or receipt["result"]["exit_code"] != 0
+        [row] = [row for row in rows() if row["message_type"] == "tool_result"]
+        receipt = row["content"]
+        if (row["metadata"].get("turn_id") != "turn:" + origin["id"] or review["origin_message_id"] != origin["id"]
+                or receipt["tool_id"] != "agency.command.run" or receipt["result"]["exit_code"] != 0
                 or receipt["result"]["truncated"] or receipt["result"]["stdout"].strip() != source.strip()):
             raise RuntimeError("Missing verified schedule receipt")
         def review_calculation(message, day, equation, *, optional=False):
@@ -363,6 +392,7 @@ async def run(args):
     await context.user_repo.save(UserDefinition(id="owner", email="owner@example.test"))
     await MainAgentSetupService(context).create_main_agent(MainAgentSetupConfig(
         agent_name="Main Agent", agent_instructions=extract_prompt_from_doc(), model_profile_id=profile.id,
+        profile_name="Jarvis" if args.overlap else "Main",
     ))
     chat = await ConversationService(context).create_conversation({"created_by_user_id": "owner"})
     if args.packing or args.overview:
@@ -374,7 +404,8 @@ async def run(args):
             print(json.dumps(dict(both_final_sources=retained)), flush=True)
             passed &= retained
         return passed
-    passed = await asyncio.to_thread(trial, context, chat, args.correct or args.totals, args.rooms, args.totals, args.verify)
+    passed = await asyncio.to_thread(trial, context, chat, args.correct or args.totals or args.overlap,
+                                     args.rooms, args.totals, args.verify, args.overlap)
     if args.rooms:
         shown = [item.get("matching_excerpt", "") for results in projections for item in results]
         verified = (len(shown) >= 2 and "Cooking class | room: Maple Hall" in shown[0]
@@ -394,6 +425,7 @@ if __name__ == "__main__":
     parser.add_argument("--max-tokens", type=int, default=512, help="Per-call generation budget, including reasoning.")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--correct", action="store_true", help="Interrupt a pending read with a spoken correction.")
+    scenario.add_argument("--overlap", action="store_true", help="Check side speech, quiet and a named Stop during review.")
     scenario.add_argument("--packing", action="store_true", help="Check conflicting saved lists and a voice clarification.")
     scenario.add_argument("--overview", action="store_true", help="Ask about two long packing lists after removal.")
     scenario.add_argument("--rooms", action="store_true", help="Check live and recorded lookups in a 160-row directory.")

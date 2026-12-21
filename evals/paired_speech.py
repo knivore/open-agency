@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 import wave
+from contextlib import contextmanager
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ from app.api.identity import hash_bearer_token
 from app.api.main import create_app
 from app.api.routes.conversations.speech_response import PCM_COMPLETION_MARKER
 from app.domain import ApiTokenDefinition
+from app.services.conversations.voice_interruption import recognize_overlap
 from app.services.recorded_speech import spell_saved_reply, synthesize_reply, transcribe_recording
 from app.services.streamed_speech import start_pcm_reply
 
@@ -33,7 +35,24 @@ def _read_audio(response):
     return audio.getvalue()
 
 
-def _live(client, path, owner, device, audio, timing, *, stop_target=None, recording_id=None, on_waiting=None):
+@contextmanager
+def observe_overlap(*, references=None):
+    """Record the test recognizer's actual text, including ignored speech that never enters chat."""
+    heard = []
+
+    def observe(*args, **kwargs):
+        if references is not None:
+            references.append(bool(kwargs.get("playback")))
+        transcript = recognize_overlap(*args, **kwargs)
+        heard.append(transcript.text if transcript else None)
+        return transcript
+
+    with patch("app.api.routes.conversations.core.recognize_overlap", observe):
+        yield heard
+
+
+def _live(client, path, owner, device, audio, timing, *, stop_target=None, recording_id=None, on_waiting=None,
+          overlap_message_id=None, wake_detected=False):
     pcm = subprocess.run(
         ["ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
         input=audio, capture_output=True, check=True,
@@ -45,12 +64,21 @@ def _live(client, path, owner, device, audio, timing, *, stop_target=None, recor
             socket.send_bytes(pcm[offset:offset + 6400])
         timing["committed_at"] = time.monotonic()
         commit = {"type": "commit", "recording_id": recording_id or str(uuid4()), "language": "en"}
+        if overlap_message_id:
+            commit["overlap_message_id"] = overlap_message_id
+            if wake_detected:
+                commit["wake_detected"] = True
         if stop_target:
             commit.update(stop_target=stop_target, allow_followup=True)
         socket.send_json(commit)
         receipt = socket.receive_json()
+        if overlap_message_id:
+            timing["decision_ms"] = round(1000 * (time.monotonic() - timing["committed_at"]))
         if receipt["type"] != "accepted":
             raise RuntimeError(f"Recording rejected: {receipt.get('code')}")
+        if "overlap_decision" in receipt["result"]:
+            # Ignored speech and a request for quiet have no chat turn to poll.
+            return receipt["result"]
         if stop_target and receipt["result"].get("stopped_turn_id") != "turn:" + stop_target:
             raise RuntimeError(f"Correction did not stop its target: {receipt['result']['message']['plain_text']}")
         origin = receipt["result"]["message"]
@@ -91,6 +119,11 @@ def paired_client(context, chat):
     paired = client.post("/conversations/voice/pair", json={"code": invite["code"]}).raise_for_status().json()
     device = {"authorization": "Bearer " + paired["token"]}
     return client, path, owner, device
+
+
+def heard_letters(text):
+    letters = re.findall(r"\bletter ([a-z])\b|\b(space)\b", text.lower())
+    return "".join(letter or " " for letter, _ in letters)
 
 
 def paired_turn(context, chat, text, *, live, record_effects=False, on_waiting=None):
@@ -135,8 +168,7 @@ def _submit_and_play(client, path, owner, device, text, live, record_effects, on
         if spell_saved_reply(reply["plain_text"]):
             # Score the letters independently. A successful replay cannot repair the first-pass score.
             evidence["spelling"] = read(True)
-            letters = re.findall(r"\bletter ([a-z])\b|\b(space)\b", evidence["spelling"].lower())
-            evidence["letters"] = "".join(letter or " " for letter, _ in letters)
+            evidence["letters"] = heard_letters(evidence["spelling"])
     if record_effects:
         messages = client.get(path + "/messages", headers=owner).raise_for_status().json()["items"]
         evidence["effects"] = [row["message_type"] for row in messages

@@ -1,9 +1,10 @@
 """Serve the same-origin browser companion for paired voice conversations."""
 
+from html import escape
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from app.coding_agent.workspaces import BACKEND_WORKSPACE
 from app.core.config import get_settings
@@ -11,6 +12,7 @@ from app.core.config import get_settings
 
 _DIRECTORY = Path(__file__).resolve().parents[2] / "web" / "voice_companion"
 _ASSETS = {
+    "live-camera.js": "text/javascript",
     "companion.js": "text/javascript", "capture.js": "text/javascript", "pcm-playback.js": "text/javascript",
     "hands-free.js": "text/javascript", "wake-worker.js": "text/javascript", "companion.css": "text/css",
 }
@@ -41,9 +43,17 @@ def create_voice_companion_router() -> APIRouter:
 
     @router.get("/voice-companion")
     async def companion_page():
-        return FileResponse(_DIRECTORY / "index.html", media_type="text/html", headers={
+        from app.api.routes.conversations.live_camera import CAMERA_PROFILES
+
+        options = "".join(
+            f'<option value="{escape(key)}">{escape(entry["label"])}</option>'
+            for key, entry in CAMERA_PROFILES.items()
+        )
+        template = (_DIRECTORY / "index.html").read_text(encoding="utf-8")
+        page = template.replace("<!-- camera-options -->", options)
+        return HTMLResponse(page, headers={
             "Cache-Control": "no-store",
-            "Permissions-Policy": "microphone=(self), camera=(), geolocation=()",
+            "Permissions-Policy": "microphone=(self), camera=(self), geolocation=()",
             "Content-Security-Policy": (
                 "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                 "worker-src 'self'; media-src blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"

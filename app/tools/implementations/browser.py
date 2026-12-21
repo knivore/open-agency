@@ -145,13 +145,10 @@ def _get_llm_client() -> AzureOpenAI | None:
     )
 
 
-def _ask_vision(prompt: str, screenshot: bytes) -> str:
-    client = _get_llm_client()
-    if client is None:
-        raise ValueError("No browser vision model is configured. Select a local Ollama vision profile for the agent.")
+def _ask_vision(prompt: str, screenshot: bytes, *, client: AzureOpenAI, deployment: str) -> str:
     screenshot_base64 = base64.b64encode(screenshot).decode("utf-8")
     response = client.chat.completions.create(
-        model="gpt-4o",
+        model=deployment,
         messages=[
             {"role": "system", "content": "Answer based on the screenshot and current page state."},
             {
@@ -405,6 +402,14 @@ async def _analyse_managed_snapshot(text, img_directory, full_page_screenshot, s
 
 
 def _analyse_legacy_snapshot(text, img_directory, full_page_screenshot, session_id, **kwargs):
+    # Validate the Azure destination before capturing or uploading a screenshot.
+    deployment = os.getenv("AZURE_OPENAI_VISION_DEPLOYMENT", "").strip()
+    client = _get_llm_client() if deployment else None
+    if client is None:
+        return _browser_error(
+            "Select a local Ollama vision profile or configure AZURE_OPENAI_VISION_DEPLOYMENT "
+            "with an Azure OpenAI endpoint and key."
+        )
     try:
         resolved, owner = _runtime_session_id(
             session_id, tool_context=kwargs.get("tool_context"), browser_owner=kwargs.get("_browser_owner")
@@ -419,7 +424,7 @@ def _analyse_legacy_snapshot(text, img_directory, full_page_screenshot, session_
                                run_by=kwargs.get("run_by"))
     prompt = f"Determine whether this instruction is resolvable from the current page and explain why: {text}"
     try:
-        analysis = _ask_vision(prompt, screenshot_bytes)
+        analysis = _ask_vision(prompt, screenshot_bytes, client=client, deployment=deployment)
     except ValueError as exc:
         return _browser_error(exc)
     return analysis or _browser_error("The browser vision model returned no analysis.")

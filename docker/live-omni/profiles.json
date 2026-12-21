@@ -1,0 +1,7 @@
+{
+  "reference_audio": "MiniCPM-o-4_5/assets/HT_ref_audio.wav",
+  "agents": {
+    "live-minicpm": {"model": "openbmb/MiniCPM-o-4_5", "label": "MiniCPM-o 4.5", "directory": "MiniCPM-o-4_5"},
+    "live-sage": {"model": "internlm/Sage-Interaction", "label": "Sage-Interaction · trial", "directory": "Sage-Interaction"}
+  }
+}

@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 import subprocess
 from time import monotonic
 
 from collections.abc import Awaitable, Callable
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing
+from dataclasses import dataclass
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, status
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
 from typing import Any, Literal, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import bearer_token, is_expired, is_voice_device_token, resolve_current_user, resolve_current_user_if_present
@@ -47,13 +50,16 @@ from app.services.conversations.core import (
     ConversationService,
     sse_encode,
 )
+from app.services.conversations.playback_echo import PlaybackReferences
 from app.services.conversations.voice_photo import (
     VOICE_PHOTO_EVIDENCE, InvalidVoicePhoto, VoicePhotoUnavailable, observe_voice_photo,
 )
 from app.services.conversations.voice_submission import (
     VOICE_STOP_FOLLOWUP, VoiceSubmission, VoiceSubmissionConflict, split_spoken_stop,
 )
-from app.services.conversations.voice_workflow_reviews import is_voice_origin, pending_voice_workflow_reviews
+from app.services.conversations.voice_workflow_reviews import (
+    is_voice_origin, pending_voice_workflow_reviews, spoken_workflow_result,
+)
 from app.services.main_agent_setup.service import (
     MainAgentModelProfileRequiredError,
     MainAgentSetupInvalidError,
@@ -61,9 +67,11 @@ from app.services.main_agent_setup.service import (
     MainAgentSetupService,
 )
 from app.services.memory import MemoryPolicyError
+from app.services.conversations.voice_interruption import recognize_overlap, recheck_directed_request
 from app.services.recorded_speech import (
-    InvalidRecording, MAX_RECORDING_BYTES, TranscriptionUnavailable, local_transcript_preview_available,
-    preview_recording, spell_saved_reply, synthesize_reply, transcribe_recording,
+    InvalidRecording, MAX_RECORDING_BYTES, NoSpeechDetected, TranscriptionUnavailable, local_transcript_preview_available,
+    RecordingTranscript, is_overlap_dictation, preview_recording, spell_saved_reply, synthesize_reply,
+    recheck_address_audio, transcribe_recording, wake_name_hint,
 )
 from app.services.streamed_speech import PROGRESS_CUES, TERMINAL_APPROVAL_CUE, start_pcm_reply
 from .._crud import serializable_validation_errors
@@ -119,11 +127,31 @@ class ConversationCompactRequest(BaseModel):
     custom_drop: list[str] | None = None
 
 
+@dataclass(frozen=True)
+class _ScreenedDictation:
+    conversation_id: str
+    digest: bytes
+    source_id: str
+    name: str
+    transcript: RecordingTranscript
+    expires: float
+    stop_target: str | None = None
+
+
 def create_conversations_router(context: Optional[ApiContext] = None) -> APIRouter:
     context = context or get_default_api_context()
     router = APIRouter(prefix="/conversations", tags=["Conversations"])
     service = ConversationService(context)
+    playback = PlaybackReferences()
+    # A desktop preview and its multipart upload are separate requests. Keep only
+    # accepted dictation briefly in this worker, never audio or ignored speech.
+    screened: dict[UUID, _ScreenedDictation] = {}
     router.include_router(create_voice_pairing_router(context))
+
+    async def voice_profile(conversation):
+        profile_id = conversation.main_agent_profile_id if conversation else None
+        profile = await context.main_agent_profile_repo.get(profile_id) if profile_id else None
+        return profile or await MainAgentSetupService(context).get_active_main_agent_profile()
 
     async def prepare_voice_model(conversation_id: str | None, *, owner: str | None = None,
                                   standby: bool = False) -> None:
@@ -138,10 +166,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                 if (recent and recent[-1].metadata.get("error") == "approval_continuation_failed"
                         and recent[-1].metadata.get("saved_tool_result_id")):
                     return  # The suggested readback can use the saved receipt directly.
-            profile_id = conversation.main_agent_profile_id if conversation else None
-            profile = await context.main_agent_profile_repo.get(profile_id) if profile_id else None
-            if profile is None:
-                profile = await MainAgentSetupService(context).get_active_main_agent_profile()
+            profile = await voice_profile(conversation)
             if profile is None:
                 return
             agent = await context.agent_repo.get(profile.agent_id)
@@ -328,9 +353,18 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                 raise HTTPException(status_code=422, detail="Invalid page context.") from exc
             if not isinstance(page, dict) or not isinstance(page.get("pathname"), str):
                 raise HTTPException(status_code=422, detail="Expected workspace page context.")
+        accepted = None
+        token = getattr(request.state, "authenticated_api_token", None)
+        if recording_id and not language and not is_voice_device_token(token):
+            entry = screened.get(recording_id)
+            if (entry and entry.conversation_id == conversation_id and monotonic() < entry.expires
+                    and entry.digest == hashlib.sha256(recording).digest()):
+                if entry.stop_target and entry.stop_target != stop_target:
+                    raise HTTPException(status_code=409, detail="The spoken correction belongs to another turn.")
+                accepted = screened.pop(recording_id)
         return await submit_audio_recording(
             conversation_id, recording, response_mode=response_mode, page_context=page, language=language, stop_target=stop_target,
-            allow_followup=allow_followup, recording_id=recording_id,
+            allow_followup=allow_followup, recording_id=recording_id, accepted=accepted,
         )
 
     @router.post("/voice/prepare", summary="Prepare Local Voice Inference", status_code=204)
@@ -339,11 +373,30 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
         await prepare_voice_model(conversation_id, owner=user.id, standby=True)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
+    async def screen_overlap(profile, source, transcript, wake_detected=False, spoken_cue=None):
+        from app.services.conversations.voice_interruption import overlap_decision
+        if transcript.uncertain_addressee:
+            return "ignore"
+        try:
+            return await overlap_decision(context, profile, source, transcript.text, wake_detected,
+                                          transcript.recovered_address, spoken_cue)
+        except Exception:
+            # Uncertain speech stays out of the chat. Never log the ambient transcript.
+            return "ignore"
+
     @router.post("/voice/preview", summary="Preview Live Speech")
-    async def preview_live_speech(request: Request, conversation_id: str | None = None):
+    async def preview_live_speech(request: Request, conversation_id: str | None = None,
+                                  overlap_message_id: str | None = None, wake_detected: bool = False):
         # Browser previews can begin before the owner has opened a conversation.
         # They use the local recognizer directly and never enter turn submission.
         user = await resolve_current_user(request, context, required_scopes=["conversations:write"])
+        if overlap_message_id is not None:
+            conversation = await context.conversation_repo.get(conversation_id) if conversation_id else None
+            if conversation is None or conversation.created_by_user_id != user.id:
+                raise HTTPException(status_code=404, detail="Voice context unavailable.")
+            source = await context.conversation_message_repo.get(overlap_message_id)
+            if source is None or source.conversation_id != conversation.id:
+                raise HTTPException(status_code=404, detail="Voice context unavailable.")
         if not local_transcript_preview_available():
             raise HTTPException(status_code=503, detail="Local speech previews are unavailable.")
         if request.headers.get("content-type") != "application/octet-stream":
@@ -355,9 +408,43 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             pcm.extend(chunk)
         if not pcm or len(pcm) % SAMPLE_WIDTH:
             raise HTTPException(status_code=422, detail="The speech preview contains incomplete PCM audio.")
-        transcript = await run_in_threadpool(preview_recording, pcm_recording(pcm))
+        profile = await voice_profile(conversation) if overlap_message_id is not None else None
+        if overlap_message_id is not None:
+            name = profile.name if profile else ""
+            recording = pcm_recording(pcm)
+            spoken_cue = playback.spoken_cue(conversation_id, source.id)
+            transcript = await run_in_threadpool(
+                recognize_overlap, preview_recording, recording, name=name,
+                playback=playback.snapshot(conversation_id, source.id),
+                reply=source.plain_text if source.role == ConversationRole.ASSISTANT else "",
+                hotwords=wake_name_hint(name), interruption=True,
+            )
+        else:
+            transcript = await run_in_threadpool(preview_recording, pcm_recording(pcm))
         if transcript is None:
             return Response(status_code=204, headers={"Cache-Control": "no-store"})
+        if overlap_message_id is not None:
+            decision = await screen_overlap(profile, source, transcript, wake_detected, spoken_cue)
+            result = {"decision": decision}
+            # Carry verified words across desktop upload. A recovered correction
+            # also needs an explicit Stop target bound to the reviewed turn.
+            command = split_spoken_stop(transcript.text, wake_name=name)
+            target = None
+            if decision == "stop" and transcript.recovered_address and command and command[1]:
+                turn = source.metadata.get("turn_id")
+                if source.role == ConversationRole.USER:
+                    target = source.id
+                elif isinstance(turn, str) and turn.startswith("turn:"):
+                    target = turn.removeprefix("turn:")
+            if (is_overlap_dictation(recording) and len(screened) < 32
+                    and ((decision == "request" and not command) or target)):
+                key = uuid4()
+                ttl = 30
+                screened[key] = _ScreenedDictation(conversation.id, hashlib.sha256(recording).digest(),
+                                                   source.id, name, transcript, monotonic() + ttl, target)
+                asyncio.get_running_loop().call_later(ttl, screened.pop, key, None)
+                result["recording_id"] = key.hex
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
         await prepare_voice_model(conversation_id, owner=user.id)
         return JSONResponse({"text": transcript.text}, headers={"Cache-Control": "no-store"})
 
@@ -384,11 +471,16 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             return await submit_audio_recording(
                 conversation_id, recording, recording_id=commit.recording_id, language=commit.language,
                 stop_target=commit.stop_target, allow_followup=commit.allow_followup, authorize=authorize, photo=photo,
+                overlap_message_id=commit.overlap_message_id, wake_detected=commit.wake_detected,
             )
 
         async def prepare() -> None:
             await prepare_voice_model(conversation_id)
 
+        if "live_agent" in websocket.query_params:
+            from app.api.routes.conversations.live_camera import stream_camera
+            await stream_camera(websocket, context, websocket.query_params["live_agent"], authorize, accepted=browser)
+            return
         await stream_voice_input(websocket, authorize, submit, accepted=browser, prepare=prepare)
 
     async def submit_audio_recording(
@@ -396,7 +488,9 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             language: str | None = None, stop_target: str | None = None, allow_followup: bool = False,
             recording_id: UUID | None = None, page_context: dict[str, Any] | None = None,
             authorize: Callable[[], Awaitable[None]] | None = None,
-            photo: bytes | None = None,
+            photo: bytes | None = None, overlap_message_id: str | None = None,
+            wake_detected: bool = False,
+            accepted: _ScreenedDictation | None = None,
     ):
         submission = None
         if recording_id is not None:
@@ -412,35 +506,106 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             if replay is not None:
                 return replay
-        if not stop_target and photo is None:
+        if not stop_target and not overlap_message_id and photo is None:
             await prepare_voice_model(conversation_id)
-        with foreground_input():
-            hotwords = None
-            if not stop_target and photo is None and local_transcript_preview_available():
+        with ExitStack() as priority:
+            # Screening ambient speech must not cancel an in-flight reply or
+            # restart a scheduled model call. Ordinary commits still take
+            # priority during recognition.
+            if overlap_message_id is None:
+                priority.enter_context(foreground_input())
+            # Use the same spoken name that pairing and desktop wake detection
+            # advertise. The internal agent and its profile may have different names.
+            profile = None
+            if stop_target or overlap_message_id:
+                profile = await voice_profile(await context.conversation_repo.get(conversation_id))
+            if accepted and accepted.stop_target and (not profile or profile.name != accepted.name):
+                raise HTTPException(status_code=409, detail="The assistant changed during the spoken correction.")
+            hotwords = wake_name_hint(profile.name) if profile else None
+            if (not accepted and not stop_target and not overlap_message_id and photo is None
+                    and local_transcript_preview_available()):
                 try:
                     hotwords = await service.recent_voice_transcription_terms(conversation_id)
                 except Exception:
                     logger.debug("Could not read the conversation's transcription vocabulary.")
+            if overlap_message_id is not None:
+                source = await context.conversation_message_repo.get(overlap_message_id)
+                if source is None or source.conversation_id != conversation_id:
+                    raise HTTPException(status_code=404, detail="Voice context unavailable.")
+                spoken_cue = playback.spoken_cue(conversation_id, source.id)
             try:
-                transcript = await run_in_threadpool(transcribe_recording, recording, language=language,
-                                                     **({"hotwords": hotwords} if hotwords else {}))
+                if accepted:
+                    transcript = await run_in_threadpool(
+                        recheck_directed_request, transcribe_recording, recording, accepted.transcript,
+                        name=accepted.name, hotwords=wake_name_hint(accepted.name),
+                        playback=playback.snapshot(conversation_id, accepted.source_id),
+                    )
+                elif overlap_message_id is not None:
+                    reference = playback.snapshot(conversation_id, source.id)
+                    transcript = await run_in_threadpool(
+                        recognize_overlap, transcribe_recording, recording, name=profile.name if profile else "",
+                        playback=reference,
+                        reply=source.plain_text if source.role == ConversationRole.ASSISTANT else "",
+                        language=language, hotwords=hotwords,
+                    )
+                else:
+                    transcript = await run_in_threadpool(transcribe_recording, recording, language=language,
+                                                         **({"hotwords": hotwords} if hotwords else {}))
             except InvalidRecording as exc:
+                # An open microphone can trigger on noise during playback. Only
+                # confirmed speech should interrupt the companion or show an error.
+                if overlap_message_id is not None and isinstance(exc, NoSpeechDetected):
+                    if authorize is not None:
+                        await authorize()
+                    return {"overlap_decision": "ignore"}
                 return JSONResponse(status_code=422, content={"code": exc.code, "detail": str(exc)})
             except TranscriptionUnavailable as exc:
                 return JSONResponse(status_code=503, content={"code": exc.code, "detail": str(exc)})
             if authorize is not None:
                 await authorize()
+            text = transcript.text
+            command = (split_spoken_stop(text, wake_name=profile.name if profile else "")
+                       if stop_target or overlap_message_id else None)
+            if overlap_message_id is not None:
+                decision = await screen_overlap(profile, source, transcript, wake_detected, spoken_cue)
+                if authorize is not None:
+                    await authorize()
+                if decision in ("ignore", "quiet"):
+                    return {"overlap_decision": decision}
+                if decision == "request" and not command and profile:
+                    revised = await run_in_threadpool(
+                        recheck_directed_request, transcribe_recording, recording, transcript,
+                        name=profile.name, language=language, hotwords=hotwords, playback=reference,
+                    )
+                    if authorize is not None:
+                        await authorize()
+                    text = revised.text
+                if decision == "request" and command and command[1]:
+                    # The speaker has finished this task. Submit just the
+                    # correction, even if another pending turn is selected.
+                    text = command[1]
+                    command = None
+                # A delayed Stop must not cancel another review selected while
+                # the user was speaking. Progress cues use the user message
+                # itself, while approval prompts carry the originating turn ID.
+                if decision == "stop" and (not stop_target or (
+                        source.id != stop_target and source.metadata.get("turn_id") != f"turn:{stop_target}")):
+                    raise HTTPException(status_code=409, detail="The spoken Stop does not match this request.")
+            if stop_target and not command and not allow_followup:
+                raise HTTPException(status_code=409, detail="The assistant is still working. Say “stop” to end it, "
+                                                            "or repeat your request when the turn finishes.")
+            if overlap_message_id is not None:
+                priority.enter_context(foreground_input(alongside_voice=decision == "request"))
             message = {
                 "role": "user",
                 "message_type": "user_text",
-                "plain_text": transcript.text,
-                "content": {"text": transcript.text},
+                "plain_text": text,
+                "content": {"text": text},
                 "metadata": {"input_modality": "voice", "transcription_provider": transcript.provider,
                              "transcription_language": transcript.language},
             }
             if page_context:
                 message["metadata"]["page_context"] = page_context
-            command = split_spoken_stop(transcript.text) if stop_target else None
             if stop_target and command:
                 # Stop always targets the supplied turn, even in a live session that accepts other requests.
                 stop_text, followup = command
@@ -448,19 +613,31 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                     message["plain_text"] = stop_text
                     message["content"] = {"text": stop_text}
                     message["metadata"][VOICE_STOP_FOLLOWUP] = followup
+
+                async def recheck_followup():
+                    candidate = await run_in_threadpool(
+                        recheck_address_audio, recording, language=transcript.language, hotwords=hotwords,
+                    )
+                    if authorize is not None:
+                        await authorize()
+                    if (not candidate or candidate.language != transcript.language or candidate.uncertain_addressee
+                            or candidate.avg_logprob is None or candidate.avg_logprob < transcript.avg_logprob + 0.04):
+                        return None
+                    revised = split_spoken_stop(candidate.text, wake_name=profile.name if profile else "")
+                    return revised[1] if revised else None
+
                 try:
-                    return await service.post_voice_stop(conversation_id, stop_target, message, voice_submission=submission)
+                    weak = transcript.avg_logprob is not None and transcript.avg_logprob <= -0.5
+                    return await service.post_voice_stop(conversation_id, stop_target, message, voice_submission=submission,
+                                                         recheck=recheck_followup if weak and followup else None)
                 except VoiceSubmissionConflict as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
                 except ValueError as exc:
                     raise HTTPException(status_code=404, detail=str(exc)) from exc
-            if stop_target and not allow_followup:
-                raise HTTPException(status_code=409, detail="The assistant is still working. Say “stop” to end it, "
-                                                            "or repeat your request when the turn finishes.")
             if photo is not None:
                 try:
                     message["metadata"][VOICE_PHOTO_EVIDENCE] = await observe_voice_photo(
-                        context, conversation_id, photo, transcript.text,
+                        context, conversation_id, photo, text,
                     )
                 except InvalidVoicePhoto as exc:
                     raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -508,7 +685,8 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             reviews = await pending_voice_workflow_reviews(
                 context, owner=conversation.created_by_user_id, conversation_id=conversation_id, origin_id=message.id,
             )
-            return reviews.get(str(workflow_approval_id))
+            review = reviews.get(str(workflow_approval_id))
+            return review.prompt if review else None
 
         async def approval_is_pending() -> bool:
             if workflow_approval_id:
@@ -530,15 +708,16 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             raise HTTPException(status_code=409, detail="The approval is no longer pending.")
 
         # Resolve against the review record because an old approval message keeps its original status.
-        review_prompt = await ensure_speech_allowed() if pending_approval or workflow_approval_id else None
-        if review_prompt is not None:
-            text = review_prompt
+        cue = await ensure_speech_allowed() if pending_approval or workflow_approval_id else None
+        if cue is not None:
+            text = cue
         elif progress is not None:
             if not is_voice_origin(message, conversation_id):
                 raise HTTPException(status_code=404, detail="Recorded voice request not found.")
             # These brief client-timed prompts never read out traces or run another model call.
             text = PROGRESS_CUES[progress]
         else:
+            execution = None
             speakable = message.role == ConversationRole.ASSISTANT
             if (message.role == ConversationRole.SYSTEM and message.execution_id and message.message_type in
                     {ConversationMessageType.EXECUTION_STARTED, ConversationMessageType.EXECUTION_COMPLETED}):
@@ -549,10 +728,12 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             if not speakable or not message.plain_text or not message.plain_text.strip():
                 raise HTTPException(status_code=404, detail="Speakable assistant message not found.")
             text = message.plain_text
+            if execution and message.message_type == ConversationMessageType.EXECUTION_COMPLETED:
+                cue = text = spoken_workflow_result(execution, text)
             if spell:
                 text = spell_saved_reply(text)
                 if not text:
-                    raise HTTPException(status_code=422, detail="Choose a short reply containing only words.")
+                    raise HTTPException(status_code=422, detail="This reply has no short spelling available.")
             target = message.content.get("target")
             if (pending_approval and message.message_type == ConversationMessageType.APPROVAL_REQUEST
                     and isinstance(target, dict) and target.get("id") == SYSTEM_COMMAND_RUN_TOOL_ID):
@@ -561,7 +742,10 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             elif pending_approval or message.message_type == ConversationMessageType.APPROVAL_REQUEST:
                 text = f"Approval requested. {text}\nReview the request in chat."
         pace_reply = progress is None and message.message_type == ConversationMessageType.ASSISTANT_TEXT
+        keep_reference = pace_reply or cue is not None
         standby = getattr(request.app.state, "piper_standby", None)
+        audio_bytes = None
+        media_type = "audio/wav"
         if format == "pcm":
             stream = await start_pcm_reply(text, pace_reply=pace_reply, standby=standby)
             if stream is not None:
@@ -574,18 +758,20 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                 async def can_send() -> bool:
                     return await device_access_still_active(request) and await approval_is_pending()
 
-                return PcmSpeechResponse(stream, can_send, verify_completion=verify_completion)
+                reference = playback.stream(conversation_id, message_id, stream.sample_rate,
+                                            spoken_cue=cue) if keep_reference else None
+                return PcmSpeechResponse(stream, can_send, verify_completion=verify_completion, on_audio=reference)
         elif standby is not None:
-            wav = await standby.wav(text, pace_reply=pace_reply)
-            if wav is not None:
-                await ensure_speech_allowed()
-                return Response(wav, media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
+            audio_bytes = await standby.wav(text, pace_reply=pace_reply)
 
-        try:
-            audio_bytes, media_type = await run_in_threadpool(synthesize_reply, text, pace_reply=pace_reply)
-        except (ToolExecutionError, OSError, subprocess.TimeoutExpired) as exc:
-            raise HTTPException(status_code=503, detail="The local voice engine could not generate playback.") from exc
+        if audio_bytes is None:
+            try:
+                audio_bytes, media_type = await run_in_threadpool(synthesize_reply, text, pace_reply=pace_reply)
+            except (ToolExecutionError, OSError, subprocess.TimeoutExpired) as exc:
+                raise HTTPException(status_code=503, detail="The local voice engine could not generate playback.") from exc
         await ensure_speech_allowed()
+        if keep_reference and media_type in {"audio/wav", "audio/x-wav"}:
+            playback.remember_wav(conversation_id, message_id, audio_bytes, spoken_cue=cue)
         return Response(audio_bytes, media_type=media_type, headers={"Cache-Control": "private, no-store"})
 
     @router.get("/{conversation_id}/messages", summary="List Conversation Messages")
@@ -767,18 +953,22 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                     yield event
                     if voice_origin is not None and monotonic() >= next_probe:
                         next_probe = monotonic() + 2.0
-                        reviews = list(await pending_voice_workflow_reviews(
+                        reviews = await pending_voice_workflow_reviews(
                             context, owner=conversation.created_by_user_id,
                             conversation_id=conversation_id, origin_id=voice_origin,
-                        ))
+                        )
                         if reviews != previous_reviews:
                             if is_companion and not await device_access_still_active(request):
                                 return
                             previous_reviews = reviews
                             event_type = "voice.workflow_reviews"
-                            yield sse_encode(event=event_type, data=json.dumps({
-                                "event_type": event_type, "origin_message_id": voice_origin, "approval_ids": reviews,
-                            }))
+                            snapshot = {
+                                "event_type": event_type, "origin_message_id": voice_origin,
+                                "approval_ids": list(reviews),
+                            }
+                            if not is_companion:
+                                snapshot["review_runs"] = {key: item.execution_id for key, item in reviews.items()}
+                            yield sse_encode(event=event_type, data=json.dumps(snapshot))
 
         try:
             return StreamingResponse(events(), media_type="text/event-stream",

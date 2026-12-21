@@ -4,6 +4,12 @@ Open Agency is building JARVIS, a self-hosted, voice-first assistant for everyda
 ask it to handle a task, and keep the conversation going while it works. Workflows, memory, tools, approvals,
 and observability support that assistant.
 
+[Quick start](#quick-start) · [Documentation website](http://localhost:3000/docs) ·
+[Backend guides by audience](docs/index.md) · [Module Manager](docs/module-manager.md)
+
+The documentation website runs on the companion frontend. The backend guides are available directly
+in this repository before installation.
+
 ## How JARVIS works
 
 The Main Agent uses local Ollama to choose how to carry out a request. It uses `run_command` for terminal work and
@@ -30,6 +36,10 @@ Stop controls. The paired browser detects “Hey” followed by the Main Agent n
 visible, and the native Android app listens for “Hey JARVIS” with a foreground microphone notification. Follow-up
 turns can start without the wake phrase for a short time after a reply. The Android emulator trials cover screen-off
 requests, spoken interruption, reconnection, and asking about one attached photo with a local vision model.
+If you miss a name, ask “Could you spell that for me?” The paired web and Android
+companions also offer **Spell reply** for short answers or a button such as
+**Spell Garden Room** when the answer ends in a single supported name. Tapping
+it uses the saved answer without another model call or task run.
 The acceptance checklist tracks physical phones and glasses.
 Codex helps develop the harness, create evaluations, and review proposed improvements. Open Agency runs the
 assistant on the user's host with its own models and permissions.
@@ -46,7 +56,7 @@ shipped behavior, unverified capabilities, and how to test each milestone.
 [Five-phase harness goal](docs/ollama-voice-assistant-uat.md#five-phase-harness-goal) ·
 [Local Ollama comparison](evals/README.md#local-ollama-harness-comparison)
 
-The assistant opens in **Basic** mode with voice, typing, and phone pairing. **Intermediate** adds
+The assistant opens in **Basic** mode with voice and typing. **Intermediate** adds
 quick links to Workflows, Activity, and Approvals. **Advanced** opens the full Open Agency workspace.
 Switch modes from the interface menu. The same conversation can continue across modes.
 **Approval receipts** shows what the Main Agent approved, its reason, and the linked run when available.
@@ -249,25 +259,22 @@ instructions first if it is missing. Existing-checkout launchers below use your 
 
 ### Existing Checkout
 
-If you already have the repo:
+For a first run from existing sibling checkouts, start without a public tunnel.
+On macOS or Linux, run the following from the backend directory.
 
 ```bash
-./agency start
+./agency start --local
 ```
 
-Start later on Mac or Linux:
-
-```bash
-cd ~/OpenAgency/open-agency
-./agency start
-```
-
-Start later on Windows:
+On Windows, run this from the backend directory in PowerShell.
 
 ```powershell
-cd $HOME\OpenAgency\open-agency
-.\run-windows.cmd start
+.\run-windows.cmd start --local
 ```
+
+Check [backend health](http://localhost:8000/health), then open [Setup](http://localhost:3000/setup)
+to create the first administrator and connect a model. The [documentation website](http://localhost:3000/docs)
+is available before sign-in. These links use the default local ports.
 
 The Windows launcher streams startup progress and automatically chooses how to run the sibling frontend. It uses the
 native Node.js checkout when writable; in restricted workspaces it mounts the frontend source read-only in Docker and
@@ -278,22 +285,26 @@ After [pairing the Android Workspace app](../open-agency-fe/mobile/README.md) ov
 starts the local Wi-Fi gateway alongside the frontend on port 3000. The launcher reports its address with
 `status` and closes it with `stop`. Set `AGENCY_WORKSPACE_WIFI_AUTO_START=false` to skip automatic startup.
 
-Useful commands:
+For service checks and troubleshooting on macOS and Linux, use these commands.
 
 ```bash
 ./agency doctor
 ./agency bootstrap
-./agency start
+./agency start --local
 ./agency logs
 ./agency stop
 ./agency status
 ```
 
-Prerequisites:
+On Windows use `.\run-windows.cmd` with `start`, `status`, `logs`, `restart` or `stop`.
+The `doctor` and `bootstrap` commands are for the Unix launcher.
+
+The local stack uses the following prerequisites.
 
 - Docker Desktop or Docker Engine
 - Python 3.12+
-- Node.js/npm only when forcing the native Windows frontend runtime; the automatic Docker fallback includes Node.js
+- Git for Windows with Git Bash when using the Windows launcher
+- Node.js 20.9+ and npm for the native frontend on macOS, Linux or Windows. The Windows container runtime includes Node.js.
 
 Installer options:
 
@@ -398,6 +409,13 @@ and reviewed assignment are separate steps. New generated-tool grants in agent a
 `tool_test_goal_id` with current owned passing batch evidence, rechecked at approval. See
 the [agent harness guide](docs/agent-harness.md)
 for the verification limits and remaining automation work.
+
+### Module Manager
+
+Use [Module Manager](http://localhost:8000/module-manager) to review a compatible public GitHub module or
+an operator-deployed local pack, grant tools to your own JARVIS conversations and manage dependencies.
+The [setup guide](docs/module-manager.md) covers keys, permissions and troubleshooting.
+Try the [Room Feed Demo](docs/module-manager.md#try-a-sensor) with a separate read-only JSON service.
 
 ### Multi-Channel Conversations
 

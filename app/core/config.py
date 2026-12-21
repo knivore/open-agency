@@ -475,6 +475,7 @@ class Settings(BaseSettings):
         alias="OPENAI_REALTIME_TRANSCRIPTION_MODEL",
     )
     agency_local_transcription_model_dir: str | None = Field(default=None, alias="AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR")
+    agency_local_transcription_recheck_dir: str | None = Field(default=None, alias="AGENCY_LOCAL_TRANSCRIPTION_RECHECK_DIR")
     agency_local_piper_model: str | None = Field(default=None, alias="AGENCY_LOCAL_PIPER_MODEL")
     agency_local_piper_executable: str = Field(default="piper", alias="AGENCY_LOCAL_PIPER_EXECUTABLE")
     agency_voice_wake_assets_dir: str | None = Field(default=None, alias="AGENCY_VOICE_WAKE_ASSETS_DIR")

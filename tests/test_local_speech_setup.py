@@ -11,6 +11,20 @@ from scripts import setup_local_speech
 
 
 class LocalSpeechSetupTests(unittest.TestCase):
+    def test_recheck_install_only_downloads_the_requested_model_once(self):
+        weights = b"address model"
+        manifest = {"model.bin": (len(weights), hashlib.sha256(weights).hexdigest())}
+        with (
+            TemporaryDirectory() as directory,
+            patch("sys.argv", ["setup", directory, "--recheck"]),
+            patch.object(setup_local_speech, "RECHECK_FILES", manifest),
+            patch.object(setup_local_speech, "urlopen", return_value=io.BytesIO(weights)) as fetch,
+        ):
+            setup_local_speech.main()
+            setup_local_speech.main()
+            fetch.assert_called_once()
+            self.assertEqual((Path(directory) / "large-v3-turbo/model.bin").read_bytes(), weights)
+
     def test_first_start_installs_both_models_then_reuses_them_offline(self):
         with (
             TemporaryDirectory() as directory,

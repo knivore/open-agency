@@ -16,7 +16,7 @@ from app.api.context import create_test_api_context
 from app.domain import Conversation, ConversationMessage, UserDefinition
 from app.services.recorded_speech import transcribe_recording
 from app.services.streamed_speech import start_pcm_reply
-from paired_speech import _read_audio, paired_client
+from paired_speech import _read_audio, heard_letters, paired_client
 
 
 NAMES = (
@@ -27,7 +27,7 @@ NAMES = (
 AMOUNTS = tuple(f"Your total is ${value}." for value in ("19", "1.19", "40", "1.40", "7", "101", "12.50", "1,000"))
 
 
-def render(client, url, headers, mode):
+def render(client, url, headers, mode, *, spell=False):
     timing = {}
 
     async def observe(*args, **kwargs):
@@ -38,7 +38,7 @@ def render(client, url, headers, mode):
 
     with patch("app.api.routes.conversations.core.start_pcm_reply", side_effect=observe):
         start = time.monotonic()
-        response = client.get(url, headers=headers, params={"format": mode, "verify_completion": True})
+        response = client.get(url, headers=headers, params={"format": mode, "verify_completion": True, "spell": spell})
     elapsed = time.monotonic() - start
     audio = _read_audio(response)
     if mode == "pcm" and response.headers["content-type"] != "audio/pcm":
@@ -54,12 +54,12 @@ def render(client, url, headers, mode):
     return audio, metrics
 
 
-def run(directory, repeat, replies, settle=0, paced=False):
+def run(directory, repeat, replies, settle=0, paced=False, targets=None):
     directory.mkdir(parents=True, exist_ok=False)
     context = create_test_api_context()
     user = asyncio.run(context.user_repo.save(UserDefinition(id="owner", email="owner@example.test")))
     chat = asyncio.run(context.conversation_repo.create(Conversation(created_by_user_id=user.id)))
-    client, path, _, device = paired_client(context, chat)
+    client, path, owner, device = paired_client(context, chat)
     saved = []
     with client:
         time.sleep(settle)
@@ -67,9 +67,16 @@ def run(directory, repeat, replies, settle=0, paced=False):
             message = asyncio.run(context.conversation_message_repo.create(ConversationMessage(
                 conversation_id=chat.id, role="assistant", message_type="assistant_text", plain_text=text,
             )))
+            if targets:
+                rows = client.get(path + "/messages", headers=owner).raise_for_status().json()["items"]
+                if len(rows) != index + 1 or rows[-1].get("spell_target") != targets[index]:
+                    raise ValueError("Unexpected message or spelling target")
             for attempt in range(repeat):
                 for mode in ("pcm", "file"):
-                    audio, metrics = render(client, f"{path}/messages/{message.id}/speech", device, mode)
+                    audio, metrics = render(client, f"{path}/messages/{message.id}/speech", device, mode,
+                                            spell=bool(targets))
+                    if targets:
+                        metrics["spell_target"] = targets[index]
                     clip = directory / f"{index:02}-{attempt}-{mode}.wav"
                     clip.write_bytes(audio)
                     saved.append(dict(clip=clip.name, expected=text, attempt=attempt, mode=mode, **metrics))
@@ -93,7 +100,10 @@ def score(directory):
         expected = item["expected"]
         samples = (digest, item["rate"])
         same_samples = originals.setdefault(expected, samples) == samples
-        exact = heard.strip().casefold().rstrip(".!?") == expected.casefold().rstrip(".!?")
+        if target := item.get("spell_target"):
+            exact = heard_letters(heard) == target.casefold()
+        else:
+            exact = heard.strip().casefold().rstrip(".!?") == expected.casefold().rstrip(".!?")
         ok = exact and (same_samples or expected not in AMOUNTS)
         print(json.dumps(dict(**item, heard=heard, exact=exact, same_samples=same_samples, passed=ok)), flush=True)
         passed += int(ok)
@@ -109,11 +119,21 @@ if __name__ == "__main__":
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--settle", type=float, default=0, help="Seconds to allow for background startup before playback")
     parser.add_argument("--paced", action="store_true", help="Wait one clip duration between requests")
-    parser.add_argument("--amounts", action="store_true", help="Check dollar amounts and identical replay samples.")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--amounts", action="store_true", help="Check dollar amounts and identical replay samples.")
+    source.add_argument("--reply", action="append", help="Check a synthetic answer verbatim. Repeat for more answers.")
+    parser.add_argument("--spell-target", action="append", help="Check spelling instead. Supply one name per --reply.")
     parser.add_argument("--rescore", action="store_true", help="Use the saved clips without regenerating audio.")
     args = parser.parse_args()
+    if args.spell_target and (not args.reply or len(args.reply) != len(args.spell_target)):
+        parser.error("Supply one --spell-target per --reply")
+    if args.rescore and args.reply:
+        parser.error("--rescore uses the saved answers and cannot accept --reply")
     if not args.rescore:
         if args.repeat < 1:
             parser.error("--repeat must be positive")
-        run(args.directory, args.repeat, AMOUNTS if args.amounts else NAMES, args.settle, args.paced)
+        replies = args.reply or (AMOUNTS if args.amounts else NAMES)
+        if any(not text.strip() for text in replies):
+            parser.error("--reply requires a nonempty answer")
+        run(args.directory, args.repeat, replies, args.settle, args.paced, targets=args.spell_target)
     raise SystemExit(0 if score(args.directory) else 1)

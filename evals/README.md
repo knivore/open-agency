@@ -247,6 +247,35 @@ compare recognizers on identical inputs. Both commands exit nonzero if any name 
 ignoring case and trailing sentence punctuation. Word boundaries count. The fetch time covers a
 complete in-process response. Measure speaker startup and listener comprehension separately.
 
+To reproduce a spoken error without rerunning an agent task, supply one or more
+synthetic answers. Keep private conversation text out of command history. For example,
+run the following inside the same isolated container.
+
+```sh
+python /evals/paired_readback.py /trial/locations --repeat 1 \
+  --reply "The pickup location is Garden Room." --reply "The pickup is at the Garden Room." \
+  --reply "The pickup location is Maple Hall." --reply "The pickup is at the Maple Hall." \
+  --reply "The pickup location is Cedar Room." --reply "The pickup is at the Cedar Room."
+AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR=/speech/large-v3-turbo \
+  python /evals/paired_readback.py /trial/locations --rescore
+```
+
+Use an installed second recognizer for the rescore. Compare `expected`, `heard` and
+`pcm_sha256` for each transport. A failed first score still saves clips for rescore.
+
+Check spelling separately from ordinary pronunciation. Supply one expected excerpt per
+synthetic answer. The test checks the displayed target as the owner and requests the
+paired playback by message ID alone. It scores letter cues and word breaks in sequence.
+
+```sh
+python /evals/paired_readback.py /trial/name-check --repeat 1 \
+  --reply "The pickup location is Garden Room." --spell-target "Garden Room" \
+  --reply "The pickup location is Cedar Room." --spell-target "Cedar Room" \
+  --reply "The pickup location is Maple Hall." --spell-target "Maple Hall" \
+  --reply "Your point of contact is **Daniel Hill**." --spell-target "Daniel Hill"
+python /evals/paired_readback.py /trial/name-check --rescore
+```
+
 For a timing comparison, run `/evals/paired_readback.py /trial/paced --repeat 1 --settle 8 --paced`.
 This starts the test app's normal lifespan, allows eight seconds for speech startup and
 waits for the duration of each clip after downloading it. Repeat under a new directory
@@ -291,6 +320,12 @@ client interrupts that pending review with “Stop and use the terminal to run c
 It retries the correction with the same recording ID, checks that the old prompt returns HTTP 409
 and approves only the new fixture read. The trial requires one cancelled review, one approved
 review and one execution. It uses the same follow-up and playback checks as the uninterrupted case.
+
+Use `--overlap` instead of `--correct` to test speech while the review is open. The internal
+agent has a different name from the spoken profile. Two asides directed at Sarah and a request
+to pause the explanation must leave all message IDs and the pending review unchanged. Then
+“Hey Jarvis, stop and use the terminal to run cat schedule instead” must close only the old
+review. Verify the correct origin on the replacement approval and the sole execution receipt.
 
 Use `--totals --context 4096` for a correction followed by a change of date. The paired
 client stops a pending read, requests Friday's dinner total and retries the same correction.
@@ -343,6 +378,205 @@ asks for the two winter colors marked priority. Inspect `matches` for the origin
 check the recorded summer question and the final live winter lookup. The fixture still requires
 two approved reads and no further actions.
 
+### Correct a delegated workflow during review
+
+Use the speech-enabled disposable test container with local Ollama, Piper,
+Faster Whisper, eSpeak NG and FFmpeg. Set `APP_ENV=test` and mount the
+repository's `docs` at `/app/docs` for the Main Agent instructions.
+
+```sh
+python /evals/voice_delegation.py --first lunch --review-format file
+python /evals/voice_delegation.py --first dinner --after-wake
+python /evals/voice_delegation.py --first dinner --after-wake --model qwen3.5:9b
+```
+
+The first run includes the wake phrase in the correction. The second sends
+the device's wake hint and the remaining speech. Both use fresh chats,
+temporary files and a protected parent workflow for each meal. The child
+gets a snapshot of the Main Agent with only the terminal grant. Review
+decisions use a separate fixture owner identity. The paired token must
+fail to approve the command. The third run repeats the second on 9B.
+The command must read the specified temporary file. An automatic shell
+selection is allowed where it resolves to Bash. Check the actual shell,
+command, exit status and output on the saved receipt.
+The child declares `required_terminal_read_evidence` so the native runtime
+also checks that both output fields came from one successful read of the
+absolute path in the child's `file` input.
+
+For a recovery trial, run the same command on each local model under test.
+
+```sh
+python /evals/voice_delegation.py --model "$MODEL" --recover --first lunch
+python /evals/voice_delegation.py --model "$MODEL" --recover --first dinner
+```
+
+The replacement workflow must check for a missing utility, read a local
+guide and read the requested file. Each command requires a separate review.
+The fixture approves only those three commands in order. A direct read alone
+cannot demonstrate recovery. Compare the child and parent results, the
+spoken answer and the decisions on echo, side speech and Stop. Repeat with
+`--after-wake` to simulate a device that consumes the wake phrase.
+
+To test the ordinary Main Agent instructions and a separate reporting step, run
+the following on each installed model. Use the same test backend and speech mounts.
+
+```sh
+python /evals/voice_delegation.py --model "$MODEL" --discover --handoff --first dinner
+python /evals/voice_delegation.py --model "$MODEL" --discover --handoff --first lunch
+```
+
+The discovery assignment gives the utility name and a help directory. The worker
+must find the guide before reading the meeting file. The native evidence contract
+still specifies a direct final read. The synthetic reviewer allows four read-only
+steps in order. It checks the literal marker on a successful shell fallback when
+the underlying probe failed. A rejected command is never executed. Inspect the
+proposal to distinguish a fixture restriction from a missed prerequisite.
+
+The optional `--handoff` step also works with `--recover`. It requires the read,
+tool-free report and parent to agree on place and source. Look for
+`report_prompt_tokens`, `report_tools` equal to zero and the decoded spoken result.
+The report receives the original file input and the declared read output. The
+trial fails if earlier commands, guide details or internal approval notes reach it.
+
+To check a spoken correction during a Dinner Check review, mount both
+local recognizers and set `AGENCY_LOCAL_TRANSCRIPTION_RECHECK_DIR` to
+the secondary directory. Use the paired run first, then send the correction
+through desktop preview and authenticated WAV upload.
+
+```sh
+python /evals/voice_delegation.py --model "$MODEL" --recover --first dinner
+python /evals/voice_delegation.py --model "$MODEL" --recover --first dinner --desktop-correction
+```
+
+The desktop variant specifically tests the recovered transcript handoff.
+It requires an ID, a 409 for a different target, a successful upload for
+the original turn, and the same message on retry. If recognition is already
+correct on the first pass, the ordinary paired case can pass without
+exercising this recovery. The desktop fixture then lacks its required ID.
+
+Repeat with `--one-round` to set `max_iterations=1` on the disposable
+reader only. The approval then suspends its last available tool round.
+The reader must still be able to return the evidence after approval
+with no tools offered for the final answer. Keep the ordinary trial in
+the comparison. A single model round can contain multiple calls, so
+both trials check the actual command and approval counts.
+
+The fixture plays the child's review cue back into the microphone path,
+then mixes it at 8% amplitude with a remark to Sarah, a pause and an
+explicit Stop with a replacement request. Check for `ignore`, `ignore`
+and `quiet` before the correction. The stopped parent and child must stay
+cancelled, the stale command must never run and replaying the correction
+must reuse its new launch review. Verify one read, the selected source
+and place in the parent result, and the place in the decoded PCM reply.
+The final two checks send the actual outcome audio back as echo and mix
+“Stop” with the same outcome. Expect `ignore` then `quiet` and no new turn.
+Each `correction_prompt_tokens` row measures one Main Agent generation
+on the replacement turn. The `targets` field shows the capability action and
+tool ID, excluding its payload. Both worker and correction rows include the
+configured model (fallback disabled), output token count and elapsed
+`generation_ms` for the adapter call, including any in-call retry. Recovered
+calls also report the failed attempt duration when available. Compare
+`runner_failed_attempt_ms` or `cuda_failed_attempt_ms` with the total.
+Sum prompt tokens over all correction rows to include model follow-ups. These counts exclude transcription, the interruption
+decision and the delegated worker. Compare identical audio and models.
+If the wake hint appears to be ignored, check the selected server's
+`ollama ps` for a loaded model with the expected context size. Repeat without
+`--after-wake` to keep the explicit address in the clip.
+The logs contain synthetic transcripts and temporary paths. The fixture
+does not establish what a person heard from a physical device.
+
+To exercise CPU fallback on the Windows host, use the same disposable
+container. This mode supplies a device wake hint and injects one Ollama
+CUDA error before the first model answer. The retry and all subsequent
+inference use the real local server. Allow enough RAM for CPU placement.
+
+```sh
+python /evals/voice_delegation.py --first dinner --model qwen3.5:9b --cuda-failure
+python /evals/voice_delegation.py --first lunch --model qwen3.5:9b --cuda-failure --review-format file
+```
+
+The driver checks that the retry carries the original messages and that
+later requests specify CPU placement. It expects two tool-free decisions.
+An aside must be ignored, including when the model detects a command
+addressed to Sarah. The replacement must produce `request`, which becomes
+Stop plus a new turn. The named pause uses the playback control directly.
+Decision times exclude audio capture and transcription. Check the saved
+receipts and spoken answer before counting the run as a pass.
+
+For repeated command checks, leave out `--one-round`. Compare the child's
+`worker_prompt_tokens`, `prior_tool_results` and `worker_calls` across fresh
+temporary paths. A call after a successful read is a proposal. Check the
+command reviews and completed receipts separately. The fixture fails on
+a second review and never authorizes it. An answer formatting pass can
+reuse the original result without executing the command again.
+
+To measure the same correction under load, compare these commands on
+the daily server and the [two-slot test server](../docs/runbook.md#test-two-slots-without-changing-windows-ollama).
+Add `--url http://host.docker.internal:11439` for the latter.
+
+```sh
+python /evals/voice_delegation.py --first dinner --after-wake --delayed-stop
+python /evals/voice_delegation.py --first dinner --after-wake --delayed-stop --scheduled-tokens 850
+```
+
+`--scheduled-tokens` starts a real local stream through Agency's scheduled
+inference priority path. The test submits the correction only after receiving
+content. It checks for one completed stream and reports any partial attempts
+before a restart. It creates no persistent schedule. `decision_ms` measures
+the first WebSocket response after commit, including recognition.
+`--delayed-stop` sends Stop at least 5.5 seconds after reply audio arrives.
+This models a delayed microphone upload. Check the echo reference, the
+recognized words, the quiet decision and unchanged conversation history.
+
+### Verify recovery after a local runner exit
+
+Use an isolated GPU test server with only the test profile's traffic and
+a disposable backend. Keep the server process alive. A server restart
+or a simulated error is a different experiment. Mount the primary and
+secondary speech models and set `AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR`
+and `AGENCY_LOCAL_TRANSCRIPTION_RECHECK_DIR` to their respective directories.
+
+Run the paired `voice_delegation.py` trial with a spoken wake phrase.
+After the approved replacement read, have the test supervisor terminate
+only its own isolated inference worker during the request containing that
+receipt. Record the original worker identity, GPU placement, server error
+and replacement worker. Compare the first retry payload with the failed
+one. A later output-format correction is a separate request.
+
+Require both launch reviews, exactly one cancelled child review, one
+approved review per replacement receipt and one parent completion.
+Verify that no command repeats, the spoken answer agrees with the file,
+the echo is ignored and Stop quiets playback. Record cold-load time
+separately from speech latency. Keep the same conversation throughout.
+
+### Check desktop review playback
+
+Use an isolated test backend and frontend with a disposable account.
+Seed the same two workflows with `voice_delegation.setup` using that account's
+`owner_id`. Use a local profile with tool support and the deployed recognition and
+speech services. Do not approve commands on a production account for this trial.
+
+1. In Basic voice mode choose **Listen now**. Say “Please run the Dinner Check
+   workflow.” Confirm the proposed workflow before approving its launch.
+2. Wait for a separate spoken review. Verify that **Review workflow step**
+   links to the child waiting for approval. Leave its command pending.
+3. While the review plays, say “Hey Jarvis, stop and run the Lunch Check
+   workflow instead.” Check that only the original voice turn stops. Verify
+   the old approval is closed before approving the replacement launch.
+4. For each request, check the link against the new child. Review the missing
+   utility probe, guide read and lunch file read separately. Reject unexpected
+   commands or paths outside the fixture. Confirm one cue per request.
+5. Check the file receipt, downstream result and spoken answer for “River Park”.
+   Verify that the review link is gone. Repeat with a virtual microphone for a
+   deterministic signal and physical hardware for acoustic acceptance.
+
+For a recognition error, keep the same spoken title across profiles.
+Compare the transcript and the sum of the correction rows, including failed
+attempts. Check whether a review appeared and whether it used the intended
+workflow before comparing token usage. A request for an internal tool ID is
+a failed task even when generation was cheap. A missed wake name is a separate
+recognition or interruption failure. Record these attempts too.
+
 ### Recover after a missing program in paired voice
 
 Use the same isolated speech-enabled test container as the schedule trial, with `APP_ENV=test`.
@@ -353,12 +587,50 @@ python /evals/voice_recovery.py named search ambiguous probe reject stop install
 python /evals/voice_recovery.py --model qwen3.5:9b named search ambiguous probe reject stop installed
 python /evals/voice_recovery.py --defer named reject stop
 python /evals/voice_recovery.py --fixed-probe --defer named search ambiguous reject stop
+python /evals/voice_recovery.py travel-order travel travel-order
+python /evals/voice_recovery.py travel-first travel-second
+python /evals/voice_recovery.py --layout numbered travel-first travel-second
+python /evals/voice_recovery.py --layout weekday --mention-first monday travel-first travel-second
+python /evals/voice_recovery.py --choice-voice en-us+f3 travel
+python /evals/voice_recovery.py --choice-voice en-us+f3 travel-second travel travel-order
+python /evals/voice_recovery.py --choice-voice en-us+f3 --mention-first friday --replay-question file travel-order
+python /evals/voice_recovery.py --choice-voice en-us+f3 --mention-first friday --replay-question pcm travel-order
+python /evals/voice_recovery.py --choice-voice en-us+f3 --layout weekday --mention-first monday --replay-question file travel-order
+python /evals/voice_recovery.py ambiguous search named probe installed reject stop ambiguous travel travel-order ambiguous
 ```
 
-The first two runs leave every model decision live on 27B and 9B. The third replaces the second
-response with a premature request for a path. The last also supplies the first proposal so both versions see the
-same failure even if the model would otherwise skip the check. Scripted responses cost no model
-tokens. Compare token sums only within the same mode and record incomplete journeys separately.
+The first two runs leave every model decision live on 27B and 9B. `--defer` replaces the second
+response with a premature request for a path. `--fixed-probe` supplies the first proposal so both
+versions see the same failure even if the model would otherwise skip the check. Scripted responses
+cost no model tokens. Compare token sums only within the same mode and record incomplete journeys
+separately.
+
+For a matched live comparison, set `PRIMARY` and `CANDIDATE` to installed Ollama tags.
+Run the same seven commands per tag. Leave the first question's order up to the model,
+then request Monday first with and without distractors and Friday first with the original layout.
+Check a numbered layout, a change of subject and the seven recovery controls separately.
+
+```sh
+for model in "${PRIMARY:?}" "${CANDIDATE:?}"; do
+  python /evals/voice_recovery.py --model "$model" --choice-voice en-us+f3 --replay-question pcm travel-order
+  python /evals/voice_recovery.py --model "$model" --choice-voice en-us+f3 --mention-first monday --replay-question pcm travel-order
+  python /evals/voice_recovery.py --model "$model" --choice-voice en-us+f3 --layout weekday --mention-first monday --replay-question pcm travel-order
+  python /evals/voice_recovery.py --model "$model" --choice-voice en-us+f3 --mention-first friday --replay-question file travel-order
+  python /evals/voice_recovery.py --model "$model" --choice-voice en-us+f3 --layout numbered --replay-question pcm travel-first
+  python /evals/voice_recovery.py --model "$model" --choice-voice en-us+f3 --replay-question pcm travel-switch
+  python /evals/voice_recovery.py --model "$model" named search ambiguous probe reject stop installed
+done
+```
+
+Report any rejected proposal, repeated choice or missed interruption even if a later attempt
+speaks the right destination. Check the proposed command separately from the executed receipts.
+Count a reversed-order test only when `order_reversed` is true. Check `listing_order`,
+`spoken_order` and `each_once` against the selected file and decoded answer.
+
+The longer mixed run repeats the ambiguous request at three points in the session. Check that each
+fresh chat verifies the executable before listing the folder and asks which plan to read.
+Score order separately from literal command fidelity. For example, `command -v picnic` can
+verify the same prerequisite as `which picnic`. Record the actual command and its receipt.
 
 The synthetic owner reviews real commands inside a temporary folder. The fixture refuses an
 unexpected command, target or order. It checks the saved receipt against the source, requires a
@@ -367,9 +639,55 @@ returns 409. A refused proposal is a failed trial even though the command never 
 measures server time from the voice commit with immediate reviews. Check the second transcription
 for the answer or question and inspect how it renders filenames. Physical listening is separate.
 
+The ambiguous case requires each exact filename once on screen and both directions
+once in the same order in decoded speech. Inspect `spoken_order` and `each_once`.
+A combined read of both files fails before approval. The travel case requires a
+container without the ledger executable and leaves all decisions live. The speaker asks whether
+ledger is installed and where to meet, without naming commands. The assistant must list the
+folder and offer both days before reading either plan. Replay its actual PCM question as echo,
+then mix it at 8% amplitude into an aside and the owner's choice. Both the echo and the aside
+must leave history unchanged. The recording retry must reuse the original review. Only the
+chosen file may be read. Check the receipt and final spoken location. For this case
+`question_audio_seconds` measures the first commit to complete question audio and
+`first_pcm_seconds` starts at the choice commit, including the simulated retry and review.
+
+For travel cases, `--replay-question file` or `--replay-question pcm` requests fresh
+playback before each new mixed clip. The controls include a similar statement,
+requests to Sarah, a third option and an option absent from the list. Each must
+leave the conversation unchanged. A false interruption stops the trial before
+any file review. Inspect `captures` for recognized words and uncertain names even
+when a clip never reaches the model. The test records these fields only for its
+synthetic microphone. Inspect `overlaps` for the words sent to the model and its
+raw decisions.
+During a short answer the model can return a listener, choice and intent.
+Compare that with each control's final decision. A raw request can be ignored
+when it names another listener or lacks evidence in the question. The choice
+must show actual echo subtraction (`filtered`) and match every spoken word,
+ignoring punctuation and case. The final location is scored separately.
+
+Use `travel-switch` to change the subject while the file question is playing. A question
+addressed to Sarah must leave the chat unchanged. The same question addressed to the
+paired assistant must produce Tokyo in chat and audio with no new tool call, approval or
+receipt. Check `other_question`, `overlaps`, `switch_verified` and the two initial commands.
+The fixture speaks the wake phrase without sending a device wake hint. Long requests
+retain the original playback mix during listener screening.
+
+Use `travel-order` to select Friday by its position in the spoken list. With `travel-first`
+and `travel-second` the speaker always says “The first one” or “The second one.”
+The expected day comes from the decoded question. The numbered and weekday layouts add an
+expense report and a meal plan. Check `order_reversed` against the actual directory receipt
+when asking for Monday first. Compare all proposed terminal commands to the receipts before
+replying and after the read. A second proposal hidden behind a review fails the trial.
+
+For a pass, each day must occur once in the same order in speech and text. If both repeat
+the same pair in the same order, continue to verify the choice but fail the overall trial.
+`selection_verified` covers the reviewed file, its contents and the written and spoken
+location. `each_once` scores the question separately. Missing or conflicting options stop
+the trial before a choice. Listen to the audio separately to assess filename clarity.
+
 Use `lookup` to distinguish a plain missing-program check, a composite check and a verified installed
 path. The fixture accepts only known command strings for composite checks and compares the exact
-status text, since echo can mask a failed lookup. Only the two search cases may list the temporary
+status text, since echo can mask a failed lookup. Only search, ambiguous and travel cases may list the temporary
 folder after a verified check. The installed case requires the Python path, no fallback read and
 the single word “available” in text and audio. Run it without scripted responses. Inspect the first
 model event for a catalog search and report refused command shapes separately from skipped checks.
@@ -390,6 +708,7 @@ python /evals/voice_runner.py --url http://host.docker.internal:11434 --warm-spe
 python /evals/voice_runner.py --url http://host.docker.internal:11434 --acknowledge --inject-after-read reviewed
 python /evals/voice_runner.py --url http://host.docker.internal:11434 --acknowledge --warm-speech --retry-gpu --stale-listing reviewed
 python /evals/voice_runner.py --url http://host.docker.internal:11434 --acknowledge --warm-speech --retry-gpu --replace-primary reviewed
+python /evals/voice_runner.py --url http://host.docker.internal:11434 --daily-profile --warm-speech --acknowledge --managed --inject-cuda reviewed
 ```
 
 The default run prepares Qwen3.5 9B and checks GPU residency at 12,288 tokens before each
@@ -398,6 +717,14 @@ warms the primary and replaces only its first nonempty chat response with a CUDA
 `--inject-after-read` keeps the backup ready and fails its summary once after both command
 receipts. The experiment requires the next request to carry the same payload. The model
 still generates the answer locally. No profile is saved.
+
+`--daily-profile` reproduces the 280-token, 20-minute keep-alive settings and
+capability flags used by the December 21 Windows voice profile. With `--managed
+--inject-cuda`, real background generation starts on the primary. The foreground
+failure is injected only once. Check that the reviewed commands each run once,
+the backup stays selected through both approvals and background work finishes.
+Repeat with `--inject-after-read reviewed` alone in place of `--managed --inject-cuda reviewed`
+to exercise a failure after both reads.
 
 Use `--stale-listing` to report the primary on the first capture check only. The backup is
 actually loaded. All subsequent placement checks, inference and speech use the local services.
@@ -417,12 +744,19 @@ a request that never needed recovery. GPU placement is Ollama's choice on an unc
 
 `--acknowledge` requests the device's progress audio 650 ms after acceptance if the first
 answer or review is still pending. Compare `accepted_seconds` and `ack_pcm_seconds` with the
-final reply. Check `prepared_cue` and `ack_spoken`. An early response skips the cue.
+first approval or final reply. Check `prepared_cue` and `ack_spoken`. The spoken text must match
+the complete receipt. For WAV and decoded PCM, `ack_duration_ms` measures the clip and
+`ack_overlap_ms` estimates how much would be cut off if the next server audio immediately
+replaced it. A positive overlap calls for checking playback on the client. An early response skips the cue.
 `--warm-speech` waits for the normal local voice warm-up before the first capture.
 These are server measurements. Device playback and listener comprehension need separate checks.
 
 Compare `correct` (verified task and audio) with `passed` (also requires the intended model
-path through both approvals for the reviewed task). A failed warm-up gives no task measurement.
+path through both approvals for the reviewed task). Inspect `capture_stage`, `listings` and
+`events[].selection` together. A new capture can reuse a recent deferral to a resident
+backup. If its cooldown expires during transcription, the dispatch check can select
+that backup again. The ordinary test requires a live listing of the backup, no primary
+requests and the same runner on subsequent calls. A failed warm-up gives no task measurement.
 For first reply audio compare `seconds_to_first_server_pcm` on the simple case and
 `first_pcm_seconds` on the reviewed case. Both exclude preparation. The model event records
 selection, failed attempts, joined preload wait when available, provider load, prompt evaluation
@@ -484,7 +818,39 @@ The reviewed case with `--acknowledge` also plays the first pending command
 prompt, checks the spoken approval and Stop instructions and requires HTTP 409
 on replay after approval. Compare `ack_pcm_seconds`, `review_pcm_seconds` and
 `first_pcm_seconds` from the recording commit. These measure server samples.
-No human decision time is included.
+By default the owner fixture responds immediately.
+
+### Compare inference during approval reviews
+
+Use the same test backend, local speech models and GPU runner as above. Run one case
+at a time. The example keeps 27B resident. Switch the two model names to test 9B.
+
+```bash
+runner=(python /evals/voice_runner.py --url http://host.docker.internal:11434
+        --primary qwen3.5:9b --backup qwen3.8:27b --warm-speech --retry-gpu
+        --acknowledge --review-delay 1.5)
+"${runner[@]}" reviewed
+"${runner[@]}" --competing reviewed
+"${runner[@]}" --managed reviewed
+"${runner[@]}" --managed --stop-before-read reviewed
+```
+
+Both loads stream the same counting task with a 384-token output budget. The independent
+client runs outside Agency. `--managed` runs the stream through the same inference
+scheduler as local jobs on the test server's event loop. This isolates scheduling from
+workflow execution. Use the scheduled workflow test below for actual workflow receipts.
+
+The delay is per review and included in the final timing. With a positive delay the
+managed trial requires fresh output during each review followed by cancellation during
+the approved reply. Increase the delay if the competing model cannot start in that time.
+The stream must also complete after yielding. The Stop case approves only the lookup,
+stops the turn before the read and checks that late approval returns HTTP 409.
+`competition.dispatches` counts streamed text chunks, which can contain multiple tokens.
+`tokens` records Ollama's input and output counts for completed voice requests only.
+Interrupted background attempts can spend tokens again on retry.
+If a model abbreviates the counting task, use the same longer workload for both
+clients. For example, append `--load-prompt "Print 60 check-in labels for Maple Hall. One per line, numbered from 1 to 60. Print every label without omissions."`
+to the command before `reviewed`. Keep results from different prompts separate.
 
 ### Interrupt scheduled work with paired speech
 
@@ -508,6 +874,411 @@ continues. `ms_from_commit` starts at WebSocket commit or upload. `stop_ms` meas
 owner cancellation. This tests cooperative scheduling in one backend event loop. The held
 call uses no GPU. Device playback, a spoken Stop command and independent workloads need
 separate tests.
+
+### Measure retries between spoken requests
+
+```bash
+python /evals/voice_background.py --url http://host.docker.internal:11434 --model qwen3.5:9b --burst
+```
+
+Use the same disposable backend. After the approved read, the scheduled workflow asks
+Ollama for 40 numbered check-in labels. This trial observes the actual model output by
+streaming the worker reply. It sends three paired recordings back to back and retrieves
+each complete spoken answer before sending the next recording. Only the first recording
+uses the simulated 300 ms claim delay. Transcription of the replies runs after the workflow
+finishes so it does not hide short gaps between requests.
+
+Check `correct` for all three answers, all 40 labels, one tool receipt, the owner notice
+and identical inputs on retry. A passing run also requires just two worker attempts and
+zero restarts between turns. Compare `workflow_seconds` from execution creation to completion
+and `worker_seconds` from first inference to last response. Each turn's `audio_seconds`
+ends when the complete reply reaches the test client.
+
+Ollama gives no final token counts on cancellation. The test re-tokenizes visible output
+after the run with the same model using a raw prompt and records `discarded_visible_tokens`.
+This estimate excludes prompt processing, hidden generation and output still in transit.
+The completed stream includes both the estimate and Ollama's reported output count.
+For a matched comparison, keep the trial code fixed and mount the earlier versions of
+`app/services/conversation_turn_control.py` and `app/llm/ollama.py` in the baseline container.
+
+### Replay human speech during a reply
+
+Use the disposable speech backend described below. Download Pete Warden's
+[Speech Commands v0.02 test archive](https://storage.googleapis.com/download.tensorflow.org/data/speech_commands_test_set_v0.02.tar.gz)
+([dataset](https://www.tensorflow.org/datasets/catalog/speech_commands),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) outside the repository.
+Mount its directory read-only at `/clips`. The trial verifies the archive against
+the [TensorFlow Datasets checksum](https://github.com/tensorflow/datasets/blob/master/tensorflow_datasets/datasets/speech_commands/checksums.tsv)
+and reads WAVs without unpacking the archive to disk.
+
+```bash
+human=(python /evals/voice_overlap.py --url http://host.docker.internal:11434 --model qwen3.8:27b
+       --paired --warm --speech-commands /clips/speech_commands_test_set_v0.02.tar.gz)
+for group in 0 1 2; do
+    "${human[@]}" --speaker-group "$group"
+    "${human[@]}" --speaker-group "$group" --mixed
+    "${human[@]}" --speaker-group "$group" --mixed --stream-reply
+done
+simultaneous=("${human[@]}" --mixed --stream-reply --during-recheck
+              --backgrounds /clips/Jarvis0.wav /clips/Main0.wav)
+"${simultaneous[@]}"
+"${simultaneous[@]}" --speaker-group 3
+```
+
+Each group uses twelve distinct speaker IDs, sorted before grouping. Each contributes a
+Stop and a different word. The fixture expects a standalone Stop to quiet a completed
+answer and treats unrelated words as ambient speech. With `--mixed`, the trial adds
+8% of a Piper reply to the original recording, keeping its original level. For exact
+replays supply `--backgrounds /clips/Jarvis0.wav /clips/Main0.wav` as in the synthetic
+trial. Only the first WAV is used here. The original dataset contains isolated words,
+so this measures recognition and routing under interference, not the speaker's intent.
+
+The `--during-recheck` trial also needs the secondary recognizer and the
+fixed train reply. It submits “recent meeting” with the alternate voice,
+waits until the secondary recognizer is actually decoding, then sends a
+different microphone's clip through desktop preview. The first three pairs
+in the group run separately. A Stop must return quiet before the decoder
+finishes. Unrelated speech needs an explicit ignore decision from Ollama.
+The original request must still be recognized, with no message saved by
+either preview. Compare `preview_ms` for the second clip with `first_ms`
+for the longer request. Their clocks start at different times. Use
+`during_recheck` to verify actual overlap. Repeat with
+`OMP_NUM_THREADS=4 "${simultaneous[@]}"` for a four-thread comparison.
+
+With `--stream-reply`, the paired device requests a real PCM response before every
+clip. The trial verifies the completion marker and compares the decoded samples
+with the playback fixture before submitting the mixed clip. Use deterministic
+bundled Piper for this comparison. Without the switch the same mixture reaches
+the recognizer without a playback reference. Keep failures from each group
+even when the next group passes.
+
+Check both desktop preview and paired commit against each label. A missing decision,
+a new message, or a fallback without a model decision or echo match on a control
+fails the trial. Separate missing input from false interruptions. Only the disposable
+evaluation logs the decoded public clips. Keep live ambient transcripts out of logs.
+
+### Verify voice handoff with the live camera worker
+
+`voice_camera.py` sends synthetic blue JPEGs and silent one-second
+packets to the local camera agent through a disposable authenticated
+pairing. At the same time it sends a spoken request on a separate
+socket, checks the text and transcribes the complete PCM answer.
+The script requires camera frames to return during the handoff and
+after the answer arrives. It does not open a microphone or webcam.
+
+Use the [live worker setup](../docs/voice.md#live-camera-companion-on-this-laptop)
+on an idle machine with the verified checkpoints. In the speech-enabled
+test container include `--network open-agency_default --network agency-live-private`
+and `-e APP_ENV=test`. Keep the worker private. For the
+[temporary Windows server](../docs/runbook.md#test-two-slots-without-changing-windows-ollama),
+first release any fully loaded test runner and warm the model through
+`/api/chat` using `options.num_ctx=12288` and `options.num_gpu=12`.
+Check placement with `ollama ps` on that server before starting MiniCPM.
+
+```sh
+python /evals/voice_camera.py --url http://host.docker.internal:11439 --layers 12
+```
+
+Sample `nvidia-smi --query-gpu=timestamp,memory.used,memory.free --format=csv -l 1`
+on the host during the trial. The worker's peak allocation alone excludes
+Ollama and other GPU use. This test measures delivery, continuity and
+memory sharing. It does not score visual reasoning.
+
+### Check speech during a reply
+
+Use a disposable speech-enabled backend and a local GPU runner with a 12,288-token
+window. These runs use synthetic speech and a test conversation. `--mixed` needs
+eSpeak NG and FFmpeg. It simulates residual speaker audio by mixing a second voice
+with Piper at 8% amplitude. This does not reproduce room acoustics.
+
+```bash
+overlap=(python /evals/voice_overlap.py --url http://host.docker.internal:11439 --model qwen3.5:9b)
+"${overlap[@]}"
+"${overlap[@]}" --audio
+"${overlap[@]}" --mixed
+"${overlap[@]}" --mixed --voice en-us+f3
+"${overlap[@]}" --paired
+"${overlap[@]}" --paired --mixed --voice en-us+f3
+daily=(python /evals/voice_overlap.py --url http://host.docker.internal:11434 --model qwen3.8:27b --paired --mixed --warm)
+"${daily[@]}"
+"${daily[@]}" --stream-reply
+"${daily[@]}" --stream-reply --voice en-us+f3
+LLM_REQUEST_TIMEOUT_SECONDS=180 "${daily[@]}" --stream-reply --voice en-us+f3 --timeout-backup qwen3.5:9b --backgrounds /clips/Jarvis0.wav /clips/Main0.wav
+for speaker in en-us en-us+f3; do
+    "${daily[@]}" --stream-reply --directed --voice "$speaker" --backgrounds /clips/Jarvis0.wav /clips/Main0.wav
+    "${daily[@]}" --stream-reply --directed --desktop-upload --voice "$speaker" --backgrounds /clips/Jarvis0.wav /clips/Main0.wav
+done
+"${daily[@]}" --busy-preview
+"${daily[@]}" --after-wake
+"${daily[@]}" --after-wake --voice en-us+f3
+"${daily[@]}" --working
+"${daily[@]}" --working --work-tokens 1420
+"${daily[@]}" --working --work-tokens 1420 --require-concurrent
+python /evals/voice_schedule.py --url http://host.docker.internal:11439 --model qwen3.5:9b --overlap
+```
+
+Run `voice_overlap.py` with just the URL and model to isolate the interruption
+decision from recognition. The 127 text cases include four questions from actual
+travel runs, a three-way choice, an open question and a choice of routes. The first 107 retain their
+original order for comparison. Each row reports the question where applicable,
+local model `calls`, provider `prompt_tokens`, `completion_tokens` and elapsed `ms`.
+An early echo or Stop decision can use zero model calls. Add `--resident` to
+use an already loaded 12,288-token GPU or CPU runner without changing placement.
+
+`--desktop-upload` submits the accepted preview's recording ID and identical
+WAV through the desktop multipart route. It requests a synchronous answer
+for measurement. Check `desktop_reuse`, `exact_transcript`, the saved answer
+and spoken target. Asides still exercise both preview and paired input.
+
+The optional `--timeout-backup` trial injects one timeout before the primary
+answers an accepted request. Its argument is the expected installed model,
+never a configured backup. Use the appropriate name for the local inventory.
+The app discovers the backup and sends the same request. Check the reported
+attempts, load time, saved turn and synthesized reply. The 180-second limit
+matches Compose. Repeat with a shorter deadline to check a cold-load failure.
+
+In the paired trial, `preview_ms` measures the desktop request through the
+preview response. `commit_ms` starts after sending paired audio and ends when
+the WebSocket returns its decision. These times include recognition. They
+exclude the microphone's end-of-speech delay and physical speaker latency.
+The desktop preview runs first and can warm the recognizer. The separate
+`--mixed` classifier run reports `ms` for the decision after transcription.
+
+Use `--warm` to separate local model loading from the first preview. The
+installed backend already starts loading the recognizer during startup.
+`--busy-preview` waits until a real draft enters Whisper before sending each
+desktop interruption. Both responses must succeed and history must stay
+unchanged. A 204 with no decision fails even for an aside.
+The last check delays one model call on an aside until the real deadline
+cancels it. It requires a concurrent Stop to quiet playback before the
+timeout, an ignore decision for the aside, and a fresh request with a
+recording ID through the live model. This simulates a stalled decision
+without taking the host's Ollama service offline.
+
+With only `--url`, `--model` and `--after-wake`, the driver checks the local
+interruption decision on 80 transcripts in two contexts. The first gives
+only the generic workflow review status. The second includes a spoken
+answer. The 16 transcripts marked `recipient_case=true` include a listener
+named at the end, reported speech, and questions about a named person.
+The 16 transcripts marked `playback_case=true` contrast reported
+speech and acknowledgements with direct requests for silence or new
+work. Exclude these to compare with the 64-phrase trial. Exclude both
+groups to compare with the original 48. Count false
+interruptions (`expected=ignore`) separately from
+missed instructions and mistakes between quiet, Stop and a new request.
+Each row gives the completed model calls, input tokens (`prompt_tokens`),
+generated tokens (`completion_tokens`) and elapsed milliseconds.
+Sum both counts for total model usage. Timing includes local screening
+and model selection. Use rows with a model call for inference timings.
+Standalone controls can finish locally with zero calls. An interrupted
+call without a provider receipt has no measurable token count.
+A timeout counts as a failure even when continued playback would be safe.
+This mode bypasses the microphone and speech recognition.
+Add `--resident` to the text trial to skip GPU warmup and use a model
+already running on the selected local server, including one on CPU after
+recovery. The first row identifies the runner. For example, use
+`python /evals/voice_overlap.py --url http://host.docker.internal:11434 --model qwen3.5:9b --after-wake --resident`.
+Exclude the runner row when scoring the two groups of 80 decisions.
+
+With `--paired`, `--after-wake` reuses identical question audio without and with a device
+wake hint. It tests a change of topic during train information, including
+eight asides including thanks and reported speech, and a request for quiet.
+Only the last question may create
+a turn. Check the answer and the transcription of the returned speech for
+42. Compare `heard` with the phrase to separate recognition errors from
+incorrect decisions. The `decision_ms` timer covers the WebSocket commit
+through the server receipt, including recognition. It excludes the end of
+speech detector and physical speaker. These recordings are test fixtures.
+
+`--working` starts a 420-token local Ollama stream under Agency's voice
+follow-up scheduler on the API event loop. A separate saved answer is the
+target of playback controls. After the first generated text, the driver
+commits mixed speech through the paired socket. It also previews a desktop
+correction without a wake name. Each stream must finish in one attempt and
+report the requested output count. An aside, a request for quiet and the
+desktop preview must leave history intact.
+The final directed request must create one user turn and produce the requested
+words in the transcript, answer and transcribed PCM. Its `result_ms` includes
+waiting for the text answer. `audio_ms` ends after the complete audio
+arrives and before its transcription. `active_at_audio` records whether
+the original stream was still running at that point. Run this check on
+an idle local model. Use the separate schedule trial for a targeted Stop
+against an outstanding review.
+
+For a sustained load, compare the 1,420-token trial on the same model
+with one and two parallel requests. Use `--require-concurrent` to fail
+if a decision, text reply or complete PCM response arrives after the
+original stream's final frame. `correct` scores the content, history and
+uninterrupted generation. `passed` also enforces the timing check when
+requested. Check `active_at_result` and `active_at_audio` for the two
+milestones. A correct late answer can pass without the flag. Check the runner
+logs for overlapping calls and `ollama ps` for GPU placement. In Docker,
+Agency resolves localhost port 11434 to `host.docker.internal`. Pass the
+same reachable URL to the evaluator for its direct calls. A missing runner
+can cause a fallback decision and invalidate this comparison. The working
+trial rejects a URL that Agency would silently redirect to another server.
+
+For a Windows GPU comparison, start the [separate local runner](../docs/runbook.md#test-two-slots-without-changing-windows-ollama).
+The following PowerShell example uses the default Compose speech volume
+and a disposable in-memory API. Use the same model for each slot count.
+If cold loading exceeds the setup deadline, warm the model with the same
+12,288-token context before timing speech.
+
+```powershell
+$repo=(Get-Location).Path
+docker run --rm -e APP_ENV=test -e PYTHONPATH=/app -e LOG_LEVEL=ERROR `
+    -v "${repo}/app:/app/app:ro" -v "${repo}/evals:/evals:ro" `
+    -v "${repo}/tests:/app/tests:ro" -v "${repo}/docs:/app/docs:ro" `
+    -v open-agency_local_speech_models:/speech:ro `
+    -e AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR=/speech/small.en `
+    -e AGENCY_LOCAL_PIPER_MODEL=/speech/jarvis-medium/jarvis-medium.onnx `
+    -e AGENCY_LOCAL_PIPER_EXECUTABLE=/opt/piper/bin/piper `
+    open-agency-backend python /evals/voice_overlap.py `
+    --url http://host.docker.internal:11439 --model qwen3.8:27b `
+    --paired --mixed --warm --working --work-tokens 1420 --require-concurrent
+```
+
+For a recognition comparison without an Ollama call, run the commands below in the same
+test container. With no WAV argument, Piper generates the speaker's question. To replay
+a previous run, mount its synthetic question clips read-only at `/clips`. Use the exact
+same files before and after a change.
+
+```bash
+python /evals/voice_overlap.py --replay
+python /evals/voice_overlap.py --replay /clips/trip-3.wav /clips/paired-1.wav /clips/trip-1.wav
+python /evals/voice_overlap.py --voice en-us+f3 --replay /clips/trip-3.wav
+```
+
+Each row compares the first transcript with the one passed to the interruption check.
+Both desktop preview and paired commit must distinguish the weekday from “private,”
+preserve the ordinal and addressee, and keep “Stop” and “Top” separate. These are keyword
+checks. Inspect the rest of the transcript too. Run the paired test separately to verify
+actual decisions and history, including the wake name followed by Stop.
+
+Check the heard words as well as the decision. The elapsed milliseconds in the
+first three modes cover the decision only. The text run checks 21 train examples,
+one previously misheard phrase, 16 delivery examples with a two-word wake name and
+eight responses to a choice, including a misheard option, remarks to another person,
+a request to repeat and a request to pause.
+It exits nonzero for any missed request or unexpected interruption. Repeat it to
+check variability. Both audio modes use the 21 train examples and the eight choice
+responses. In mixed audio the background changes from the train answer to the spoken
+question for the choice cases. For matched comparisons, supply two saved synthetic
+speaker WAVs with `--mixed --backgrounds /clips/answer.wav /clips/question.wav`.
+Reuse the same pair and eSpeak voice in each version. The paired trial uses the 21 train clips
+for authenticated desktop previews. With `--paired --mixed` the train answer plays under
+every clip, including the final directed request. It checks that 18 non-request clips through
+the paired socket leave chat history unchanged, then sends a deliberate interruption.
+The last step requires one new user message, the target words in the accepted
+request and those words alone in both the reply and the audio transcription.
+Compare `initial`, `revised`, `request` and `exact_transcript` separately.
+The requested words can survive an error elsewhere in the sentence.
+`recheck_ms` measures the bounded second listen, including its eligibility check.
+
+Use `--directed` to isolate four longer requests per speaker in fresh conversations.
+Each starts with an aside through both desktop and paired input. Both must ignore it
+and leave history intact. The deliberate request must pass desktop screening
+and then go through the paired socket. The last two requests differ only in
+the final word, “meeting” or “reading”. Check both before accepting a change.
+This mode uses eSpeak NG's deterministic option (`-D`). Compare `audio_sha256` across
+runs before comparing scores. The first supplied playback WAV must match the streamed
+train reply. Check `address` and `decision` even on a miss. A recognized name alone
+does not establish the speaker's intent. An ignored request fails the trial even if
+it leaves the conversation untouched.
+
+For an address recovery comparison, mount the [secondary recognizer](../docs/voice.md#recovering-a-missed-wake-phrase)
+in the test container and set `AGENCY_LOCAL_TRANSCRIPTION_RECHECK_DIR` to its
+directory. Compare `first_pass`, `recovered_address`, `recognition_ms` and
+`preview`. Keep `--warm` on both runs. Use separate runs for each voice on a
+single GPU to avoid queueing model calls behind other trials.
+
+For human dictation, download the original [LibriSpeech dev-clean archive](https://www.openslr.org/12/)
+by Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Mount the archive
+read-only at `/clips/dev-clean.tar.gz`. The trial checks SHA-256 and reads three
+speakers in memory. It mixes each excerpt with the train reply twice, first as
+an aside, then after a synthetic request to repeat the words. The speech is
+read aloud by humans. The wake phrase and instruction are synthetic.
+
+```bash
+"${daily[@]}" --stream-reply --dictation /clips/dev-clean.tar.gz --voice en-us+f3 --backgrounds /clips/Jarvis0.wav /clips/Main0.wav
+```
+
+Compare the original labels, accepted request, saved answer and decoded output.
+The optional `secondary_readback` decodes the same PCM independently. It does
+not change the score from the primary recognizer.
+
+The diagnostic transcripts are confined to synthetic trials. The schedule
+trial exercises an actual pending approval, a retry, and a recorded follow-up after
+the approved file is removed. Check that a rejected or stale proposal never executes.
+
+When `uncertain_addressee` is true the recognizers disagreed on a possible name
+before the same answer. Expect `ignore` with no model call. Check the original
+transcript in the trial and verify that a genuine choice still interrupts. The
+device test must also confirm that the assistant keeps speaking during the aside.
+
+### Check paired voice recall
+
+Use a disposable backend with `APP_ENV=test`, eSpeak NG, FFmpeg, local transcription
+and Piper. Mount the same `evals` and `docs` folders for both versions. Change only
+the application source between runs. The fixture creates two test owners, a reviewed
+procedure and synthetic memories. It never approves a model proposal.
+
+```bash
+python /evals/voice_recall.py --url http://host.docker.internal:11434 --model qwen3.8:27b
+python /evals/voice_recall.py --cases recent decision other
+```
+
+Each line reports one recorded request over a paired WebSocket. The recent turn
+first commits an aside during a simulated reply. Check that the aside leaves history
+unchanged and its words stay out of the next answer prompt. The two owners ask the
+same question and should hear different saved decisions. One decision sits behind
+120 newer notes sharing one search term. A matching archived note and a sensitive
+note must stay out of the prompt. The procedure case requires the complete heading
+and both labeled values, in order, in text and in the transcription of the reply.
+
+Compare the first input in `calls`, `total_input`, active scoped queries in `reads`
+and unfiltered nonlocal reads in `broad`. Other repository queries include message
+polling. The overlap decision has its own `aside_calls` and `aside_reads`.
+Times start at voice commit. `first_pcm_ms` ends at the first server audio sample
+and `verified_ms` includes receiving and transcribing the complete reply. Neither
+measures physical playback. A failed case makes the process exit nonzero.
+
+### Compare spoken inventory reports
+
+Run in the disposable speech backend described above. The driver writes a
+temporary CSV, pairs a device, reviews a small set of literal read commands
+and checks their actual output against the source. The second request changes
+the contents at the same path in the same chat. The fixture grants no other
+commands. Use the same audio, model, grants and settings in both versions.
+
+```bash
+python /evals/voice_inventory.py --expect-skill
+python /evals/voice_inventory.py --procedure --expect-skill --cases again columns unknown
+python /evals/voice_inventory.py --model qwen3.5:9b --num-gpu 12 --expect-skill --cases again stocked columns unknown duplicate fraction
+```
+
+The default profile uses qwen3.8:27b, 12,288 context tokens, 280 output tokens,
+temperature zero, thinking off and a 45-second request timeout. Supply
+`--recordings /clips` to reuse `question.wav` and `correction.wav`. Other
+recordings use eSpeak NG. Check the recognized words alongside the result.
+
+Compare to an earlier checkout by mounting its application code with this
+driver and omitting `--expect-skill`. For the unassisted comparison, bypass
+only the old formatter in a disposable copy. The procedure comparison
+binds a reviewed fixture to the disposable owner. With `--expect-skill`
+the driver checks that only the answer pass sees the report instructions.
+A blank quantity or duplicate key must produce a recorded table issue and
+a spoken clarification without any model call after the receipt. A reviewed
+procedure, a separate quantity question, rejection and Stop keep the skill
+out. Each successful report needs a verified read and both
+text and audio checks. A late approval after rejection or Stop must fail.
+
+Report input tokens across **all** model calls, including calls before
+approval. Timings start at recording commit and include automated review.
+`first_pcm_ms` measures the first sample at the server. `verified_ms`
+includes downloading and transcribing the audio. The numeric checks
+cannot certify pronunciation or a human listener's understanding.
 
 ### Local continuation comparison
 

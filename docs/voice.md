@@ -1,5 +1,50 @@
 # Voice and Transcription
 
+## Live camera companion on this laptop
+
+Pair a JARVIS conversation using the [companion pairing guide](runbook.md#enable-hands-free-voice-on-the-paired-companion).
+On the laptop use [Voice companion](http://localhost:8000/voice-companion). A remote device needs HTTPS.
+Choose a configured camera agent and select **Start live camera**.
+Allow camera and microphone access when the model is ready. Keep the tab visible. Hiding it stops capture.
+Use headphones to reduce feedback. Each start loads one checkpoint, which takes about three minutes here.
+
+1. Ask about something in view. The local agent receives one JPEG and one second of microphone audio at a time.
+2. Wait for the **Say “Hey JARVIS”** prompt. During a gap in playback, say **Hey JARVIS**, pause briefly,
+   then speak a self-contained task. Start within six seconds. About one second of silence submits it once.
+   For example, say “Hey JARVIS”, wait for the listening prompt, say “What is twelve times seven?” and pause.
+   If you say only the wake phrase, the listener times out. A spoken task that reaches 52 seconds is discarded.
+3. Resume talking to the camera agent. The same microphone feeds both the camera agent and local wake detector. The
+   camera stream substitutes silence for directed task audio and keeps sending frames. The paired conversation
+   receives only the task audio, with the usual transcription, history, approval and Stop
+   controls. Camera frames and camera chat history stay out of that request. The companion reads the JARVIS result
+   during a gap in speech. Wake detection continues during a JARVIS reply. The separate camera model
+   suppresses its own speaker audio at the detector to reduce accidental self-triggering.
+   The wake phrase does not identify the speaker. Nearby voices can trigger it.
+   **Record task for JARVIS** and **Send recording to JARVIS** remain available for manual handoff.
+   **Discard task** cancels a manual recording. Use **Play reply** to replay a result.
+4. Select **End live camera** to release capture and the model. A submitted task continues independently.
+
+If **No microphone signal** appears, the microphone has sent four seconds of digital silence. Check
+the laptop's microphone mute key and browser input selection. Speak normally and the warning clears
+when samples arrive. A local wake-engine failure leaves manual recording available.
+
+The companion, backend and private worker share [the camera deployment file](../docker/live-omni/profiles.json).
+It maps agent IDs to labels, checkpoint IDs and local directories. A camera agent must be enabled and its
+`duplex_model` must match both the file and the worker response before any frames are sent. Only install
+reviewed local checkpoints implementing the worker's duplex interface. The worker loads checkpoint code.
+After changing the deployment file, restart both services between sessions. Camera agents use their own
+speech decoder. JARVIS retains its normal voice. The worker mounts verified snapshots from `%LOCALAPPDATA%\OpenAgency\live-omni` and its Python environment
+from `agency-live-runtime` read-only. It has no published ports. After recreating the backend container, run
+`./docker/live-omni/start.ps1` from this repository to reconnect the private network. It also starts a stopped worker.
+
+During live mode the main local Ollama runner named by `shared_ollama_model` uses at most
+`shared_ollama_gpu_layers` GPU layers (12 for the 27B profile on this laptop). Other requests using the same
+runner share that limit. The saved profile is unchanged. Ollama can reuse the partial runner after the camera
+closes until its idle timeout (20 minutes on this laptop). To recover full speed sooner, wait for JARVIS to
+finish, end the camera session, then run `ollama stop qwen3.8:27b`. The next normal request reloads JARVIS.
+See the [local test results](live-camera-trial.md). If the camera reports dropped seconds, close other
+GPU-intensive applications. A second live session must wait until the first worker has finished unloading.
+
 ## Local Assistant and companions
 
 For the self-hosted Main Agent, start with the [local voice setup](runbook.md#enable-local-voice-in-assistant).
@@ -7,6 +52,13 @@ Select an installed Ollama profile, grant microphone access and enable voice in 
 Use the [pairing guide](runbook.md#enable-hands-free-voice-on-the-paired-companion) for a second device.
 The local speech path works without an OpenAI key. Check the model profile and its fallback
 targets separately if all inference must stay local.
+
+On the paired browser, choose **Enable hands-free** and use the name shown on screen.
+The name comes from the conversation's Main Agent profile at pairing time. If the page
+says “Hey Main”, saying “Hey JARVIS” will not activate it. Pair again after a rename.
+In hands-free mode, a short tone and **Listening for your request** confirm a wake.
+Wait for that cue before speaking. After the answer, **Listening for a follow-up**
+gives you ten seconds to continue with or without another wake phrase.
 
 | Step | What to check |
 | --- | --- |
@@ -18,9 +70,223 @@ targets separately if all inference must stay local.
 If the microphone animation moves but the assistant stays silent, check these steps in order.
 No accepted message points to capture, connection or recognition. A correct transcript with no
 reply calls for checking the pending approval and model logs. If the text reply is present,
-try replaying it and check whether the speech endpoint returned audio and the device allowed
-playback. An acknowledgment can arrive while the model is busy. It confirms receipt only.
+the companion tries to resume interrupted audio, then tries a rendered file if streaming
+is unavailable. When the browser blocks playback, select **Play reply** or **Play approval
+request**. This retries playback without sending the task again. A restored tab waits for
+interaction before playing a result. An acknowledgment can arrive while the model is
+busy. It confirms receipt only.
 See the [paired voice trials](../evals/README.md) for repeatable backend checks.
+
+## Listening while speaking
+
+In Assistant, enable live voice and **Allow voice interruptions**. The microphone stays active
+while JARVIS speaks. A voice or a wake phrase alone leaves the answer playing. During an active
+exchange, a correction such as “No, I meant the train on Saturday” can interrupt the answer.
+“Pause the explanation” silences playback. “Stop” during active work still targets that work.
+Use the playback or Stop button for immediate control.
+
+If two people are talking, address the assistant by its configured name. For example,
+“Hey Jarvis, stop and read the schedule instead” cancels the current request and starts
+the correction. The replacement goes through its usual approvals. “Stop, Sarah, that’s
+my chair” should leave the current request alone. If the assistant misses a correction,
+say the name and repeat it, or select **Stop** for the relevant request.
+
+When a spoken correction names an unknown workflow and the first transcript
+is weak, Agency can listen to the recording again locally after stopping the
+original task. A clearer second reading can help propose a visible workflow
+that requires approval. Both readings must agree on the action and constraints,
+with only a small difference in the title. The original stays in chat. Check
+the proposed name before approving. This check grants no additional tools.
+
+During a choice question, two recognition passes can agree on an option but
+disagree about the name spoken just before it. For longer clips, the second
+pass can subtract matching playback to check the listener. That filtered
+recording cannot supply a different selection. In case of disagreement Agency can leave
+the question playing and wait for a clearer answer. For example, “Sarah,
+Friday, please” could be directed at a person in the room. To make your own
+selection clear, say “Hey Jarvis, the Friday one.”
+
+For a short answer without a wake phrase, the local model identifies the
+listener, the choice and the intent together. Agency checks the words in
+the recording transcript against the question. It can reject a guess even
+when the model thinks you made a choice. For example, “the private one”
+doesn't establish that you said “the Friday one.” The check can miss a
+free-form answer or an unfamiliar way of saying a position. If playback
+continues, say the assistant's name and repeat your answer. Check the item
+in the proposed action before approving a file read.
+
+When several filenames match after a missing program check, the assistant is
+prompted to show the exact choices once. You can use a distinguishing word or
+the position in the question. The question can be in a different order from
+the directory listing. If a filename or destination sounds unclear, check the
+written answer or use the spelling control when available. Paced English Piper
+replies use a short pause before a single final name, keeping articles with the
+name. This affects both PCM and WAV playback and leaves the saved text intact.
+
+For a short interruption the recognizer lowers quiet playback still audible
+after the speaker finishes. This changes only the audio used for recognition.
+A quiet final word can still be missed. If the assistant keeps speaking,
+try its name followed by “Stop,” or use the on-screen control.
+
+If you address the assistant during playback and the accepted request
+sounds unclear, Agency can listen once more. When the microphone picked
+up a close match to the reply, Agency reduces that echo and slows down
+a copy of your speech. Otherwise it tries a slightly faster copy. This
+uses the same local recognizer and may add a second or two. Playback
+controls and side conversations skip this step. Check important names
+and amounts in the transcript before approving an action.
+
+Agency can compare the microphone signal with the outgoing reply for both
+streamed PCM and uncompressed mono 16-bit WAV files at 8–48 kHz. This
+temporary reference holds up to the first 24 seconds of the assistant's
+audio for that conversation and message. It contains no microphone samples
+and expires after the buffered duration plus ten seconds. That gives
+an utterance starting near the end of the reply up to eight seconds
+to finish and two more seconds to reach the server. In hands-free
+mode the browser companion requests fresh audio when replaying a finished
+file. Resuming a paused file keeps your position. After a long pause or
+late in a long answer the reference may have expired.
+
+For longer overlapping speech with more than 160 ms of digital silence
+at the start, recognition moves the extra zero samples to the end of
+a temporary copy. This stabilizes the start of speech across microphone
+buffers. It leaves quiet sounds, gaps between words and the original
+audio intact. It has no effect on microphones with continuous room noise.
+
+Agency also keeps the wording of a spoken workflow review or completion
+notice with that temporary reference. This lets it
+recognize its own announcement even when the device reports a wake phrase.
+The interruption model receives no workflow review text from this reference.
+To change the task, say “Hey Jarvis, stop and run the Lunch Check workflow
+instead.” Check the workflow name and requested command in each new review.
+Pausing the announcement leaves the review pending. Saying “Stop” during
+the final result silences playback and keeps the completed run intact.
+
+When a spoken workflow title has no exact match, the Main Agent can
+see up to three similar titles that require approval. This lookup is
+available only when the launch tool is already available. It skips
+ambiguous duplicates, crowded results and matches that can launch
+without review. The transcript keeps the original words. Check the
+proposed title before accepting, especially when two names sound alike.
+
+During a live desktop voice session, a delegated workflow can ask for a
+separate review after launch. Use **Review workflow step** to open the
+run awaiting approval in a new tab. Check the proposed action there. The
+voice tab keeps listening and announces each new request once. If the
+request closes during playback, the cue stops. A launch approval does
+not approve individual commands. The companion receives review IDs for
+speech without the desktop run links or any additional permissions.
+
+The browser companion and Android keep listening locally for the configured wake phrase.
+Say it, then speak the request after the cue. During overlapping speech, Agency checks the
+utterance on the self-hosted backend. Echoes, side conversation and uncertain clips stay out
+of chat history. A reply or approval that becomes ready during this check can still play.
+The browser companion shows **Speaking and recording** when both are active.
+Recognition and the decision take time after the speaker pauses. The decision
+can be wrong, particularly with a loud speaker, a busy model or multiple people. A wake phrase
+does not authenticate anyone.
+
+Checking overlapping speech leaves the current work running. A live transcript
+from another microphone can run alongside the desktop interruption check.
+Asking for quiet only silences playback. In the browser companion, you can
+choose another answer or manually replay one during the check. A delayed
+decision leaves your selection playing. An accepted correction remains in
+the request list, where you can select it to hear its answer.
+
+For a longer accepted interruption, desktop preview can return a recording ID.
+The desktop uses that ID when uploading the same WAV, so the agent receives
+the screened words even if the local recognizer initially missed the wake phrase.
+The server keeps up to 32 accepted transcripts in memory for up to 30 seconds.
+It checks the conversation and exact audio digest before reuse. A recovered
+Stop with a follow-up is bound to the original turn and assistant name. The
+upload must explicitly target that turn. An attempt to use the same clip
+against another turn returns HTTP 409. This handoff stores no audio, ignored
+speech or standalone Stop. A changed recording, a different
+worker, or an expired ID goes through normal transcription. The upload still
+requires conversation access. Preview alone never starts work.
+
+For ambiguous speech, Agency checks the local Ollama models already loaded for
+this agent. It prefers a GPU model and can use a CPU model if the profile allows
+it. The check has no tools. If a preview encounters a worker exit or CUDA error,
+it skips retries and avoids that worker for five seconds while Ollama updates its
+list. Actual requests can still recover immediately.
+
+After transcription the check waits up to two seconds on an idle, fully GPU
+resident model. When Agency is busy or the model runs partly or entirely on
+the CPU, the limit is five seconds, or eight with a spoken address or device
+wake hint. The hint alone cannot stop work or submit a request.
+A timeout leaves playback running. A standalone
+“Stop” skips the model decision. Use the playback or Stop control if a spoken
+interruption is missed or you need an immediate response.
+
+The hands-free browser and Android companions listen for the wake phrase
+on the device. During a reply, say “Hey Jarvis”, then ask a new question.
+The device sends a cue with the following speech so Agency can distinguish
+a change of topic from a nearby conversation. It still checks who the
+question appears to address. A wake cue cannot identify the speaker.
+For a new question or a pause that could introduce a name, the local model
+can return the intended listener and the action together. For example,
+“Could you check the oven, Maya?” should leave the answer playing, while
+“When is Maya arriving?” can start a new turn. If the model identifies a
+different listener, Agency ignores the request even if it sounds like a
+command. The name is used for that decision only.
+If you say “Stop, Sarah, that is my chair,” Agency checks who the rest
+of the sentence addresses before interrupting. To pause a reply and keep the task
+running, say “Hey Jarvis, pause the explanation.” A standalone “Stop”
+during active work can cancel it. During a completed answer it only
+silences playback.
+
+If no suitable local model is loaded, a device wake hint alone cannot
+authorize an interruption. Brief, explicitly addressed playback controls
+such as “Hey Jarvis, pause” still work when those words are in the
+recording. On devices that consume the wake phrase, repeat the name
+after the cue or use the playback control.
+
+### Recovering a missed wake phrase
+
+When a longer interruption starts with the name alone, a second local
+recognizer can check whether the speaker said “Hey” too. Short commands,
+ordinary live drafts and speech that starts with someone else's name skip
+this check. The local model still judges intent. A missing or busy second
+recognizer leaves the first transcript in place.
+
+When playback obscures the word before the assistant's name, Agency can
+recheck a two-to-eight-second clip that already contains the name, Stop
+and a follow-up. The primary recognizer listens to a copy with the known
+playback reduced. The other recognizer checks the original. Neither gets
+a name hint on this retry. Both must agree on the wake phrase and correction
+and improve on the initial confidence. The local model then judges whether
+the request was directed at the assistant. This can add several seconds.
+If you need an immediate stop, say “Stop” on its own or use the Stop button.
+
+The second recognizer runs one check at a time. The main recognizer keeps
+two workers so that a live draft can run alongside an interruption. On hosts
+with at least ten available logical CPUs, the second recognizer uses up to
+half of them, capped at eight threads. Smaller hosts keep the speech engine's
+default. An explicit `OMP_NUM_THREADS` setting in the backend takes precedence.
+This setting affects other OpenMP users in the same process too.
+
+For a possible spoken Stop followed by a correction, the two local checks can
+run together on hosts with at least ten available logical CPUs. A configured
+OpenMP thread count above half that capacity keeps the checks sequential.
+When the second recognizer is busy, no extra audio queues behind it. If either
+check disagrees, the uncertain correction cannot replace the original words.
+
+Compose detects [Faster Whisper large-v3-turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo)
+in its speech volume and warms it in the background. To add it on a new
+host, allow about 1.62 GB of disk space and additional memory for the second
+recognizer. Run this once from the repository, then restart the backend when idle.
+
+```sh
+docker compose run --rm --no-deps voice-setup python /install/setup_local_speech.py /models --recheck
+```
+
+To use existing local weights, set `AGENCY_LOCAL_TRANSCRIPTION_RECHECK_DIR`
+to a different complete model directory visible to the backend. The recognizer
+reads local files only. A second listen can add several seconds to a decision.
+
+If JARVIS consistently misses corrections while generating long answers,
+see the [local Ollama concurrency check](runbook.md#check-ollama-concurrency-for-live-voice).
 
 ## Optional OpenAI transcription
 

@@ -30,6 +30,21 @@
         <button id="record" type="button" class="primary">Record</button>
         <button id="new-request" type="button" hidden>New request</button>
         <button id="hands-free" type="button">Enable hands-free</button>
+        <label for="camera-agent">Live camera agent</label>
+        <select id="camera-agent">
+          <!-- camera-options -->
+        </select>
+        <button id="camera" type="button">Start live camera</button>
+        <div id="live" hidden>
+          <video id="camera-preview" muted playsinline></video>
+          <p id="camera-status" role="status"></p>
+          <p id="camera-reply" class="message" hidden></p>
+          <p id="camera-wake" role="status"></p>
+          <p id="camera-silence" role="alert" hidden>No microphone signal. Check your microphone mute key, privacy settings and selected input.</p>
+          <button id="handoff" type="button" disabled>Record task for JARVIS</button>
+          <button id="cancel-task" type="button" hidden>Discard task</button>
+          <p class="quiet">Say “Hey JARVIS”, pause briefly, then ask your question. A second of silence sends the task audio. The camera stays with the live agent. You can also record manually.</p>
+        </div>
         <button id="discard" type="button" hidden>Discard recording</button>
         <button id="retry" type="button" hidden>Retry recording</button>
         <button id="play-approval" type="button" hidden>Play approval request</button>

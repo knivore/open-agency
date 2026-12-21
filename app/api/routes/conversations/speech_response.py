@@ -12,7 +12,7 @@ PCM_COMPLETION_MARKER = b"\x00AGENCY_PCM_END\xff"
 
 class PcmSpeechResponse(StreamingResponse):
     def __init__(self, speech: PcmReply | PreparedCue, can_send: Callable[[], Awaitable[bool]],
-                 *, verify_completion: bool = False) -> None:
+                 *, verify_completion: bool = False, on_audio: Callable[[bytes], None] | None = None) -> None:
         self.speech = speech
 
         async def audio_chunks():
@@ -20,6 +20,8 @@ class PcmSpeechResponse(StreamingResponse):
             async for chunk in speech.chunks():
                 if not await can_send():
                     return
+                if on_audio is not None:
+                    on_audio(chunk)
                 size += len(chunk)
                 yield chunk
             if verify_completion and size > 0 and size % 2 == 0 and await can_send():

@@ -38,6 +38,51 @@ def fixture(**changes):
 
 
 class WorkingContextTests(unittest.TestCase):
+    def test_spoken_correction_replaces_only_its_stopped_launch_controls(self):
+        def row(key, role, kind, text="", **fields):
+            return ConversationMessage(id=key, conversation_id="chat", role=role, message_type=kind, plain_text=text,
+                                       **fields)
+
+        turn = {"turn_id": "turn:old"}
+        tool = {"tool_id": "agency.workflow.run", "tool_name": "run_workflow"}
+        old = row("old", "user", "user_text", "Run the morning workflow.")
+        call = row("call", "tool", "tool_call", content=tool, tool_call_id="launch", metadata=turn)
+        proposal = row("proposal", "tool", "tool_result", tool_call_id="launch", metadata=turn,
+                       content={**tool, "result": {"status": "approval_requested", "approval_request_id": "approved"}})
+        decision = row("decision", "assistant", "approval_result", "Approved", approval_request_id="approved",
+                       metadata=turn, content={"action": "workflow_execution", "status": "approved"})
+        launched = row("launched", "system", "execution_started", "Queued", execution_id="run",
+                       metadata={**turn, "conversation_launch_approval_id": "approved"})
+        stop = row("voice-input:clip", "user", "user_text", "Stop.", metadata={"input_modality": "voice"})
+        marker = row("turn-stop:old", "system", "system_note",
+                     metadata={**turn, "assistant_turn_control": "stop_requested"})
+        ack = row("ack", "assistant", "assistant_text", metadata={
+            "turn_id": "turn:voice-input:clip", "stopped_turn_id": "turn:old", "stopped_workflow_execution_ids": ["run"],
+        })
+        correction = row("voice-followup:clip", "user", "user_text", "Run the afternoon workflow instead.")
+        ended = row("ended", "system", "execution_completed", execution_id="run", metadata=turn)
+        history = [old, call, proposal, decision, launched, stop, marker, ack, correction]
+        original = deepcopy(history)
+
+        def render(records, status="cancelled"):
+            messages = build_model_messages(instructions=None, history=records, workflow_outcomes={
+                "ended": {"execution_id": "run", "status": status},
+            })
+            return [m.content for m in messages]
+
+        expected = ["Withdrawn request: " + old.plain_text, "Stop requested for this run.", correction.plain_text]
+        self.assertEqual(render(history), expected)
+        self.assertEqual(render([*history, ended]), expected)
+        self.assertIn('"status":"completed"', render([*history, ended], "completed")[-1])
+        self.assertEqual(history, original)
+        later = row("later", "user", "user_text", "What did I approve?")
+        self.assertIn("Approved", render([*history, ended, later]))
+        self.assertIn("Queued", render([r for r in history if r != marker]))
+        unrelated = decision.model_copy(update={"id": "other", "approval_request_id": "other", "plain_text": "Other"})
+        self.assertIn("Other", render([*history, unrelated]))
+        receipt = proposal.model_copy(update={"content": {**tool, "result": {"status": "ok", "value": 42}}})
+        self.assertIn('{"status":"ok","value":42}', render([receipt if r == proposal else r for r in history]))
+
     def test_spoken_stop_keeps_original_context_but_does_not_block_the_correction(self):
         def row(key, role, kind, text, **metadata):
             return ConversationMessage(id=key, conversation_id="chat", role=role, message_type=kind,

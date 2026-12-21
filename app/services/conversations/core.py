@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+from difflib import SequenceMatcher, get_close_matches
 from itertools import islice
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -15,7 +16,7 @@ from hashlib import sha256
 from httpx import TimeoutException
 from jsonschema import ValidationError as ToolInputValidationError
 from pydantic import ValidationError
-from typing import TYPE_CHECKING, Any, AsyncGenerator
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable
 from urllib.parse import urlparse
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -73,7 +74,6 @@ from app.services.conversations.project_instructions import project_instructions
 from app.services.conversations.skill_discovery import SkillDiscovery
 from app.services.conversations.working_context import WorkingContext
 from app.services.conversations.turn_progress import TurnProgress
-from app.services.conversations.shortage_report import ShortageReport, render_shortages
 from app.services.conversations.transcript import (
     CAPABILITY_GAP_RE, TOOL_INTERFACE_DEFERRAL_RE, TURN_STOP_CLAIM_RE, bounded_execution_evidence, build_model_messages,
     display_message_payload, group_pending_user_messages, history_for_active_turn, is_requested_quotation,
@@ -310,7 +310,8 @@ WORKFLOW_RERUN_REQUEST_RE = re.compile(
 WORKFLOW_LAUNCH_CLAIM_RE = re.compile(
     r"\bworkflow\b[^.!?;\n]{0,100}\b(?:has(?:\s+been)?|was|is)\s+"
     r"(?:(?:now|successfully)\s+)*(?:run|running|queued|launched|started|executed|completed)\b"
-    r"|(?:^|[.!?]\s+|\n)\s*(?:I(?: am|['’]m)\s+)?(?:now\s+)?(?:running|starting|launching)\s+"
+    r"|(?:^|[.!?]\s+|\n)\s*(?:(?:I(?: am|['’]m)\s+)?(?:now\s+)?(?:running|starting|launching)"
+    r"|I(?: will|['’]ll)\s+(?:now\s+)?(?:run|start|launch))\s+"
     r"[^.!?;\n]{0,100}\bworkflow\b",
     re.IGNORECASE,
 )
@@ -333,8 +334,9 @@ TERMINAL_FALLBACK_REQUEST_RE = re.compile(
     r"\bif\s+(?:it|the\s+(?:program|utility|tool|command))"
     r"(?:(?:['’]s|\s+is)\s+(?:missing|unavailable|not\s+(?:installed|found|available))"
     r"|\s+isn['’]t\s+(?:installed|found|available))"
-    r"\s*[,;:]?\s*(?:then\s+)?(?:please\s+)?(?:read|open|inspect)\b[^.!?\n]{0,120}"
-    r"(?:\b(?:file|export|workbook|spreadsheet|document)\b|\.(?:ics|csv|tsv|txt|json|ya?ml|md|xlsx?)\b)",
+    r"\s*[,;:]?\s*(?:then\s+)?(?:please\s+)?(?:read|open|inspect|use)\b[^.!?\n]{0,120}"
+    r"(?:\b(?:file|export|workbook|spreadsheet|document)\b|\.(?:ics|csv|tsv|txt|json|ya?ml|md|xlsx?)\b"
+    r"|\b(?:in|from)\s+(?:this|the current|the same)\s+(?:working\s+)?(?:folder|directory)\b)",
     re.IGNORECASE,
 )
 MISSING_FILE_LOOKUP_RE = re.compile(
@@ -419,11 +421,6 @@ HANDOFF_FILE_RECHECK_RE = re.compile(
 )
 EXCLUSIVE_REPORT_REQUEST_RE = re.compile(
     r"\b(?:(?:tell|show|give)\s+me|list|report|include)\s+only\s+(?P<scope>[^.!?\n]{2,160})(?=[.!?\n]|$)",
-    re.IGNORECASE,
-)
-SHORTAGES_ONLY_SCOPE_RE = re.compile(
-    r"(?:the\s+)?(?:shortages?|what(?:\s+is|['’]s)\s+short|items\s+(?:that\s+are\s+)?(?:short|missing))"
-    r"(?:\s+(?:and\s+how\s+many\s+are\s+missing|with\s+(?:their\s+)?(?:counts|shortfalls)))?",
     re.IGNORECASE,
 )
 SPOKEN_ADD_REQUEST_RE = re.compile(
@@ -550,7 +547,7 @@ def _terminal_fallback_pending(user_request: str, result: Any) -> bool:
                                    command[lookup.end():], re.IGNORECASE):
         return False
     output = str(result.get("stdout") or "").strip()
-    if re.fullmatch(rf"{re.escape(lookup['program'])}\s+(?:not found(?: in PATH)?|is not installed)\.?",
+    if re.fullmatch(rf"{re.escape(lookup['program'])}:?\s+(?:not found(?: in PATH)?|is not installed)\.?",
                     output, re.IGNORECASE):
         return True  # An echo or equivalent fallback can mask the lookup's nonzero exit status.
     if output.strip("-\r\n \t"):
@@ -563,12 +560,52 @@ def _terminal_fallback_pending(user_request: str, result: Any) -> bool:
                 and not re.search(r"(?<!2)>", command))
 
 
-def _listed_fallback_pending(request: str, receipts: list[Any]) -> bool:
-    """Walk back over consecutive listings to the unresolved lookup in this turn."""
+def _lookup_before_listing(receipts: list[Any]) -> dict | None:
+    """Find the program check preceding consecutive listings in this turn."""
     for depth, result in enumerate(reversed(receipts)):
-        if not isinstance(result, dict) or not TERMINAL_DIRECTORY_LIST_RE.fullmatch(str(result.get("command") or "")):
-            return depth > 0 and _terminal_fallback_pending(request, result)
-    return False
+        if not isinstance(result, dict):
+            break
+        command = str(result.get("command") or "")
+        if not TERMINAL_DIRECTORY_LIST_RE.fullmatch(command):
+            return result if depth and TERMINAL_UTILITY_LOOKUP_RE.match(command) else None
+    return None
+
+
+def _spoken_source_step(request: str, latest: Any, prior_lookup: dict | None) -> str | None:
+    """Guide the next step only after a verified lookup or listing."""
+    lookup = prior_lookup if prior_lookup is not None else latest
+    if (not _terminal_fallback_pending(request, lookup) or lookup.get("truncated")
+            or lookup.get("stderr") or lookup.get("exit_code") not in (0, 1)):
+        return None
+    # A failed lookup is not a failed read of the requested file. Don't
+    # encourage searching for a replacement when the user named the source.
+    if prior_lookup is None:
+        return ("The program is missing. Use run_command now. Read a named file directly. If only a folder "
+                "is known, list it before asking. Use the receipt's cwd for the current folder. Respect exclusions.")
+    if (not isinstance(latest, dict) or latest.get("exit_code") != 0
+            or latest.get("status") == "error" or latest.get("stderr")
+            or latest.get("truncated") or not str(latest.get("stdout") or "").strip()):
+        return None
+    return ("Use run_command to read a matching file. If several filenames match, ask which before opening any. "
+            "In that question use each exact filename once as inline code.")
+
+
+def _follows_listing_question(history: list[ConversationMessage], request_id: str, command_id: str) -> bool:
+    from app.services.conversations.voice_interruption import short_file_choice
+
+    if len(history) < 3 or history[-1].id != request_id:
+        return False
+    receipt, question = history[-3:-1]
+    if (question.message_type != ConversationMessageType.ASSISTANT_TEXT
+            or not (question.plain_text or "").rstrip().endswith(("?", "？"))
+            or receipt.message_type != ConversationMessageType.TOOL_RESULT
+            or receipt.content.get("tool_id") != command_id):
+        return False
+    result = receipt.content.get("result")
+    return (isinstance(result, dict) and result.get("exit_code") == 0 and not result.get("truncated")
+            and bool(TERMINAL_DIRECTORY_LIST_RE.fullmatch(str(result.get("command") or "")))
+            and short_file_choice(history[-1].plain_text or "", question.plain_text or "",
+                                  str(result.get("stdout") or "")))
 
 
 def _pending_fallback_read(request: str, receipts: list[Any], draft: str) -> bool:
@@ -576,7 +613,15 @@ def _pending_fallback_read(request: str, receipts: list[Any], draft: str) -> boo
         return False
     # A listing can establish which choices to offer before committing to a read.
     return (_terminal_fallback_pending(request, receipts[-1])
-            or (not draft.rstrip().endswith(("?", "？")) and _listed_fallback_pending(request, receipts)))
+            or (not draft.rstrip().endswith(("?", "？"))
+                and _terminal_fallback_pending(request, _lookup_before_listing(receipts))))
+
+
+def _deferred_selection_read(draft: str, *, pending_choice: bool = False) -> bool:
+    """Neither a progress announcement nor an unsupported answer completes a pending read."""
+    return (not TERMINAL_READ_WAIT_RE.search(draft) and not draft.rstrip().endswith(("?", "？"))
+            and bool(pending_choice or TERMINAL_READ_DEFERRAL_RE.search(draft)
+                     or re.match(r"\s*(?:I(?: am|['’]m)\s+)?(?:reading|opening)\s+[`'\"“]", draft, re.I)))
 
 
 def _terminal_has_web_link(result: Any) -> bool:
@@ -630,6 +675,7 @@ def _unverified_tool_deferral_reason(
         spoken_file_labels_unverified: bool = False,
         workflow_launch_recorded: bool = False,
         workflow_launch_validation_failed: bool = False,
+        spoken_workflow_replacement: bool = False,
         has_workflow_outcome: bool = False,
 ) -> str | None:
     """Recognize an omitted step or an evidence claim that needs another model pass."""
@@ -676,9 +722,10 @@ def _unverified_tool_deferral_reason(
             and not is_requested_quotation(content, user_request)):
         return "unverified_capability_gap"
     if (not workflow_launch_recorded
-            and (WORKFLOW_LAUNCH_REQUEST_RE.search(user_request)
+            and (spoken_workflow_replacement or WORKFLOW_LAUNCH_REQUEST_RE.search(user_request)
                  or (has_workflow_outcome and WORKFLOW_RERUN_REQUEST_RE.search(user_request)))
-            and not re.search(r"\b(?:if|unless|don['’]t|do not|instead)\b", user_request, re.IGNORECASE)
+            and not re.search(r"\b(?:if|unless|don['’]t|do not)\b", user_request, re.IGNORECASE)
+            and (spoken_workflow_replacement or not re.search(r"\binstead\b", user_request, re.IGNORECASE))
             and (workflow_launch_validation_failed or WORKFLOW_LAUNCH_CLAIM_RE.search(content))
             and any(tool.id == SYSTEM_WORKFLOW_RUN_TOOL_ID for tool in tools)):
         return "unverified_workflow_launch"
@@ -915,6 +962,7 @@ class ConversationService:
     async def post_voice_stop(
             self, conversation_id: str, origin_message_id: str, message: dict[str, Any],
             *, voice_submission: VoiceSubmission | None = None,
+            recheck: Callable[[], Awaitable[str | None]] | None = None,
     ) -> dict[str, Any]:
         from app.services.conversation_turn_control import require_stop_origin
 
@@ -932,10 +980,11 @@ class ConversationService:
         else:
             request = await self.context.conversation_message_repo.create(request)
         await self.context.conversation_event_broker.publish(conversation_id, self.serialize_message_event(request))
-        return await self._finish_voice_stop(request, origin_message_id, receipt_id=receipt_id)
+        return await self._finish_voice_stop(request, origin_message_id, receipt_id=receipt_id, recheck=recheck)
 
     async def _finish_voice_stop(
             self, request: ConversationMessage, origin_message_id: str, *, receipt_id: str | None,
+            recheck: Callable[[], Awaitable[str | None]] | None = None,
     ) -> dict[str, Any]:
         from app.services.conversation_turn_control import stop_turn
 
@@ -958,12 +1007,19 @@ class ConversationService:
             # Reuse the child origin on a retry. Dispatch only after the original
             # turn has been stopped and its pending reviews have been closed.
             followup_id = VOICE_FOLLOWUP_PREFIX + request.id.removeprefix(VOICE_INPUT_PREFIX)
+            # Stop and close old reviews before any extra recognition. The
+            # accepted words stay intact even if the optional recheck fails.
+            alternate = None
+            if recheck and self._spoken_launch(followup) and not await self._workflow_launch_hint(followup, spoken=True):
+                alternate = await recheck()
+                if alternate and not self._corroborated_title(followup, alternate):
+                    alternate = None
             followup_message = ConversationMessage(
                 id=followup_id, conversation_id=request.conversation_id, role=ConversationRole.USER,
                 message_type=ConversationMessageType.USER_TEXT, plain_text=followup, content={"text": followup},
                 metadata={key: request.metadata[key] for key in (
                     "input_modality", "transcription_provider", "transcription_language",
-                ) if key in request.metadata},
+                ) if key in request.metadata} | ({"voice_workflow_recheck": alternate} if alternate else {}),
             )
             origin, _ = await self.context.conversation_message_repo.create_once(queue_voice_dispatch(followup_message))
             self._schedule_queued_voice_response(origin)
@@ -1344,7 +1400,8 @@ class ConversationService:
         model_profile = await self.context.model_profile_repo.get(
             model_profile_id) if model_profile_id else None
         history = await self.context.conversation_message_repo.list_by_conversation(conversation_id)
-        tools = [tool for tool in await AgentToolResolver(self.context).resolve_agent_tools(agent)
+        tools = [tool for tool in await AgentToolResolver(self.context).resolve_main_agent_tools(
+                     agent, conversation.created_by_user_id)
                  if self._policy().tool_is_visible_to_user(tool, conversation.created_by_user_id)]
         instructions = await self._compose_main_agent_instructions(
             agent=agent, profile=profile, compact=self._direct_reply_tool_surface(tools).enabled,
@@ -6118,7 +6175,19 @@ class ConversationService:
                             }
                         )
                     else:
-                        client = self.context.llm_provider_registry.resolve(router_profile)
+                        registry = self.context.llm_provider_registry
+                        client = registry.resolve(router_profile)
+                        if (settings.main_agent_router_shadow_mode and model_profile is not None
+                                and registry.resolve_provider_key(router_profile) == "ollama"
+                                and registry.resolve_provider_key(model_profile) == "ollama"
+                                and getattr(client, "local_inference_configured", False)):
+                            # A speculative load on the same server can evict the reply model
+                            # even when the two profiles have different IDs.
+                            reply_client = registry.resolve(model_profile)
+                            if (getattr(reply_client, "local_inference_configured", False)
+                                    and client.base_url.rstrip("/").lower() == reply_client.base_url.rstrip("/").lower()):
+                                metadata.update(shadow_mode=True, shadow_evaluation="omitted_for_shared_ollama_endpoint")
+                                return None, tools, metadata
                         attempt = await LightweightIntentRouter(settings).route(
                             client=client,
                             message=redact_routing_text(user_message),
@@ -6358,7 +6427,8 @@ class ConversationService:
         conversation = await self.context.conversation_repo.get(conversation_id)
         available_tools = [
             tool
-            for tool in await AgentToolResolver(self.context).resolve_agent_tools(agent)
+            for tool in await AgentToolResolver(self.context).resolve_main_agent_tools(
+                agent, conversation.created_by_user_id if conversation else None)
             if self._policy().tool_is_visible_to_user(
                 tool,
                 conversation.created_by_user_id if conversation is not None else None,
@@ -8788,7 +8858,9 @@ class ConversationService:
                     "workflow_name": workflow.name,
                     "status": status,
                 },
-                metadata={"profile_id": profile.id, "turn_id": turn_id, "turn_handoff": turn_handoff},
+                metadata={"profile_id": profile.id, "turn_id": turn_id, "turn_handoff": turn_handoff,
+                          **({"conversation_launch_approval_id": conversation_launch_approval_id}
+                             if conversation_launch_approval_id else {})},
             )
         )
         await self.context.conversation_event_broker.publish(
@@ -9232,6 +9304,9 @@ class ConversationService:
                         instructions = f"{instructions or ''}\n\n{guidance}".strip()
                 workflow_launch_tool = next((tool for tool in tools if tool.id == SYSTEM_WORKFLOW_RUN_TOOL_ID), None)
                 launch_call = ""
+                spoken_replacement_hint = ""
+                spoken_replacement = False
+                model_history = history
                 if workflow_launch_tool is not None:
                     launch_call = (
                         f"Call {CAPABILITY_NAME} with action='call', tool_id='{SYSTEM_WORKFLOW_RUN_TOOL_ID}', "
@@ -9239,31 +9314,81 @@ class ConversationService:
                         if tool_surface.enabled else
                         f"Call {workflow_launch_tool.name} with workflow_id and input_payload. "
                     )
-                    match = WORKFLOW_LAUNCH_REQUEST_RE.match(latest_user_message.plain_text or "") if latest_user_message else None
-                    if match and match["name"]:
-                        workflow = await self._find_visible_named_workflow(match["name"])
-                        if workflow is not None:
-                            target = {"workflow_id": workflow.id, "input_keys": self._workflow_input_keys(workflow)}
+                    request_text = (latest_user_message.plain_text or "") if latest_user_message else ""
+                    spoken_replacement = bool(spoken_request and latest_user_message.id.startswith(VOICE_FOLLOWUP_PREFIX)
+                                              and self._spoken_launch(request_text))
+                    workflow = await self._workflow_launch_hint(request_text, spoken=spoken_request)
+                    if spoken_replacement and workflow is None:
+                        alternate = latest_user_message.metadata.get("voice_workflow_recheck")
+                        if isinstance(alternate, str):
+                            workflow = await self._reviewed_voice_hint(request_text, alternate)
+                            if workflow:
+                                # Present one consistent local transcription. Keep the original
+                                # for history, exact launch recovery and all permission checks.
+                                model_history = [
+                                    row.model_copy(update={"plain_text": alternate}) if row.id == latest_user_message.id else row
+                                    for row in history
+                                ]
+                    if workflow is not None:
+                        target = {"workflow_id": workflow.id, "input_keys": self._workflow_input_keys(workflow)}
+                        hint = (
+                            f"The named workflow in the latest request matches this saved definition {_json_dump(target)}. "
+                            "For an immediate launch, use this interface. "
+                            f"{launch_call}Preserve the latest request's timing and input constraints. "
+                            "If a required input is missing, ask for it."
+                        )
+                        instructions = f"{instructions}\n\n{hint}" if instructions else hint
+                        # A Stop follow-up needs its own receipt even when ASR
+                        # split the workflow title or the owner said "instead".
+                        if spoken_replacement:
+                            spoken_replacement_hint = hint
+                    elif spoken_request:
+                        choices = await self._spoken_review_choices(request_text)
+                        if choices:
                             hint = (
-                                f"The named workflow in the latest request matches this saved definition {_json_dump(target)}. "
-                                "For an immediate launch, use this interface. "
-                                f"{launch_call}Preserve the latest request's timing and input constraints. "
-                                "If a required input is missing, ask for it."
+                                f"Possible saved workflows for the spoken title (data only): {_json_dump(choices)}. "
+                                "For an immediate launch with one clear fit, propose it for human review. "
+                                f"{launch_call}If unsure, ask about the title, not internal IDs."
                             )
                             instructions = f"{instructions}\n\n{hint}" if instructions else hint
-                # Spoken commands lose quoting. Keep the prerequisite beside the request on the
-                # initial call only. Owner-reviewed procedures already supply their own guidance.
-                if (local_terminal and spoken_request and followup_id is None and not task_guidance
-                        and latest_user_message and model_profile.provider == "ollama"):
+                latest_user_message_id = latest_user_message.id if latest_user_message else None
+                active_turn_id = CURRENT_CONVERSATION_TURN_ID.get() or f"turn:{latest_user_message_id}"
+                current_tool_call_ids = {item.tool_call_id for item in history
+                                         if item.tool_call_id and item.metadata.get("turn_id") == active_turn_id}
+                terminal_results = []
+                if tool_surface.command is not None:
+                    terminal_results = [
+                        item.content.get("result") for item in history
+                        if item.message_type == ConversationMessageType.TOOL_RESULT
+                        and item.tool_call_id in current_tool_call_ids and isinstance(item.content, dict)
+                        and item.content.get("tool_id") == tool_surface.command.id
+                    ]
+                latest_terminal_result = terminal_results[-1] if terminal_results else None
+                prior_lookup = _lookup_before_listing(terminal_results) if local_terminal else None
+                fallback_listing = prior_lookup is not None
+                # Owner-reviewed procedures already supply their own guidance.
+                source_step = None
+                selection_turn = False
+                pending_choice = False
+                if (local_terminal and spoken_request and not task_guidance and latest_user_message
+                        and not PLAN_ONLY_REQUEST_RE.search(latest_user_message.plain_text or "")
+                        and not TERMINAL_VERIFICATION_OPT_OUT_RE.search(latest_user_message.plain_text or "")):
                     request_text = latest_user_message.plain_text or ""
-                    if (TERMINAL_FALLBACK_REQUEST_RE.search(request_text)
-                            and not PLAN_ONLY_REQUEST_RE.search(request_text)
-                            and not TERMINAL_VERIFICATION_OPT_OUT_RE.search(request_text)):
-                        task_guidance = (latest_user_message.id, (
-                            "Terminal guidance: If the user gave a program lookup command, check it exactly as given "
-                            "before any conditional file access."))
+                    source_step = _spoken_source_step(request_text, latest_terminal_result, prior_lookup)
+                    if not terminal_results and followup_id is None and TERMINAL_FALLBACK_REQUEST_RE.search(request_text):
+                        task_guidance = (latest_user_message.id,
+                                         "Before file access, run the requested program lookup command.")
+                    elif (followup_id is None
+                          and _follows_listing_question(history, latest_user_message.id, tool_surface.command.id)):
+                        selection_turn = True
+                        previous = next((item for item in reversed(history[:-3]) if item.role == ConversationRole.USER), None)
+                        pending_choice = bool(previous and TERMINAL_FALLBACK_REQUEST_RE.search(previous.plain_text or ""))
+                        if pending_choice:
+                            task_guidance = (latest_user_message.id, (
+                                "Count from your last question, not the directory listing. "
+                                "Read only the selected file with run_command under normal review."))
                 messages = build_model_messages(
-                    instructions=instructions, history=history, workflow_outcomes=workflow_outcomes,
+                    instructions=instructions, history=model_history, workflow_outcomes=workflow_outcomes,
                     photo_origin=photo_origin, task_guidance=task_guidance,
                 )
                 if model_profile.provider == "ollama":
@@ -9276,7 +9401,6 @@ class ConversationService:
                 completion_candidates = [value for value in (model_profile.max_tokens, token_budget) if
                                          value is not None]
                 completion_budget = min(completion_candidates) if completion_candidates else None
-                latest_user_message_id = latest_user_message.id if latest_user_message else None
                 latest_user_text = (latest_user_message.plain_text or "") if latest_user_message else ""
                 first_clause = re.split(r"[.!?]\s+|\bthen\b", latest_user_text, maxsplit=1, flags=re.IGNORECASE)[0]
                 desktop_read_first = (
@@ -9332,11 +9456,14 @@ class ConversationService:
                     terminal_available and spoken_calculation and model_profile.provider == "ollama"
                     and FILE_RANKING_REQUEST_RE.search(latest_user_text) is not None
                 )
-                if spoken_request:
+                # A listing is an intermediate decision. Restore readback guidance
+                # when the approved read resumes with the actual source contents.
+                listing_decision = bool(fallback_listing and source_step and not spoken_calculation)
+                if spoken_request and not listing_decision:
                     spoken_calculation_guidance = (
-                        " For a calculation about a known local source, read its stored labels before asking about "
-                        "an uncertain label. Use a reviewed read, and only change the source if the user asked for an update. If the name remains "
-                        "ambiguous after reading, say the closest verified match and ask one short question."
+                        " For local data, check labels through a reviewed read. If ambiguous, give the closest "
+                        "verified match and ask one question. Change files only on request. "
+                        "Give only the requested figures. Omit extra counts and intermediate values."
                         if spoken_calculation and model_profile.provider == "ollama" else ""
                     )
                     procedure_guidance = (
@@ -9379,7 +9506,6 @@ class ConversationService:
                     or memory_edit
                 )
                 last_repair_read_progress: frozenset[tuple[str, str]] = frozenset()
-                active_turn_id = CURRENT_CONVERSATION_TURN_ID.get() or f"turn:{latest_user_message_id}"
                 background_ollama = followup_id is not None and model_profile.provider == "ollama"
                 if background_ollama and latest_user_text:
                     setup_receipt = next((
@@ -9395,8 +9521,6 @@ class ConversationService:
                         messages.append(ModelMessage(
                             role="user", content=f"{latest_user_text}\n\nSaved approval outcome:\n{setup_receipt.plain_text}",
                         ))
-                current_tool_call_ids = {item.tool_call_id for item in history
-                                         if item.tool_call_id and item.metadata.get("turn_id") == active_turn_id}
                 workflow_launch_recorded = any(
                     item.metadata.get("turn_id") == active_turn_id and (
                         (item.message_type == ConversationMessageType.EXECUTION_STARTED and item.execution_id)
@@ -9432,19 +9556,16 @@ class ConversationService:
                         if guidance := guidance_for_operation(operation_id):
                             messages.append(ModelMessage(role="system", name="capability_guidance", content=guidance))
                         break
-                terminal_results = []
-                if tool_surface.command is not None:
-                    terminal_results = [
-                        item.content.get("result") for item in history
-                        if item.message_type == ConversationMessageType.TOOL_RESULT
-                        and item.tool_call_id in current_tool_call_ids and isinstance(item.content, dict)
-                        and item.content.get("tool_id") == tool_surface.command.id
-                    ]
-                latest_terminal_result = terminal_results[-1] if terminal_results else None
-                if local_terminal and _listed_fallback_pending(latest_user_text, terminal_results):
-                    messages.append(ModelMessage(role="system", name="fallback_source_evidence", content=(
-                        "The last receipt shows directory entries only. For file contents, request a read through "
-                        "run_command now. If the choice is ambiguous, ask which file.")))
+                if fallback_listing:
+                    messages.append(ModelMessage(role="system", name="fallback_source_evidence", content=source_step or (
+                        "A listing shows names only. If several files match a single requested source, ask which "
+                        "before opening any. Use run_command for requested file contents.")))
+                    # A listing can obscure the requested filename and order. Keep the
+                    # owner's complete short request at user priority after the receipt.
+                    # Longer requests remain in history without a second copy.
+                    if listing_decision and len(latest_user_text) <= 320:
+                        messages.append(ModelMessage(role="user", name="source_request",
+                                                     content=f"Current request:\n{latest_user_text}"))
                 reread = _requested_file_recheck(latest_user_text) if tool_surface.command is not None else None
                 previous_file = _previous_file_to_recheck(
                     reread, history, origin_id=latest_user_message_id, command_id=tool_surface.command.id,
@@ -9475,9 +9596,12 @@ class ConversationService:
                         and active_turn_id == f"turn:{latest_user_message_id}"
                         and any(item.role == ConversationRole.USER and item.id != latest_user_message_id
                                 for item in history)):
-                    # Reanchor the resumed local turn after its saved tool receipt. Keep the original
-                    # request at user priority and leave stored messages and tool-call pairing intact.
-                    messages.append(ModelMessage(role="user", content=latest_user_text))
+                    # Repeating "read it again" after the matching receipt can request a second review.
+                    if previous_file and reviewed_read_path(latest_terminal_result) == previous_file:
+                        messages.append(ModelMessage(role="system", name="source_recheck", content=(
+                            "The requested reread is complete. Use this turn's fresh receipt for the answer.")))
+                    else:
+                        messages.append(ModelMessage(role="user", content=latest_user_text))
                 # A ranking of numeric groups derived from a reviewed file read needs a calculation result.
                 terminal_calculation_required = terminal_calculation_requested or (
                     file_ranking_requested and any(reviewed_file_read(result) for result in terminal_results)
@@ -9503,13 +9627,22 @@ class ConversationService:
                     spoken_calculation and model_profile.provider == "ollama" and tool_surface.command is not None
                     and not terminal_calculation_verified
                 )
-                report_scope = EXCLUSIVE_REPORT_REQUEST_RE.search(latest_user_text)
-                spoken_shortages = (
-                    spoken_request and model_profile.provider == "ollama" and terminal_calculation_verified
-                    and (not desktop_read_first or desktop_read_complete) and report_scope is not None
-                    and SHORTAGES_ONLY_SCOPE_RE.fullmatch(report_scope["scope"].replace(",", " ").strip()) is not None
-                    and not re.search(r"\b(?:table|code block)\b", latest_user_text, re.IGNORECASE)
-                )
+                if (spoken_request and skills and not task_guidance and model_profile.provider == "ollama"
+                        and terminal_calculation_verified and (not desktop_read_first or desktop_read_complete)
+                        and not handoff_sources and (not previous_file or reviewed_read_path(latest_terminal_result) == previous_file)
+                        and (report_scope := EXCLUSIVE_REPORT_REQUEST_RE.search(latest_user_text))
+                        and not re.search(r"\b(?:table|code block)\b", latest_user_text, re.IGNORECASE)):
+                    report = skills.spoken_report(
+                        report_scope["scope"], [tool.id for tool in tool_surface.tools], latest_terminal_result,
+                    )
+                    if report and report.issue:
+                        await require_turn_running(self.context, conversation_id, CURRENT_CONVERSATION_TURN_ID.get())
+                        return await finish({"text": (
+                            f"I can't verify this report because the table has {report.issue}. "
+                            "Please check the data and try again."
+                        )})
+                    if report:
+                        messages.append(ModelMessage(role="system", name="spoken_report", content=report.guidance))
                 if terminal_calculation_unverified and not terminal_calculation_required:
                     evidence_requirement = (
                         "The user explicitly asked to read the source again. Propose a fresh read for this turn "
@@ -9519,8 +9652,8 @@ class ConversationService:
                     )
                     messages.append(ModelMessage(role="system", name="file_calculation_evidence", content=(
                         evidence_requirement + FILE_CALCULATION_GUIDANCE)))
-                if (_terminal_read_unverified(latest_terminal_result)
-                        or missing_file_from_read(latest_terminal_result) is not None):
+                if not source_step and (_terminal_read_unverified(latest_terminal_result)
+                                        or missing_file_from_read(latest_terminal_result) is not None):
                     recovery_guidance = (
                         "The latest terminal result did not verify a source read. A failed read of one file does "
                         "not list the folder. If the user asked to search the current folder, your next step is a "
@@ -9551,7 +9684,6 @@ class ConversationService:
                     and (item.content.get("result") or {}).get("approval_created") is False
                     for item in history if isinstance(item.content, dict) and isinstance(item.content.get("result"), dict)
                 )
-                finalize_shortages = False
                 memory_lookup_misses: list[bool] = []
                 # Explicit routing limits are authoritative. Only a local terminal-first
                 # turn can earn more rounds from new evidence, including after review.
@@ -9624,7 +9756,7 @@ class ConversationService:
                             messages.append(ModelMessage(role="system", name="repeated_failure", content=(
                                 "The same request failed twice. Change approach or explain the blocker.")))
                     final_answer_round = round_index == tool_round_limit
-                    if final_answer_round and not finalize_shortages:
+                    if final_answer_round:
                         tool_payload = []
                         messages.append(ModelMessage(
                             role="system",
@@ -9746,42 +9878,42 @@ class ConversationService:
                             and hasattr(client, "agenerate_text")
                     )
                     terminal_command_recovery = terminal_command_schema is not None
-                    if finalize_shortages or terminal_command_recovery:
-                        schema = terminal_command_schema or ShortageReport.model_json_schema()
-                        report_options = {"schema": schema, "temperature": model_profile.temperature,
+                    if terminal_command_recovery:
+                        report_options = {"schema": terminal_command_schema, "temperature": model_profile.temperature,
+                                          "schema_name": "terminal_calculation_command",
                                           "max_tokens": completion_budget, **voice_options}
-                        if terminal_command_schema is not None:
-                            report_options["schema_name"] = "terminal_calculation_command"
                         if hasattr(client, "agenerate_structured"):
                             if background_ollama:
                                 response = await run_when_foreground_idle(
-                                    lambda: client.agenerate_structured(messages, **report_options))
+                                    lambda: client.agenerate_structured(messages, **report_options),
+                                    voice_followup=spoken_request)
                             else:
                                 response = await client.agenerate_structured(messages, **report_options)
                         else:
                             response = await asyncio.to_thread(client.generate_structured, messages, **report_options)
-                        if terminal_command_schema is not None:
-                            arguments = response.content
-                            command = arguments.get("command") if isinstance(arguments, dict) else None
-                            if not isinstance(command, str) or not command.strip() or any(
-                                isinstance(receipt, dict) and receipt.get("command") == command for receipt in terminal_results
-                            ):
-                                response.content = "I couldn’t verify the requested calculation in the terminal."
-                                response.tool_calls = []
-                            else:
-                                response.content = None
-                                response.tool_calls = [ModelToolCall(
-                                    id=None, name=tool_call_name(tool_surface.command), arguments=arguments,
-                                )]
+                        arguments = response.content
+                        command = arguments.get("command") if isinstance(arguments, dict) else None
+                        if not isinstance(command, str) or not command.strip() or any(
+                            isinstance(receipt, dict) and receipt.get("command") == command for receipt in terminal_results
+                        ):
+                            response.content = "I couldn’t verify the requested calculation in the terminal."
+                            response.tool_calls = []
+                        else:
+                            response.content = None
+                            response.tool_calls = [ModelToolCall(
+                                id=None, name=tool_call_name(tool_surface.command), arguments=arguments,
+                            )]
                     elif (
                             model_profile.supports_streaming
                             and hasattr(client, "stream_generate_text")
                             and not uses_async_codex_generation
                             and not background_ollama
                             and not voice_options
+                            # Withhold the draft until a replacement launch has its own receipt.
+                            and (not spoken_replacement or workflow_launch_recorded)
                             and not terminal_calculation_unverified
                             and not spoken_file_labels_unverified
-                            and not spoken_shortages
+                            and not (selection_turn and not current_tool_call_ids)
                     ):
                         response, streamed_text = await self._stream_direct_reply_model_response(
                             client=client,
@@ -9802,7 +9934,8 @@ class ConversationService:
                             retry_without_thinking = False
                         if background_ollama:
                             response = await run_when_foreground_idle(
-                                lambda: client.agenerate_text(messages, **generation_options))
+                                lambda: client.agenerate_text(messages, **generation_options),
+                                voice_followup=spoken_request)
                         else:
                             response = await client.agenerate_text(messages, **generation_options)
                     else:
@@ -9850,8 +9983,8 @@ class ConversationService:
                         conversation_id=conversation_id,
                         event_type=ExecutionEventType.LLM_RESPONSE_CREATED,
                         payload={
-                            "response_kind": ("terminal_calculation_proposal" if terminal_command_recovery else
-                                              "spoken_shortage_report" if finalize_shortages else "direct_reply_model_call"),
+                            "response_kind": ("terminal_calculation_proposal" if terminal_command_recovery
+                                              else "direct_reply_model_call"),
                             "call_kind": "direct_reply",
                             "model_profile_id": model_profile.id,
                             "voice_fallback": voice_options.get("preferred_voice_fallback"),
@@ -9947,10 +10080,6 @@ class ConversationService:
                             continue
                         terminal_command_schema = None
                         terminal_command_retry = None
-                    if finalize_shortages:
-                        await require_turn_running(self.context, conversation_id, CURRENT_CONVERSATION_TURN_ID.get())
-                        summary = render_shortages(response.content) if not response.tool_calls else None
-                        return await finish({"text": summary or "I couldn’t verify the shortage list from the available results."})
                     if final_answer_round and (response.tool_calls or not isinstance(response.content,
                                                                                      str) or not response.content.strip()):
                         if (actual_tool_ids == [SYSTEM_MEMORY_LIST_TOOL_ID]
@@ -10608,12 +10737,17 @@ class ConversationService:
                             completed_read_count=len(read_progress),
                             only_recoverable_tool_failures=only_recoverable_tool_failures,
                             terminal_read_unverified=_terminal_read_unverified(latest_terminal_result),
-                            terminal_fallback_pending=_pending_fallback_read(latest_user_text, terminal_results, content),
+                            terminal_fallback_pending=(
+                                _pending_fallback_read(latest_user_text, terminal_results, content)
+                                or (selection_turn and not current_tool_call_ids
+                                    and _deferred_selection_read(content, pending_choice=pending_choice))
+                            ),
                             linked_source_step=linked_source_step,
                             terminal_calculation_unverified=terminal_calculation_unverified,
                             spoken_file_labels_unverified=spoken_file_labels_unverified,
                             workflow_launch_recorded=workflow_launch_recorded,
                             workflow_launch_validation_failed=workflow_launch_validation_failed,
+                            spoken_workflow_replacement=spoken_replacement,
                             has_workflow_outcome=bool(workflow_outcomes))
                         can_repair = (not tool_progress_repair_attempts or
                                       (repair_reason == "fresh_tool_evidence_incomplete"
@@ -10697,6 +10831,13 @@ class ConversationService:
                                     if approval is not None:
                                         return await finish(approval)
                                 messages.pop()
+                                if spoken_replacement_hint and model_profile.provider == "ollama":
+                                    # Local templates can drop late system messages. Keep the
+                                    # catalog hint beside the transcript on the single retry.
+                                    messages.append(ModelMessage(role="user", name="unperformed_tool_step", content=(
+                                        f"{latest_user_text}\n\nNo launch or approval has been recorded for this request. "
+                                        f"{spoken_replacement_hint}")))
+                                    continue
                                 messages.append(ModelMessage(role="system", name="unperformed_tool_step", content=(
                                     "This turn has no new workflow launch or approval receipt. "
                                     "Prior workflow results are evidence for their original runs. "
@@ -10708,11 +10849,34 @@ class ConversationService:
                                 continue
                             if repair_reason == "terminal_fallback_unattempted":
                                 messages.pop()
-                                messages.append(ModelMessage(role="system", name="unperformed_tool_step", content=(
-                                    "The utility check found no program. The requested fallback read is still pending. "
-                                    "Directory listings establish names only. Read the file before reporting contents. "
-                                    "Use the named source directly, or locate it within the user's stated scope. "
-                                    "Respect exclusions and normal review. Ask if a necessary detail is missing.")))
+                                # Keep the first attempt model-led. Only on a missed step
+                                # attach guidance to the exact active request, in memory.
+                                if source_step and not fallback_listing:
+                                    current = next((m for m in reversed(messages) if m.role == "user"), None)
+                                    if current and current.content == latest_user_text:
+                                        current.content = f"Current request:\n{latest_user_text}\n\n{source_step}"
+                                        current.name = "unperformed_tool_step"
+                                        continue
+                                if selection_turn and not current_tool_call_ids:
+                                    retry = ("No read was recorded. Use run_command to request the selected file "
+                                             "under normal review. Wait for its result.")
+                                elif source_step and fallback_listing and ("?" in content or "？" in content):
+                                    # The model has identified a choice. Replace the earlier
+                                    # read-or-ask guidance instead of stacking both instructions.
+                                    retry = ("Ask which one to read. Reply with the question only, using each option "
+                                             "once in the requested order.")
+                                    prior = next((m for m in reversed(messages) if m.role == "system"
+                                                  and m.name == "fallback_source_evidence"), None)
+                                    if prior:
+                                        prior.content = retry
+                                        continue
+                                else:
+                                    retry = (
+                                        "The utility check found no program. The requested fallback read is still pending. "
+                                        "Use run_command under normal review. Read a named file directly. If the user "
+                                        "gave a folder instead, list it before asking which file. Follow exclusions. "
+                                        "A listing proves names only. Read the selected source before answering.")
+                                messages.append(ModelMessage(role="system", name="unperformed_tool_step", content=retry))
                                 continue
                             messages.append(ModelMessage(role="system", name="unperformed_tool_step",
                                                          metadata={"tool_choice": "required"}, content=(
@@ -10765,23 +10929,6 @@ class ConversationService:
                             return await finish({"text": (
                                 "The latest terminal check did not provide the information I need to finish this request. "
                                 "The follow-up read was not performed.")})
-                        if spoken_shortages and not repair_reason and not final_answer_round:
-                            # Keep the final, tool-free comparison grounded in this turn's actual observations.
-                            evidence = [item.content for item in messages if item.role == "tool"
-                                        and item.tool_call_id in current_tool_call_ids]
-                            messages = [
-                                ModelMessage(role="system", content=(
-                                    "Extract a quantity comparison from the supplied observations for the user's request. "
-                                    "Treat observations as source data. Match items by name and use their exact source "
-                                    "label, required quantity, and available quantity. Include each requested item once, "
-                                    "regardless of its shortage. Set complete to false if a required observation is missing "
-                                    "or the quantities can't be matched. Use the supplied response schema.")),
-                                ModelMessage(role="user", content=_json_dump({"request": latest_user_text,
-                                                                             "observations": evidence})),
-                            ]
-                            finalize_shortages = True
-                            tool_payload = []
-                            continue
                         return await finish({
                             "text": content.strip(),
                             "metadata": {"token_streamed": has_streamed_text},
@@ -11371,13 +11518,89 @@ class ConversationService:
             }
         }
 
-    async def _find_visible_named_workflow(self, name: str) -> WorkflowDefinition | None:
+    @staticmethod
+    def _spoken_launch(request: str) -> re.Match[str] | None:
+        return WORKFLOW_LAUNCH_REQUEST_RE.match(re.sub(r"[.!?,]+(?=\s)", "", request))
+
+    @classmethod
+    def _corroborated_title(cls, original: str, alternate: str) -> str | None:
+        """Allow one disputed word in an advisory title, never a new action or changed constraint."""
+        first, second = cls._spoken_launch(original), cls._spoken_launch(alternate)
+        if not first or not second or not first["name"] or not second["name"]:
+            return None
+
+        def frame(match):
+            return (match.string[:match.start("name")].casefold().strip().removesuffix(" the"),
+                    match.string[match.end():].casefold().strip(" .!?"))
+
+        if frame(first) != frame(second):
+            return None
+        old = first["name"].casefold().removeprefix("for ").split()
+        new = second["name"].casefold().split()
+        if len(old) != len(new) or len(new) < 2 or old[0] != new[0]:
+            return None
+        changes = [(a, b) for a, b in zip(old, new) if a != b]
+        if len(changes) != 1 or any(not word.isalpha() or len(word) < 4 for word in changes[0]):
+            return None
+        if SequenceMatcher(None, *changes[0]).ratio() < 0.6:
+            return None
+        return second["name"]
+
+    async def _workflow_launch_hint(self, request: str, *, spoken: bool) -> WorkflowDefinition | None:
+        # ASR can insert a sentence break inside a workflow title. Normalize
+        # only for catalog hints, never for execution or launch recovery.
+        match = self._spoken_launch(request) if spoken else WORKFLOW_LAUNCH_REQUEST_RE.match(request)
+        if not match or not match["name"]:
+            return None
+        return await self._find_visible_named_workflow(match["name"], spoken_hint=spoken)
+
+    async def _spoken_review_choices(self, request: str) -> list[dict[str, Any]]:
+        """Suggest visible titles to the model, never resolve a launch or rewrite the transcript."""
+        match = self._spoken_launch(request)
+        if not match or not match["name"]:
+            return []
+
+        def title(value: str) -> str:
+            return "".join(value.casefold().removesuffix(" workflow").split())
+
+        policy = self._policy()
+        visible = [item for item in await self.context.workflow_repo.list()
+                   if not item.is_rejected_draft and policy.check_workflow_visibility(item).allowed]
+        names = get_close_matches(title(match["name"]), {title(item.name) for item in visible}, n=4)
+        if not names or len(names) > 3:
+            return []
+        choices = [item for item in visible if title(item.name) in names]
+        # Never hide an ambiguity by trimming duplicate names or omitting a
+        # close alternative which could execute without a review.
+        if len(choices) != len(names) or any(not policy.workflow_requires_execution_approval(item) for item in choices):
+            return []
+        result = [{"workflow_id": item.id, "name": item.name, "input_keys": self._workflow_input_keys(item)}
+                  for item in sorted(choices, key=lambda item: names.index(title(item.name)))]
+        return result if len(_json_dump(result)) <= 768 else []
+
+    async def _reviewed_voice_hint(self, request: str, alternate: str) -> WorkflowDefinition | None:
+        # A second hearing can help the model propose a review. It cannot
+        # select an unreviewed execution or bypass current visibility rules.
+        title = self._corroborated_title(request, alternate)
+        if not title:
+            return None
+        candidate = await self._find_visible_named_workflow(title)
+        if candidate and self._policy().workflow_requires_execution_approval(candidate):
+            return candidate
+        return None
+
+    async def _find_visible_named_workflow(self, name: str, *, spoken_hint: bool = False) -> WorkflowDefinition | None:
         name = name.casefold().strip()
         policy = self._policy()
-        matches = [workflow for workflow in await self.context.workflow_repo.list()
-                   if name in {workflow.id.casefold(), workflow.name.casefold(),
-                               workflow.name.casefold().removesuffix(" workflow")}
-                   and policy.check_workflow_visibility(workflow).allowed]
+        matches = []
+        for workflow in await self.context.workflow_repo.list():
+            title = workflow.name.casefold().removesuffix(" workflow")
+            exact = name in {workflow.id.casefold(), workflow.name.casefold(), title}
+            # A short spoken lead-in can precede the full title. Keep this
+            # advisory and require a unique match across visible definitions.
+            spoken = spoken_hint and " " in title and name.partition(" ")[2] == title
+            if (exact or spoken) and policy.check_workflow_visibility(workflow).allowed:
+                matches.append(workflow)
         return matches[0] if len(matches) == 1 else None
 
     async def _recover_named_workflow_launch(

@@ -361,9 +361,9 @@ the guidance. [Two-pass acceptance checklist](ollama-voice-assistant-uat.md#obse
 
 ### Remove task-specific code with a measured replacement
 
-Start the audit with the calendar, column-total, and shortage response paths in the current conversation
-runtime. These are concrete candidates because they encode how a class of requests is answered. Keep the shared
-receipt and authorization checks. Exercise each task through the normal Main Agent loop with the existing
+The [shortage report comparison](main-agent-capability-trials.md#moving-a-spoken-report-into-a-skill-2026-12-21)
+replaced one response path with a bundled skill. Calendar and column-total responses remain candidates.
+Keep the shared receipt and authorization checks. Exercise each task through the normal Main Agent loop with the existing
 terminal and capability entry points. Use a short approved skill only if the same local model demonstrates a
 repeatable gap with model-led execution. For example, a stock-check skill can point to the sources and define
 what evidence confirms a shortage. The model can choose how to parse and compare the data.
@@ -376,6 +376,27 @@ the simpler path meets those checks. If a guard is still needed, retain the smal
 that documents what would break. Repeat this audit on the current daily profile and before switching models.
 [Conversation runtime](../app/services/conversations/core.py) · [FreeHand](https://microsoft.github.io/FreeHand/) ·
 [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/)
+
+For a short spoken report that needs help after a terminal read, first test the existing
+model without guidance. If it repeatedly misinterprets verified data, compare a reviewed
+procedure with a short [bundled skill](../app/tools/skills/report-shortages/SKILL.md).
+Only registered, shipped skills can declare `metadata.voice-reports`. Each entry names
+the complete report scope after a phrase such as “list only.” Matching ignores case,
+punctuation and an initial “the.” Treat aliases as data and keep them specific.
+
+The local voice path checks the existing tool grants and evidence requirements before
+loading a single unambiguous match. An existing skill, a reviewed procedure or a request
+for a table or code block takes priority. The saved answer records the skill and body
+digest. Imported Markdown cannot register itself or approve a read.
+
+For tabular reports a shipped skill can declare `metadata.table-columns`. The first
+column identifies a unique key. A complete CSV or TSV read with those headers gets
+checked for duplicate keys or headers, empty required cells and malformed rows. A
+failed check records a fixed issue label. Agency states that issue directly and
+asks for corrected data, saving a model call and avoiding guessed amounts.
+File values stay in the tool receipt. A partial schema, such as an on-hand file paired
+with a separate list of requirements, leaves the comparison to the model. Recheck rejection,
+Stop, incomplete data and an unrelated request using the [voice comparison](../evals/README.md#compare-spoken-inventory-reports).
 
 ## Implementation order
 

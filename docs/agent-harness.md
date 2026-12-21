@@ -2050,6 +2050,15 @@ come from the same successful, complete `cat` or `Get-Content -LiteralPath` rece
 an empty or truncated result, or contents from a different file cannot verify the handoff. Recovery can still
 use the authorized terminal operations before the final read. Use dependency evidence rules to carry the
 verified fields into downstream output.
+
+When the caller selects the exact file, add `"input_path_field": "file"` to that rule and declare
+`file` as a string in the task input schema. Pass an absolute path. Agency compares it with the
+command's recorded path, using the terminal working directory for relative reads. The output must
+carry that full path. Reading a guide or an unrelated file leaves the requirement open. A missing
+or relative input cannot verify a result. This is a path check on the recorded command, without
+resolving symlinks or changing file permissions. Leave the field out for tasks that can discover
+an alternate source, such as a copy in an archive.
+
 A conversation-launched workflow with this failure tells the user that the required input file was missing
 and points to Workflow Runs for a retry. The Main Agent can explain the failure in a follow-up using the
 saved outcome for that conversation and owner. For a request such as “run the same check again,”
@@ -2070,6 +2079,19 @@ After an API restart, conversation history and event replay recover missing work
 messages from the saved launch and its owner-scoped execution. A stable message ID keeps concurrent
 reads from creating duplicate completion messages.
 [SQL restart trial](main-agent-capability-trials.md#recovering-delegated-voice-reviews-after-an-api-restart-2026-12-13)
+
+When a native task declares `depends_on_task_ids`, the model gets those tasks' outputs
+in `runtime_context.dependency_outputs`. The same outputs supply the context for its
+memory search. The runtime keeps the original receipts for review and validation.
+It leaves run-wide tool history out of the downstream prompt and its compaction summary.
+For example, a reporting step can use the verified location and source without replaying
+the failed lookup, directory listing and guide that helped the reader find them.
+
+The task still receives the workflow input and non-approval wait results. Prior approval
+records stay on the execution. To include them in the prompt, declare `wait_resolutions`
+in the task input schema's top-level `properties` or `required`. Tasks without declared
+dependencies retain the existing run context. Dependency selection controls prompt
+context. Review tool grants, shared memory and workflow inputs separately.
 
 Use `metadata.required_dependency_evidence` on a native task when a downstream result must preserve a verified
 title, citation, or other value from an earlier task. Declare the source task in `depends_on_task_ids` and the

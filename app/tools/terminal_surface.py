@@ -114,12 +114,16 @@ class TerminalToolSurface:
                 "agency.tool.workspace.verify": "agency.tool.workspace.verify (candidate_name)",
             }
             routes = "; ".join(hint for tool_id, hint in entry_points.items() if tool_id in self.capabilities)
+            modules = sorted({tool.id.split(".")[1] for tool in self.capabilities.values()
+                              if tool.implementation.target == "agency.system.managed_module"
+                              and re.fullmatch(r"module\.[a-z0-9_]+\.[a-z0-9_]+", tool.id)})
             payload.append({"type": "function", "function": {
                 "name": CAPABILITY_NAME,
                 "description": (
                     'Search authorized operations by keywords or exact ID for schemas. Search "skills" for reviewed procedures, "agency" for groups, '
                     "* for all (including MCP), offset=next_offset to page. Call with tool_id and JSON arguments. "
                     "Reviews apply."
+                    + (f' Search "module" for installed tools ({", ".join(modules)}).' if modules else "")
                     + (' For repo edits, search "skill:local-coding-workflow".' if self.command else "")
                     + (f" {routes}" if routes else "")
                 ),

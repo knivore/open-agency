@@ -13,11 +13,13 @@ from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from app.services.piper_speech import PiperReplyVoice, configured_piper_voice
 from app.services.recorded_speech import (
-    _load_transcription_model, _transcribe_windows, TranscriptionUnavailable, UnclearSpeech, preview_recording,
+    _load_transcription_model, _transcribe_windows, RecordingTranscript, TranscriptionUnavailable, UnclearSpeech,
+    faster_speech_copy, prepare_overlap_audio, reduce_playback_tail,
+    preview_recording,
     speakable_reply, spell_saved_reply, synthesize_reply, transcribe_recording, warm_local_transcription_model,
 )
 from app.services.streamed_speech import (
@@ -128,6 +130,419 @@ class PiperStandbyTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RecordedSpeechTests(unittest.TestCase):
+    def test_echo_matches_spoken_filenames_and_a_repeated_recognition_error(self):
+        from app.services.conversations.voice_interruption import _echo
+
+        reply = "I found two plans in this folder. `trip-plan-north.txt` and `trip-plan-south.txt`. Which one?"
+        spoken = speakable_reply(reply).replace("plan dash", "time dash")
+        self.assertTrue(_echo(spoken, reply))
+        self.assertFalse(_echo("The south one please.", reply))
+        self.assertFalse(_echo("Hey Jarvis, stop.", reply))
+
+    def test_echo_matches_transcribed_filename_separators_without_swallowing_a_correction(self):
+        from app.services.conversations.voice_interruption import _echo
+
+        reply = "I found `trip-plan_north.txt` and `trip-plan_south.txt`. Which one should I read?"
+        transcript = "I found trip-plan_north text file and trip-plan_south text file. Which one should I read?"
+        self.assertTrue(_echo(transcript, reply))
+        self.assertFalse(_echo("Read trip-plan_south text file instead.", reply))
+        self.assertFalse(_echo(transcript + " No, stop.", reply))
+
+    def test_long_replay_with_combined_transcription_changes_preserves_new_speech(self):
+        from app.services.conversations.voice_interruption import _echo
+
+        for pair, transcript in (
+            (("`1-trip-plan-north.txt`", "`2-trip-plan-south.txt`"),
+             "The search finished. I found two plans in the current folder. One dash trip dash time dash north text file. "
+             "Two dash trip dash time dash south text file. Which one should I use for the pickup?"),
+            (("`trip-plan-north.txt`", "`trip-plan-south.txt`"),
+             "The search finished. I've found two plans in the current folder. Trip-plan-north text file. "
+             "Trip-plan-south text file. Which one should I use for the pickup?"),
+        ):
+            reply = (f"The search finished. I found two plans in the current folder. {pair[0]}. {pair[1]}. "
+                     "Which one should I use for the pickup?")
+            self.assertTrue(_echo(transcript, reply))
+            self.assertFalse(_echo("Stop. " + transcript, reply))
+            self.assertFalse(_echo(transcript + " Actually, the second one.", reply))
+            if "dash" in transcript:
+                replay = transcript.replace("in the current", "in a current")
+                self.assertTrue(_echo(replay, reply))
+                self.assertFalse(_echo("Stop. " + replay, reply))
+                self.assertFalse(_echo(replay + " Read the first.", reply))
+                self.assertFalse(_echo(replay.replace("time dash north", "plan dash west"), reply))
+
+    def test_overlap_recheck_keeps_commands_and_requires_a_better_matching_word(self):
+        from app.services.conversations.voice_interruption import recognize_overlap
+
+        clip = mono_wav([820] * 1000)
+        question = "Which file?\n- plan-red.txt\n- plan-blue.txt\nWhich should I use?"
+        def heard(text, score=-0.5):
+            return RecordingTranscript(text, "en", "faster-whisper", score)
+
+        for phrase in ("Stop.", "Hey Jarvis, stop.", "Hey Jarvis, read that again.", "Stop and read the other."):
+            decoder = Mock(return_value=heard(phrase))
+            self.assertEqual(recognize_overlap(decoder, clip, reply=question, name="Jarvis").text, phrase)
+            decoder.assert_called_once_with(clip)
+        original = heard("The read one, please.")
+        for answer, expected in (
+            (heard("The red one, please.", -0.3), "The red one, please."),
+            (heard("The red one, please.", -0.6), original.text),
+            (heard("The green one, please.", -0.3), original.text),
+            (heard("Red read one, please.", -0.3), original.text),
+            (heard("The red two, please.", -0.3), original.text),
+            (TranscriptionUnavailable(), original.text),
+            (None, original.text),
+        ):
+            decoder = Mock(side_effect=[original, answer])
+            self.assertEqual(recognize_overlap(decoder, clip, reply=question, name="Jarvis").text, expected)
+        decoder = Mock(side_effect=[heard("The red one, please."), heard("The blue one, please.", -0.1)])
+        self.assertEqual(recognize_overlap(decoder, clip, reply=question, name="Jarvis").text, "The red one, please.")
+
+    def test_filtered_overlap_can_flag_an_uncertain_listener_but_never_supply_the_choice(self):
+        from app.services.conversations.voice_interruption import recognize_overlap
+
+        recording = mono_wav([900] * 35200)
+        filtered = mono_wav([500] * 35200)
+        for heard, alternate, uncertain in (
+            ("Turn it north please", "Sam, north please", True),
+            ("The fourth one please", "The north one please", False),
+            ("The south one please", "Sam, north please", False),
+        ):
+            first = RecordingTranscript(heard, "en", "test", -0.5)
+            decoder = Mock(side_effect=[first, RecordingTranscript(alternate, "en", "test", -0.4)])
+            with patch("app.services.conversations.voice_interruption.remove_playback_echo",
+                       side_effect=[recording, filtered]) as remove:
+                result = recognize_overlap(decoder, recording, reply="North or south?", name="Jarvis",
+                                           playback=(16000, recording[44:]))
+            self.assertTrue(remove.call_args.kwargs["dictation_retry"])
+            self.assertIs(decoder.call_args.args[0], filtered)
+            self.assertEqual(result.text, heard)
+            self.assertEqual(result.uncertain_addressee, uncertain)
+
+    def test_speed_recheck_is_bounded_and_preserves_the_original(self):
+        samples = [900, -600, 300, -300] * 8800
+        source = mono_wav(samples)
+        with wave.open(io.BytesIO(faster_speech_copy(source))) as audio:
+            self.assertEqual((audio.getframerate(), audio.getnframes()), (16000, 32000))
+            self.assertEqual(struct.unpack("<hh", audio.readframes(2)), (900, -510))
+        self.assertEqual(source, mono_wav(samples))
+        for clip in (b"RIFF" + bytes(65000), mono_wav([0] * 31999), mono_wav([0] * 128001)):
+            self.assertIsNone(faster_speech_copy(clip))
+
+    def test_address_recovery_requires_two_recognizers_and_a_local_judge(self):
+        from app.services.conversations.voice_interruption import classify_overlap, recognize_overlap, recheck_directed_request
+
+        clip = mono_wav([600] * 48000)
+        body = "read just the final two words on this card, spring garden."
+        first = RecordingTranscript("Blue Jay, " + body, "en", "test", -0.43)
+        verified = RecordingTranscript("Hey Blue Jay, " + body, "en", "test", -0.25)
+
+        def recognize(result, audio=clip):
+            return recognize_overlap(Mock(return_value=result), audio, reply="Your route.", name="Blue Jay",
+                                     hotwords="Blue Jay.", language="en", interruption=True)
+
+        with patch("app.services.conversations.voice_interruption.recheck_address_audio") as retry:
+            for line in ("Hey Blue Jay, " + body, "Blue Jay, stop and " + body,
+                         "I asked Blue Jay to " + body, "Blue Jay.", "Blue Jay, repeat that."):
+                original = RecordingTranscript(line, "en", "test", -0.4)
+                self.assertIs(recognize(original), original)
+            for audio in (mono_wav([1] * 32000), mono_wav([1] * 128001)):
+                self.assertIs(recognize(first, audio), first)
+            retry.assert_not_called()
+            retry.return_value = verified
+            result = recognize(first)
+            self.assertTrue(result.recovered_address)
+            self.assertEqual(result.text, verified.text)
+            retry.assert_called_once_with(clip, language="en", hotwords="Blue Jay.")
+            self.assertEqual(asyncio.run(classify_overlap(None, text=result.text, name="Blue Jay",
+                                                           reply="Your route.", recovered_address=True)), "ignore")
+            decoder = Mock()
+            self.assertIs(recheck_directed_request(decoder, clip, result, name="Blue Jay"), result)
+            decoder.assert_not_called()
+            for text in ("Hey Alex, " + body, "Blue Jay, " + body, "Hey Blue Jay, stop and " + body,
+                         verified.text.replace("read", "send"), verified.text.replace("spring garden", "green meadow"),
+                         verified.text.replace("spring", "12"), verified.text.replace("spring", "never")):
+                retry.return_value = RecordingTranscript(text, "en", "test", -0.2)
+                self.assertIs(recognize(first), first)
+            for candidate in (None, RecordingTranscript(verified.text, "en", "test", -0.5),
+                              RecordingTranscript(verified.text, "fr", "test", -0.1)):
+                retry.return_value = candidate
+                self.assertIs(recognize(first), first)
+            # A single close word may differ on a long utterance. A number
+            # or negation elsewhere in the request still rules out the edit.
+            for qualifier in ("the", "the 12", "not the"):
+                line = f"Blue Jay, please read back only {qualifier} last words on this card, spring garden."
+                original = RecordingTranscript(line, "en", "test", -0.43)
+                alternate = "Hey " + line.replace("garden", "gardens")
+                retry.return_value = RecordingTranscript(alternate, "en", "test", -0.21)
+                self.assertEqual(recognize(original).text, alternate if qualifier == "the" else line)
+
+    def test_mixed_stop_correction_needs_unprompted_agreement_and_a_local_judge(self):
+        from app.services.conversations import voice_interruption as voice
+
+        clip = mono_wav([600] * 48000)
+        clean = mono_wav([300] * 48000)
+        playback = (16000, b"reference")
+        name = "Blue Jay"
+        original = RecordingTranscript("Strange Blue Jay. Stop and run the train chat workflow instead.", "en", "test", -0.5)
+        candidate = RecordingTranscript("Hey Blue Jay, stop and run the train check workflow instead.", "en", "test", -0.3)
+
+        def recognize(first=original, second=candidate, reference=playback):
+            decoder = Mock(side_effect=[first, second])
+            result = voice.recognize_overlap(decoder, clip, reply="", name=name, playback=reference,
+                                             hotwords="Blue Jay.", language="en", interruption=True)
+            if decoder.call_count == 2:
+                self.assertEqual(decoder.call_args.args, (clean,))
+                self.assertIsNone(decoder.call_args.kwargs["hotwords"])
+            return result
+
+        with (patch.object(voice, "remove_playback_echo", side_effect=lambda audio, ref, **kw:
+                          clean if kw.get("dictation_retry") else audio) as subtract,
+              patch.object(voice, "begin_address_recheck", return_value=None),
+              patch.object(voice, "recheck_address_audio", return_value=candidate) as independent):
+            recovered = recognize()
+            self.assertTrue(recovered.recovered_address)
+            self.assertEqual(recovered.text, candidate.text)
+            independent.assert_called_once_with(clip, language="en")
+            self.assertEqual(asyncio.run(voice.classify_overlap(
+                None, text=recovered.text, name=name, reply="", recovered_address=True)), "ignore")
+            self.assertEqual(asyncio.run(voice.classify_overlap(
+                None, text=candidate.text, name=name, reply="")), "stop")
+
+            independent.reset_mock()
+            self.assertIs(recognize(reference=None), original)
+            for text in ("Stop.", "Hey Blue Jay, stop.", "Sam, stop and run the train check workflow instead.",
+                         "I told Blue Jay. Stop and run the train check workflow instead.",
+                         "Strange Blue Jay. Stop.", "Strange Blue Jay. Please continue."):
+                first = RecordingTranscript(text, "en", "test", -0.5)
+                self.assertIs(recognize(first), first)
+            for second in (None, TranscriptionUnavailable("busy"),
+                           RecordingTranscript(candidate.text, "en", "test", -0.51),
+                           RecordingTranscript(candidate.text, "fr", "test", -0.1),
+                           RecordingTranscript(candidate.text, "en", "test", -0.1, uncertain_addressee=True)):
+                self.assertIs(recognize(second=second), original)
+            for text in (candidate.text.replace("run", "delete"), candidate.text.replace("check", "12"),
+                         candidate.text.replace("check", "not"), candidate.text.replace("Blue Jay", "Sam"),
+                         candidate.text.replace("stop and ", "")):
+                self.assertIs(recognize(second=RecordingTranscript(text, "en", "test", -0.2)), original)
+            independent.assert_not_called()
+            for other in (None, RecordingTranscript(candidate.text, "en", "test", -0.49),
+                          RecordingTranscript(candidate.text.replace("train", "hotel"), "en", "test", -0.2)):
+                independent.return_value = other
+                self.assertIs(recognize(), original)
+            independent.reset_mock()
+            subtract.side_effect = lambda audio, ref, **kw: audio
+            self.assertIs(recognize(), original)
+            independent.assert_not_called()
+
+    def test_concurrent_stop_checks_agree_before_acceptance_and_never_queue(self):
+        from app.services import recorded_speech as speech
+        from app.services.conversations import voice_interruption as voice
+
+        clip = mono_wav([600] * 48000)
+        clean = mono_wav([300] * 48000)
+        original = RecordingTranscript("Strange Blue Jay. Stop and run the train chat workflow instead.", "en", "test", -0.5)
+        candidate = RecordingTranscript("Hey Blue Jay, stop and run the train check workflow instead.", "en", "test", -0.3)
+        other = RecordingTranscript(candidate.text.replace("train", "hotel"), "en", "test", -0.2)
+        with (TemporaryDirectory() as directory, patch.dict(speech.os.environ, {"OMP_NUM_THREADS": "6"}),
+              patch.object(speech, "_available_cpus", return_value=16) as cores,
+              patch.object(speech, "get_settings", return_value=SimpleNamespace(
+                  agency_local_transcription_model_dir=".", agency_local_transcription_recheck_dir=directory)),
+              patch.object(speech, "_load_transcription_model"), patch.object(speech, "_transcribe_local") as secondary,
+              patch.object(voice, "remove_playback_echo", return_value=clean)):
+            (Path(directory) / "tokenizer.json").touch()
+            for result in (candidate, other, None):
+                simultaneous = Barrier(2, timeout=3)
+
+                def verify(audio, *args, **options):
+                    self.assertEqual(audio, clip)
+                    self.assertIsNone(options["hotwords"])
+                    simultaneous.wait()
+                    return result
+
+                def primary(audio, **options):
+                    self.assertEqual(audio, clean)
+                    self.assertIsNone(options["hotwords"])
+                    self.assertIsNone(speech.begin_address_recheck(clip, "en"))
+                    self.assertIsNone(speech.recheck_address_audio(clip))
+                    simultaneous.wait()
+                    return candidate
+
+                secondary.side_effect = verify
+                heard = voice._recheck_correction(primary, clip, (16000, b"ref"), original,
+                                                  "Blue Jay", {"hotwords": "Blue Jay."})
+                self.assertEqual(heard.recovered_address, result is candidate)
+                if result is not candidate:
+                    self.assertIs(heard, original)
+            self.assertEqual(secondary.call_count, 3)
+            cores.return_value = 8
+            self.assertIsNone(speech.begin_address_recheck(clip, "en"))
+            cores.return_value = 10  # The configured two six-thread decoders would oversubscribe.
+            self.assertIsNone(speech.begin_address_recheck(clip, "en"))
+            cores.return_value = 16
+            with patch.object(speech._ADDRESS_WORKER, "submit", side_effect=RuntimeError("closed")):
+                self.assertIsNone(speech.begin_address_recheck(clip, "en"))
+            self.assertTrue(speech._ADDRESS_SLOT.acquire(blocking=False))
+            speech._ADDRESS_SLOT.release()
+
+    def test_only_the_serial_address_check_uses_extra_threads_on_larger_hosts(self):
+        from app.services import recorded_speech as speech
+
+        constructor = Mock()
+        _load_transcription_model.cache_clear()
+        self.addCleanup(_load_transcription_model.cache_clear)
+        with (TemporaryDirectory() as directory,
+              patch.dict(sys.modules, {"faster_whisper": SimpleNamespace(WhisperModel=constructor)}),
+              patch.object(speech, "os", SimpleNamespace(environ={}, cpu_count=lambda: 64,
+                                                        sched_getaffinity=Mock(return_value=range(24))))):
+            path = Path(directory)
+            (path / "tokenizer.json").touch()
+            _load_transcription_model(path)
+            self.assertEqual(constructor.call_args.kwargs["num_workers"], 2)
+            self.assertEqual(constructor.call_args.kwargs["cpu_threads"], 0)
+            _load_transcription_model(path, address_check=True)
+            self.assertEqual(constructor.call_args.kwargs["num_workers"], 1)
+            self.assertEqual(constructor.call_args.kwargs["cpu_threads"], 8)
+            for available, expected in ((64, 8), (16, 8), (12, 6), (9, 0), (8, 0), (2, 0)):
+                speech.os.sched_getaffinity.return_value = range(available)
+                self.assertEqual(speech._address_threads(), expected)
+            speech.os.sched_getaffinity.side_effect = OSError
+            self.assertEqual(speech._address_threads(), 0)
+            del speech.os.sched_getaffinity
+            self.assertEqual(speech._address_threads(), 8)
+            speech.os.environ["OMP_NUM_THREADS"] = "3"
+            self.assertEqual(speech._address_threads(), 0)
+
+    def test_address_model_is_optional_and_busy_or_failed_loads_do_not_block(self):
+        from app.services import recorded_speech as speech
+
+        with (TemporaryDirectory() as directory,
+              patch.object(speech, "get_settings", return_value=SimpleNamespace(
+                  agency_local_transcription_model_dir=".", agency_local_transcription_recheck_dir=directory)),
+              patch.object(speech, "_load_transcription_model") as load):
+            self.assertIsNone(speech.recheck_address_audio(b"audio"))
+            (Path(directory) / "tokenizer.json").touch()
+            with speech._ADDRESS_SLOT:
+                self.assertIsNone(speech.recheck_address_audio(b"audio"))
+            load.assert_not_called()
+            load.side_effect = TranscriptionUnavailable("missing weights")
+            self.assertIsNone(speech.recheck_address_audio(b"audio"))
+            load.side_effect = None
+            with patch.object(speech, "_transcribe_local") as decode:
+                self.assertIs(speech.recheck_address_audio(b"audio"), decode.return_value)
+                load.assert_called_with(Path(directory).resolve(), address_check=True)
+                self.assertIs(decode.call_args.kwargs["model"], load.return_value)
+
+    def test_recheck_only_repairs_a_close_word_boundary_in_a_directed_request(self):
+        from app.services.conversations.voice_interruption import recheck_directed_request
+
+        clip = mono_wav([500] * 33000)
+        def heard(text, score=-0.6):
+            return RecordingTranscript(text, "en", "fixture", score)
+
+        initial = heard("Hey Blue Jay, write a note about the sun flower seeds.")
+        better = heard("Blue Jay, write a note about the sunflower seeds.", -0.38)
+        decoder = Mock(return_value=better)
+        result = recheck_directed_request(decoder, clip, initial, name="Blue Jay", language="en")
+        self.assertIs(result, better)
+        decoder.assert_called_once_with(faster_speech_copy(clip), language="en")
+        for attempt in (None, TranscriptionUnavailable(), heard(better.text, -0.58),
+                        heard("Alex, write a note about the sunflower seeds.", -0.2),
+                        heard("Blue Jay, write a note about 3 sunflower seeds.", -0.2),
+                        heard("Blue Jay, write a note about no sunflower seeds.", -0.2),
+                        heard("Blue Jay, write a note about the sun garden seeds.", -0.2),
+                        heard("Blue Jay, write a note about sun flower seeds.", -0.2),
+                        heard("Blue Jay, share a note about the sunflower seeds.", -0.2),
+                        heard("Blue Jay, stop and write a note about the sunflower seeds.", -0.2)):
+            with self.subTest(attempt=attempt):
+                self.assertIs(recheck_directed_request(Mock(side_effect=[attempt]), clip, initial,
+                                                      name="Blue Jay"), initial)
+        for first in (heard(initial.text, -0.3), heard("Stop."), heard("Hey Blue Jay, stop and " + initial.text),
+                      heard("Blue Jay, add 5 things to my shopping list."),
+                      heard("Blue Jay, do not add these things to my shopping list."),
+                      heard("I asked Blue Jay to write about the sun flower seeds.")):
+            decoder = Mock()
+            self.assertIs(recheck_directed_request(decoder, clip, first, name="Blue Jay"), first)
+            decoder.assert_not_called()
+
+    def test_overlapping_choice_with_a_disputed_addressee_stays_out_of_chat(self):
+        from app.services.conversations.voice_interruption import recognize_overlap
+
+        clip = mono_wav([820] * 1000)
+        for first, second, uncertain in (
+            ("Air, blue please.", "Claire, blue please.", True),
+            ("Clear air blue please.", "Claire, blue please.", True),
+            ("Send it in blue please.", "Claire, blue please.", True),
+            ("Send it in blue please.", "Send it in blue please.", False),
+            ("Send it in blue please.", "Claire, please.", False),
+            ("Clear up the second one.", "Claire, the second one.", True),
+            ("Clear up the first one.", "Claire, the second one.", False),
+            ("The second one.", "The second one.", False),
+            ("Claire, blue please.", "Clear air blue please.", True),
+            ("Clear air blue please.", "Claire blue please.", False),
+            ("Red and blue please.", "Claire, blue please.", False),
+            ("Clear air red please.", "Claire, blue please.", False),
+            ("Claire, blue please.", "Claire, blue please.", False),
+            ("Blue, yes please.", "Red, yes please.", False),
+            ("Air, blue please.", "Claire, red please.", False),
+            ("The blue one.", "A blue one.", False),
+        ):
+            with self.subTest(first=first, second=second):
+                decoder = Mock(side_effect=[RecordingTranscript(first, "en", "fixture", -0.6),
+                                            RecordingTranscript(second, "en", "fixture", -0.4)])
+                result = recognize_overlap(decoder, clip, name="Main", reply="Red or blue?")
+                self.assertEqual(result.text, first)
+                self.assertEqual(result.uncertain_addressee, uncertain)
+
+        # A weaker second pass still casts doubt on a possible addressee.
+        decoder = Mock(side_effect=[RecordingTranscript("Claire, blue please.", "en", "fixture", -0.4),
+                                    RecordingTranscript("Air blue please.", "en", "fixture", -0.6)])
+        result = recognize_overlap(decoder, clip, name="Main", reply="Red or blue?")
+        self.assertTrue(result.uncertain_addressee)
+
+    def test_long_spoken_choice_checks_a_possible_name_on_a_half_frame(self):
+        from app.services.conversations.voice_interruption import recognize_overlap
+
+        clip = mono_wav([820] * 34000)
+        for first, second, uncertain in (("Air", "Claire", True), ("Yes", "Yes", False)):
+            with self.subTest(first=first):
+                decoder = Mock(side_effect=[RecordingTranscript(f"{word}, the first one, please.", "en", "fixture", -0.5)
+                                            for word in (first, second)])
+                result = recognize_overlap(decoder, clip, name="Main", reply="Which one do you want?")
+                self.assertEqual(result.uncertain_addressee, uncertain)
+                self.assertEqual(decoder.call_count, 2)
+                self.assertEqual(len(decoder.call_args.args[0]) - len(clip), 16 * 16 * 2)
+
+    def test_playback_tail_preserves_lead_in_and_gaps_and_keeps_original_capture(self):
+        frame = 320
+        quiet = [0] * (30 * frame)
+        word = [5000, -5000] * (6 * frame)
+        bleed = [320, -320] * (7 * frame)
+        foreground = quiet + word + bleed + word
+        capture = mono_wav(foreground + bleed)
+        expected = foreground + bleed[:3 * frame] + [32, -32] * (11 * frame // 2)
+        self.assertEqual(reduce_playback_tail(capture), mono_wav(expected))
+        self.assertEqual(capture, mono_wav(foreground + bleed))
+
+    def test_playback_tail_skips_long_speech_quiet_endings_clicks_and_other_formats(self):
+        frame = 320
+        word = [5000] * (20 * frame)
+        bleed = [320] * (15 * frame)
+        for recording in (mono_wav(word * 3 + bleed), mono_wav(word + [10] * len(bleed)),
+                          mono_wav(word + bleed[:6 * frame]), mono_wav([20000] + bleed),
+                          mono_wav([]), b"not a wav", b"RIFF"):
+            self.assertIs(reduce_playback_tail(recording), recording)
+
+    def test_live_overlap_lead_in_preserves_samples_and_existing_quiet(self):
+        samples = [900, -720] * 900
+        original = mono_wav(samples)
+        prepared = prepare_overlap_audio(original)
+        self.assertEqual(prepared, mono_wav([0] * 800 + samples))
+        self.assertIs(prepare_overlap_audio(prepared), prepared)
+        quiet = mono_wav([18, -17] * 400 + samples)
+        self.assertIs(prepare_overlap_audio(quiet), quiet)
+        self.assertEqual(original, mono_wav(samples))
+
     def test_only_fixed_cues_are_prepared_and_access_is_checked_between_chunks(self):
         from app.api.routes.conversations.speech_response import PcmSpeechResponse
 
@@ -207,6 +622,17 @@ class RecordedSpeechTests(unittest.TestCase):
                 Path(f"{model}.json").write_text(json.dumps(config), encoding="utf-8")
                 self.assertEqual(configured_piper_voice(), PiperReplyVoice(("/custom/piper", "--model", str(model)), 22050))
 
+    def test_english_reply_pacing_separates_a_single_final_name_without_changing_its_words(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        for phrase in ("The meeting place is **River Park**.", "The meeting place is River Park."):
+            self.assertEqual(piper_reply_text(phrase, pace_english=True), "The meeting place is, River Park.")
+            self.assertEqual(piper_reply_text(phrase, pace_english=False), "The meeting place is River Park.")
+        for phrase in ("River Park.", "The pickup is at the River Park.", "Is the meeting at River Park?",
+                       "Choose River Park or Amber Court.",
+                       "The file is `River Park.txt`.", "Run `cd River Park`."):
+            self.assertEqual(piper_reply_text(phrase, pace_english=True), speakable_reply(phrase))
+
     def test_english_piper_whole_dollars_are_distinct_from_decimal_amounts(self):
         self.assertEqual(speakable_reply("Pay **$19**, then $1. Total $1,000.", whole_dollars=True),
                          "Pay 19 dollars, then 1 dollar. Total 1,000 dollars.")
@@ -231,6 +657,17 @@ class RecordedSpeechTests(unittest.TestCase):
         self.assertIsNotNone(spell_saved_reply("A" * 24))
         for invalid in ("A" * 25, "A.", "week 42", "a\nb", "two. words", "[link](x)", "A & B", "Zoë", ""):
             self.assertIsNone(spell_saved_reply(invalid))
+
+    def test_spelling_a_single_name_in_a_sentence_keeps_the_original_word_boundaries(self):
+        for text in ("The pickup location is Garden Room.", "Your meeting room is **Garden Room**.",
+                     "The last train leaves from Garden Room"):
+            self.assertEqual(spell_saved_reply(text), "The letters are G-A-R-D-E-N- -R-O-O-M.")
+        for text in ("The choice is Maple Hall or Garden Room.", "Your next stop is Garden Room?",
+                     "The answer is `Garden Room`.", "Your new destination is Garden Room 2.",
+                     "The room is ready. Meet at Garden Room.", "I met Jane Smith in Garden Room.",
+                     "The pickup location is [Garden Room](https://example.com)", "The venue is **Garden Room.",
+                     "The pickup location is Anextremelylongplacename Hall.", "The place is\nGarden Room."):
+            self.assertIsNone(spell_saved_reply(text), text)
 
     def test_piper_stream_preserves_raw_samples_and_falls_back_on_empty_output(self):
         spawn = asyncio.create_subprocess_exec
@@ -399,6 +836,34 @@ class RecordedSpeechTests(unittest.TestCase):
         self.assertIn("scores, with the C S V extension", spoken)
         self.assertIn("https://example.test/archive.ics", spoken)
 
+    def test_speech_separates_inline_filename_choices_only(self):
+        spoken = speakable_reply(
+            "Choose `travel-plan-friday.TXT` or `travel_plan_monday.txt`.\n\n"
+            "Keep `cat travel-plan-friday.txt` and `/tmp/travel-plan-friday.txt`.\n\n"
+            "```\ntravel-plan-friday.txt\n```"
+        )
+        self.assertIn("travel dash plan dash friday, text file", spoken)
+        self.assertIn("travel underscore plan underscore monday, text file", spoken)
+        self.assertIn("text file. Or travel underscore", spoken)
+        self.assertEqual(speakable_reply("Open `plan.txt` or `cat plan.txt`."),
+                         "Open plan, text file or cat plan.txt.")
+        self.assertEqual(speakable_reply("Open `plan.txt` or ask."), "Open plan, text file or ask.")
+        self.assertIn("cat travel-plan-friday.txt", spoken)
+        self.assertIn("/tmp/travel-plan-friday.txt", spoken)
+        self.assertTrue(spoken.endswith("travel-plan-friday.txt"))
+        self.assertEqual(speakable_reply("- plan-east.txt\n- plan-west.txt"),
+                         "plan dash east, text file. plan dash west, text file")
+        self.assertEqual(speakable_reply("- **plan-east.txt**\n- *plan-west.txt*"),
+                         "plan dash east, text file. plan dash west, text file")
+
+    def test_speech_separates_a_heading_and_labeled_fields(self):
+        card = "Train booking\nPlatform: 7\nDeparture: 10:30"
+        self.assertEqual(speakable_reply(card), "Train booking. Platform: 7, Departure: 10:30")
+        self.assertEqual(speakable_reply("**Parcel details**\n**Floor:** 2\n**Boxes:** 3"),
+                         "Parcel details. Floor: 2, Boxes: 3")
+        self.assertEqual(speakable_reply("An ordinary\nline break\nin prose."), "An ordinary line break in prose.")
+        self.assertEqual(speakable_reply(f"~~~\n{card}\n~~~"), "Train booking Platform: 7 Departure: 10:30")
+
     def test_speech_expands_marked_letter_sequences(self):
         alder = "A as in Alfa. L as in Lima. D as in Delta. E as in Echo. R as in Romeo"
         calloway = ("C as in Charlie. A as in Alfa. L as in Lima. L as in Lima. O as in Oscar. "
@@ -441,6 +906,86 @@ class RecordedSpeechTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             with self.assertRaisesRegex(TranscriptionUnavailable, "tokenizer.json"):
                 _load_transcription_model(Path(directory))
+
+    def test_interruption_can_run_during_a_draft_but_each_preview_kind_is_bounded(self):
+        draft, overlap, release = Event(), Event(), Event()
+
+        def transcribe(recording, directory, **options):
+            self.assertEqual(options["beam_size"], 1)
+            (draft if recording == b"draft" else overlap).set()
+            self.assertTrue(release.wait(5))
+            if recording == b"interrupt":
+                raise TranscriptionUnavailable("Recognizer busy")
+            return RecordingTranscript("Partial speech", "en", "fixture")
+
+        with (
+            patch("app.services.recorded_speech.get_settings",
+                  return_value=SimpleNamespace(agency_local_transcription_model_dir=".")),
+            patch("app.services.recorded_speech._transcribe_local", side_effect=transcribe) as decode,
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            try:
+                first = executor.submit(preview_recording, b"draft")
+                self.assertTrue(draft.wait(2))
+                second = executor.submit(preview_recording, b"interrupt", interruption=True)
+                self.assertTrue(overlap.wait(2))
+                self.assertIsNone(preview_recording(b"another draft"))
+                self.assertIsNone(preview_recording(b"another interruption", interruption=True))
+                self.assertEqual(decode.call_count, 2)
+            finally:
+                release.set()
+            self.assertEqual(first.result().text, "Partial speech")
+            self.assertIsNone(second.result())
+            self.assertIsNotNone(preview_recording(b"next", interruption=True))
+            self.assertIsNotNone(preview_recording(b"draft"))
+
+    def test_stop_can_finish_while_the_address_decoder_is_still_running(self):
+        from app.services.conversations.voice_interruption import classify_overlap, recognize_overlap
+
+        checking, release = Event(), Event()
+        body = "please tell me when the next train arrives."
+        request = mono_wav([600] * 48000)
+        stop = mono_wav([600] * 12000)
+
+        def transcribe(audio, directory, **options):
+            if options.get("model") is not None:
+                checking.set()
+                self.assertTrue(release.wait(5))
+                return RecordingTranscript("Hey Main, " + body, "en", "fixture", -0.2)
+            if audio == request:
+                return RecordingTranscript("Main, " + body, "en", "fixture", -0.4)
+            return RecordingTranscript("Stop.", "en", "fixture", -0.1)
+
+        def screen(audio):
+            return recognize_overlap(preview_recording, audio, name="Main", reply="Tomorrow.",
+                                     interruption=True, hotwords="Main.")
+
+        with (TemporaryDirectory() as directory,
+              patch("app.services.recorded_speech.get_settings", return_value=SimpleNamespace(
+                  agency_local_transcription_model_dir=".", agency_local_transcription_recheck_dir=directory)),
+              patch("app.services.recorded_speech._load_transcription_model"),
+              patch("app.services.recorded_speech._transcribe_local", side_effect=transcribe),
+              ThreadPoolExecutor(max_workers=2) as executor):
+            (Path(directory) / "tokenizer.json").touch()
+            first = executor.submit(screen, request)
+            try:
+                self.assertTrue(checking.wait(2))
+                second = executor.submit(screen, stop).result(timeout=2)
+                self.assertEqual(asyncio.run(classify_overlap(None, text=second.text, name="Main",
+                                                               reply="Tomorrow.")), "stop")
+                self.assertFalse(first.done())
+            finally:
+                release.set()
+            self.assertTrue(first.result().recovered_address)
+
+    def test_only_complete_longer_overlaps_use_commit_beam_in_preview(self):
+        with (patch("app.services.recorded_speech.get_settings",
+                    return_value=SimpleNamespace(agency_local_transcription_model_dir=".")),
+              patch("app.services.recorded_speech._transcribe_local") as decode):
+            for samples, interruption, expected in ((48000, False, 1), (32000, True, 1), (32001, True, 5),
+                                                    (128000, True, 5), (128001, True, 1)):
+                preview_recording(mono_wav([1] * samples), interruption=interruption)
+                self.assertEqual(decode.call_args.kwargs["beam_size"], expected)
 
     def test_warmup_preview_and_committed_recording_share_one_cold_model_load(self):
         gate = Barrier(3)

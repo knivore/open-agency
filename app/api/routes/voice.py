@@ -15,7 +15,7 @@ from app.services.audio import OpenAIAudioConfigurationError, OpenAIRealtimeTran
 class RealtimeTranscriptionSessionRequest(BaseModel):
     model: str | None = Field(
         default=None,
-        description="OpenAI transcription model. Defaults to OPENAI_REALTIME_TRANSCRIPTION_MODEL or whisper-1.",
+        description="OpenAI transcription model. Defaults to OPENAI_REALTIME_TRANSCRIPTION_MODEL.",
     )
     input_audio_format: Literal["pcm16", "g711_ulaw", "g711_alaw"] = "pcm16"
     language: str | None = None

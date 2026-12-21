@@ -2239,6 +2239,25 @@ class AgencyGraphContextServiceTests(unittest.IsolatedAsyncioTestCase):
                     os.environ[key] = value
             reset_settings_cache()
 
+    def test_coding_resume_depends_on_agent_assignment_across_profile_changes(self) -> None:
+        from unittest.mock import patch
+        from app.runtime.native.graph_context import _coding_agent_start_retrieval_enabled
+
+        with patch("app.runtime.native.graph_context.get_settings", return_value=get_settings().model_copy(update={
+            "agency_graph_context_tools_enabled": True,
+            "graph_context_auto_retrieval_enabled": True,
+            "graph_context_coding_agent_resume_enabled": True,
+        })):
+            for profile in ("profile-codex", "local-coder", "renamed", None):
+                agent = AgentDefinition(name="Assistant", model_profile_id=profile,
+                                        graph_context=GraphContextSettings(enabled=True),
+                                        tool_ids=["agency.command.run"])
+                self.assertFalse(_coding_agent_start_retrieval_enabled(agent))
+                agent.role = "Software engineer"
+                self.assertTrue(_coding_agent_start_retrieval_enabled(agent))
+                agent.graph_context.coding_agent_resume_enabled = False
+                self.assertFalse(_coding_agent_start_retrieval_enabled(agent))
+
     async def test_runtime_auto_retriever_uses_resume_scope_before_coding_agent_start(self) -> None:
         previous = {
             key: os.environ.get(key)
