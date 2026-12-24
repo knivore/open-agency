@@ -132,15 +132,19 @@ def paired_turn(context, chat, text, *, live, record_effects=False, on_waiting=N
         return _submit_and_play(client, path, owner, device, text, live, record_effects, on_waiting)
 
 
+def upload_turn(client, path, owner, recording, mime="audio/wav"):
+    return client.post(path + "/messages/audio", headers=owner, files={"audio": ("request.wav", recording, mime)},
+                       data={"language": "en", "response_mode": "sync",
+                             "recording_id": str(uuid4())}).raise_for_status().json()
+
+
 def _submit_and_play(client, path, owner, device, text, live, record_effects, on_waiting):
     recording, mime = synthesize_reply(text)
     timing = {}
     if live:
         result = _live(client, path, owner, device, recording, timing, on_waiting=on_waiting)
     else:
-        result = client.post(path + "/messages/audio", headers=owner, files={"audio": ("request.wav", recording, mime)},
-                             data={"language": "en", "response_mode": "sync",
-                                   "recording_id": str(uuid4())}).raise_for_status().json()
+        result = upload_turn(client, path, owner, recording, mime)
     reply = result.get("assistant_message") or {}
     evidence = {"transport": "websocket" if live else "upload"}
     if reply.get("message_type") == "assistant_text":

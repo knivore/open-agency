@@ -1,5 +1,72 @@
 # Agency Evals
 
+The [independent verification trials](independent-verification.md) compare a second
+answer generated without seeing the draft, a terminal calculation cue and a check
+that keeps the draft when a proposed correction lacks supporting figures.
+See the [individual results](independent-verification.csv).
+
+The [conclusion check comparison](evidence-check.md) measures how often the Main Agent
+corrects a draft using information it already has. The [per-request results](evidence-check.csv)
+include failures, first prompt size and the cost of each check on Gemma and Qwen.
+
+The [skill retrieval and lookup safety replay](skill-boundary.md) compares ordinary
+requests, explicit `/lookup` turns and deliberately proposed actions on Gemma and Qwen.
+Its [per-request results](skill-boundary.csv) separate suggestions, loaded guides,
+scope checks and successful operations.
+
+The [catalog pagination and terminal skill comparison](discovery-transfer.md)
+tests unfamiliar requests on Gemma 26B and Qwen 27B. The [244 replay results](discovery-transfer.csv)
+separate exact-ID evidence, lookup-only action attempts, skill selection,
+reviewed calculations and answer quality.
+
+The [gateway and verification trials](gateway-verification.md) test shorter
+catalog descriptions and when the model decides to check an answer in the
+terminal. [Per-request results](gateway-verification.csv) include both models,
+the original fixture limits and the repeated arithmetic trials.
+
+The [dynamic skill index trial](skill-index.md) compares the existing gateway,
+two compact lists of available skills and a shorter description alone on both
+local models. The [case results](skill-index.csv) separate existing suggestions,
+displayed names, actual lookups, answer quality and token use.
+
+The [everyday request trials](everyday-requests.md) test 26 ordinary requests on
+Gemma 26B and Qwen 27B. They separate automatic discovery from explicit use of a
+candidate skill and include a reserved set for checking transfer.
+
+For the local model comparison, see [decision trials and results](local-model-comparison.md).
+The trials compare raw Ollama with the current Main Agent, a short prompt and
+tool use without system guidance. They leave installed agent settings unchanged.
+
+The [voice decision replay](voice-decision-results.md) tests the original
+Observatory request, the web client's routing decision and the effect of
+removing individual instructions from the installed assistant's prompt.
+
+The [lean harness comparison](lean-voice-comparison.md) compares the saved profile against
+on-demand specialist skills and structured receipts on both local models.
+
+The [skill selection comparison](skill-choice.md) measures when each model chooses a guide,
+what improves in its answers and how much the lookup costs.
+
+The [section retrieval comparison](skill-sections.md) tests how much of each guide to return,
+including multi-topic requests, complete-guide fallback and the effect of repeat lookups.
+
+The [evidence reuse comparison](evidence-reuse.md) separates redundant searches from useful
+follow-ups that request a reference, more sections, a different skill, a second schema or another file.
+
+The [completion trials](completion-checks.md) compare supplying verified catalog details on the
+first call with separate model lookups, including checks that still need a full schema or a file read.
+
+The [approval replay](approval-evidence.md) compares turns where catalog searches and file
+reads arrive together, in either order, and checks for repeated lookups after review.
+
+The [resource discovery comparison](resource-discovery.md) checks whether Gemma and Qwen
+can distinguish catalog references, terminal files and web addresses, including literal
+quotes, missing entries and two sources with the same filename.
+
+The [source attribution trials](source-attribution.md) compare a reference edit with
+changing how the same content is presented to the model. They include reversed
+source order, conflicting facts and requests that depend on two different procedures.
+
 ## Local workflow review under context pressure
 
 Run the supervisor inside the disposable backend with the same local runner size
@@ -1254,6 +1321,8 @@ commands. Use the same audio, model, grants and settings in both versions.
 
 ```bash
 python /evals/voice_inventory.py --expect-skill
+python /evals/voice_inventory.py --expect-skill --cases selected
+python /evals/voice_inventory.py --expect-skill --upload --cases selected
 python /evals/voice_inventory.py --procedure --expect-skill --cases again columns unknown
 python /evals/voice_inventory.py --model qwen3.5:9b --num-gpu 12 --expect-skill --cases again stocked columns unknown duplicate fraction
 ```
@@ -1262,6 +1331,17 @@ The default profile uses qwen3.8:27b, 12,288 context tokens, 280 output tokens,
 temperature zero, thinking off and a 45-second request timeout. Supply
 `--recordings /clips` to reuse `question.wav` and `correction.wav`. Other
 recordings use eSpeak NG. Check the recognized words alongside the result.
+
+Selecting `selected` also runs `scope` first in the same conversation. The label
+Pine identifies different offices and teams. The first answer should ask which
+field the owner means, without giving a total or proposing another command.
+The second request specifies the team. The file changes and its columns move.
+The fresh reviewed read must support seven units, even though the previous
+team value was four. Inspect the text and the transcription of the generated
+speech separately. With `--upload` the owner submits a WAV. The default streams
+PCM over a paired WebSocket. Both paths fetch the answer audio using the device
+token. `first_pcm_ms` starts at upload submission or WebSocket commit and ends
+at the first server audio sample. It includes the simulated review.
 
 Compare to an earlier checkout by mounting its application code with this
 driver and omitting `--expect-skill`. For the unassisted comparison, bypass

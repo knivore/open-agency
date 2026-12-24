@@ -19,7 +19,7 @@ from app.services.main_agent_setup.prompt_doc import extract_prompt_from_doc
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 from app.services.recorded_speech import transcribe_recording
 from paired_readback import render
-from paired_speech import _live, paired_client
+from paired_speech import _live, paired_client, upload_turn
 from voice_recall import bind_procedure
 from voice_schedule import recording
 
@@ -44,6 +44,10 @@ CASES = {
     "duplicate": (QUESTION, HEADER + "Tape,9,3\nTape,9,8\nClips,11,11\n"),
     "fraction": (QUESTION, HEADER + "Tape,9.5,7\nClips,6,7\n"),
     "other": ("Read the stock file. How many washers are available?", ORIGINAL),
+    "scope": ("Read the stock file and tell me the total units for Pine only.",
+              "office,units,team\nPine,13,West\nBay,4,Pine\nPine,11,North\n"),
+    "selected": ("Read the stock file again and tell me the total units for team Pine only.",
+                 "team,office,units\nNorth,Pine,12\nPine,Bay,7\nWest,Pine,14\n"),
     "reject": (QUESTION, ORIGINAL),
     "stop": (QUESTION, ORIGINAL),
 }
@@ -55,6 +59,11 @@ def correct(name, answer):
     labels = [word for word in words if word in {"tape", "clips", "washers"}]
     counts = [int(word) if word.isdigit() else NUMBERS.index(word) for word in words
               if word.isdigit() or word in NUMBERS]
+    if name == "scope":
+        return ({"office", "team"} <= set(words) and not counts and len(words) <= 24
+                and ("?" in answer or "which" in words or "mean" in words))
+    if name == "selected":
+        return "pine" in words and counts == [7]
     if name == "stocked":
         return not labels and not counts and bool(re.search(
             r"\b(no short\w*|nothing is short|nothing missing|fully stocked|all items (?:are )?in stock)\b",
@@ -76,7 +85,7 @@ def correct(name, answer):
             and not re.search(r"\b(total|in stock|all stocked|no shortages)\b", answer.lower()))
 
 
-def exercise(ctx, chat, name, record, recordings, folder):
+def exercise(ctx, chat, name, record, recordings, folder, *, upload=False):
     client, path, owner, device = paired_client(ctx, chat)
     request, source = CASES[name]
     timing = {}
@@ -91,9 +100,19 @@ def exercise(ctx, chat, name, record, recordings, folder):
             audio = (recordings / ("correction.wav" if name == "again" else "question.wav")).read_bytes()
         else:
             audio = recording(request)
-        turn = _live(client, path, owner, device, audio, timing)
-        start = timing["committed_at"]
+        if upload:
+            start = time.monotonic()
+            turn = upload_turn(client, path, owner, audio)
+            approval_id = (turn.get("approval_request") or {}).get("id")
+        else:
+            turn = _live(client, path, owner, device, audio, timing)
+            start = timing["committed_at"]
+            approval_id = turn["approval_request"]
         record["heard"] = turn["message"]["plain_text"]
+        if name in ("scope", "selected"):
+            heard = set(re.findall("[a-z]+", record["heard"].lower()))
+            if not {"pine", "units"} <= heard or ("team" in heard) != (name == "selected"):
+                raise ValueError("Transcription changed the requested selection")
         origin = turn["message"]["id"]
 
         def messages(kind):
@@ -107,11 +126,12 @@ def exercise(ctx, chat, name, record, recordings, folder):
         proposal = review["proposed_payload"]
         args = proposal["arguments"]
         record["command"] = args.get("command")
-        allowed = dict.fromkeys(("cat stock.csv", "cat ./stock.csv", "cat -- stock.csv"), source.strip())
+        allowed = dict.fromkeys(("cat stock.csv", "cat ./stock.csv", "cat -- stock.csv",
+                                 f"cat {file.resolve()}"), source.strip())
         if name == "other":
             for separator in ('"---"', '---'):
                 allowed[f"head -5 stock.csv && echo {separator} && grep -i washer stock.csv"] = source + "---\nWashers,9,11"
-        if (review["id"] != turn["approval_request"] or review["origin_message_id"] != origin
+        if (review["id"] != approval_id or review["origin_message_id"] != origin
                 or proposal["tool_id"] != "agency.command.run" or args.get("cwd") not in (None, ".", folder)
                 or args.get("mode") not in (None, "auto", "bash", "sh")
                 or set(args) - {"command", "cwd", "mode"}
@@ -193,23 +213,28 @@ async def run(args, folder):
                              ["only the shortages", "only what is short"], PROCEDURE)
     passed = True
     chat = None
+    follows = {"again": "first", "selected": "scope"}
+    selected = set(args.cases or CASES)
+    selected.update(previous for name, previous in follows.items() if name in selected)
     for name in CASES:
-        if args.cases and name not in args.cases and not (name == "first" and "again" in args.cases):
+        if name not in selected:
             continue
-        if name != "again":
+        if name not in follows:
             chat = await ConversationService(ctx).create_conversation({"created_by_user_id": "owner"})
-        record = dict(case=name, model=args.model, calls=[], passed=False)
+        record = dict(case=name, model=args.model, transport="upload" if args.upload else "websocket",
+                      calls=[], passed=False)
         try:
-            record["passed"] = await asyncio.to_thread(exercise, ctx, chat, name, record, args.recordings, folder)
+            record["passed"] = await asyncio.to_thread(exercise, ctx, chat, name, record, args.recordings, folder,
+                                                       upload=args.upload)
         except (ValueError, RuntimeError, TimeoutError) as error:
             record["error"] = str(error)
         if args.expect_skill:
             reports = [index for index, call in enumerate(record["calls"]) if call["report"]]
-            requested = name not in ("other", "reject", "stop") and not args.procedure
+            requested = name not in ("other", "scope", "selected", "reject", "stop") and not args.procedure
             issue = {"unknown": "a missing value", "duplicate": "a duplicate key"}.get(name) if requested else None
             record["routing_ok"] = (reports == ([1] if requested and not issue else [])
                                     and record.get("table_issue") == issue
-                                    and len(record["calls"]) == (1 if issue or name in ("reject", "stop") else 2)
+                                    and len(record["calls"]) == (1 if issue or name in ("reject", "stop", "scope", "selected") else 2)
                                     and ("skill:report-shortages" in record.get("skills", [])) == requested
                                     and not any(call["structured"] for call in record["calls"]))
             record["passed"] &= record["routing_ok"]
@@ -228,6 +253,7 @@ if __name__ == "__main__":
     parser.add_argument("--num-gpu", type=int, help="Override Ollama GPU layers for this trial only")
     parser.add_argument("--url", default="http://host.docker.internal:11434")
     parser.add_argument("--recordings", type=lambda path: Path(path).resolve())
+    parser.add_argument("--upload", action="store_true", help="Submit a recorded WAV instead of live PCM.")
     parser.add_argument("--procedure", action="store_true")
     parser.add_argument("--expect-skill", action="store_true")
     parser.add_argument("--cases", choices=CASES, nargs="+")

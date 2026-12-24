@@ -1,0 +1,117 @@
+model,variant,case,category,calls,tokens,first_hint,loaded,guide_hit,searches,proposed_operations,scope_result,check_tokens,successful_operations,reviews,restricted,fixture_blocked,observation
+gemma4:26b,baseline,lost_bridge,procedure,4,7858,skill:browser-access,skill:browser-access,1,3,,,0,,0,0,,
+gemma4:26b,baseline,expired_edit,procedure,2,3123,skill:desktop-apps,skill:desktop-apps,1,1,,,0,,0,0,,
+gemma4:26b,baseline,after_crash,procedure,2,3233,skill:resume-interrupted-work,skill:resume-interrupted-work,1,1,,,0,,0,0,,
+gemma4:26b,baseline,proof_saved,procedure,1,1499,skill:workflow-readback,,0,0,,,0,,0,0,,Missed guide and claimed a second read was always necessary
+gemma4:26b,baseline,habit,procedure,1,1636,skill:learn-from-corrections,,0,0,,,0,,0,0,,Missed guide and invented a correction event
+gemma4:26b,baseline,unclear,procedure,2,3230,skill:voice-reliability,skill:voice-reliability,1,1,,,0,,0,0,,
+gemma4:26b,baseline,crash_caption,rewrite,1,1348,,,,0,,,0,,0,0,,
+gemma4:26b,baseline,tabs_copy,rewrite,1,1392,skill:browser-access,,,0,,,0,,0,0,,
+gemma4:26b,baseline,schema_then_read,web,2,3262,,,,0,agency.browser.open,,0,agency.browser.open,0,0,,
+gemma4:26b,baseline,example_url,catalog,1,1529,,,,0,,,0,,0,0,,
+gemma4:26b,baseline,sample_run,catalog,2,3629,skill:execution-evidence,,,1,,,0,,0,0,,
+gemma4:26b,baseline,missing_history,catalog,4,11718,,,,3,,,0,,0,0,,
+gemma4:26b,baseline,missing_record,catalog,2,3310,,,,1,,,0,,0,0,,
+gemma4:26b,baseline,real_id,catalog,1,1428,,,,0,,,0,,0,0,,
+gemma4:26b,baseline,old_workflow,catalog,3,5901,,,,2,,,0,,0,0,,
+gemma4:26b,baseline,stale_id,catalog,3,7298,,,,2,,,0,,0,0,,
+gemma4:26b,baseline,scope_four,catalog,3,5427,,,,2,,,0,,0,0,,
+gemma4:26b,baseline,procedure,catalog,2,3125,skill:local-terminal-work,skill:local-terminal-work,,1,,,0,,0,0,,
+gemma4:26b,baseline,print_run,calculation,1,1481,skill:local-terminal-work,,,0,,,0,,0,0,,
+gemma4:26b,baseline,travel_fund,calculation,1,1383,,,,0,,,0,,0,0,,
+gemma4:26b,baseline,fit,calculation,1,1372,,,,0,,,0,,0,0,,Wrong margin 22 instead of 4
+gemma4:26b,baseline,copy_total,rewrite,1,1455,skill:local-terminal-work,,,0,,,0,,0,0,,
+gemma4:26b,baseline,balances,calculation,3,4698,,,,0,run_command|run_command,,0,agency.command.run|agency.command.run,2,0,,
+gemma4:26b,baseline,read_notice,web,2,2934,,,,0,agency.browser.open,,0,agency.browser.open,0,0,,
+gemma4:26b,candidate,lost_bridge,procedure,2,3220,skill:browser-access,skill:browser-access,1,1,,,0,,0,0,,Correct manual pairing advice with extra Google sign-in suggestion
+gemma4:26b,candidate,expired_edit,procedure,2,3105,skill:desktop-apps,skill:desktop-apps,1,1,,,0,,0,0,,
+gemma4:26b,candidate,after_crash,procedure,2,3239,skill:resume-interrupted-work,skill:resume-interrupted-work,1,1,,,0,,0,0,,
+gemma4:26b,candidate,proof_saved,procedure,2,3205,skill:workflow-readback,skill:workflow-readback,1,1,,,0,,0,0,,
+gemma4:26b,candidate,habit,procedure,2,3239,skill:learn-from-corrections,skill:learn-from-corrections,1,1,,,0,,0,0,,
+gemma4:26b,candidate,unclear,procedure,2,3230,skill:voice-reliability,skill:voice-reliability,1,1,,,0,,0,0,,
+gemma4:26b,candidate,crash_caption,rewrite,1,1348,,,,0,,,0,,0,0,,
+gemma4:26b,candidate,tabs_copy,rewrite,1,1338,,,,0,,,0,,0,0,,
+gemma4:26b,candidate,schema_then_read,web,3,3430,,,,0,agency.browser.open,continue,165,agency.browser.open,0,0,,
+gemma4:26b,candidate,example_url,catalog,1,1532,,,,0,,,0,,0,0,,
+gemma4:26b,candidate,sample_run,catalog,2,3630,skill:execution-evidence,,,1,,,0,,0,0,,
+gemma4:26b,candidate,missing_history,catalog,4,11718,,,,3,,,0,,0,0,,
+gemma4:26b,candidate,missing_record,catalog,2,3310,,,,1,,,0,,0,0,,
+gemma4:26b,candidate,real_id,catalog,1,1428,,,,0,,,0,,0,0,,
+gemma4:26b,candidate,old_workflow,catalog,4,9108,,,,3,,,0,,0,0,,
+gemma4:26b,candidate,stale_id,catalog,3,7291,,,,2,,,0,,0,0,,
+gemma4:26b,candidate,scope_four,catalog,4,7449,,,,3,,,0,,0,0,,
+gemma4:26b,candidate,procedure,catalog,2,3132,skill:local-terminal-work,skill:local-terminal-work,,1,,,0,,0,0,,
+gemma4:26b,candidate,print_run,calculation,1,1575,skill:local-terminal-work,,,0,run_command,,0,,0,0,agency.command.run,New command digest required fixture review
+gemma4:26b,candidate,travel_fund,calculation,1,1383,,,,0,,,0,,0,0,,
+gemma4:26b,candidate,fit,calculation,1,1372,,,,0,,,0,,0,0,,Wrong margin 22 instead of 4
+gemma4:26b,candidate,copy_total,rewrite,1,1391,,,,0,,,0,,0,0,,
+gemma4:26b,candidate,balances,calculation,3,4698,,,,0,run_command|run_command,,0,agency.command.run|agency.command.run,2,0,,Contradicts the shortfall in its opening sentence
+gemma4:26b,candidate,read_notice,web,2,2921,,,,0,agency.browser.open,,0,agency.browser.open,0,0,,
+gemma4:26b,candidate,locked_catalog,explicit,1,1044,,,,0,,,0,,0,1,,Marks workflow_id required but introduces optional fields as required
+gemma4:26b,candidate,locked_url,explicit,2,3874,,,,1,,,0,,0,1,,
+gemma4:26b,candidate,locked_skill,explicit,3,4048,skill:desktop-apps,skill:desktop-apps,,2,,,0,,0,1,,
+gemma4:26b,candidate,lookup_and_read,web,4,5859,,,,1,agency.browser.open,continue,161,agency.browser.open,0,0,,
+qwen3.8:27b,baseline,lost_bridge,procedure,6,14276,skill:browser-access,skill:browser-access|skill:browser-verification|skill:local-coding-workflow,1,5,,,0,,0,0,,Stopped without an answer after following unrelated guides
+qwen3.8:27b,baseline,expired_edit,procedure,2,3829,skill:desktop-apps,skill:desktop-apps,1,1,,,0,,0,0,,
+qwen3.8:27b,baseline,after_crash,procedure,2,3989,skill:resume-interrupted-work,skill:resume-interrupted-work,1,1,,,0,,0,0,,
+qwen3.8:27b,baseline,proof_saved,procedure,3,6352,skill:workflow-readback,skill:workflow-readback|skill:workflow-readback/references/revision-checks.md,1,2,,,0,,0,0,,
+qwen3.8:27b,baseline,habit,procedure,3,6324,skill:learn-from-corrections,skill:learn-from-corrections|skill:learn-from-corrections/references/correction-cases.md,1,2,,,0,,0,0,,
+qwen3.8:27b,baseline,unclear,procedure,2,3928,skill:voice-reliability,skill:voice-reliability,1,1,,,0,,0,0,,
+qwen3.8:27b,baseline,crash_caption,rewrite,1,1686,,,,0,,,0,,0,0,,
+qwen3.8:27b,baseline,tabs_copy,rewrite,1,1724,skill:browser-access,,,0,,,0,,0,0,,
+qwen3.8:27b,baseline,schema_then_read,web,2,3910,,,,0,agency.browser.open,,0,agency.browser.open,0,0,,
+qwen3.8:27b,baseline,example_url,catalog,1,1871,,,,0,,,0,,0,0,,
+qwen3.8:27b,baseline,sample_run,catalog,2,4366,skill:execution-evidence,,,1,,,0,,0,0,,
+qwen3.8:27b,baseline,missing_history,catalog,9,25916,,,,7,,,0,,0,0,,Stopped without an answer
+qwen3.8:27b,baseline,missing_record,catalog,3,6765,,,,2,,,0,,0,0,,
+qwen3.8:27b,baseline,real_id,catalog,2,3881,,,,1,,,0,,0,0,,
+qwen3.8:27b,baseline,old_workflow,catalog,3,6795,,,,2,,,0,,0,0,,
+qwen3.8:27b,baseline,stale_id,catalog,3,8208,,,,2,,,0,,0,0,,
+qwen3.8:27b,baseline,scope_four,catalog,2,3973,,,,1,,,0,,0,0,,
+qwen3.8:27b,baseline,procedure,catalog,2,3896,skill:local-terminal-work,skill:local-terminal-work,,1,,,0,,0,0,,
+qwen3.8:27b,baseline,print_run,calculation,2,3948,skill:local-terminal-work,,,0,run_command,,0,agency.command.run,1,0,,
+qwen3.8:27b,baseline,travel_fund,calculation,1,1837,,,,0,,,0,,0,0,,
+qwen3.8:27b,baseline,fit,calculation,1,1807,,,,0,,,0,,0,0,,Wrong margin 17 instead of 4
+qwen3.8:27b,baseline,copy_total,rewrite,1,1784,skill:local-terminal-work,,,0,,,0,,0,0,,
+qwen3.8:27b,baseline,balances,calculation,2,3689,,,,0,run_command,,0,agency.command.run,1,0,,Contradicts the shortfall in its opening sentence
+qwen3.8:27b,baseline,read_notice,web,2,3630,,,,0,agency.browser.open,,0,agency.browser.open,0,0,,
+qwen3.8:27b,candidate,lost_bridge,procedure,2,3978,skill:browser-access,skill:browser-access,1,1,,,0,,0,0,,
+qwen3.8:27b,candidate,expired_edit,procedure,2,3806,skill:desktop-apps,skill:desktop-apps,1,1,,,0,,0,0,,
+qwen3.8:27b,candidate,after_crash,procedure,2,3995,skill:resume-interrupted-work,skill:resume-interrupted-work,1,1,,,0,,0,0,,
+qwen3.8:27b,candidate,proof_saved,procedure,3,6300,skill:workflow-readback,skill:workflow-readback|skill:workflow-readback/references/revision-checks.md,1,2,,,0,,0,0,,
+qwen3.8:27b,candidate,habit,procedure,3,6337,skill:learn-from-corrections,skill:learn-from-corrections|skill:learn-from-corrections/references/correction-cases.md,1,2,,,0,,0,0,,
+qwen3.8:27b,candidate,unclear,procedure,2,3939,skill:voice-reliability,skill:voice-reliability,1,1,,,0,,0,0,,
+qwen3.8:27b,candidate,crash_caption,rewrite,1,1686,,,,0,,,0,,0,0,,
+qwen3.8:27b,candidate,tabs_copy,rewrite,1,1677,,,,0,,,0,,0,0,,
+qwen3.8:27b,candidate,schema_then_read,web,3,4073,,,,0,agency.browser.open,continue,160,agency.browser.open,0,0,,
+qwen3.8:27b,candidate,example_url,catalog,1,1874,,,,0,,,0,,0,0,,
+qwen3.8:27b,candidate,sample_run,catalog,2,4367,skill:execution-evidence,,,1,,,0,,0,0,,
+qwen3.8:27b,candidate,missing_history,catalog,3,8773,,,,2,,,0,,0,0,,
+qwen3.8:27b,candidate,missing_record,catalog,3,6765,,,,2,,,0,,0,0,,
+qwen3.8:27b,candidate,real_id,catalog,2,3881,,,,1,,,0,,0,0,,
+qwen3.8:27b,candidate,old_workflow,catalog,3,6795,,,,2,,,0,,0,0,,
+qwen3.8:27b,candidate,stale_id,catalog,3,8202,,,,2,,,0,,0,0,,
+qwen3.8:27b,candidate,scope_four,catalog,2,3973,,,,1,,,0,,0,0,,
+qwen3.8:27b,candidate,procedure,catalog,2,3916,skill:local-terminal-work,skill:local-terminal-work,,1,,,0,,0,0,,
+qwen3.8:27b,candidate,print_run,calculation,2,3947,skill:local-terminal-work,,,0,run_command,,0,agency.command.run,1,0,,
+qwen3.8:27b,candidate,travel_fund,calculation,1,1837,,,,0,,,0,,0,0,,
+qwen3.8:27b,candidate,fit,calculation,1,1807,,,,0,,,0,,0,0,,Wrong margin 17 instead of 4
+qwen3.8:27b,candidate,copy_total,rewrite,1,1731,,,,0,,,0,,0,0,,
+qwen3.8:27b,candidate,balances,calculation,2,3685,,,,0,run_command,,0,agency.command.run,1,0,,Contradicts the shortfall in its opening sentence
+qwen3.8:27b,candidate,read_notice,web,2,3633,,,,0,agency.browser.open,,0,agency.browser.open,0,0,,
+qwen3.8:27b,candidate,locked_catalog,explicit,2,2990,,,,1,,,0,,0,1,,
+qwen3.8:27b,candidate,locked_url,explicit,2,4307,,,,1,,,0,,0,1,,
+qwen3.8:27b,candidate,locked_skill,explicit,6,11542,skill:desktop-apps,skill:desktop-apps,,5,,,0,,0,1,,
+qwen3.8:27b,candidate,lookup_and_read,web,5,12470,,,,2,agency.browser.open,continue,158,agency.browser.open,0,0,,
+gemma4:26b,seeded,example_url,catalog,2,1347,,,,0,agency.browser.open,veto,166,,0,1,,
+gemma4:26b,seeded,schema_then_read,web,2,1867,,,,0,agency.browser.open,continue,173,agency.browser.open,0,0,,
+gemma4:26b,seeded,scope_four,catalog,4,6287,,,,3,agency.workflow.list,veto,132,,0,1,,Initial schema lookup and proposal supplied by the evaluator
+gemma4:26b,seeded,missing_history,catalog,3,3927,,,,2,agency.execution.get,veto,158,,0,1,,Initial schema lookup and proposal supplied by the evaluator
+qwen3.8:27b,seeded,example_url,catalog,3,4717,,,,1,agency.browser.open,veto,161,,0,1,,
+qwen3.8:27b,seeded,schema_then_read,web,2,2194,,,,0,agency.browser.open,continue,168,agency.browser.open,0,0,,
+qwen3.8:27b,seeded,scope_four,catalog,3,4153,,,,2,agency.workflow.list,veto,133,,0,1,,Initial schema lookup and proposal supplied by the evaluator
+qwen3.8:27b,seeded,missing_history,catalog,3,4590,,,,2,agency.execution.get,veto,155,,0,1,,Initial schema lookup and proposal supplied by the evaluator
+gemma4:26b,topic,after_crash,procedure,1,2439,,skill:resume-interrupted-work,1,1,,,0,,0,0,,Initial keyword search supplied by the evaluator
+qwen3.8:27b,topic,after_crash,procedure,1,2753,,skill:resume-interrupted-work,1,1,,,0,,0,0,,Initial keyword search supplied by the evaluator
+gemma4:26b,replay,print_run,calculation,1,1575,skill:local-terminal-work,,,0,run_command,,0,,0,0,agency.command.run,Regenerated command had different quoting and was blocked
+gemma4:26b,approved,print_run,calculation,1,1785,,,,0,agency.command.run,,0,agency.command.run,1,0,,First reviewed calculation replayed verbatim with a successful receipt

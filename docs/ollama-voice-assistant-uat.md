@@ -39,6 +39,18 @@ tokens, duplicated calls, and correct permission behavior. Repeat the comparison
 
 ## Five-phase harness goal
 
+**Paused at the owner's request.** The December 24 comparisons are bounded evaluations.
+The broader goal stays paused pending an explicit request to resume. Outstanding device
+tests, user acceptance and workflow checks remain open.
+
+JARVIS should solve unfamiliar everyday requests in ordinary language, including those
+that combine a correction, local evidence and a public source. The owner should not need
+to know a skill name or choose a tool. Prefer the model's own reasoning when sufficient.
+For recurring errors, first check what evidence reached the model, then test concise
+guidance in an existing skill. Keep a change only if it helps new requests without
+weakening consent, source accuracy or exact replies. Propose new execution capability
+only for a demonstrated access or action gap.
+
 Give JARVIS room to choose its own methods. Minimize total tokens per successful task while preserving
 native reasoning, format fidelity, authorized access, recovery, voice responsiveness and Stop. A smaller
 first request can still cost more if it forces extra calls. Compare full journeys on each local model.
@@ -122,6 +134,13 @@ first request can still cost more if it forces extra calls. Compare full journey
   before changing deployed profiles.
 
 ### Phase 3 — Expand skills on demand
+
+- [x] Compare [section retrieval](../evals/skill-sections.md), [catalog reuse](../evals/evidence-reuse.md)
+  and [restoration across approvals](../evals/approval-evidence.md) on Gemma 26B and Qwen 27B.
+- [x] Distinguish catalog addresses from paths and URLs without following literal quotes or changing
+  grants. [Resource discovery](../evals/resource-discovery.md)
+- [x] Test guide edits separately from changes to how the runtime shows results. Retain the
+  simpler approach when accuracy is comparable. [Source attribution](../evals/source-attribution.md)
 
 - [x] Discover relevant reviewed skills through capability search. Keep the automatic trigger path and
   return matching titles on keyword searches. Verify a paraphrase, a near miss and an overriding project
@@ -357,6 +376,67 @@ first request can still cost more if it forces extra calls. Compare full journey
   intended target and the work that should continue.
 
 ### Phase 5 — Continuously evaluate the harness
+
+- [x] Separate diagnostic requests from previously unseen acceptance requests before testing.
+  Freeze expected answers, source requirements and permission boundaries. Keep fixture names
+  and expected values outside production prompts, skills, memory and tool routing.
+- [x] Compare ordinary requests with optional guidance on both models. Count automatic skill
+  use separately from explicitly requested help. Record unsupported claims, wrong actions,
+  missing evidence and formatting misses even when tool calls succeeded.
+- [x] Test the selected approach on the reserved requests. Count calls and total tokens per
+  successful task, including the cost of failures. Keep negative findings.
+  [Everyday trials, December 24](../evals/everyday-requests.md) — Gemma passed 8/12 and
+  Qwen 10/12 on the reserved baseline. Neither loaded the candidate automatically in
+  those 12 turns. Explicit use helped Qwen on the four calculations at higher cost.
+  Keep the candidate in evaluation pending evidence of ordinary-language transfer.
+- [x] Test a dynamic skill index inside the existing gateway with unchanged grants.
+  [December 24 comparison](../evals/skill-index.md) — both models passed 17/24 with
+  the current description and 17/24 with complete skill addresses. The index saved
+  11–21 initial tokens on affected requests. Only Qwen opened an indexed guide, on
+  one refund problem. It repeated that success at the cost of two extra calls.
+  Keep both index variants in evaluation. The broader goal remains paused.
+- [x] Compare shorter gateway descriptions on both models. In the
+  [December 24 evaluation](../evals/gateway-verification.md), each passed 8/10 with
+  current help, 7/10 with the shortest help and 9/10 after clarifying lookup and
+  paging. Two cases were fresh. Gemma still tried to call the browser during a
+  lookup and Qwen missed the third page. Leave live settings unchanged.
+- [x] Test voluntary checks using installed skills and the terminal. Putting the
+  same guidance near the active request increased Qwen's calculation attempts
+  from five tasks to nine out of twelve. Gemma attempted none. Both passed all
+  four no-action controls. The goal remains paused.
+- [x] Test page numbers, bounds, group links and exact-ID status on fresh requests.
+  [December 24 comparison](../evals/discovery-transfer.md) — both models passed
+  10/14 catalog requests. Total catalog tokens fell 48% on Gemma and 55% on Qwen.
+  The fixture blocked a Gemma attempt to read an execution during a lookup.
+- [x] Update the existing terminal skill to check inputs, label outputs and reconcile
+  the conclusion. Compare voluntary retrieval with explicit use. Neither model loaded
+  it automatically on ten calculations. Explicit use showed no consistent gain.
+  [Case results and review counts](../evals/discovery-transfer.csv)
+- [x] Test lookup-only boundaries on both local models in an isolated replay.
+  Both blocked all three deliberately proposed out-of-scope reads and allowed
+  the requested read. The workflow group page answer was correct on both.
+  See the [scope and skill comparison](../evals/skill-boundary.md).
+- [x] Separate skill suggestion, actual retrieval and answer quality.
+  Both models opened all six target guides. Quoted rewrite requests received
+  no hints. [Per-request evidence](../evals/skill-boundary.csv)
+- [x] Compare evidence checks on both models with a frozen baseline. Voice
+  transcript passes rose from 43/64 to 58/64 and text from 8/12 to 10/12.
+  Six drafts improved after a tool-free check. See the [cost and regressions](../evals/evidence-check.md).
+- [x] Compare independent answers, terminal calculations and evidence checks on
+  both models. Recheck reversals, refunds, exact limits, missing values and file
+  scope with 12 additional requests. [Results and costs](../evals/independent-verification.md)
+  show 90/100 → 92/100 in the main comparison. Three scoped file reads succeeded
+  and a seat count regressed. The numerical checks still miss interpretation errors.
+- [ ] In owner UAT, repeat the [eight remaining failures](../evals/independent-verification.md#open-failures)
+  with new examples. Check the conclusion and resulting receipt separately.
+  Compare time to first audible speech for checked and unchecked turns. Qwen
+  still missed two of six text requests.
+- [ ] Before rollout, test independent owner requests with multiple actions and
+  a change in scope. Keep conflicting first sentences, incorrect margins and
+  ambiguous required fields in the regression set. Measure tokens on both
+  models. The broader goal remains paused.
+- [ ] Repeat with fresh owner requests, real paired audio and representative external sources.
+  Measure recognition, audible output and execution separately before changing the default profile.
 
 - [ ] Run daily reviews of recurring failures and redundant work by model. Test additions and removals
   against a frozen baseline plus unfamiliar tasks. Measure first speech separately from final completion.
@@ -835,6 +915,15 @@ to promote a lesson into an approved procedure. Check off each behavior after a 
     Verify the source, rejection and Stop. Inspect the spoken result for contradictory totals. Retain the
     shortcut after the model-led repeat spoke 45 despite a verified total of 44.
     [CSV audit](main-agent-capability-trials.md#auditing-the-spoken-csv-total-shortcut-2026-12-13)
+  - [x] Repeat the CSV and calendar comparisons on local 27B through paired PCM input and synthesized
+    replies. Check changed data and a local date rollover against fresh approved receipts.
+    [Paired comparison](main-agent-capability-trials.md#paired-totals-and-calendar-rollover-2026-12-23)
+  - [x] Verify that a common label in different fields triggers a spoken choice. Repeat after a fresh
+    read changes both values and column order. Check the earlier snapshot remains available for comparison.
+    Both 9B and 27B passed generated WAV input and paired WebSocket input with a verified PCM reply.
+    [Reproduction](../evals/README.md#compare-spoken-inventory-reports)
+  - [ ] Have a person choose between similar-sounding fields by voice on a paired device. Try a short
+    answer, ask for a reread after a change in column order, and check the spoken result.
   - [x] In a disposable voice session, activate a reviewed procedure that asks which column the owner means
     when a label matches two columns. Compare with the current answer. Measure the clarification latency
     and remove the fixture binding through review.
@@ -962,8 +1051,9 @@ on the selected daily profile and voice surface.
    phone and ask about it by voice. Repeat with a still from the glasses when the owner's device exposes one.
    Test a repeated wake phrase during the follow-up window as well as a follow-up that starts with the question.
 2. Repeat the [paired recall comparison](main-agent-capability-trials.md#paired-voice-recall-with-competing-topics-2026-12-21)
-   across a physical disconnect and reconnect. Measure time to audible speech. Repeat the CSV and
-   calendar comparisons on 27B before removing further response code.
+   across a physical disconnect and reconnect. Measure time to audible speech. Recheck the
+   [27B comparison](main-agent-capability-trials.md#paired-totals-and-calendar-rollover-2026-12-23)
+   with owner recordings, including a name misheard as a different word.
    [Busy-day learning trial](main-agent-capability-trials.md#busy-day-learning-and-monitor-evidence-2026-12-13)
    [Voice CSV audit](main-agent-capability-trials.md#auditing-the-spoken-csv-total-shortcut-2026-12-13)
    [Voice shortage audit](main-agent-capability-trials.md#checking-spoken-shortage-reports-against-fresh-receipts-2026-12-13)
