@@ -13,10 +13,10 @@ from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, aclosing
 from dataclasses import dataclass
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, status
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 from uuid import UUID, uuid4
 
 from app.api.context import ApiContext, get_default_api_context
@@ -138,6 +138,36 @@ class _ScreenedDictation:
     stop_target: str | None = None
 
 
+@dataclass(frozen=True)
+class _PendingTranscript:
+    conversation_id: str
+    submission: VoiceSubmission
+    message: dict[str, Any]
+    response_mode: str
+    expires: float
+
+
+class WindowDispatch(BaseModel):
+    """The client reports a local dispatch, never authority or verified page contents."""
+    model_config = ConfigDict(extra="forbid")
+    action: Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$")]
+    targets: list[Annotated[str, Field(pattern=r"^/[a-zA-Z0-9_-][a-zA-Z0-9_/-]{0,158}$")]] = Field(
+        default_factory=list, max_length=16,
+    )
+
+
+class ClientDecision(BaseModel):
+    handled: StrictBool
+    window: WindowDispatch | None = None
+
+    def receipt(self) -> dict:
+        if self.window is not None:
+            if not self.handled:
+                raise HTTPException(status_code=422, detail="A declined request cannot include a dispatch.")
+            return {"source": "client", "status": "dispatched", "window": self.window.model_dump()}
+        return {"source": "client", "status": "handled" if self.handled else "not_handled"}
+
+
 def create_conversations_router(context: Optional[ApiContext] = None) -> APIRouter:
     context = context or get_default_api_context()
     router = APIRouter(prefix="/conversations", tags=["Conversations"])
@@ -146,6 +176,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
     # A desktop preview and its multipart upload are separate requests. Keep only
     # accepted dictation briefly in this worker, never audio or ignored speech.
     screened: dict[UUID, _ScreenedDictation] = {}
+    pending: dict[UUID, _PendingTranscript] = {}
     router.include_router(create_voice_pairing_router(context))
 
     async def voice_profile(conversation):
@@ -333,6 +364,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             allow_followup: bool = Form(False),
             recording_id: UUID | None = Form(None),
             page_context: str | None = Form(None, max_length=65536),
+            client_routing: bool = Form(False),
     ):
         await require_conversation_access(request, conversation_id, scopes=["conversations:write"])
         try:
@@ -355,6 +387,8 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                 raise HTTPException(status_code=422, detail="Expected workspace page context.")
         accepted = None
         token = getattr(request.state, "authenticated_api_token", None)
+        if client_routing and (not recording_id or is_voice_device_token(token)):
+            raise HTTPException(status_code=422, detail="Client routing requires a browser recording ID.")
         if recording_id and not language and not is_voice_device_token(token):
             entry = screened.get(recording_id)
             if (entry and entry.conversation_id == conversation_id and monotonic() < entry.expires
@@ -365,7 +399,29 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
         return await submit_audio_recording(
             conversation_id, recording, response_mode=response_mode, page_context=page, language=language, stop_target=stop_target,
             allow_followup=allow_followup, recording_id=recording_id, accepted=accepted,
+            client_routing=client_routing,
         )
+
+    @router.post("/{conversation_id}/messages/audio/{routing_id}/dispatch")
+    async def dispatch_audio(conversation_id: str, routing_id: UUID, decision: ClientDecision, request: Request):
+        await require_conversation_access(request, conversation_id, scopes=["conversations:write"])
+        if is_voice_device_token(getattr(request.state, "authenticated_api_token", None)):
+            raise HTTPException(status_code=403, detail="Client routing requires a browser session.")
+        entry = pending.get(routing_id)
+        if not entry or entry.conversation_id != conversation_id or entry.expires <= monotonic():
+            raise HTTPException(status_code=410, detail="Transcript expired. Retry the recording.")
+        # The browser can decline model work, never supply assistant text or a tool call.
+        message = {**entry.message, "metadata": {**entry.message["metadata"], "client_handled": decision.handled,
+                                               "client_receipt": decision.receipt()}}
+        try:
+            result = await post_conversation_message(
+                conversation_id, {"message": message, "response_mode": entry.response_mode},
+                voice_submission=entry.submission,
+            )
+        except VoiceSubmissionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        pending.pop(routing_id, None)
+        return result
 
     @router.post("/voice/prepare", summary="Prepare Local Voice Inference", status_code=204)
     async def prepare_live_voice(request: Request, conversation_id: str | None = None):
@@ -491,6 +547,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             photo: bytes | None = None, overlap_message_id: str | None = None,
             wake_detected: bool = False,
             accepted: _ScreenedDictation | None = None,
+            client_routing: bool = False,
     ):
         submission = None
         if recording_id is not None:
@@ -645,6 +702,15 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                     raise HTTPException(status_code=503, detail=str(exc)) from exc
                 if authorize is not None:
                     await authorize()
+            if client_routing and submission:
+                # Only completed transcripts may drive the UI. Hold no audio and start
+                # no model work until the client has had a chance to consume the turn.
+                if len(pending) >= 64:
+                    pending.pop(next(iter(pending)))
+                key = uuid4()
+                pending[key] = _PendingTranscript(conversation_id, submission, message, response_mode, monotonic() + 30)
+                asyncio.get_running_loop().call_later(30, pending.pop, key, None)
+                return JSONResponse({"routing_id": str(key), "transcript": text}, headers={"Cache-Control": "no-store"})
             try:
                 return await post_conversation_message(
                     conversation_id, {"response_mode": response_mode, "message": message}, voice_submission=submission,

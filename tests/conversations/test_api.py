@@ -1744,6 +1744,77 @@ class ConversationsApiTests(unittest.TestCase):
         self.assertEqual(retry.json()["message"]["plain_text"], "Retry accepted.")
         self.assertEqual(len(_FakeModelClient.seen_profile_ids), 1)
 
+    def test_client_handled_voice_requires_a_decision_and_never_plans_twice(self):
+        path = "/conversations/window-voice"
+        self.client.post("/conversations", json={"id": "window-voice"})
+        page = {"pathname": "/assistant", "surface": "voice", "title": "Voice",
+                "summary": {"openWindows": [], "availablePages": ["Observatory", "Workspace", "Agency Graph"]}}
+        files = {"audio": ("voice.wav", b"audio fixture", "audio/wav")}
+        for phrase in ("Can you bring up the observatory?", "Switch to reading mode."):
+            with self.subTest(phrase=phrase), patch("app.api.routes.conversations.core.transcribe_recording",
+                    return_value=RecordingTranscript(phrase, "en", "fixture")) as speech:
+                fields = {"recording_id": str(uuid4()), "page_context": json.dumps(page), "response_mode": "sync",
+                          "client_routing": "true"}
+                staged = self.client.post(path + "/messages/audio", files=files, data=fields).json()
+                self.assertEqual(staged["transcript"], phrase)
+                self.assertEqual(_FakeModelClient.seen_profile_ids, [])
+                route = "/messages/audio/" + staged["routing_id"] + "/dispatch"
+                other = "/conversations/other-" + staged["routing_id"]
+                self.client.post("/conversations", json={"id": "other-" + staged["routing_id"]})
+                self.assertEqual(self.client.post(other + route, json={"handled": True}).status_code, 410)
+                window = {"action": "open", "targets": ["/workspace"]}
+                for invalid in ({"handled": False, "window": window},
+                                {"handled": True, "window": {**window, "verified": True}},
+                                {"handled": True, "window": {"action": "open", "targets": ["https://example.org"]}}):
+                    self.assertEqual(self.client.post(path + route, json=invalid).status_code, 422)
+                receipt = {"source": "client", "status": "handled"}
+                decision = {"handled": True}
+                if phrase.startswith("Can you"):
+                    window["targets"] = ["/observatory/embed"]
+                    decision["window"] = window
+                    receipt.update(status="dispatched", window=window)
+                result = self.client.post(path + route, json=decision)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["message"]["plain_text"], phrase)
+                reply = result.json()["assistant_message"]
+                self.assertEqual(reply["plain_text"], "Okay.")
+                self.assertTrue(reply["metadata"]["client_handled"])
+                self.assertEqual(reply["metadata"]["client_receipt"], receipt)
+                self.assertEqual(result.json()["message"]["metadata"]["client_receipt"], receipt)
+                self.assertEqual(self.client.post(path + route, json={"handled": False}).status_code, 410)
+                self.assertEqual(reply["metadata"]["turn_id"], "turn:" + result.json()["message"]["id"])
+                replay = self.client.post(path + "/messages/audio", files=files, data=fields)
+                self.assertEqual(replay.json()["message"]["id"], result.json()["message"]["id"])
+                self.assertEqual(speech.call_count, 1)
+        self.assertEqual(_FakeModelClient.seen_profile_ids, [])
+        messages = self.client.get(path + "/messages").json()["items"]
+        self.assertEqual([m["role"] for m in messages], ["user", "assistant"] * 2)
+
+    def test_voice_page_questions_and_missing_targets_still_reach_agent(self):
+        path = "/conversations/page-questions"
+        self.client.post("/conversations", json={"id": "page-questions"})
+        page = {"pathname": "/assistant", "surface": "voice", "summary": {"availablePages": ["Observatory"]}}
+        for phrase, context in (("Can you bring up the observatory?", page), ("What is the Observatory?", page),
+                                ("Open Observatory and explain it.", page),
+                                ("Open diagnostics", page), ("Open Observatory", {**page, "surface": "workflow"}),
+                                ("Open Observatory", None)):
+            with self.subTest(phrase=phrase), patch("app.api.routes.conversations.core.transcribe_recording",
+                    return_value=RecordingTranscript(phrase, "en", "fixture")):
+                fields = {"recording_id": str(uuid4()), "response_mode": "sync"}
+                if context:
+                    fields["page_context"] = json.dumps(context)
+                    fields["client_routing"] = "true"
+                _FakeModelClient.responses = [ModelResponse(content="Handled by agent.")]
+                result = self.client.post(path + "/messages/audio", data=fields,
+                                          files={"audio": ("voice.wav", b"audio fixture", "audio/wav")})
+                if context:
+                    key = result.json()["routing_id"]
+                    result = self.client.post(path + f"/messages/audio/{key}/dispatch", json={"handled": False})
+                    self.assertIs(result.json()["message"]["metadata"]["client_handled"], False)
+                    self.assertEqual(result.json()["message"]["metadata"]["client_receipt"]["status"], "not_handled")
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["assistant_message"]["plain_text"], "Handled by agent.")
+
     def test_spoken_request_keeps_the_workspace_page_at_recording_time(self):
         path = "/conversations/page-voice/messages/audio"
         self.client.post("/conversations", json={"id": "page-voice"})

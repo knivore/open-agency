@@ -53,6 +53,18 @@ Use the [pairing guide](runbook.md#enable-hands-free-voice-on-the-paired-compani
 The local speech path works without an OpenAI key. Check the model profile and its fallback
 targets separately if all inference must stay local.
 
+In the full Assistant voice workspace, the browser gets the finished transcript before
+model dispatch. Only the browser interprets local window commands. If it accepts the
+whole request, Agency records the turn and says “Okay.” This acknowledges the local
+action without verifying that the page finished loading. Other requests continue to the
+Main Agent with the usual permissions. Stop commands keep their existing priority.
+
+For manual testing, say “Can you bring up the observatory?” and then “Close this window.”
+Both should work with the same microphone session and no model calls. Ask “What is the
+Observatory?” to exercise the agent. The browser sends a decision for a short-lived
+transcript on the same API worker. Multi-worker deployments need sticky routing for
+the upload and dispatch requests. Paired devices use their existing submission path.
+
 On the paired browser, choose **Enable hands-free** and use the name shown on screen.
 The name comes from the conversation's Main Agent profile at pairing time. If the page
 says “Hey Main”, saying “Hey JARVIS” will not activate it. Pair again after a rename.
