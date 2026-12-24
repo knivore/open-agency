@@ -10,10 +10,10 @@ import re
 from difflib import SequenceMatcher, get_close_matches
 from itertools import islice
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from hashlib import sha256
-from httpx import TimeoutException
+from httpx import HTTPError, TimeoutException
 from jsonschema import ValidationError as ToolInputValidationError
 from pydantic import ValidationError
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable
@@ -57,7 +57,7 @@ from app.domain import (
 )
 from app.domain.conversations import VOICE_DISPATCH_MODE, VOICE_DISPATCH_STATUS
 from app.integrations.connectors import normalize_connector_provider_key
-from app.llm.base import ModelMessage, ModelResponse, ModelStreamEvent, ModelToolCall
+from app.llm.base import ModelMessage, ModelResponse, ModelStreamEvent, ModelToolCall, ModelUnavailableError
 from app.llm.fallback import FallbackModelClient, ModelFallbackExhaustedError, fallback_error_category
 from app.llm.ollama import OllamaModelClient
 from app.runtime.governance.context_health import (
@@ -71,9 +71,9 @@ from app.tools.implementations.github_repository_access import (
     GITHUB_GRANT_PATCH, GITHUB_GRANTS, GITHUB_REVIEW, prepare_github_repository_grant, retain_github_grants,
 )
 from app.services.conversations.project_instructions import project_instructions, uses_local_project_model
-from app.services.conversations.skill_discovery import SkillDiscovery
+from app.services.conversations.skill_discovery import SkillDiscovery, skill_task, suggested_skill
 from app.services.conversations.working_context import WorkingContext
-from app.services.conversations.turn_progress import TurnProgress
+from app.services.conversations.turn_progress import CatalogProgress, CatalogScope, DiscoveryDecision, EvidenceCheck, TurnProgress
 from app.services.conversations.transcript import (
     CAPABILITY_GAP_RE, TOOL_INTERFACE_DEFERRAL_RE, TURN_STOP_CLAIM_RE, bounded_execution_evidence, build_model_messages,
     display_message_payload, group_pending_user_messages, history_for_active_turn, is_requested_quotation,
@@ -81,7 +81,7 @@ from app.services.conversations.transcript import (
 from app.services.conversations.voice_photo import VOICE_PHOTO_EVIDENCE, photo_observation
 from app.services.conversations.saved_tool_results import (
     RECEIPT_ID_KEY, SAVED_RESULT_PHRASE, SAVED_RESULT_REQUEST, approved_tool_receipt, failed_receipt_for_notice,
-    recent_failed_receipt, speak_saved_tool_result,
+    execution_receipt, recent_failed_receipt, speak_saved_tool_result,
 )
 from app.services.conversations.voice_submission import (
     VOICE_FOLLOWUP_PREFIX, VOICE_INPUT_PREFIX, VOICE_REPLY_PREFIX, VOICE_STOP_FOLLOWUP, VoiceSubmission,
@@ -168,6 +168,7 @@ from app.tools.capability_guidance import (
 )
 from app.tools.consolidation import action_bindings
 from app.tools.names import make_tool_call_name, tool_call_name, tool_display_name, tool_matches_call_name
+from app.tools.resource_discovery import ResourceMentions
 from app.tools.terminal_surface import CAPABILITY_NAME, TerminalToolSurface
 from .audit import CONVERSATION_AUDIT_WORKFLOW_ID, ConversationAuditService
 from .intent_routing import (
@@ -879,6 +880,10 @@ class ConversationService:
         if str((message_payload or {}).get("id", "")).startswith(reserved_ids):
             raise ConversationReservedMessageError("This message ID is reserved for the conversation service.")
         validated = ConversationMessage.model_validate({**message_payload, "conversation_id": conversation_id})
+        # Posted metadata is not evidence of execution. Only staged audio carries a client decision.
+        validated.metadata.pop("execution_receipt", None)
+        if voice_submission is None:
+            validated.metadata.pop("client_receipt", None)
         if validated.role != ConversationRole.USER or validated.message_type != ConversationMessageType.USER_TEXT:
             created = await self.context.conversation_message_repo.create(validated)
             await self.context.conversation_event_broker.publish(
@@ -1210,16 +1215,28 @@ class ConversationService:
             status="running",
             message_id=origin_message.id,
         )
-        instant_response = await self._maybe_handle_instant_greeting(
-            profile=profile,
-            conversation_id=conversation_id,
-            origin_message=origin_message,
-        )
+        # Only a server-recorded voice submission can carry the client's decision.
+        # The browser owns its action vocabulary and never supplies assistant content.
+        client_handled = created.id.startswith(VOICE_INPUT_PREFIX) and created.metadata.get("client_handled") is True
+        if client_handled:
+            assistant = await self._append_assistant_text_message(
+                conversation_id=conversation_id, text="Okay.",
+                metadata={"delivery": "direct", "profile_id": profile.id, "client_handled": True,
+                          "client_receipt": created.metadata.get("client_receipt") or
+                                            {"source": "client", "status": "handled"}},
+            )
+            instant_response = {"assistant_message": assistant.model_dump(mode="json")}
+        else:
+            instant_response = await self._maybe_handle_instant_greeting(
+                profile=profile,
+                conversation_id=conversation_id,
+                origin_message=origin_message,
+            )
         if instant_response is not None:
             await self.publish_activity_event(
                 conversation_id,
                 "planner.completed",
-                "Selected instant greeting path",
+                "Handled by client" if client_handled else "Selected instant greeting path",
                 status="completed",
                 message_id=origin_message.id,
             )
@@ -6051,6 +6068,7 @@ class ConversationService:
             user_message: str,
             tools: list[ToolDefinition],
             prioritize_voice: bool = False,
+            client_context: bool = False,
             specialists: dict[
                              str,
                              tuple[AgentDefinition, list[ToolDefinition], SpecialistAgentDescriptor],
@@ -6059,7 +6077,7 @@ class ConversationService:
         """Route a direct reply without allowing the router to expand the agent's tool allowlist."""
         settings = get_settings()
         baseline_schema_bytes, baseline_schema_tokens = self._measure_direct_reply_tool_schemas(
-            tools, voice=prioritize_voice,
+            tools, voice=prioritize_voice, client_context=client_context,
         )
         metadata: dict[str, Any] = {
             "available_tool_count": len(tools),
@@ -6262,11 +6280,11 @@ class ConversationService:
         executor_tools = planned_tools if authoritative and not retain_main_agent_tools else tools
         full_catalogue = outcome.decision.execution_mode == ExecutionMode.FULL_AGENT
         planned_schema_bytes, planned_schema_tokens = self._measure_direct_reply_tool_schemas(
-            planned_tools, terminal_first=full_catalogue, voice=prioritize_voice,
+            planned_tools, terminal_first=full_catalogue, voice=prioritize_voice, client_context=client_context,
         )
         executor_schema_bytes, _ = self._measure_direct_reply_tool_schemas(
             executor_tools, terminal_first=not authoritative or full_catalogue or retain_main_agent_tools,
-            voice=prioritize_voice,
+            voice=prioritize_voice, client_context=client_context,
         )
         metadata.update(
             {
@@ -6464,6 +6482,7 @@ class ConversationService:
             user_message=latest_user_text,
             tools=available_tools,
             prioritize_voice=prioritize_voice,
+            client_context=self._has_client_context(latest_user_message),
             specialists=specialists,
         )
         # Narrow the optional outcome once. Downstream context, model, and tool choices must
@@ -6497,7 +6516,7 @@ class ConversationService:
         procedure = {}
         skills = None
         if conversation is not None and not specialist_route and execution_agent and execution_agent.id == profile.agent_id:
-            skills = SkillDiscovery(self.context, conversation, execution_agent)
+            skills = SkillDiscovery(self.context, conversation, execution_agent, request=latest_user_text)
             procedure_prompt, procedure = await ReviewedProcedures(self.context).for_turn(
                 execution_agent, conversation, latest_user_text,
             )
@@ -6665,6 +6684,7 @@ class ConversationService:
             turn_memory_prompt=turn_memory_prompt,
             task_guidance=(latest_user_message.id, procedure_prompt) if latest_user_message and procedure_prompt else None,
             skills=skills,
+            catalog_only=bool(re.match(r"^\s*/lookup(?:\s|$)", latest_user_text or "")),
             terminal_first=terminal_first,
             routing_metadata=routing_metadata,
             max_tool_iterations=(
@@ -9166,6 +9186,7 @@ class ConversationService:
             turn_memory_prompt: str | None = None,
             task_guidance: tuple[str, str] | None = None,
             skills: SkillDiscovery | None = None,
+            catalog_only: bool = False,
     ) -> dict[str, Any]:
         actual_tool_ids: list[str] = []
         conversation_record = await self.context.conversation_repo.get(conversation_id)
@@ -9177,6 +9198,10 @@ class ConversationService:
         working_context = None
         progress = None
         budget_stop = None
+        named_entries = {}
+        schema_reads = set()
+        restored_lookups = []
+        tool_surface = None
 
         async def record_routing_evaluation() -> None:
             if not routing_metadata or not routing_metadata.get("routing_mode"):
@@ -9224,11 +9249,20 @@ class ConversationService:
                                       "coding_worktree": {"path": str(worktree.path), "branch": worktree.branch}}
             if skills and skills.loaded and "text" in result:
                 result["metadata"] = {**(result.get("metadata") or {}), "loaded_skills": skills.loaded}
+            if tool_surface and tool_surface.lookup_only and "text" in result:
+                result["metadata"] = {**(result.get("metadata") or {}), "catalog_only": True}
+            if (named_entries or schema_reads or restored_lookups) and "text" in result:
+                result["metadata"] = {**(result.get("metadata") or {}), "catalog_evidence": {
+                    "provided": list(named_entries), "searched": sorted(schema_reads),
+                    **({"restored": restored_lookups} if restored_lookups else {}),
+                }}
             if working_context and working_context.notes and "text" in result:
                 result["metadata"] = {**(result.get("metadata") or {}), "working_notes": working_context.notes}
-            if progress and "text" in result and (budget_stop or progress.rounds > TurnProgress.DEFAULT):
+            if progress and "text" in result and (budget_stop or progress.rounds > TurnProgress.DEFAULT
+                                                  or any("decision" in call for call in progress.calls)):
                 result["metadata"] = {**(result.get("metadata") or {}), "turn_usage": {
                     "model_calls": progress.rounds, "tokens": progress.tokens,
+                    "calls": progress.calls,
                     "active_seconds": round(progress.seconds, 3), "stop_reason": budget_stop,
                 }}
             return result
@@ -9259,7 +9293,8 @@ class ConversationService:
                 )
                 spoken_request = bool(latest_user_message and latest_user_message.metadata.get("input_modality") == "voice")
                 followup_id = APPROVAL_FOLLOWUP.get()
-                if (workflow_outcomes and photo_origin is None and followup_id is None and latest_user_message
+                if (not catalog_only and workflow_outcomes and photo_origin is None
+                        and followup_id is None and latest_user_message
                         and WORKFLOW_RERUN_REQUEST_RE.fullmatch((latest_user_message.plain_text or "").strip().rstrip(".!?").strip())
                         and any(tool.id == SYSTEM_WORKFLOW_RUN_TOOL_ID for tool in tools)):
                     approval = await self._recover_reviewed_workflow_rerun(
@@ -9269,10 +9304,13 @@ class ConversationService:
                     if approval is not None:
                         return await finish(approval)
                 tool_surface = self._direct_reply_tool_surface(tools, terminal_first=terminal_first)
+                if catalog_only:
+                    tool_surface.lookup_only = True
+                    instructions = f"{instructions or ''}\nCatalog and skill inspection only. Answer from the retrieved text.".strip()
                 if photo_origin is not None:
                     skills = None
                 coding_note = ""
-                if coding_project(conversation_record) and latest_user_message and photo_origin is None:
+                if not catalog_only and coding_project(conversation_record) and latest_user_message and photo_origin is None:
                     command_tool = next((tool for tool in tools if tool.id == SYSTEM_COMMAND_RUN_TOOL_ID), None)
                     if command_tool is None or not (await self._policy().check_tool_execution_channel(conversation_id)).allowed:
                         return await finish({"text": "This Coding session needs a granted, reviewable terminal to use its worktree."})
@@ -9284,6 +9322,14 @@ class ConversationService:
                         return await finish({"text": str(error)})
                     coding_note = worktree.guidance(plan=latest_user_message.metadata.get("coding_mode") == "plan")
                     instructions = f"{instructions or ''}\n\n{coding_note}".strip()
+                model_history = history
+                if catalog_only and latest_user_message:
+                    task = (latest_user_message.plain_text or "").lstrip().removeprefix("/lookup").strip()
+                    if task:
+                        model_history = [
+                            row.model_copy(update={"plain_text": task}) if row.id == latest_user_message.id else row
+                            for row in history
+                        ]
                 if skills and latest_user_message and tool_surface.enabled:
                     request = latest_user_message.plain_text or ""
                     invoked_skill = skills.invoked(
@@ -9292,7 +9338,14 @@ class ConversationService:
                     )
                     if invoked_skill:
                         instructions = f"{instructions or ''}\n\n{invoked_skill}".strip()
-                local_terminal = (photo_origin is None and conversation_record is not None
+                        # A fulfilled slash command isn't another search request. Keep the
+                        # original for the transcript, authorization and any later review.
+                        if not coding_note and (task := skill_task(request)):
+                            model_history = [
+                                row.model_copy(update={"plain_text": task}) if row.id == latest_user_message.id else row
+                                for row in history
+                            ]
+                local_terminal = (not catalog_only and photo_origin is None and conversation_record is not None
                                   and tool_surface.command is not None and uses_local_project_model(client)
                                   and (await self._policy().check_tool_execution_channel(conversation_id)).allowed)
                 if local_terminal:
@@ -9306,7 +9359,6 @@ class ConversationService:
                 launch_call = ""
                 spoken_replacement_hint = ""
                 spoken_replacement = False
-                model_history = history
                 if workflow_launch_tool is not None:
                     launch_call = (
                         f"Call {CAPABILITY_NAME} with action='call', tool_id='{SYSTEM_WORKFLOW_RUN_TOOL_ID}', "
@@ -9393,15 +9445,28 @@ class ConversationService:
                 )
                 if model_profile.provider == "ollama":
                     group_pending_user_messages(messages)
-                tool_payload = tool_surface.payload(voice=spoken_request and model_profile.provider == "ollama")
+                latest_user_text = (latest_user_message.plain_text or "") if latest_user_message else ""
+                reread = _requested_file_recheck(latest_user_text) if tool_surface.command is not None else None
+                previous_file = _previous_file_to_recheck(
+                    reread, history, origin_id=latest_user_message_id, command_id=tool_surface.command.id,
+                ) if tool_surface.command is not None else None
+                client_context = self._has_client_context(latest_user_message)
+                resources = ResourceMentions.scan(latest_user_text, tool_surface.capabilities)
+                named_entries = tool_surface.named_entries(resources)
+                tool_payload = tool_surface.payload(
+                    voice=spoken_request and model_profile.provider == "ollama",
+                    client_context=client_context,
+                    local_files=resources.bare_filename,
+                )
                 if local_terminal and tool_surface.capabilities:
-                    working_context = WorkingContext(messages, history)
+                    working_context = WorkingContext(
+                        messages, history, refresh_path=previous_file if not current_tool_call_ids else None,
+                    )
                     working_context.equip(tool_payload)
                 routing_metadata = routing_metadata or {}
                 completion_candidates = [value for value in (model_profile.max_tokens, token_budget) if
                                          value is not None]
                 completion_budget = min(completion_candidates) if completion_candidates else None
-                latest_user_text = (latest_user_message.plain_text or "") if latest_user_message else ""
                 first_clause = re.split(r"[.!?]\s+|\bthen\b", latest_user_text, maxsplit=1, flags=re.IGNORECASE)[0]
                 desktop_read_first = (
                     "agency.connector.desktop_apps" in tool_surface.capabilities and tool_surface.command is not None
@@ -9415,6 +9480,9 @@ class ConversationService:
                     # durable Stop check, including calls after a correction.
                     local_boundary = ("The latest request is active. Never replay stopped actions. "
                                       "Respect the requested answer format.")
+                    if local_terminal and not spoken_request and EvidenceCheck.has_inputs(latest_user_text):
+                        local_boundary = ("Give the decisive calculation before the verdict. "
+                                          "Never replay stopped actions. Follow the requested format.")
                     if followup_id and working_context and working_context.current:
                         local_boundary = ("Never replay stopped actions. If the user asks for only a value, "
                                           "output that value alone. Follow their format exactly.")
@@ -9461,8 +9529,8 @@ class ConversationService:
                 listing_decision = bool(fallback_listing and source_step and not spoken_calculation)
                 if spoken_request and not listing_decision:
                     spoken_calculation_guidance = (
-                        " For local data, check labels through a reviewed read. If ambiguous, give the closest "
-                        "verified match and ask one question. Change files only on request. "
+                        " For local data, read the source before calculating if the fields or labels are unknown. "
+                        "Never guess column positions. Change files only on request. "
                         "Give only the requested figures. Omit extra counts and intermediate values."
                         if spoken_calculation and model_profile.provider == "ollama" else ""
                     )
@@ -9472,15 +9540,20 @@ class ConversationService:
                         if routing_metadata.get("reviewed_procedure") else ""
                     )
                     messages.append(ModelMessage(role="system", name="spoken_reply", content=(
-                        "The final reply will be read aloud. Follow the user's requested wording, style, length, "
-                        "and format. When the user leaves the presentation to you, lead with the result in short, "
-                        "natural sentences. Give an important name or location a short phrase of its own. "
-                        "If the user needs to write down an exact name, say it and give its verified spelling "
-                        "after 'spelled' using hyphen-separated letters and spaces between words. "
-                        "If the user asks for a subset or exceptions, include only those items."
+                        "For a decision, start with the decisive fact or a short calculation with units. "
+                        "Give the verdict last. Follow any requested wording, length or format first. "
+                        "Speak naturally in short sentences. Give important names and places their own phrase. "
+                        "For dictation, say the name, then 'spelled' and its verified spelling with "
+                        "hyphen-separated letters and spaces between words. Include only requested items."
                         + spoken_calculation_guidance + procedure_guidance)))
                 if turn_memory_prompt:
                     messages.append(ModelMessage(role="system", name="turn_memory", content=turn_memory_prompt))
+                if named_entries:
+                    messages.append(ModelMessage(role="system", name="catalog_evidence", content=(
+                        "Catalog inputs (* required, all others optional): " + "; ".join(named_entries.values())
+                        + ". Use these results directly. For missing schema details use action=search with query set "
+                          "to the ID. Use action=call only for requested execution."
+                    )))
                 if spoken_request and SPOKEN_SPELLING_REQUEST_RE.match(latest_user_text.strip()):
                     messages.append(ModelMessage(role="user", name="spoken_spelling", content=(
                         f"{latest_user_text}\n\nUse the exact written spelling from the conversation when available. "
@@ -9489,7 +9562,10 @@ class ConversationService:
                     )))
                 has_streamed_text = False
                 tool_progress_repair_attempts = 0
-                catalog_queries: set[tuple[str, int]] = set()
+                catalog = CatalogProgress()
+                pending_scope = None
+                pending_check = None
+                reconsider = False
                 terminal_command_schema = None
                 terminal_command_retry = None
                 memory_write_retried = False
@@ -9566,10 +9642,6 @@ class ConversationService:
                     if listing_decision and len(latest_user_text) <= 320:
                         messages.append(ModelMessage(role="user", name="source_request",
                                                      content=f"Current request:\n{latest_user_text}"))
-                reread = _requested_file_recheck(latest_user_text) if tool_surface.command is not None else None
-                previous_file = _previous_file_to_recheck(
-                    reread, history, origin_id=latest_user_message_id, command_id=tool_surface.command.id,
-                ) if tool_surface.command is not None else None
                 handoff_sources = _handoff_files_to_recheck(reread, turn_memory_prompt) if previous_file is None else set()
                 source_to_recheck = previous_file or ", ".join(sorted(handoff_sources))
                 if source_to_recheck and latest_terminal_result is None:
@@ -9645,8 +9717,8 @@ class ConversationService:
                         messages.append(ModelMessage(role="system", name="spoken_report", content=report.guidance))
                 if terminal_calculation_unverified and not terminal_calculation_required:
                     evidence_requirement = (
-                        "The user explicitly asked to read the source again. Propose a fresh read for this turn "
-                        "under normal review even if an earlier reply already used that file. "
+                        "The data and column order may have changed. Propose a fresh read for this turn "
+                        "under normal review before filtering or calculating. "
                         if fresh_calculation_requested else
                         "The approved terminal results do not establish the complete data for this calculation. "
                     )
@@ -9691,6 +9763,18 @@ class ConversationService:
                 ceiling = tool_round_limit
                 if local_terminal and tool_surface.enabled and max_tool_iterations is None and token_budget is None:
                     progress = await TurnProgress.resume(self.context, conversation_id, active_turn_id, history, followup_id)
+                    schema_reads = progress.schema_reads
+                    if progress.lookup_keys:
+                        # Optional discovery must not consume the next tool round or the reserved answer.
+                        def fits_review_context(candidate):
+                            return not progress.stop_reason(estimate_context_health(
+                                candidate, model_profile=model_profile, reserved_completion_tokens=completion_budget,
+                                tools=tool_payload or None,
+                            ))
+
+                        restored_lookups = await progress.restore_lookups(
+                            tool_surface, skills, latest_user_text, messages, fits=fits_review_context,
+                        )
                     tool_round_limit = max(0, tool_round_limit - progress.rounds)
                     ceiling = max(0, TurnProgress.MAX_ROUNDS - progress.rounds)
                 meter = None
@@ -9742,26 +9826,65 @@ class ConversationService:
                             working_context.show_overview(space.remaining_context_tokens)
                     if progress:
                         projected = None
-                        if progress.rounds >= TurnProgress.DEFAULT:
+                        if progress.rounds:
                             projected = estimate_context_health(
                                 messages, model_profile=model_profile, reserved_completion_tokens=completion_budget,
                                 tools=tool_payload or None,
                             )
                         budget_stop = progress.stop_reason(projected)
-                        if budget_stop:
-                            tool_round_limit = round_index
-                        elif projected:
+                        if projected and progress.rounds >= TurnProgress.DEFAULT and not budget_stop:
                             tool_round_limit = ceiling
                         if progress.repeats == 2 and not budget_stop:
                             messages.append(ModelMessage(role="system", name="repeated_failure", content=(
                                 "The same request failed twice. Change approach or explain the blocker.")))
+                    if catalog.searches >= 3 and catalog.stale_rounds >= 2:
+                        budget_stop = budget_stop or "no_new_evidence"
+                    if budget_stop:
+                        tool_round_limit = round_index
                     final_answer_round = round_index == tool_round_limit
+                    decision = None
+                    decision_role = None
+                    evidence = None
+                    if pending_check and final_answer_round:
+                        return await finish({"text": pending_check.draft})
                     if final_answer_round:
                         tool_payload = []
+                        messages = catalog.compact_context(messages)
                         messages.append(ModelMessage(
                             role="system",
-                            content="The tool-call budget for this turn is exhausted. Give a final answer using the tool results already obtained. State what was verified, what is incomplete, and the next step. Do not call tools or claim unfinished actions succeeded.",
+                            content="Give a final answer from the available evidence. Catalog searches describe options, not completed actions. State what is incomplete if needed. Do not call tools or claim unverified success.",
                         ))
+                    elif pending_check:
+                        decision, pending_check = pending_check, None
+                        original_messages, original_tools = messages, tool_payload
+                        messages, tool_payload = decision.messages(), []
+                    elif pending_scope:
+                        decision, pending_scope = pending_scope, None
+                        original_messages, original_tools = messages, tool_payload
+                        messages, tool_payload = decision.messages(latest_user_text), []
+                    elif (reconsider and not tool_surface.lookup_only and progress and round_index + 1 < tool_round_limit
+                          and terminal_command_schema is None and not current_tool_call_ids
+                          and not any("decision" in call for call in progress.calls)
+                          and hasattr(client, "agenerate_structured")):
+                        # Use the next inference for a decision instead of priming another
+                        # search. A continuation uses the original grants and normal review.
+                        page = self._page_context_from_message(latest_user_message) or {}
+                        description = page.get("description")
+                        if (not isinstance(description, str) or len(description) > 1024
+                                or latest_user_message.metadata.get("client_handled") is False):
+                            description = ""
+                        decision = DiscoveryDecision(description)
+                        original_messages, original_tools = messages, tool_payload
+                        messages = [*catalog.compact_context(messages), decision.prompt()]
+                        tool_payload = []
+                    reconsider = False
+                    if (progress and not decision and round_index + 1 < tool_round_limit
+                            and hasattr(client, "agenerate_structured") and not has_streamed_text
+                            and not catalog.searches and not named_entries and not restored_lookups
+                            and not task_guidance and not (skills and skills.loaded)
+                            and len(current_tool_call_ids) == len(terminal_results)
+                            and not terminal_calculation_unverified and not terminal_command_schema):
+                        evidence = EvidenceCheck.prepare(latest_user_text, terminal_results)
                     prepare_context = getattr(client, "prepare_context", None)
                     if prepare_context is not None:
                         messages, input_budget = prepare_context(messages, tools=tool_payload or None)
@@ -9775,8 +9898,9 @@ class ConversationService:
                                 payload={"provider_input_budget": input_budget}, agent_id=profile.agent_id)
                         await require_turn_running(self.context, conversation_id, CURRENT_CONVERSATION_TURN_ID.get())
                     model_request_id = str(uuid4())
-                    if local_terminal and (current_tool_call_ids or working_context and working_context.entries
-                                           or round_index >= tool_round_limit - 2):
+                    if (local_terminal and not isinstance(decision, (CatalogScope, EvidenceCheck))
+                            and (current_tool_call_ids or working_context and working_context.entries
+                                 or round_index >= tool_round_limit - 2)):
                         # Reserve space for the estimate itself. Refresh a single slot across rounds.
                         if meter is None:
                             meter = ModelMessage(role="system", name="context_meter", content="")
@@ -9785,9 +9909,49 @@ class ConversationService:
                         window = resolve_model_context_window(model_profile)
                         if window:
                             meter.content += f" Approximate free context tokens: {window}."
+                    if progress and progress.remaining_work and round_index == 0 and current_tool_call_ids:
+                        # Approval resumes from saved history, which omits turn-local discovery.
+                        # Restore the model's proposal at assistant priority, never as authority.
+                        proposal = next((m for m in reversed(messages) if m.role == "assistant"
+                                         and any(c.id in current_tool_call_ids for c in m.tool_calls)), None)
+                        if proposal and not proposal.content:
+                            proposal.content = "Remaining work: " + progress.remaining_work
+                        messages.append(ModelMessage(role="system", name="resume_work", content=(
+                            "Compare the remaining work to the approved result. Answer only for steps you verified. "
+                            "Omit any unsupported action or status claims. Continue if another verified step is required.")))
+                    generation_messages = messages
+                    if catalog.searches or restored_lookups:
+                        generation_messages = catalog.reuse_visible(messages, skills.supplied if skills else None)
+                    if (round_index == 0 and tool_payload and tool_surface.capabilities and skills
+                            and not routing_metadata.get("reviewed_procedure")):
+                        tool_ids = [tool.id for tool in tool_surface.tools]
+                        sources = skills.source_hint(resources, tool_ids, catalog_only=tool_surface.lookup_only)
+                        if sources:
+                            generation_messages = [*generation_messages, ModelMessage(
+                                role="system", name="resource_sources", content=sources,
+                            )]
+                        elif (not current_tool_call_ids and not skills.loaded
+                              and (hint := suggested_skill(latest_user_text, tool_ids))):
+                            generation_messages = [*generation_messages, ModelMessage(role="system", name="skill_choice", content=(
+                                f'{hint.description[:140]} '
+                                f'For Agency-specific steps, first use agency_capability '
+                                f'{{"action":"search","query":"skill:{hint.name}"}}. Skip if irrelevant.'
+                            ))]
+                    # Keep the evidence boundary next to the receipt without changing stored results.
+                    if client_context and current_tool_call_ids:
+                        for index in range(len(messages) - 1, -1, -1):
+                            receipt = messages[index]
+                            if (receipt.role == "tool" and receipt.tool_call_id in current_tool_call_ids
+                                    and isinstance(receipt.content, str)):
+                                generation_messages = generation_messages.copy()
+                                generation_messages[index] = replace(receipt, content=receipt.content + (
+                                    "\nClient status: No client action receipt. State that you cannot confirm "
+                                    "requested client actions, even after other work succeeds."
+                                ))
+                                break
                     token_parts = {}
                     context_health = estimate_context_health(
-                        messages,
+                        generation_messages,
                         model_profile=model_profile,
                         reserved_completion_tokens=completion_budget,
                         tools=tool_payload or None,
@@ -9878,37 +10042,70 @@ class ConversationService:
                             and hasattr(client, "agenerate_text")
                     )
                     terminal_command_recovery = terminal_command_schema is not None
-                    if terminal_command_recovery:
-                        report_options = {"schema": terminal_command_schema, "temperature": model_profile.temperature,
-                                          "schema_name": "terminal_calculation_command",
+                    if terminal_command_recovery or decision:
+                        report_options = {"schema": decision.schema if decision else terminal_command_schema,
+                                          "temperature": model_profile.temperature,
+                                          "schema_name": "discovery_decision" if decision else "terminal_calculation_command",
                                           "max_tokens": completion_budget, **voice_options}
-                        if hasattr(client, "agenerate_structured"):
-                            if background_ollama:
-                                response = await run_when_foreground_idle(
-                                    lambda: client.agenerate_structured(messages, **report_options),
-                                    voice_followup=spoken_request)
+                        if isinstance(decision, CatalogScope):
+                            report_options.update(schema_name="catalog_scope", temperature=0)
+                        elif isinstance(decision, EvidenceCheck):
+                            report_options.update(schema_name="evidence_check", temperature=0)
+                        try:
+                            if hasattr(client, "agenerate_structured"):
+                                if background_ollama:
+                                    response = await run_when_foreground_idle(
+                                        lambda: client.agenerate_structured(generation_messages, **report_options),
+                                        voice_followup=spoken_request)
+                                else:
+                                    response = await client.agenerate_structured(generation_messages, **report_options)
                             else:
-                                response = await client.agenerate_structured(messages, **report_options)
-                        else:
-                            response = await asyncio.to_thread(client.generate_structured, messages, **report_options)
-                        arguments = response.content
-                        command = arguments.get("command") if isinstance(arguments, dict) else None
-                        if not isinstance(command, str) or not command.strip() or any(
-                            isinstance(receipt, dict) and receipt.get("command") == command for receipt in terminal_results
-                        ):
-                            response.content = "I couldn’t verify the requested calculation in the terminal."
+                                response = await asyncio.to_thread(client.generate_structured, messages, **report_options)
+                        except (TimeoutError, HTTPError, ModelUnavailableError, ModelFallbackExhaustedError):
+                            if not isinstance(decision, EvidenceCheck):
+                                raise
+                            await require_turn_running(self.context, conversation_id, CURRENT_CONVERSATION_TURN_ID.get())
+                            return await finish({"text": decision.draft, "metadata": {"evidence_check": "unavailable"}})
+                        if isinstance(decision, EvidenceCheck):
+                            messages, tool_payload = original_messages, original_tools
+                            decision_role, response.content = decision.resolve(response.content)
+                            response.tool_calls = []
+                        elif isinstance(decision, CatalogScope):
+                            messages, tool_payload = original_messages, original_tools
+                            if (isinstance(response.content, dict) and set(response.content) == {"perform"}
+                                    and response.content["perform"] is True):
+                                decision_role = "requested_work"
+                            else:
+                                decision_role = "catalog_only"
+                                tool_surface.lookup_only = True
+                                tool_payload = tool_surface.payload()
+                            # The scope reply can only veto the exact pending proposal. It
+                            # cannot supply an operation, modify arguments or bypass review.
+                            response.tool_calls, response.content = decision.calls, None
+                        elif decision:
+                            messages, tool_payload = original_messages, original_tools
+                            decision_role, response.content = decision.resolve(response.content)
                             response.tool_calls = []
                         else:
-                            response.content = None
-                            response.tool_calls = [ModelToolCall(
-                                id=None, name=tool_call_name(tool_surface.command), arguments=arguments,
-                            )]
+                            arguments = response.content
+                            command = arguments.get("command") if isinstance(arguments, dict) else None
+                            if not isinstance(command, str) or not command.strip() or any(
+                                isinstance(receipt, dict) and receipt.get("command") == command for receipt in terminal_results
+                            ):
+                                response.content = "I couldn’t verify the requested calculation in the terminal."
+                                response.tool_calls = []
+                            else:
+                                response.content = None
+                                response.tool_calls = [ModelToolCall(
+                                    id=None, name=tool_call_name(tool_surface.command), arguments=arguments,
+                                )]
                     elif (
                             model_profile.supports_streaming
                             and hasattr(client, "stream_generate_text")
                             and not uses_async_codex_generation
                             and not background_ollama
                             and not voice_options
+                            and evidence is None
                             # Withhold the draft until a replacement launch has its own receipt.
                             and (not spoken_replacement or workflow_launch_recorded)
                             and not terminal_calculation_unverified
@@ -9917,7 +10114,7 @@ class ConversationService:
                     ):
                         response, streamed_text = await self._stream_direct_reply_model_response(
                             client=client,
-                            messages=messages,
+                            messages=generation_messages,
                             conversation_id=conversation_id,
                             origin_message_id=latest_user_message_id,
                             temperature=model_profile.temperature,
@@ -9934,14 +10131,14 @@ class ConversationService:
                             retry_without_thinking = False
                         if background_ollama:
                             response = await run_when_foreground_idle(
-                                lambda: client.agenerate_text(messages, **generation_options),
+                                lambda: client.agenerate_text(generation_messages, **generation_options),
                                 voice_followup=spoken_request)
                         else:
-                            response = await client.agenerate_text(messages, **generation_options)
+                            response = await client.agenerate_text(generation_messages, **generation_options)
                     else:
                         response = await asyncio.to_thread(
                             client.generate_text,
-                            messages,
+                            generation_messages,
                             temperature=model_profile.temperature,
                             max_tokens=completion_budget,
                             tools=tool_payload or None,
@@ -9957,6 +10154,12 @@ class ConversationService:
                     if progress:
                         progress.rounds += 1
                         progress.tokens += usage.total_tokens
+                        progress.calls.append({
+                            "prompt": usage.prompt_tokens, "completion": usage.completion_tokens,
+                            "cached": usage.cached_tokens, "estimated": usage.estimated,
+                            "tool_calls": len(response.tool_calls), "searches": 0,
+                            **({"decision": decision_role} if decision else {}),
+                        })
                     fallback = usage.provider_usage.get("model_fallback")
                     fallback_used = (isinstance(client, FallbackModelClient) and isinstance(fallback, dict)
                                      and fallback.get("used") is True)
@@ -9983,7 +10186,10 @@ class ConversationService:
                         conversation_id=conversation_id,
                         event_type=ExecutionEventType.LLM_RESPONSE_CREATED,
                         payload={
-                            "response_kind": ("terminal_calculation_proposal" if terminal_command_recovery
+                            "response_kind": ("evidence_check" if isinstance(decision, EvidenceCheck) else
+                                              "catalog_scope" if isinstance(decision, CatalogScope) else
+                                              "discovery_decision" if decision else
+                                              "terminal_calculation_proposal" if terminal_command_recovery
                                               else "direct_reply_model_call"),
                             "call_kind": "direct_reply",
                             "model_profile_id": model_profile.id,
@@ -10070,6 +10276,15 @@ class ConversationService:
                             "latency_ms": response.latency_ms,
                         },
                     )
+                    if decision_role in ("assistant_action", "retry"):
+                        # A proposed next step is data, never a callable or a user instruction.
+                        if decision_role == "assistant_action":
+                            progress.remaining_work = response.content[:1500]
+                            messages = catalog.compact_context(messages, remaining_work=response.content)
+                        messages.append(ModelMessage(role="system", name="resume_discovery", content=(
+                            "Continue the user's request using grounded inputs and the usual reviews. "
+                            "The catalog and any proposed next step are not execution results.")))
+                        continue
                     if terminal_command_recovery:
                         if (not response.tool_calls and terminal_command_retry is not None
                                 and round_index < tool_round_limit - 1):
@@ -10088,12 +10303,29 @@ class ConversationService:
                                 "text": "I couldn’t find that detail in the saved information I can access. Can you share it or point me to its source?",
                                 "metadata": {"tool_budget_exhausted": True, "memory_lookup_empty": True},
                             })
+                        # Capability searches can fill the context without ever
+                        # executing a tool. Do not promise nonexistent receipts.
+                        reason = {
+                            "context": "I ran out of context while working on this request.",
+                            "projected_tokens": "I reached the response budget for this request.",
+                            "active_time": "I ran out of time while working on this request.",
+                            "no_new_evidence": "I stopped because I wasn't finding new information.",
+                            "repeated_failure": "I stopped because the same step kept failing.",
+                        }.get(budget_stop, "I reached the tool limit for this request.")
                         return await finish({
-                            "text": "I reached this turn's tool limit but could not produce a final summary. The completed tool results remain in this conversation. The requested task is not complete; ask me to summarize those results or continue.",
-                            "metadata": {"tool_budget_exhausted": True, "summary_failed": True},
+                            "text": reason + " I couldn't verify completion.",
+                            "metadata": {"tool_budget_exhausted": budget_stop in (None, "round_limit"),
+                                         "summary_failed": True},
                         })
                     if response.tool_calls:
                         empty_reply_retry = False
+                        if (not decision and not actual_tool_ids and not tool_surface.lookup_only
+                                and tool_surface.capabilities and hasattr(client, "agenerate_structured")
+                                and tool_surface.needs_scope_check(
+                                    response.tool_calls, discovered=bool(catalog.searches or named_entries),
+                                )):
+                            pending_scope = CatalogScope(response.tool_calls)
+                            continue
                         attempted_call_names.update(call.name for call in response.tool_calls)
                         normalized_tool_calls = [
                             (tool_call, tool_call.id or f"tool-call-{uuid4()}")
@@ -10114,12 +10346,14 @@ class ConversationService:
                             )
                         )
                         result_start = len(messages)
-                        for tool_call, call_id in normalized_tool_calls:
+                        catalog_before = (catalog.searches, len(catalog.seen))
+                        for call_index, (tool_call, call_id) in enumerate(normalized_tool_calls):
                             current_tool_call_ids.add(call_id)
                             await require_turn_running(self.context, conversation_id,
                                                        CURRENT_CONVERSATION_TURN_ID.get())
                             response_tool_call_name = tool_call.name
-                            if (working_context and working_context.entries and tool_call.name == CAPABILITY_NAME
+                            if (not tool_surface.lookup_only and working_context and working_context.entries
+                                    and tool_call.name == CAPABILITY_NAME
                                     and tool_call.arguments.get("action") == "context"):
                                 current_tool_call_ids.discard(call_id)
                                 try:
@@ -10157,21 +10391,27 @@ class ConversationService:
                                 # Catalog lookup is turn-local. Execution receipts still use the canonical tool.
                                 current_tool_call_ids.discard(call_id)
                                 query = " ".join(str(tool_call.arguments.get("query", "")).casefold().split())
-                                key = (query, tool_call.arguments.get("offset", 0))
-                                if skills and not key[1] and "tool_id" not in resolved_call:
+                                search_offset = resolved_call.get("offset", tool_call.arguments.get("offset", 0))
+                                if skills and not search_offset and "tool_id" not in resolved_call:
                                     resolved_call = await skills.augment(
                                         query, {tool.id: tool for tool in tool_surface.tools}, resolved_call,
                                     )
-                                if key in catalog_queries and not ("skills" in resolved_call or query.startswith("skill:")):
-                                    # Repeating identical discovery can consume every tool round on smaller models.
-                                    # Preserve the matches and point back to execution with real, granted options.
-                                    resolved_call["guidance"] = (
-                                        "This search already ran. Use a matching operation now or change approach. "
-                                        + tool_surface.alternative_routes()
-                                    )
-                                catalog_queries.add(key)
+                                listing = {}
+                                if (resolved_call.get("status") == "ok" and "input_schema" in resolved_call
+                                        and resolved_call.get("tool_id") in tool_surface.capabilities):
+                                    schema_reads.add(resolved_call["tool_id"])
+                                    if progress:
+                                        progress.remember_lookup(tool_surface, skills, resolved_call["tool_id"])
+                                elif progress and ("steps" in resolved_call or "reference" in resolved_call):
+                                    progress.remember_lookup(tool_surface, skills, resolved_call.get("query"))
+                                if ("items" in resolved_call and not resolved_call.get("skills")
+                                        and "steps" not in resolved_call and "exact_match" not in resolved_call):
+                                    listing["catalog_listing"] = [item["tool_id"] for item in resolved_call["items"]]
+                                resolved_call = catalog.compact(resolved_call, offset=search_offset)
+                                listing.update(catalog.detail_metadata(resolved_call))
                                 messages.append(ModelMessage(role="tool", content=_json_dump(resolved_call),
-                                                             name=response_tool_call_name, tool_call_id=call_id))
+                                                             name=response_tool_call_name, tool_call_id=call_id,
+                                                             metadata=listing))
                                 continue
                             tool = resolved_call[0] if resolved_call is not None else None
                             if resolved_call is not None:
@@ -10267,6 +10507,11 @@ class ConversationService:
                                     conversation_id=conversation_id, tool=tool, call_id=call_id,
                                 )
                                 if delegated is None:
+                                    if progress:
+                                        # Only catalog addresses can cross the pause. Never replay pending actions.
+                                        for pending, _ in normalized_tool_calls[call_index + 1:]:
+                                            query = tool_surface.pending_search(pending.name, pending.arguments)
+                                            progress.remember_lookup(tool_surface, skills, query)
                                     approval_payload = await self._create_tool_execution_approval(
                                         profile=profile,
                                         conversation_id=conversation_id,
@@ -10582,11 +10827,18 @@ class ConversationService:
                                     tool_call_id=call_id,
                                 )
                             )
+                        catalog.finish_round(len(normalized_tool_calls), catalog_before)
+                        reconsider = (len(normalized_tool_calls) == 1 and catalog.searches == catalog_before[0] + 1
+                                      and catalog.overlap and not catalog.has_detail)
                         if progress:
+                            progress.calls[-1]["searches"] = catalog.searches - catalog_before[0]
                             calls = {key: call for call, key in normalized_tool_calls}
+                            # Fresh catalog pages alone cannot earn extra rounds. Keep misses
+                            # for failure detection, and count real reads and skill content.
                             progress.observe([
                                 (calls[m.tool_call_id].name, calls[m.tool_call_id].arguments, m.content)
                                 for m in messages[result_start:] if m.role == "tool" and m.tool_call_id in calls
+                                and not m.metadata.get("catalog_listing")
                             ])
                         continue
                     content = response.content
@@ -10929,6 +11181,10 @@ class ConversationService:
                             return await finish({"text": (
                                 "The latest terminal check did not provide the information I need to finish this request. "
                                 "The follow-up read was not performed.")})
+                        if evidence and (pending_check := evidence.proposed(content.strip())):
+                            # Keep the provisional answer out of the transcript and speech stream.
+                            messages.pop()
+                            continue
                         return await finish({
                             "text": content.strip(),
                             "metadata": {"token_streamed": has_streamed_text},
@@ -12467,6 +12723,7 @@ class ConversationService:
 
     def _measure_direct_reply_tool_schemas(
             self, tools: list[ToolDefinition], *, terminal_first: bool = True, voice: bool = False,
+            client_context: bool = False,
     ) -> tuple[int, int]:
         """Return serialized bytes and a provider-neutral token estimate.
 
@@ -12477,7 +12734,9 @@ class ConversationService:
         """
         if not tools:
             return 0, 0
-        payload = self._direct_reply_tool_surface(tools, terminal_first=terminal_first).payload(voice=voice)
+        payload = self._direct_reply_tool_surface(tools, terminal_first=terminal_first).payload(
+            voice=voice, client_context=client_context,
+        )
         schema_bytes = len(_json_dump(payload).encode("utf-8"))
         return schema_bytes, (schema_bytes + 3) // 4
 
@@ -12564,7 +12823,11 @@ class ConversationService:
             tool_call_id: str,
             result: dict[str, Any],
     ) -> ConversationMessage:
+        receipt = execution_receipt(tool_id, tool_call_id, result)
+        failed = receipt["status"] == "failed"
         plain_text = result.get("status") if isinstance(result, dict) else None
+        if failed and plain_text != "error":
+            plain_text = "failed"
         if not plain_text:
             plain_text = f"Tool result: {tool_name}"
         message = await self.context.conversation_message_repo.create(
@@ -12580,26 +12843,25 @@ class ConversationService:
                     "tool_call_name": make_tool_call_name(tool_name),
                     "result": result,
                 },
-                metadata=self._metadata_with_turn({"delivery": "direct"}),
+                metadata=self._metadata_with_turn({"delivery": "direct", "execution_receipt": receipt}),
             )
         )
         await self.context.conversation_event_broker.publish(conversation_id, self.serialize_message_event(message))
-        result_status = str(result.get("status") or "").lower() if isinstance(result, dict) else ""
         await self.publish_activity_event(
             conversation_id,
-            "tool_call.failed" if result_status == "error" else "tool_call.completed",
-            f"{'Failed' if result_status == 'error' else 'Completed'} {tool_name}",
-            detail=str(result.get("error")) if result_status == "error" and isinstance(result, dict) else None,
-            status="failed" if result_status == "error" else "completed",
+            "tool_call.failed" if failed else "tool_call.completed",
+            f"{tool_name} returned {receipt['status']}",
+            detail=str(result["error"]) if failed and result.get("error") else None,
+            status="failed" if failed else "completed",
             message_id=message.id,
             tool_call_id=tool_call_id,
-            metadata={"tool_id": tool_id, "tool_name": tool_name},
+            metadata={"tool_id": tool_id, "tool_name": tool_name, "execution_receipt": receipt},
         )
         await self._audit_conversation_event(
             conversation_id=conversation_id,
             event_type=(
                 ExecutionEventType.TOOL_CALL_FAILED
-                if result_status == "error"
+                if failed
                 else ExecutionEventType.TOOL_CALL_COMPLETED
             ),
             payload={
@@ -12608,9 +12870,9 @@ class ConversationService:
                 "tool_name": tool_name,
                 "result": result,
             },
-            metadata={"delivery": "direct"},
+            metadata={"delivery": "direct", "execution_receipt": receipt},
             tool_call_id=tool_call_id,
-            metrics={"tool_success": result_status != "error"},
+            metrics={"tool_success": not failed},
         )
         return message
 
@@ -12886,6 +13148,16 @@ class ConversationService:
                     metadata["source_provider_ids"] = provider_ids
         return metadata
 
+    def _has_client_context(self, origin_message: ConversationMessage | None) -> bool:
+        """Only a simple client description leaves ownership open for the model to decide."""
+        page = self._page_context_from_message(origin_message) or {}
+        description = page.get("description")
+        return (origin_message is not None and isinstance(description, str)
+                and bool(description.strip()) and len(description) <= 1024
+                and origin_message.metadata.get("client_handled") is None
+                and not origin_message.metadata.get("assistant_providers")
+                and not any(page.get(key) for key in ("selection", "entities", "allowedActions")))
+
     def _page_context_prompt(self, origin_message: ConversationMessage | None) -> str | None:
         page_context = self._page_context_from_message(origin_message)
         assistant_providers = (
@@ -12921,6 +13193,21 @@ class ConversationService:
             compact_context["assistant_providers"] = assistant_providers
         if not compact_context:
             return None
+        declined = origin_message.metadata.get("client_handled") is False
+        if self._has_client_context(origin_message) or (declined and not assistant_providers
+                and not compact_context.keys() & {"selection", "entities", "allowedActions"}):
+            compact_context["client_status"] = "not_handled" if declined else "unconfirmed"
+            status = "The client did not handle this request." if declined else "No client action was confirmed."
+            return (
+                "Current App Page Context:\n" + _json_dump(compact_context)
+                + f"\n{status} Only the client controls its local interface. "
+                "Report this limitation for client actions. Do not promise them or substitute a browser, "
+                "shell or search for client controls. Use tools for independent work."
+            )
+        if declined:
+            compact_context["client_status"] = "not_handled"
+        if not compact_context.keys() & {"selection", "entities", "allowedActions", "assistant_providers"}:
+            return "Current App Page Context:\n" + _json_dump(compact_context)
         return (
             "Current App Page Context:\n"
             f"{_json_dump(compact_context)}\n"

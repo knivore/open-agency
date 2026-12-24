@@ -3,6 +3,7 @@
 import csv
 import io
 import re
+from collections import Counter
 from decimal import Decimal, localcontext
 from pathlib import PureWindowsPath
 from typing import Any
@@ -13,7 +14,7 @@ from app.tools.file_read_evidence import reviewed_file_read
 _SOURCE = r"[\w ./\\:'’-]{1,120}?"
 _LABEL = r"[\w -]{1,48}?"
 _REQUEST = re.compile(
-    rf"(?:please[,\s]+)?(?:(?:read|reread)\s+(?P<source>{_SOURCE})(?:\s+again)?\s+and\s+)?"
+    rf"(?:please[,\s]+)?(?:(?:read|reread)\s+(?P<source>{_SOURCE})(?:\s+again)?,?\s+and\s+)?"
     rf"(?:(?:tell|give)\s+me\s+|(?:calculate|compute|report)\s+)?(?:the\s+)?"
     rf"(?:subtotal|total|sum(?:\s+of)?)(?:[ \t]+(?:the\s+)?(?P<column>{_LABEL})(?:\s+column)?)?"
     rf"\s+(?:(?:for|across)\s+all\s+(?P<scope>{_LABEL})"
@@ -48,28 +49,47 @@ _RANK_CLAIM = re.compile(
 _MINIMUM = {"smallest", "lowest"}
 
 
+def _field_question(fields: list[str]) -> str:
+    # Repeat the unit of choice in speech so adjacent names don't sound like
+    # a single label. Never read arbitrary spreadsheet markup back to the owner.
+    if len(fields) > 4 or any(not re.fullmatch(r"[^\W\d_][\w -]{0,31}", field) for field in fields):
+        return "That label matches different rows in several columns. Which column should I use?"
+    choices = [f"the {field} column" for field in fields]
+    return f"Do you mean {', '.join(choices[:-1])}, or {choices[-1]}?"
+
+
 def _rows_for_label(
     headers: list[str], rows: list[list[str]], measure: int, label: str,
-) -> tuple[list[list[str]], str] | None:
+) -> tuple[list[list[str]], str] | str | None:
     label = label.strip().casefold()
     matches = []
+    fields = {}
+    counts = Counter(headers)
     for index, header in enumerate(headers):
-        if index == measure or not header or headers.count(header) != 1:
+        if index == measure or not header or counts[header] != 1:
             continue
         # With several possible grouping columns, require the request to name the grouping field.
         field_prefix = header + " "
         targets = {label.removeprefix(field_prefix)} if label.startswith(field_prefix) else set()
         if len(headers) == 2:
             targets.add(label)
+        elif label not in _SUMMARY_LABELS:
+            # Record competing matches separately. A bare value never authorizes
+            # choosing a grouping column in a multi-dimensional table.
+            indices = tuple(n for n, row in enumerate(rows) if row[index].strip().casefold() == label)
+            if indices:
+                fields[header] = indices
         for target in targets - _SUMMARY_LABELS:
             selected = [row for row in rows if row[index].strip().casefold() == target]
             if selected:
                 matches.append((selected, selected[0][index].strip()))
+    if not matches and len(set(fields.values())) > 1:
+        return _field_question(list(fields))
     return matches[0] if len(matches) == 1 else None
 
 
 def reviewed_column_total(request: str, receipt: Any) -> str | None:
-    """Use receipt data only when the request, source, and entire numeric column are clear."""
+    """Give an exact total, identify competing fields, or defer to the model."""
     request = request.strip()
     preamble = _READ_PREAMBLE.match(request)
     wanted = _REQUEST.fullmatch(request, preamble.end() if preamble else 0)
@@ -114,8 +134,8 @@ def reviewed_column_total(request: str, receipt: Any) -> str | None:
     verified_label = None
     if wanted["label"]:
         selection = _rows_for_label(headers, rows, index, wanted["label"])
-        if selection is None:
-            return None
+        if selection is None or isinstance(selection, str):
+            return selection
         rows, verified_label = selection
     else:
         if scope not in _ROW_TERMS:

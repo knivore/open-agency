@@ -12,6 +12,7 @@ from jsonschema import validate
 from app.domain import ConversationMessage, ConversationMessageType, ConversationRole
 from app.llm.base import ModelMessage
 from app.observability.redaction import Redactor
+from app.tools.file_read_evidence import reviewed_read_path
 from app.tools.terminal_surface import CAPABILITY_NAME
 
 _PAGE = 1200
@@ -147,7 +148,8 @@ def _matching_lines(terms: set[str], stdout: str) -> dict[str, str]:
 class WorkingContext:
     """References exist only for the current transcript. No repository or filesystem reads."""
 
-    def __init__(self, messages: list[ModelMessage], history: list[ConversationMessage]):
+    def __init__(self, messages: list[ModelMessage], history: list[ConversationMessage],
+                 *, refresh_path: str | None = None):
         self.entries: dict[str, _Entry] = {}
         self.notes: dict[str, str] = {}
         self.source_hint = ""
@@ -192,12 +194,21 @@ class WorkingContext:
                 if presentation != f"{stdout}\n[exit:{result['exit_code']} | {result.get('duration_ms')}ms]":
                     continue
                 del result["output_text"]
-            if len(stdout) <= _PAGE:
+            refreshing = index < latest and refresh_path and reviewed_read_path(result) == refresh_path
+            if not refreshing and len(stdout) <= _PAGE:
                 if presentation is not None:
                     message.content = json.dumps(result, separators=(",", ":"), ensure_ascii=False)
                 continue
             ref = f"r{len(self.entries) + 1}"
             entry = self.entries[ref] = _Entry(receipt_id, message, result)
+            if refreshing:
+                # A fresh read can change the layout as well as the values. Keep
+                # the old snapshot available for comparisons through context.
+                message.content = json.dumps({
+                    "command": result["command"], "result_id": ref,
+                    "previous_read": "Historical snapshot. Read the current source before using its layout or values.",
+                })
+                continue
             note = saved.get(receipt_id)
             # A second approval resumes the same user turn. Preserve an explicit fold across that pause.
             note = note[:_NOTE] if isinstance(note, str) else None

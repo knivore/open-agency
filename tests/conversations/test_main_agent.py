@@ -1703,13 +1703,64 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reviewed_column_total(
             "Read results.tsv and tell me the subtotal points for team Oak only.", receipt),
             "For Oak only, the total is 2.5.")
-        self.assertIsNone(reviewed_column_total("Read results.tsv and tell me the total points for Oak only.", receipt))
+        request = "Read results.tsv and tell me the total points for Oak only."
+        self.assertEqual(reviewed_column_total(request, receipt),
+                         "Do you mean the team column, or the division column?")
+        self.assertEqual(reviewed_column_total(request.replace("Oak only", "division Oak only"), receipt),
+                         "For Oak only, the total is 900.")
+        self.assertEqual(reviewed_column_total(
+            "Read results.tsv again, and tell me the total points for team Oak only.", receipt),
+            "For Oak only, the total is 2.5.")
+        self.assertIsNone(reviewed_column_total(request, {**receipt, "truncated": True}))
+        self.assertIsNone(reviewed_column_total(request.replace("results.tsv", "other.tsv"), receipt))
+        identical = "team\tdivision\tpoints\nOak\tOak\t6\nMaple\tEast\t9"
+        self.assertIsNone(reviewed_column_total(request, {**receipt, "stdout": identical}))
+        three = "market\tpoints\tregion\tstore\noAk\t4\tOak\tHill\nCedar\t9\tEast\tOAK"
+        self.assertEqual(reviewed_column_total(request, {**receipt, "stdout": three}),
+                         "Do you mean the market column, the region column, or the store column?")
+        markup = three.replace("store", "<script>untrusted</script>")
+        self.assertEqual(reviewed_column_total(request, {**receipt, "stdout": markup}),
+                         "That label matches different rows in several columns. Which column should I use?")
         self.assertIsNone(reviewed_column_total("Read other.tsv and tell me the total points for team Oak only.", receipt))
         self.assertIsNone(reviewed_column_total(
             "Read results.tsv and tell me the total points for team Maple only.", receipt))
         self.assertIsNone(reviewed_column_total(
             "Read results.tsv and tell me the total points for team Oak only.",
             {**receipt, "stdout": "team\tpoints\nTeam Oak\t25\nOak\t4"}))
+
+    async def test_spoken_field_conflict_asks_after_review_without_another_call(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="profile-local", name="Local voice fixture", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-local"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        command = "cat orders.csv"
+        question = "Do you mean the depot column, or the branch column?"
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, provider="ollama", model="fixture", tool_calls=[ModelToolCall(
+                id="read-orders", name="run_command", arguments={"command": command})]),
+            ModelResponse(content="The total is 13.", provider="ollama", model="fixture"),
+        ]
+        request = "Read orders.csv and tell me the total units for Harbor only."
+        turn = await self.service.post_message(chat.id, {
+            "role": "user", "message_type": "user_text", "plain_text": request,
+            "metadata": {"input_modality": "voice"},
+        })
+        receipt = {"status": "ok", "exit_code": 0, "command": command,
+                   "stdout": "depot,units,branch\nHarbor,13,West\nNorth,5,Harbor\n"}
+        background = BackgroundTasks()
+        with patch.object(self.context.tool_service.tool_registry, "execute",
+                          new_callable=AsyncMock, return_value=receipt) as execute:
+            await self.service.approve_request(turn["approval_request"]["id"], actor_user_id="user-1",
+                                               reason="Review the fixture read", background_tasks=background)
+            await background()
+        execute.assert_awaited_once()
+        self.assertEqual(len(_FakeModelClient.seen_messages), 1)
+        self.assertTrue(all(_FakeModelClient.seen_tools))
+        saved = (await self.service.list_messages(chat.id))["items"]
+        self.assertEqual([item["plain_text"] for item in saved if item["message_type"] == "assistant_text"], [question])
 
     async def test_spoken_calculation_verifies_a_mistranscribed_label_before_reply(self) -> None:
         self.context.llm_provider_registry.register("ollama", _FakeModelClient)

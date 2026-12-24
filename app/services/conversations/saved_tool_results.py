@@ -20,6 +20,19 @@ SAVED_RESULT_REQUEST = re.compile(r"(?:please\s+)?read(?:\s+back)?\s+the\s+saved
 RECEIPT_ID_KEY = "assistant_continuation_result_id"
 
 
+def execution_receipt(tool_id: str | None, call_id: str, result: object) -> dict:
+    """Describe this invocation only. A returned payload may just acknowledge queued work."""
+    data = result if isinstance(result, dict) else {}
+    status = str(data.get("status") or "").strip().lower()
+    exit_code = data.get("exit_code", data.get("returncode"))
+    if (status in {"error", "failed", "failure"} or data.get("success") is False
+            or (tool_id == "agency.command.run" and type(exit_code) is int and exit_code != 0)):
+        status = "failed"
+    elif not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", status):
+        status = "returned"
+    return {"source": "tool", "operation": tool_id, "call_id": call_id, "status": status}
+
+
 async def approved_tool_receipt(context: ApiContext, approval: ApprovalRequest) -> ConversationMessage | None:
     """Verify the exact stored result against the decision and its original turn."""
     if approval.status != ApprovalStatus.APPROVED or approval.metadata.get("action") != "tool_execution":

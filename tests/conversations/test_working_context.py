@@ -1,6 +1,7 @@
 import json
 import unittest
 from copy import deepcopy
+from unittest.mock import patch
 
 from jsonschema import Draft202012Validator, ValidationError, validate
 from starlette.background import BackgroundTasks
@@ -11,8 +12,9 @@ from app.llm.base import ModelMessage, ModelResponse, ModelToolCall
 from app.llm.ollama import OllamaModelClient
 from app.runtime.governance.context_health import estimate_context_health
 from app.services.conversations.core import ConversationService
+from app.services.conversations.skill_discovery import SkillDiscovery
 from app.services.conversation_turn_control import stop_turn
-from app.services.conversations.turn_progress import TurnProgress
+from app.services.conversations.turn_progress import CatalogProgress, DiscoveryDecision, EvidenceCheck, TurnProgress
 from app.services.conversations.transcript import build_model_messages, group_pending_user_messages
 from app.services.conversations.working_context import WorkingContext, _line_runs
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
@@ -38,6 +40,22 @@ def fixture(**changes):
 
 
 class WorkingContextTests(unittest.TestCase):
+    def test_refresh_folds_only_the_previous_snapshot_and_keeps_it_readable(self):
+        for body in ("old layout", TEXT):
+            history = fixture(command="cat fixture", cwd="/data", stdout=body, output_text=None)
+            messages = build_model_messages(instructions=None, history=history)
+            context = WorkingContext(messages, history, refresh_path="/data/fixture")
+            [view] = [json.loads(m.content) for m in messages if m.role == "tool"]
+            self.assertEqual(view["command"], "cat fixture")
+            self.assertNotIn("stdout", view)
+            self.assertIn("previous_read", view)
+            self.assertEqual(context.read({"action": "context", "result_id": view["result_id"]})["excerpt"],
+                             body[:1200])
+            self.assertEqual(history[1].content["result"]["stdout"], body)
+            messages = build_model_messages(instructions=None, history=history)
+            WorkingContext(messages, history, refresh_path="/elsewhere/fixture")
+            self.assertNotIn("previous_read", str(messages))
+
     def test_spoken_correction_replaces_only_its_stopped_launch_controls(self):
         def row(key, role, kind, text="", **fields):
             return ConversationMessage(id=key, conversation_id="chat", role=role, message_type=kind, plain_text=text,
@@ -473,6 +491,44 @@ class WorkingContextTests(unittest.TestCase):
         self.assertGreater(min(parts["calls"], parts["control"], parts["schemas"]), 0)
 
 
+class EvidenceCheckTests(unittest.TestCase):
+    def test_only_new_values_from_bounded_complete_inputs_qualify(self):
+        self.assertIsNone(EvidenceCheck.prepare("Repeat 800 or 900.", []))
+        self.assertIsNone(EvidenceCheck.prepare("IDs A12 B13 C14.", []))
+        self.assertIsNone(EvidenceCheck.prepare("20 30 40 " + "x" * 2048, []))
+        data = {"command": "cat data", "stdout": "A 20 B 30 C 40", "exit_code": 0}
+        for changes in [{"exit_code": 1}, {"truncated": True}, {"command": "some script"}]:
+            self.assertIsNone(EvidenceCheck.prepare("Use data.", [{**data, **changes}]))
+        check = EvidenceCheck.prepare("Use data.", [data])
+        self.assertIsNone(check.proposed("C is 40."))
+        self.assertIsNone(check.proposed("No value is available."))
+        self.assertIsNone(check.proposed("90" * 900))
+        proposal = check.proposed("Total is 80.")
+        messages = proposal.messages()
+        self.assertEqual([m.role for m in messages], ["system", "user"])
+        self.assertEqual(json.loads(messages[-1].content)["sources"], [data["stdout"]])
+        self.assertNotIn("cat data", str(messages))
+        self.assertNotIn(data["stdout"], messages[0].content)
+
+    def test_invalid_or_unnecessary_revisions_preserve_the_draft(self):
+        check = EvidenceCheck("Question", (), "Answer")
+        for data in [None, "OK", {"correction": "invented"}, {"independent_calculation": "", "correction": "invented"},
+                     {"independent_calculation": "ok", "correction": [], "action": "call"}]:
+            self.assertEqual(check.resolve(data), ("check_inconclusive", "Answer"))
+        self.assertEqual(check.resolve({"independent_calculation": "consistent", "correction": ""}), ("checked", "Answer"))
+
+    def test_revision_must_reference_original_inputs_in_its_basis(self):
+        check = EvidenceCheck("I need 12. Is this enough?", ("Available 17, reserved 4.",), "11 left.")
+        for basis in ("Looks wrong", "11 + 1 = 12.9", "117 - 14 = 103"):
+            self.assertEqual(check.resolve({"independent_calculation": basis, "correction": "Yes."}),
+                             ("check_inconclusive", "11 left."))
+        for unsupported in ("The draft is correct.", "Unrelated 42."):
+            self.assertEqual(check.resolve({"independent_calculation": "17 - 4 = 13", "correction": unsupported}),
+                             ("check_inconclusive", "11 left."))
+        self.assertEqual(check.resolve({"independent_calculation": "17 - 4 - 12 = 1", "correction": "Yes, 1 spare."}),
+                         ("corrected", "Yes, 1 spare."))
+
+
 class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         observed = []
@@ -480,7 +536,7 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
 
         class Client(OllamaModelClient):
             async def agenerate_text(self, messages, **kwargs):
-                observed.append((deepcopy(messages), deepcopy(kwargs["tools"])))
+                observed.append((deepcopy(messages), deepcopy(kwargs.get("tools"))))
                 return responses.pop(0)
 
         context = create_test_api_context()
@@ -506,6 +562,279 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
 
         self.observed, self.responses, self.context, self.service = observed, responses, context, service
         self.call, self.post = call, post
+
+    async def test_evidence_check_is_tool_free_and_only_the_correction_is_delivered(self):
+        self.responses.extend([
+            ModelResponse(content="Unreviewed draft with 99 left."),
+            ModelResponse(content={"independent_calculation": "71 - 18 - 12 = 41", "correction": "41 left."}, tool_calls=[
+                ModelToolCall(id="forbidden", name="run_command", arguments={"command": "pwd"}),
+            ]),
+        ])
+        response = await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Start at 71, remove 18 and 12. How many left?",
+        })
+        answer = response["assistant_message"]
+        self.assertEqual(answer["plain_text"], "41 left.")
+        self.assertEqual(answer["metadata"]["turn_usage"]["calls"][-1]["decision"], "corrected")
+        self.assertEqual(len(self.observed), 2)
+        self.assertTrue(self.observed[0][1])
+        self.assertFalse(self.observed[1][1])
+        rows = (await self.service.list_messages("a"))["items"]
+        self.assertNotIn("Unreviewed draft", str(rows))
+        self.assertFalse(any(row["message_type"] in {"tool_call", "approval_request"} for row in rows))
+
+    async def test_repeating_a_supplied_value_uses_only_one_inference(self):
+        self.responses.append(ModelResponse(content="12"))
+        await self.service.post_message("a", {"role": "user", "message_type": "user_text",
+                                              "plain_text": "The choices are 71, 18 and 12. Repeat the last."})
+        self.assertEqual(len(self.observed), 1)
+
+    async def test_unrelated_review_cannot_displace_the_answer_or_trigger_another_round(self):
+        self.responses.extend([
+            ModelResponse(content="41 left."),
+            ModelResponse(content={"independent_calculation": "41 + 4 = 45", "correction": "45 left."}),
+        ])
+        answer = (await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Start at 71, remove 18 and 12. How many left?",
+        }))["assistant_message"]
+        self.assertEqual(answer["plain_text"], "41 left.")
+        self.assertEqual(answer["metadata"]["turn_usage"]["calls"][-1]["decision"], "check_inconclusive")
+        self.assertEqual(len(self.observed), 2)
+        self.assertFalse(self.observed[-1][1])
+        self.assertIn("decisive calculation", next(m.content for m in self.observed[0][0]
+                                                   if m.name == "current_assistant_turn"))
+
+    async def test_file_mention_changes_only_the_command_hint(self):
+        self.responses.extend([ModelResponse(content="OK"), ModelResponse(content="OK")])
+        for conversation, request in (("a", "Read the report."), ("b", "Read report.csv.")):
+            await self.service.post_message(conversation, {
+                "role": "user", "message_type": "user_text", "plain_text": request,
+            })
+        default, local = [tools for _, tools in self.observed]
+        self.assertIn("Try named files relative", local[0]["function"]["description"])
+        self.assertNotIn("report.csv", str(local))
+        local[0]["function"]["description"] = default[0]["function"]["description"]
+        self.assertEqual(local, default)
+
+    async def test_evidence_check_timeout_keeps_the_draft_and_records_the_gap(self):
+        self.responses.append(ModelResponse(content="41 remaining."))
+        with patch.object(OllamaModelClient, "agenerate_structured", side_effect=TimeoutError):
+            answer = (await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": "Start at 71, remove 18 and 12. How many left?",
+            }))["assistant_message"]
+        self.assertEqual(answer["plain_text"], "41 remaining.")
+        self.assertEqual(answer["metadata"]["evidence_check"], "unavailable")
+
+    async def test_streaming_profile_does_not_publish_the_unchecked_draft(self):
+        profile = await self.context.model_profile_repo.get("local")
+        await self.context.model_profile_repo.save(profile.model_copy(update={"supports_streaming": True}))
+        self.responses.extend([
+            ModelResponse(content="Incorrect first sentence. 99 remaining."),
+            ModelResponse(content={"independent_calculation": "71 - 18 - 12 = 41", "correction": "41 remaining."}),
+        ])
+        with patch.object(ConversationService, "_stream_direct_reply_model_response") as stream:
+            answer = (await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": "Start at 71, remove 18 and 12. How many left?",
+            }))["assistant_message"]
+        stream.assert_not_called()
+        self.assertEqual(answer["plain_text"], "41 remaining.")
+
+    async def test_search_cannot_turn_into_an_unrequested_read_after_a_scope_veto(self):
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query="agency.workflow.list"),
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={}),
+            ModelResponse(content={"perform": False}),
+            self.call("list_workflows"),
+            ModelResponse(content="The catalog describes the available operation."),
+        ])
+        answer = (await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Show the catalog entry only.",
+        }))["assistant_message"]
+        self.assertTrue(answer["metadata"]["catalog_only"])
+        messages, tools = self.observed[2]
+        self.assertFalse(tools)
+        self.assertEqual([m.role for m in messages], ["system", "user"])
+        self.assertNotIn("input_schema", messages[-1].content)
+        self.assertIn("Show the catalog entry only.", messages[-1].content)
+        self.assertEqual(answer["metadata"]["turn_usage"]["calls"][2]["decision"], "catalog_only")
+        self.assertEqual(sum("Catalog-only" in str(m.content) for m in self.observed[-1][0] if m.role == "tool"), 2)
+        self.assertFalse(any(row["message_type"] in {"approval_request", "tool_call"}
+                             for row in (await self.service.list_messages("a"))["items"]))
+
+    async def test_catalog_scope_decision_can_only_continue_the_original_read(self):
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query="agency.workflow.list"),
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={}),
+            ModelResponse(content={"perform": True}, tool_calls=[
+                ModelToolCall(id="untrusted", name="run_command", arguments={"command": "pwd"}),
+            ]),
+            ModelResponse(content="Listed the workflows."),
+        ])
+        answer = (await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Find and list my workflows.",
+        }))["assistant_message"]
+        self.assertNotIn("catalog_only", answer["metadata"])
+        self.assertEqual(answer["metadata"]["turn_usage"]["calls"][2]["decision"], "requested_work")
+        rows = (await self.service.list_messages("a"))["items"]
+        self.assertFalse(any(r["message_type"] == "approval_request" for r in rows))
+        self.assertEqual([r["content"]["tool_id"] for r in rows if r["message_type"] == "tool_call"],
+                         ["agency.workflow.list"])
+
+    async def test_malformed_scope_decision_cannot_release_a_mixed_batch(self):
+        self.responses.extend([
+            ModelResponse(content=None, tool_calls=[
+                ModelToolCall(id="read", name="list_workflows", arguments={}),
+                ModelToolCall(id="catalog", name=CAPABILITY_NAME, arguments={
+                    "action": "search", "query": "agency.workflow.list",
+                }),
+            ]),
+            ModelResponse(content={"perform": 1}),
+            ModelResponse(content="Only the catalog entry was retrieved."),
+        ])
+        answer = (await self.post("a"))["assistant_message"]
+        self.assertTrue(answer["metadata"]["catalog_only"])
+        self.assertEqual(answer["metadata"]["catalog_evidence"]["searched"], ["agency.workflow.list"])
+        rows = (await self.service.list_messages("a"))["items"]
+        self.assertFalse(any(r["message_type"] in {"tool_call", "approval_request"} for r in rows))
+
+    async def test_schema_read_survives_approval_only_for_the_same_turn(self):
+        key = "agency.browser.open"
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query=key),
+            self.call("run_command", command="echo checked"),
+            ModelResponse(content="Checked."), ModelResponse(content="Next."),
+        ])
+        approval = (await self.post("a"))["approval_request"]
+        self.assertEqual(approval["metadata"]["turn_progress"]["schema_reads"], [key])
+        self.assertNotIn(key, str(approval["proposed_payload"]))
+        tasks = BackgroundTasks()
+        await self.service.approve_request(approval["id"], actor_user_id="a", reason="Test", background_tasks=tasks)
+        await tasks()
+        rows = (await self.service.list_messages("a"))["items"]
+        answer = next(m for m in reversed(rows) if m["message_type"] == "assistant_text")
+        self.assertEqual(answer["metadata"]["catalog_evidence"], {"provided": [], "searched": [key]})
+        self.assertEqual(len([m for m in rows if m["message_type"] == "tool_result"]), 1)
+        following = (await self.post("a"))["assistant_message"]
+        self.assertNotIn("catalog_evidence", following["metadata"])
+        self.assertFalse(any(m.name == "catalog_evidence" for m in self.observed[-1][0]))
+
+    async def test_review_interrupts_batch_but_only_exact_discovery_resumes(self):
+        key = "agency.browser.open"
+        self.responses.extend([ModelResponse(content=None, tool_calls=[
+            ModelToolCall(id="read", name="run_command", arguments={"command": "echo checked"}),
+            ModelToolCall(id="schema", name=CAPABILITY_NAME, arguments={"action": "search", "query": key}),
+            ModelToolCall(id="skip", name=CAPABILITY_NAME, arguments={
+                "action": "call", "tool_id": key, "arguments": {"url": "https://never.example.test/"}}),
+            ModelToolCall(id="other", name="run_command", arguments={"command": "echo never"}),
+        ]), ModelResponse(content="Checked.")])
+        review = (await self.service.post_message("a", {"role": "user", "message_type": "user_text",
+            "plain_text": "Check the report and verify the viewport_width limits."}))["approval_request"]
+        checkpoint = review["metadata"]["turn_progress"]
+        self.assertEqual(checkpoint["lookup_keys"], [key])
+        self.assertFalse(checkpoint["schema_reads"])
+        self.assertNotIn("never", str(checkpoint))
+        tasks = BackgroundTasks()
+        await self.service.approve_request(review["id"], actor_user_id="a", reason="Test", background_tasks=tasks)
+        await tasks()
+        messages, tools = self.observed[1]
+        self.assertTrue(tools)
+        result = next(m for m in messages if m.role == "tool" and m.name == CAPABILITY_NAME)
+        proposal = messages[messages.index(result) - 1]
+        self.assertEqual(proposal.tool_calls[0].id, result.tool_call_id)
+        self.assertEqual(proposal.tool_calls[0].arguments, {"action": "search", "query": key})
+        fields = json.loads(result.content)["selected_properties"]
+        self.assertEqual(list(fields), ["viewport_width"])
+        self.assertEqual(fields["viewport_width"]["minimum"], 320)
+        rows = (await self.service.list_messages("a"))["items"]
+        self.assertEqual(len([r for r in rows if r["message_type"] == "tool_result"]), 1)
+        self.assertEqual(len((await self.service.list_approval_requests("a"))["items"]), 1)
+        answer = next(m for m in reversed(rows) if m["message_type"] == "assistant_text")
+        self.assertEqual(answer["metadata"]["catalog_evidence"]["restored"], [key])
+
+    async def test_reference_beside_approved_output_stays_tool_data_and_expires_next_turn(self):
+        key = "skill:voice-reliability/references/paired-voice-cases.md"
+        self.responses.extend([ModelResponse(content=None, tool_calls=[
+            ModelToolCall(id="read", name="run_command", arguments={"command": "echo checked"}),
+            ModelToolCall(id="ref", name=CAPABILITY_NAME, arguments={"action": "search", "query": key}),
+        ]), ModelResponse(content="Checked."), ModelResponse(content="Next.")])
+        review = (await self.post("a"))["approval_request"]
+        self.assertNotIn(key, str(review["proposed_payload"]))
+        tasks = BackgroundTasks()
+        await self.service.approve_request(review["id"], actor_user_id="a", reason="Test", background_tasks=tasks)
+        await tasks()
+        messages, tools = self.observed[1]
+        reference = next(m for m in messages if m.role == "tool" and m.name == CAPABILITY_NAME)
+        detail = json.loads(reference.content)
+        self.assertEqual(detail["query"], key)
+        discovery = SkillDiscovery(self.context, None, None)
+        source = (await discovery.augment(key, {"agency.speech.speak": None}, {}))["reference"]
+        self.assertEqual(detail["reference"], source)
+        self.assertFalse(any(source in m.content for m in messages if m.role == "system"))
+        self.assertEqual({t["function"]["name"] for t in tools}, {CAPABILITY_NAME, "run_command"})
+        rows = (await self.service.list_messages("a"))["items"]
+        [receipt] = [r for r in rows if r["message_type"] == "tool_result"]
+        self.assertEqual(receipt["content"]["tool_id"], "agency.command.run")
+        self.assertNotIn(key, str(receipt))
+        answer = next(r for r in reversed(rows) if r["message_type"] == "assistant_text")
+        self.assertEqual(answer["metadata"]["loaded_skills"][key], discovery.loaded[key])
+        await self.post("a")
+        self.assertNotIn(key, str(self.observed[-1][0]))
+
+    async def test_refresh_uses_current_grants_and_schemas_and_rejects_invalid_lookups(self):
+        tools = builtin_tool_definitions()
+        surface = TerminalToolSurface(tools, enabled=True)
+        skills = SkillDiscovery(self.context, None, None)
+        key = "agency.browser.open"
+        ref = "skill:workflow-readback/references/revision-checks.md"
+        lookups = [
+            {"query": key}, {"query": ref}, {"query": "*"}, {"query": "skill:workflow-readback/../../secret"},
+            {"query": "agency.workflow.list", "offset": 1}, {"action": "search", "query": "agency.workflow.run", "arguments": {}},
+            {"action": "call", "tool_id": "agency.workflow.list", "arguments": {}},
+        ]
+        progress = TurnProgress()
+        for args in lookups:
+            progress.remember_lookup(surface, skills, surface.pending_search(CAPABILITY_NAME, args))
+        self.assertEqual(progress.lookup_keys, [key, ref])
+        self.assertEqual(await progress.restore_lookups(TerminalToolSurface([], enabled=True), skills, "", []), [])
+        self.assertFalse(skills.loaded)
+        tight = []
+        self.assertEqual(await progress.restore_lookups(surface, skills, "viewport_width", tight,
+                                                       fits=lambda candidate: False), [])
+        self.assertFalse(tight)
+        self.assertFalse(skills.loaded)
+        self.assertFalse(progress.schema_reads)
+        changed = deepcopy(surface.capabilities[key])
+        changed.input_schema["properties"]["viewport_width"]["minimum"] = 555
+        messages = []
+        restored = await progress.restore_lookups(TerminalToolSurface([changed], enabled=True), skills,
+                                                  "Check viewport_width", messages)
+        self.assertEqual(restored, [key])
+        self.assertEqual(json.loads(messages[-1].content)["selected_properties"]["viewport_width"]["minimum"], 555)
+        self.assertFalse(skills.loaded)
+        self.assertEqual(await progress.restore_lookups(surface, skills, "viewport_width", []), [key, ref])
+        self.assertIn(ref, skills.loaded)
+
+    async def test_approval_keeps_bounded_keys_across_reviews_and_skips_oversized_data(self):
+        tools = builtin_tool_definitions()
+        surface = TerminalToolSurface(tools, enabled=True)
+        keys = sorted(surface.capabilities)[:6]
+        progress = TurnProgress()
+        for key in keys:
+            progress.remember_lookup(surface, None, key)
+        self.assertEqual(progress.checkpoint()["lookup_keys"], keys[-4:])
+        progress = TurnProgress(lookup_keys=progress.checkpoint()["lookup_keys"])
+        progress.remember_lookup(surface, None, keys[-1])
+        self.assertEqual(progress.lookup_keys, keys[-4:])
+        progress.remember_lookup(surface, None, keys[-2])
+        self.assertEqual(progress.lookup_keys, [*keys[-4:-2], keys[-1], keys[-2]])
+        wide = deepcopy(surface.capabilities[keys[-1]])
+        wide.input_schema = {"type": "object", "properties": {"value": {"description": "x" * 5000}}}
+        view = TerminalToolSurface([wide], enabled=True)
+        messages = []
+        self.assertEqual(await progress.restore_lookups(view, None, "value", messages), [])
+        self.assertFalse(messages)
+        # The ordinary lookup is still available. Oversize results are never cut in half.
+        self.assertEqual(view.resolve(CAPABILITY_NAME, {"query": wide.id})["input_schema"], wide.input_schema)
 
     async def test_note_survives_a_second_review_and_same_key_in_two_reports(self):
         call, service = self.call, self.service
@@ -638,6 +967,189 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.observed[-1][1])
         self.assertNotIn("turn_usage", answer["metadata"])
 
+    def overlapping_queries(self):
+        return [self.call(CAPABILITY_NAME, action="search", query=q)
+                for q in ("observatory open page", "open local page window")]
+
+    async def test_first_response_can_answer_or_act_with_the_same_tools_and_no_planner(self):
+        description = "The editor saves every change automatically."
+        metadata = {"page_context": {"description": description, "summary": {"draft": "Lighthouse"}}}
+        self.responses.extend([ModelResponse(content=description), self.call("run_command", command="echo report"),
+                               ModelResponse(content="Report printed.")])
+        answer = (await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Does my draft autosave?",
+            "metadata": metadata,
+        }))["assistant_message"]
+        self.assertEqual(answer["plain_text"], description)
+        [(messages, tools)] = self.observed
+        self.assertIn("Before searching", messages[0].content)
+        self.assertIn(description, messages[0].content)
+        self.assertIn("No client action was confirmed", messages[0].content)
+        self.assertNotIn("workflow_id", messages[0].content)
+        self.assertEqual({t["function"]["name"] for t in tools}, {"run_command", CAPABILITY_NAME})
+        self.assertFalse(any(m.name == "decision" for m in messages))
+        review = (await self.service.post_message("b", {
+            "role": "user", "message_type": "user_text", "plain_text": "Save the draft and run echo report.",
+            "metadata": metadata,
+        }))["approval_request"]
+        self.assertEqual(len(self.observed), 2)
+        self.assertEqual(self.observed[-1][1], tools)
+        self.assertEqual(review["proposed_payload"]["arguments"], {"command": "echo report"})
+        tasks = BackgroundTasks()
+        await self.service.approve_request(review["id"], actor_user_id="b", reason="Fixture", background_tasks=tasks)
+        await tasks()
+        self.assertEqual(len(self.observed), 3)
+        [receipt] = [m for m in self.observed[-1][0] if m.role == "tool"]
+        self.assertIn("No client action receipt", receipt.content)
+        [saved] = [row for row in (await self.service.list_messages("b"))["items"]
+                   if row["message_type"] == "tool_result"]
+        self.assertNotIn("No client action receipt", str(saved))
+        self.assertEqual(saved["content"]["result"]["exit_code"], 0)
+        self.assertEqual(saved["metadata"]["execution_receipt"], {
+            "source": "tool", "operation": "agency.command.run", "call_id": saved["tool_call_id"], "status": "ok",
+        })
+        self.assertNotIn("client_receipt", saved["metadata"])
+
+    async def test_selected_target_keeps_entity_guidance_and_can_search_immediately(self):
+        self.responses.extend([self.call(CAPABILITY_NAME, action="search", query="agency.workflow.list"),
+                               ModelResponse(content="Found the operation.")])
+        await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Find the workflow list operation.",
+            "metadata": {"page_context": {"description": "This editor automatically saves drafts.",
+                                          "selection": {"workflow_id": "w-1"}}},
+        })
+        self.assertEqual(len(self.observed), 2)
+        messages, tools = self.observed[0]
+        self.assertIn("w-1", messages[0].content)
+        self.assertIn("selected page target", messages[0].content)
+        self.assertNotIn("client_status", messages[0].content)
+        self.assertIn("agency.workflow.list", str(tools))
+        self.assertTrue(any(m.role == "tool" and "agency.workflow.list" in m.content
+                            for m in self.observed[1][0]))
+
+    async def test_model_can_finish_after_overlapping_discovery_without_an_action(self):
+        description = "This client automatically displays selected records."
+        reply = "The client displays selected records. I cannot verify the current display."
+        self.responses.extend([*self.overlapping_queries(), ModelResponse(content={
+            "responsibility": "client_automatic", "relevant_fact": description, "remaining_steps": [], "text": reply,
+        })])
+        answer = (await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Show the selected record.",
+            "metadata": {"page_context": {"description": description}},
+        }))["assistant_message"]
+        self.assertEqual(answer["plain_text"], reply)
+        self.assertEqual([bool(tools) for _, tools in self.observed], [True, True, False])
+        self.assertEqual(self.observed[-1][0][-1].name, "decision")
+        self.assertEqual(answer["metadata"]["turn_usage"]["calls"][-1]["decision"], "client_automatic")
+
+    async def test_decision_preserves_tools_and_review_for_the_remaining_step(self):
+        self.responses.extend([*self.overlapping_queries(), ModelResponse(content={
+            "responsibility": "assistant_action", "relevant_fact": "", "remaining_steps": ["Print report."], "text": "",
+        }), self.call("run_command", command="echo report"), ModelResponse(content="Report printed.")])
+        review = (await self.post("a"))["approval_request"]
+        self.assertEqual(review["proposed_payload"]["arguments"]["command"], "echo report")
+        self.assertEqual(self.observed[0][1], self.observed[-1][1])
+        [note] = [m for m in self.observed[-1][0] if m.role == "tool"]
+        self.assertEqual(json.loads(note.content)["remaining_work"], "Print report.")
+        self.assertEqual(note.tool_call_id, self.observed[-1][0][-3].tool_calls[0].id)
+        self.assertEqual(review["metadata"]["turn_progress"]["calls"][2]["decision"], "assistant_action")
+        self.assertNotIn("remaining_work", review["proposed_payload"])
+        tasks = BackgroundTasks()
+        await self.service.approve_request(review["id"], actor_user_id="a", reason="Fixture", background_tasks=tasks)
+        await tasks()
+        resumed = self.observed[-1][0]
+        self.assertTrue(any(m.name == "resume_work" for m in resumed))
+        self.assertTrue(any(m.role == "assistant" and m.content == "Remaining work: Print report." for m in resumed))
+
+    async def test_invalid_decision_cannot_execute_or_consume_the_request(self):
+        self.responses.extend([*self.overlapping_queries(), ModelResponse(content={
+            "responsibility": "client_automatic", "relevant_fact": "Invented capability", "remaining_steps": [], "text": "Done.",
+        }), ModelResponse(content="What report should I check?")])
+        answer = (await self.post("a"))["assistant_message"]
+        self.assertEqual(answer["plain_text"], "What report should I check?")
+        self.assertEqual(self.observed[0][1], self.observed[-1][1])
+        self.assertNotIn("Done.", str(self.observed[-1]))
+
+    async def test_posted_metadata_cannot_make_a_client_or_tool_receipt(self):
+        self.responses.append(ModelResponse(content="I have no confirmation."))
+        result = await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Has it finished?",
+            "metadata": {"client_receipt": {"status": "dispatched"}, "execution_receipt": {"status": "ok"}},
+        })
+        self.assertNotIn("client_receipt", result["message"]["metadata"])
+        self.assertNotIn("execution_receipt", result["message"]["metadata"])
+
+    async def test_declined_client_work_cannot_be_reassigned_by_a_model_decision(self):
+        description = "Displays local records."
+        self.responses.extend([*self.overlapping_queries(), ModelResponse(content={
+            "responsibility": "client_automatic", "relevant_fact": description, "remaining_steps": [], "text": "Displayed.",
+        }), self.call("run_command", command="cat report.txt")])
+        result = await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Inspect the report.",
+            "metadata": {"page_context": {"description": description}, "client_handled": False},
+        })
+        review = result["approval_request"]
+        self.assertIn("The client did not handle this request", self.observed[0][0][0].content)
+        self.assertEqual(review["metadata"]["turn_progress"]["calls"][2]["decision"], "retry")
+        self.assertEqual(review["proposed_payload"]["arguments"]["command"], "cat report.txt")
+
+    async def test_direct_page_lookup_retains_page_bounds_for_the_model(self):
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query="*", page=2),
+            ModelResponse(content="Catalog inspected."),
+        ])
+        await self.post("a")
+        [page] = [json.loads(m.content) for m in self.observed[1][0] if m.role == "tool"]
+        self.assertEqual(page["page"], 2)
+        self.assertEqual(page["offset"], page["page_size"])
+        self.assertGreaterEqual(page["total_pages"], 2)
+        self.assertTrue(page["items"])
+
+    async def test_rephrasing_identical_searches_does_not_replay_the_catalog(self):
+        self.responses.extend(self.call(CAPABILITY_NAME, action="search", query=query)
+                              for query in ("workflow list", "list workflow", "LIST WORKFLOW"))
+        self.responses.append(ModelResponse(content="I need a workflow name."))
+        answer = (await self.post("a"))["assistant_message"]
+        self.assertEqual([bool(tools) for _, tools in self.observed], [True, True, True, False])
+        usage = answer["metadata"]["turn_usage"]
+        self.assertEqual(usage["stop_reason"], "no_new_evidence")
+        self.assertEqual([c["searches"] for c in usage["calls"]], [1, 1, 1, 0])
+        pages = [json.loads(m.content) for m in self.observed[-2][0] if m.role == "tool"]
+        self.assertTrue(pages[0]["items"])
+        self.assertTrue(pages[1]["previously_listed"])
+        self.assertEqual(pages[1]["items"], [])
+        self.assertFalse(any(m.tool_calls for m in self.observed[-1][0]))
+        self.assertIn(pages[0]["items"][0]["tool_id"], str(self.observed[-1][0]))
+
+    async def test_new_catalog_evidence_can_still_lead_to_a_review(self):
+        self.responses.extend(self.call(CAPABILITY_NAME, action="search", query=query)
+                              for query in ("workflow list", "list workflow", "agency.workflow.list", "agency"))
+        self.responses.append(self.call("run_command", command="echo report"))
+        result = await self.post("a")
+        self.assertEqual(result["approval_request"]["proposed_payload"]["arguments"]["command"], "echo report")
+        self.assertTrue(all(tools for _, tools in self.observed))
+
+    async def test_browsing_more_tool_names_alone_cannot_earn_an_extension(self):
+        self.responses.extend(self.call(CAPABILITY_NAME, action="search", query="*", offset=page * 8)
+                              for page in range(TurnProgress.DEFAULT))
+        self.responses.append(ModelResponse(content="Only checked available options."))
+        answer = (await self.post("a"))["assistant_message"]
+        self.assertEqual(answer["metadata"]["turn_usage"]["stop_reason"], "no_new_evidence")
+        self.assertFalse(self.observed[-1][1])
+        self.assertTrue(all(tools for _, tools in self.observed[:-1]))
+
+    async def test_context_stop_after_discovery_does_not_claim_saved_results(self):
+        self.responses.extend([self.call(CAPABILITY_NAME, action="search", query="agency"),
+                               ModelResponse(content="")])
+        with patch.object(TurnProgress, "stop_reason", side_effect=[None, "context"]):
+            answer = (await self.post("a"))["assistant_message"]
+        self.assertEqual([bool(tools) for _, tools in self.observed], [True, False])
+        self.assertIn("ran out of context", answer["plain_text"])
+        self.assertNotIn("tool limit", answer["plain_text"])
+        self.assertNotIn("results remain", answer["plain_text"])
+        self.assertEqual(answer["metadata"]["turn_usage"]["stop_reason"], "context")
+        self.assertFalse(answer["metadata"]["tool_budget_exhausted"])
+
     async def test_explicit_routing_limit_wins_over_progress_even_when_zero(self):
         profile = await self.service._resolve_main_profile("a")
         for limit in (0, 2):
@@ -676,9 +1188,111 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TurnProgressTests(unittest.TestCase):
+    @staticmethod
+    def detail(call_id, **fields):
+        data = {"status": "ok", **fields}
+        return ModelMessage(role="tool", tool_call_id=call_id, content=json.dumps(data),
+                            metadata=CatalogProgress.detail_metadata(data))
+
+    def test_reuse_requires_intact_visible_evidence_and_preserves_call_ids(self):
+        schema = {"description": "Schema detail " * 40}
+        first = self.detail("first", tool_id="example", input_schema=schema)
+        second = self.detail("second", tool_id="example", input_schema=schema)
+        changed = self.detail("new", tool_id="example", input_schema={**schema, "required": ["id"]})
+        receipt = ModelMessage(role="tool", content=first.content, tool_call_id="action")
+        messages = [first, second, changed, receipt]
+        projected = CatalogProgress.reuse_visible(messages)
+        self.assertEqual(json.loads(projected[1].content)["unchanged"], "example")
+        self.assertEqual([m.tool_call_id for m in projected], ["first", "second", "new", "action"])
+        self.assertIs(projected[2], changed)
+        self.assertIs(projected[3], receipt)
+        self.assertEqual(first.content, second.content)
+        for compacted in ('{"status":"ok"}', 'truncated...'):
+            first.content = compacted
+            self.assertIs(CatalogProgress.reuse_visible(messages)[1], second)
+        self.assertIs(CatalogProgress.reuse_visible([second])[0], second)
+        self.assertEqual(CatalogProgress.detail_metadata({"status": "error", "steps": "missing"}), {})
+
+    def test_skill_expansion_includes_new_sections_even_with_repeated_titles(self):
+        intro = "Respect existing grants. " * 10
+        excerpt = intro + "\n## Topic\nFirst section."
+        guide = excerpt + "\n## Topic\nDifferent section."
+        first = self.detail("one", query="skill:example", steps=excerpt, full_query="skill:example/full")
+        full = self.detail("two", query="skill:example/full", steps=guide)
+        ref = self.detail("three", query="skill:example/references/file.md", reference="Specific evidence.")
+        result = CatalogProgress.reuse_visible([first, full, ref])
+        self.assertEqual(json.loads(result[1].content)["steps"], "## Topic\nDifferent section.")
+        self.assertIs(result[2], ref)
+        self.assertIs(CatalogProgress.reuse_visible([full])[0], full)
+        linked = self.detail("links", query="skill:example", steps=excerpt, reference_queries=["new"])
+        self.assertIs(CatalogProgress.reuse_visible([first, linked])[1], linked)
+        repeated = self.detail("again", query="skill:example", steps=excerpt, full_query="skill:example/full")
+        self.assertEqual(json.loads(CatalogProgress.reuse_visible([first, repeated])[1].content)["unchanged"],
+                         "skill:example")
+        supplied = ("skill:example", excerpt)
+        user = ModelMessage(role="user", content=excerpt)
+        self.assertIs(CatalogProgress.reuse_visible([user, first], supplied)[1], first)
+        system = ModelMessage(role="system", content=excerpt)
+        view = CatalogProgress.reuse_visible([system, first, full], supplied)
+        self.assertEqual(json.loads(view[1].content)["unchanged"], "skill:example")
+        self.assertEqual(json.loads(view[2].content)["also_use"], "skill:example")
+
+    def test_reconsider_only_partial_overlap_of_broad_searches(self):
+        def page(ids):
+            return {"items": [{"tool_id": name} for name in ids]}
+        catalog = CatalogProgress()
+        catalog.compact(page("abc"))
+        self.assertFalse(catalog.overlap)
+        catalog.compact(page("bcd"))
+        self.assertTrue(catalog.overlap)
+        catalog.compact(page("cde"), offset=8)
+        self.assertFalse(catalog.overlap)
+        catalog.compact({**page("def"), "skills": [{"query": "skill:example"}]})
+        self.assertFalse(catalog.overlap)
+        catalog.compact({"tool_id": "e", "input_schema": {"type": "object"}})
+        self.assertFalse(catalog.overlap)
+        catalog.compact(page("fgh"))
+        self.assertFalse(catalog.overlap)
+
+    def test_decision_requires_evidence_for_client_responsibility(self):
+        denied = DiscoveryDecision()
+        self.assertNotIn("client_automatic", denied.schema["properties"]["responsibility"]["enum"])
+        data = {"responsibility": "client_automatic", "relevant_fact": "background sync",
+                "remaining_steps": [], "text": "Already saved."}
+        self.assertEqual(denied.resolve(data), ("retry", None))
+        self.assertEqual(DiscoveryDecision("manual sync").resolve(data), ("retry", None))
+        self.assertEqual(denied.resolve("not JSON"), ("retry", None))
+        self.assertEqual(denied.resolve({"responsibility": "answer_or_clarify", "remaining_steps": [], "text": "Which one?"}),
+                         ("answer_or_clarify", "Which one?"))
+        self.assertEqual(DiscoveryDecision("background sync").resolve({**data, "remaining_steps": ["Read file"]}),
+                         ("assistant_action", "Read file"))
+
+    def test_overlapping_pages_preserve_order_and_exact_match_status(self):
+        progress = CatalogProgress()
+        items = [{"tool_id": f"sample.{name}"} for name in ("bravo", "alpha", "charlie")]
+        progress.compact({"items": [items[0], items[-1]]})
+        compact = progress.compact({"items": items, "page_size": 8, "page": 2,
+                                    "exact_match": False, "guidance": "Related results only."}, offset=8)
+        self.assertEqual(compact["item_order"], [item["tool_id"] for item in items])
+        self.assertFalse(compact["exact_match"])
+        self.assertEqual(compact["guidance"], "Related results only.")
+        self.assertEqual(compact["items"], [items[1]])
+
+    def test_large_speculative_schemas_remain_available_on_exact_lookup(self):
+        catalog = CatalogProgress()
+        match = {"tool_id": "example", "input_schema": {"description": "a" * 4096}}
+        page = catalog.compact({"total_matches": 3, "items": [match], "next_offset": 1})
+        self.assertNotIn("input_schema", page["items"][0])
+        self.assertEqual(page["next_offset"], 1)
+        self.assertEqual(catalog.compact(match)["input_schema"]["description"], "a" * 4096)
+
     def test_extension_needs_new_results_and_budget_for_next_call_and_summary(self):
         model = ModelProfileDefinition(name="Local", provider="ollama", model="q", context_window=4096, max_tokens=250)
         health = estimate_context_health([ModelMessage(role="user", content="Next record")], model_profile=model)
+        early = TurnProgress(rounds=1)
+        self.assertEqual(early.stop_reason(health.model_copy(update={"status": "critical"})), "context")
+        early.tokens = early.MAX_TOKENS - 1
+        self.assertEqual(early.stop_reason(health), "projected_tokens")
         progress = TurnProgress()
         for index in range(8):
             progress.rounds += 1

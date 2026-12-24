@@ -13017,3 +13017,65 @@ All 153 speech, echo, conversation API and runner tests passed (`voiceTests.log`
 Local evidence is under `%LOCALAPPDATA%\OpenAgency\voice\manual-pass-20261221`
 in `before.log`, `after.log`, `warm.log`, `trace.py`, `warm.py`, `sample.log` and
 `voice-check.wav`. The trial uses `voice_delegation.py --discover --handoff --first dinner`.
+
+## Paired totals and calendar rollover (2026-12-23)
+
+The Windows workstation ran a disposable Linux backend, local Ollama `qwen3.8:27b` at
+temperature zero with a 12,288-token context and thinking off, Faster Whisper small.en
+and the local Jarvis Piper voice. A synthetic companion streamed existing recordings
+over the paired voice socket. The test owner reviewed bounded scratch-file reads.
+The comparison bypassed only the final CSV or calendar calculation in a test process.
+The checks used saved text, read receipts and a transcription of reply audio.
+
+| Source and change | Verified calculation | Model completing the answer |
+| --- | --- | --- |
+| Scores file with an archived namesake | 44 | 44 |
+| Changed file, Pine only | 22 | 22 |
+| Quoted label, negative amount and decimals | 210.1949 | Proposed another command outside the fixture approval |
+| Design Review at 09:45 UTC | 17:45, Cedar Room | 5:45 PM, Cedar Room |
+| Reordered export, Design Review moved to 22:40 UTC | 06:40 on December 11, Maple Room | Incorrectly said 10:40 AM on December 11, Maple Room |
+
+The calendar cases each used one model call with the calculation and two without.
+Both arms clarified duplicate event names. The paired token received HTTP 403 on
+approval, Stop prevented execution, and a late approval returned HTTP 409. Both
+missing-CSV trials proposed a recursive search beyond the fixture's permissions.
+Those attempts did not establish recovery. Retain the exact calculations.
+
+When Pine identified different rows in two fields, both original arms proposed
+summing the first field before the user chose it. The 9B model also chose a subtotal
+despite a prompt pointing out the ambiguity. For an exact spoken subtotal request,
+Agency now checks matching row sets in the complete reviewed CSV or TSV. Distinct
+sets prompt a choice by header. The model still selects the operation. No new
+capability or second model call is needed to ask the question.
+
+The [inventory replay](../evals/README.md#compare-spoken-inventory-reports) tests
+this with office and team. The owner then requests a fresh team total. The file
+changes at the same path, moves the team column and changes its total from four
+to seven. The original 9B proposal assumed the old layout. The refreshed working
+view keeps the previous receipt available through context and omits its rows
+from the initial reread request. The test requires an approved read of the new
+contents and checks speech independently of displayed text.
+
+All eight turns passed with one model call and one approved file read each.
+The first turn asked “Do you mean the office column, or the team column?”
+The second spoke seven. A shorter question had merged “office or team”
+into “Officeful Team” on independent transcription. The measurements below
+are seconds from WebSocket commit or upload submission to the first **answer**
+sample on the server, including scripted review. They exclude device playback.
+
+| Ollama model | Input | Question | Fresh total | Evidence |
+| --- | --- | ---: | ---: | --- |
+| qwen3.5:9b | Paired WebSocket | 5.10 | 3.60 | `final9live.log` |
+| qwen3.5:9b | WAV upload | 4.94 | 4.21 | `final9uploaded.log` |
+| qwen3.8:27b | Paired WebSocket after changing models | 19.00 | 6.26 | `final27live.log` |
+| qwen3.8:27b | WAV upload with model loaded | 6.76 | 4.22 | `final27uploaded.log` |
+
+These are single runs with different load states. The 27B cold turn needs a
+repeat with acknowledgement timing. The focused backend suite passed 258 tests
+(`snapSuite.log`), including stale evidence retrieval, approval, and routing.
+
+The evidence directory is `%LOCALAPPDATA%\OpenAgency\voice\paired-shortcut-check-20261223`.
+The `calendar` and `csv` folders contain the original recordings, comparison scripts,
+JSON receipts and reply WAVs. Spoken names still need a listener. In separate
+synthetic clips the recognizer heard “Regent” for “region” and “office time”
+for “office Pine.” These trials did not exercise a microphone or speakers.

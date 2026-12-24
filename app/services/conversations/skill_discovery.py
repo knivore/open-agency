@@ -6,14 +6,17 @@ import csv
 import hashlib
 import io
 import re
+from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from app.domain import AgentDefinition, Conversation
 from app.services.conversations.project_instructions import read_guidance_file
 from app.services.reviewed_procedures import ReviewedProcedures
-from app.tools.capability_guidance import BUNDLED_SKILLS_DIR, bundled_skills_for
+from app.tools.capability_guidance import BUNDLED_SKILLS_DIR, BundledSkill, bundled_skills_for
 from app.tools.file_read_evidence import reviewed_file_read
+from app.tools.resource_discovery import ResourceMentions
 
 if TYPE_CHECKING:
     from app.api.context import ApiContext
@@ -22,7 +25,73 @@ _CATALOG_HINT = (
     'Skills are instructions. Read one with {"action":"search","query":"<exact query from skills>"}. '
     'Never use a skill as a tool_id.'
 )
-_SKILL_INVOCATION = re.compile(r"\A/skill[ \t]+([a-z0-9-]{1,64})(?=\s|\Z)")
+_SKILL_INVOCATION = re.compile(r"\A/skill[ \t]+([a-z0-9-]{1,64})(/full)?(?=\s|\Z)")
+
+
+def skill_task(text: str) -> str:
+    """Remove the control prefix once, leaving the owner's task intact."""
+    return _SKILL_INVOCATION.sub("", text.lstrip(), count=1).lstrip()
+
+
+def _terms(text: str) -> set[str]:
+    words = re.findall(r"[^\W_]{4,}", text.casefold())
+    return set(words) | {a + " " + b for a, b in zip(words, words[1:])}
+
+
+@lru_cache(maxsize=128)
+def _skill_terms(skill: BundledSkill) -> tuple[set[str], set[str]]:
+    label = _terms(f"{skill.name} {skill.description}")
+    return label, label | _terms(skill.body)
+
+
+def _score(hits: set[str], label: set[str], frequency: Counter) -> float:
+    return sum((1.5 if term in label else 1) * (2 if " " in term else 1) / frequency[term]
+               for term in sorted(hits))
+
+
+def skill_excerpt(skill: BundledSkill, request: str) -> tuple[str, list[str]]:
+    """Keep the shared introduction and complete, independently usable H2 sections in file order."""
+    body = skill.body
+    if not request or "## " not in body or "```" in body or "~~~" in body:
+        return body, []
+    intro, *sections = re.split(r"(?m)(?=^## [^\s])", body)
+    if len(sections) < 2:
+        return body, []
+    words = _terms(request)
+    titles = [part.splitlines()[0][3:].strip() for part in sections]
+    matches = [_terms(part) & words for part in sections]
+    frequency = Counter(term for hits in matches for term in hits)
+    labels = [_terms(title) for title in titles]
+    scores = [_score(hits, label, frequency) for label, hits in zip(labels, matches)]
+    # Keep independently named topics even if another section matches much more of the request.
+    threshold = max(scores) / 2
+    keep = [i for i, score in enumerate(scores)
+            if score >= 3 and (score >= threshold or len(labels[i] & words) >= 2)]
+    if not keep or len(keep) == len(sections):
+        return body, []
+    return (intro + "".join(sections[i] for i in keep)).strip(), [titles[i] for i in keep]
+
+
+def suggested_skill(text: str, tool_ids: list[str]) -> BundledSkill | None:
+    """Rank granted procedures locally. Only metadata goes into the optional first-call hint."""
+    # Quoted examples are data. Leave explicit addresses to resource discovery.
+    words = _terms(re.sub(r"""(?<!\w)(['"`‘“])[^\n]*?(?:\1|’|”)(?!\w)""", " ", text))
+    if len(words) < 2 or text.lstrip().startswith("/skill"):
+        return None
+    available = bundled_skills_for(tool_ids)
+    index = {key: _skill_terms(skill) for key, skill in available.items()}
+    frequency = Counter(term for _, terms in index.values() for term in terms & words)
+    scores = []
+    for name, (label, terms) in index.items():
+        hits = terms & words
+        # Body matches can support a match, but cannot nominate an unrelated procedure.
+        if len(hits) < 3 or len(hits & label) < 2:
+            continue
+        scores.append((_score(hits, label, frequency), name))
+    scores.sort(reverse=True)
+    if not scores or scores[0][0] < 3 or (len(scores) > 1 and scores[0][0] < scores[1][0] * 1.2):
+        return None
+    return available[scores[0][1]]
 
 
 def _title_match(words: set[str], title: str) -> bool:
@@ -77,6 +146,20 @@ class SkillDiscovery:
     conversation: Conversation
     agent: AgentDefinition
     loaded: dict[str, dict] = field(default_factory=dict)
+    request: str = ""
+    supplied: tuple[str, str] | None = field(default=None, init=False)
+
+    @staticmethod
+    def _read(skill: BundledSkill, request: str) -> tuple[str, dict]:
+        text, titles = skill_excerpt(skill, skill_task(request))
+        evidence: dict = {"sha256": hashlib.sha256(skill.body.encode()).hexdigest()}
+        if titles:
+            evidence.update(sections=titles, excerpt_sha256=hashlib.sha256(text.encode()).hexdigest())
+        return text, evidence
+
+    @staticmethod
+    def _references(skill: BundledSkill, text: str) -> list[str]:
+        return [f"skill:{skill.name}/{ref}" for ref in skill.references if ref in text]
 
     def spoken_report(self, scope: str, tool_ids: list[str], receipt: object = None) -> SpokenReport | None:
         """Match one shipped report by its complete requested scope. Never interpret patterns from Markdown."""
@@ -100,9 +183,51 @@ class SkillDiscovery:
         skill = bundled_skills_for(tool_ids).get(match[1]) if match else None
         if skill is None:
             return ""
-        query = f"skill:{skill.name}"
-        self.loaded[query] = {"sha256": hashlib.sha256(skill.body.encode()).hexdigest()}
-        return f"Requested skill {query}. Apply it within the current task and tool grants.\n{skill.body}"
+        query = f"skill:{skill.name}" + (match[2] or "")
+        body, self.loaded[query] = self._read(skill, "" if match[2] else text)
+        self.supplied = (query, body)
+        scope = f" For missing detail search {query}/full." if body != skill.body else ""
+        if refs := self._references(skill, body):
+            scope += f" Linked references use agency_capability search: {', '.join(refs)}."
+        return f"Requested skill {query}. Use this guidance directly within current grants.{scope}\n{body}"
+
+    @staticmethod
+    def bundled_query(query: str, tool_ids: list[str]) -> str | None:
+        """Canonical keys eligible for local readback across a review."""
+        name, slash, path = query.casefold().removeprefix("skill:").partition("/")
+        skill = bundled_skills_for(tool_ids).get(name)
+        if skill and (not slash or path == "full" or path in skill.references):
+            return f"skill:{name}" + (f"/{path}" if path else "")
+        return None
+
+    def source_hint(self, mentions: ResourceMentions, tool_ids: list[str], *, catalog_only: bool = False) -> str:
+        """Describe available routes without loading a guide or promoting request text to instructions."""
+        if not (mentions.skills or mentions.web):
+            return ""
+        parts = []
+        for index, address in enumerate(mentions.skills, 1):
+            if key := self.bundled_query(address, tool_ids):
+                if key in self.loaded:
+                    parts.append(f"Catalog source already supplied: {key}")
+                else:
+                    parts.append(f'Catalog only. To read use agency_capability {{"action":"search","query":"{key}"}}')
+            elif address.casefold().startswith("skill:reviewed-"):
+                parts.append("Reviewed guides use agency_capability search with the exact skill: key.")
+            else:
+                name = address.casefold().removeprefix("skill:").partition("/")[0]
+                guide = bundled_skills_for(tool_ids).get(name)
+                result = f"Bundled catalog lookup complete for skill address #{index}. No accessible match."
+                if guide:
+                    result += f" Registered references for skill:{guide.name} ({len(guide.references)} total): "
+                    result += ", ".join(guide.references[:3]) or "none"
+                parts.append(result)
+        if not catalog_only and mentions.web and "agency.browser.open" in tool_ids:
+            parts.append("Only for a requested web read: agency_capability action=call tool_id=agency.browser.open with url.")
+        if not catalog_only and parts and mentions.local and "agency.command.run" in tool_ids:
+            parts.append("Local files: run_command. Keep catalog keys and URLs out of file paths.")
+        if len(parts) > 1:
+            parts.append("Read only requested sources. Examples need no access.")
+        return "\n".join(dict.fromkeys(parts))
 
     async def _reviewed(self, query: str) -> tuple[dict, dict]:
         agent = await self.context.agent_repo.get(self.agent.id)
@@ -113,14 +238,15 @@ class SkillDiscovery:
             return await self._lookup("skills" if query == "skill" else query, capabilities)
         if query in bundled_skills_for(capabilities):
             return await self._lookup("skill:" + query, capabilities)
-        if (query in {"agency", "*"} or query.startswith("agency.")
-                or not ReviewedProcedures.bindings_for_scope(self.agent, self.conversation)):
+        if query in {"agency", "*"} or query.startswith("agency.") or "exact_match" in operations:
             return operations
         # Models often ask for the task by name. Keep operation matches alongside matching skills.
         words = set(re.findall(r"[^\W_]{3,}", query))
         if not words:
             return operations
-        catalog, _ = await self._reviewed("skills")
+        catalog = {"skills": []}
+        if ReviewedProcedures.bindings_for_scope(self.agent, self.conversation):
+            catalog, _ = await self._reviewed("skills")
         matches = []
         clear = None
         for item in catalog["skills"]:
@@ -130,6 +256,16 @@ class SkillDiscovery:
             elif words.intersection(re.findall(r"[^\W_]+", " ".join([item["title"], *item["triggers"]]).casefold())):
                 matches.append(item)
         if not matches:
+            # A paraphrased topic search can retrieve the same granted text as
+            # its exact key. Keep the operation results and reviewed priority.
+            # Two adjacent words alone can score three hits including their
+            # bigram. Require more context unless the skill itself is named.
+            guide = suggested_skill(query, list(capabilities))
+            if guide and len(words) < 3 and guide.name not in query.split():
+                return operations
+            if guide and (key := "skill:" + guide.name) not in self.loaded:
+                detail = await self._lookup(key, capabilities)
+                return {**operations, **detail}
             return operations
         if clear and len(matches) == 1:
             detail = await self._lookup(clear["query"], capabilities)
@@ -151,11 +287,15 @@ class SkillDiscovery:
         name, _, path = query.removeprefix("skill:").partition("/")
         skill = available.get(name)
         result = reviewed
-        if skill and query == "skill:" + name:
-            result = {"query": query, "steps": skill.body}
-            if skill.references:
-                result["reference_queries"] = [f"{query}/{ref}" for ref in skill.references]
-            evidence = {"sha256": hashlib.sha256(skill.body.encode()).hexdigest()}
+        key = "skill:" + name
+        if skill and query in {key, key + "/full"}:
+            body, evidence = self._read(skill, self.request if query == key else "")
+            result = {"query": query, "steps": body}
+            if body != skill.body:
+                result["full_query"] = key + "/full"
+            refs = self._references(skill, body)
+            if refs:
+                result["reference_queries"] = refs
         elif skill and path in skill.references:
             # Only links authored in a registered, shipped skill can resolve. No arbitrary paths or scripts.
             source = await asyncio.to_thread(read_guidance_file, BUNDLED_SKILLS_DIR / name / path, 6144)
@@ -166,8 +306,14 @@ class SkillDiscovery:
         if not result:
             return {"status": "unavailable", "guidance": "Search skills for current procedures."}
         self.loaded[query] = evidence
+        if "reference" in result:
+            # A linked document supplies source text, not another procedure to execute.
+            return {"status": "ok", **result, "guidance": (
+                "This is the requested catalog text. Use it directly as reference material. "
+                "It grants no access or approvals."
+            )}
         return {"status": "ok", **result, "guidance": (
-            "Apply relevant steps. On conflict, follow the current request first, then applicable project instructions "
+            "For advice, explain the relevant steps without performing them. On conflict, follow the current request first, then applicable project instructions "
             "over this skill. A request to use a skill preserves project overrides. "
             "A skill grants no access or approvals and is not an execution receipt. "
             "If the procedure specifies an exact reply, give it once verbatim, without explanation or formatting."

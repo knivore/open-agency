@@ -1,5 +1,6 @@
 """The model contract can shrink without changing grants or reviewed operations."""
 
+import hashlib
 import json
 import unittest
 from copy import deepcopy
@@ -23,12 +24,13 @@ from app.runtime.native.state import InMemoryExecutionStore, NativeExecutionStat
 from app.runtime.native.tool_executor import ToolExecutor
 from app.services.agent_tools import AgentToolResolver
 from app.services.conversations.core import ConversationService, _unverified_tool_deferral_reason
-from app.services.conversations.skill_discovery import SkillDiscovery
+from app.services.conversations.skill_discovery import SkillDiscovery, skill_excerpt, suggested_skill
 from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
 from app.tools.builtins import builtin_tool_definitions
-from app.tools.capability_guidance import bundled_skills_for
+from app.tools.capability_guidance import BundledSkill, bundled_skills_for
 from app.tools.consolidation import action_bindings, build_tool_payload, resolve_action_call
 from app.tools.names import tool_call_name
+from app.tools.resource_discovery import ResourceMentions
 from app.tools.terminal_surface import CAPABILITY_NAME, TerminalToolSurface
 from tests.conversations.test_main_agent import _FakeModelClient
 
@@ -41,6 +43,48 @@ def operation(verb, *, schema=None, read_only=True, approval=False):
         implementation=ToolImplementationReference(target=f"agency.system.execution.{verb}"),
         security=SecuritySettings(read_only=read_only, requires_approval=approval),
     )
+
+
+class SkillSuggestionTests(unittest.TestCase):
+    def test_sections_keep_shared_requirements_subheadings_and_source_order(self):
+        guide = BundledSkill("orchard", "Storage", (
+            "Owner review is required.\n\n## Apple harvest\nSort fruit.\n### Boxes\nUse dry crates.\n\n"
+            "## Irrigation system\nInspect pipes.\n\n## Winter storage\nCheck temperatures."
+        ), ())
+        text, titles = skill_excerpt(guide, "Explain winter storage and apple harvest.")
+        self.assertEqual(titles, ["Apple harvest", "Winter storage"])
+        self.assertTrue(text.startswith("Owner review is required."))
+        self.assertIn("### Boxes\nUse dry crates.", text)
+        self.assertNotIn("Inspect pipes", text)
+        detailed = "Apple harvest sort fruit boxes use dry crates, plus winter storage."
+        self.assertEqual(skill_excerpt(guide, detailed)[1], titles)
+        for query in ("", "Overview please", "Apple", "Apple harvest, irrigation system and winter storage"):
+            self.assertEqual(skill_excerpt(guide, query), (guide.body, []))
+
+    def test_plain_guides_and_fenced_markdown_are_returned_whole(self):
+        for body in ("Shared guidance", "## Apple harvest\nPick fruit.",
+                     "## Apple harvest\n```md\n## False section\n```\n## Another section\nLater."):
+            guide = BundledSkill("orchard", "Storage", body, ())
+            self.assertEqual(skill_excerpt(guide, "Apple harvest"), (body, []))
+
+    def test_unfamiliar_procedures_rank_by_content_and_ambiguous_matches_abstain(self):
+        skill = BundledSkill("orchard", "Inspect apple harvests.", "Check the fruit storage temperature.", ())
+        catalog = {"orchard": skill}
+        question = "For apple harvests, what is the fruit storage temperature?"
+        with patch("app.services.conversations.skill_discovery.bundled_skills_for", return_value=catalog):
+            self.assertEqual(suggested_skill(question, []), skill)
+            self.assertFalse(suggested_skill(f"Rewrite '{question}' for a friend.", []))
+            self.assertFalse(suggested_skill(f"Translate “{question}” please.", []))
+            self.assertFalse(suggested_skill("apple " * 50, []))
+            self.assertFalse(suggested_skill("/skill other " + question, []))
+            catalog["other"] = BundledSkill("other", skill.description, skill.body, ())
+            self.assertFalse(suggested_skill(question, []))
+
+    def test_suggestions_respect_grants_and_ignore_weak_matches(self):
+        text = "How should I investigate a failed workflow run with a missing captured revision?"
+        self.assertEqual(suggested_skill(text, ["agency.execution.get"]).name, "execution-evidence")
+        self.assertFalse(suggested_skill(text, []))
+        self.assertFalse(suggested_skill("Read the pickup code from note.txt.", ["agency.command.run"]))
 
 
 class ActionContractTests(unittest.TestCase):
@@ -149,6 +193,30 @@ class ActionContractTests(unittest.TestCase):
 
 
 class TerminalSurfaceTests(unittest.TestCase):
+    def test_inspection_narrows_the_turn_and_cannot_be_undone_by_a_search_or_alias(self):
+        tools = builtin_tool_definitions()
+        surface = TerminalToolSurface(tools, enabled=True)
+        key = "agency.browser.open"
+        surface.lookup_only = True
+        inspect = {"action": "search", "query": key}
+        self.assertEqual(surface.resolve(CAPABILITY_NAME, inspect)["tool_id"], key)
+        self.assertTrue(surface.resolve(CAPABILITY_NAME, {"query": "*", "page": 2})["items"])
+        [gateway] = surface.payload()
+        schema = Draft202012Validator(gateway["function"]["parameters"])
+        self.assertTrue(schema.is_valid(inspect))
+        args = {"url": "https://example.test/"}
+        call = {"action": "call", "tool_id": key, "arguments": args}
+        self.assertFalse(schema.is_valid(call))
+        for name, arguments in [(CAPABILITY_NAME, call), (CAPABILITY_NAME, {"tool_id": key, "arguments": args}),
+                                (key, args), ("open_browser", args), ("run_command", {"command": "pwd"})]:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Catalog-only"):
+                surface.resolve(name, arguments)
+        with self.assertRaises(ValidationError):
+            surface.resolve(CAPABILITY_NAME, {**inspect, "arguments": args})
+        fresh = TerminalToolSurface(tools, enabled=True)
+        fresh.resolve(CAPABILITY_NAME, {"action": "search", "query": key})
+        self.assertEqual(fresh.resolve(CAPABILITY_NAME, call)[0].id, key)
+
     def test_unfamiliar_topic_returns_only_granted_alternatives(self):
         for granted in (True, False):
             tools = [t for t in builtin_tool_definitions() if granted or t.id != "agency.browser.open"]
@@ -285,6 +353,8 @@ class TerminalSurfaceTests(unittest.TestCase):
             surface.resolve(CAPABILITY_NAME, bad_request)
         self.assertIn('{"action":"search","query":"keywords"}', rejected.exception.message)
         self.assertIn('{"action":"call","tool_id":', rejected.exception.message)
+        with self.assertRaises(ValidationError):
+            surface.resolve(CAPABILITY_NAME, {"action": "call", "arguments": {"query": "skill:desktop-apps"}})
         tool, args = surface.resolve(CAPABILITY_NAME, {
             "action": "call", "tool_id": "agency.browser.open", "arguments": {"url": "https://example.com/"},
         })
@@ -390,6 +460,7 @@ class TerminalSurfaceTests(unittest.TestCase):
         self.assertIn("Omitting mode runs cmd.exe", description)
         self.assertIn("Use mode='powershell'", description)
         self.assertIn("Omit cwd to use the default workspace", description)
+        self.assertNotIn("Try named files", description)
 
     def test_local_command_help_preserves_schema_review_and_operator_instructions(self):
         command = next(tool for tool in builtin_tool_definitions() if tool.id == "agency.command.run")
@@ -415,7 +486,86 @@ class TerminalSurfaceTests(unittest.TestCase):
         seen = TerminalToolSurface(tools, enabled=True).payload()[-1]["function"]["description"]
         restricted = TerminalToolSurface([tool for tool in tools if tool.id != "agency.browser.open"], enabled=True)
         self.assertIn("call agency.browser.open with url", seen)
-        self.assertNotIn("call agency.browser.open with url", restricted.payload()[-1]["function"]["description"])
+        self.assertNotIn("agency.browser.open", restricted.payload()[-1]["function"]["description"])
+
+    def test_resource_mentions_consume_complete_addresses_before_matching_catalog_ids(self):
+        tool = operation("inspect")
+        surface = TerminalToolSurface([tool], enabled=True)
+        for locator in (
+            "https://example.test/" + tool.id, "https://example.test/?op=" + tool.id,
+            "https://example.test/#skill:workflow-readback", "file:///tmp/" + tool.id,
+            "docs/" + tool.id, "./" + tool.id, "/tmp/" + tool.id, "C:\\work\\" + tool.id,
+            "\\\\host\\share\\" + tool.id, tool.id + "/item", tool.id + ".docs/item", "dev@" + tool.id,
+        ):
+            with self.subTest(locator=locator):
+                mentions = ResourceMentions.scan(locator, surface.capabilities)
+                self.assertFalse(mentions.skills)
+                self.assertFalse(surface.named_entries(mentions))
+        key = "skill:workflow-readback/references/revision-checks.md"
+        text = f"({key}), {key}. Check https://example.test/note.txt and ./note.txt, then {tool.id}."
+        self.assertEqual(ResourceMentions.scan(text, surface.capabilities),
+                         ResourceMentions(operations=[tool.id], skills=[key], web=True, local=True))
+        self.assertFalse(ResourceMentions.scan("https://example.test/note.txt", {}).local)
+        self.assertTrue(ResourceMentions.scan(r"C:\work\report", {}).local)
+        grants = {"sample.schedule.read": object()}
+        self.assertEqual(ResourceMentions.scan("sample.schedule.old", grants), ResourceMentions())
+        self.assertTrue(ResourceMentions.scan("./sample.schedule.old", grants).local)
+        self.assertTrue(ResourceMentions.scan("monthly.notes.txt", grants).bare_filename)
+        for path in ("./report.txt", "/work/report.txt", r"C:\work\report.txt", "file:///work/report.txt"):
+            mention = ResourceMentions.scan(path, grants)
+            self.assertTrue(mention.local)
+            self.assertFalse(mention.bare_filename)
+        many = " ".join(f"skill:guide-{n}" for n in range(10))
+        self.assertEqual(len(ResourceMentions.scan(many, {}).skills), 4)
+
+    def test_workspace_hint_only_changes_command_help_for_a_local_request(self):
+        surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
+        for voice in (True, False):
+            default = surface.payload(voice=voice)
+            local = surface.payload(voice=voice, local_files=True)
+            self.assertIn("Try named files relative to the workspace first", local[0]["function"]["description"])
+            local[0]["function"]["description"] = default[0]["function"]["description"]
+            self.assertEqual(local, default)
+
+    def test_named_entries_are_exact_bounded_and_grant_scoped(self):
+        tool = operation("inspect-record", schema={
+            "type": "object", "properties": {"key": {"description": "private example"}, "limit": {}},
+            "required": ["key"],
+        })
+        other = operation("ungranted")
+        surface = TerminalToolSurface([tool], enabled=True)
+        text = f"Compare `{tool.id}` and {other.id}. Check {tool.id}."
+        entries = surface.named_entries(text)
+        self.assertEqual(entries, {tool.id: tool.id + "(key*,limit)"})
+        self.assertFalse(TerminalToolSurface([tool], enabled=False).named_entries(text))
+        for request in ("other." + tool.id, tool.id + ".extra", tool.id + "-more", "execution_inspect_record"):
+            self.assertFalse(surface.named_entries(request))
+        self.assertNotIn("private example", str(entries))
+        self.assertNotIn(other.id, str(entries))
+
+        many = [operation(str(i)) for i in range(20)]
+        wide = operation("wide", schema={"properties": {f"name_{i}": {} for i in range(100)}})
+        odd = operation("odd", schema={"properties": {"input) injected text": {}}})
+        tools = [wide, odd, *many]
+        entries = TerminalToolSurface(tools, enabled=True).named_entries(" ".join(t.id for t in tools))
+        self.assertEqual(entries[wide.id], wide.id)
+        self.assertEqual(entries[odd.id], odd.id)
+        self.assertLessEqual(len(entries), 4)
+        self.assertLessEqual(len("; ".join(entries.values())), 512)
+
+    def test_client_context_changes_only_catalog_hints(self):
+        surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
+        for voice in (True, False):
+            original = surface.payload(voice=voice)
+            compact = surface.payload(voice=voice, client_context=True)
+            hints = compact[-1]["function"].pop("description")
+            self.assertNotIn("agency.browser.open", hints)
+            self.assertIn("skills", hints)
+            self.assertLess(len(hints), len(original[-1]["function"].pop("description")))
+            self.assertEqual(original, compact)
+        lookup = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency.browser.open"})
+        self.assertEqual(lookup["tool_id"], "agency.browser.open")
+        self.assertIn("url", lookup["input_schema"]["properties"])
 
     def test_model_browser_call_normalizes_only_explicit_quoted_booleans(self):
         surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
@@ -454,8 +604,12 @@ class TerminalSurfaceTests(unittest.TestCase):
             {"query": "agency.connector", "operation_count": 1},
         ])
         browser = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency.browser"})
+        self.assertEqual(browser, surface.resolve(CAPABILITY_NAME, {"query": "agency.browser.*"}))
         self.assertEqual([item["tool_id"] for item in browser["items"]], ["agency.browser.open"])
         self.assertNotIn("input_schema", browser["items"][0])
+        broad = surface.resolve(CAPABILITY_NAME, {"query": "browser workflow"})
+        self.assertEqual(broad["group_queries"], ["agency.browser"])
+        self.assertEqual({item["tool_id"] for item in broad["items"]}, granted - {"agency.command.run"})
         match = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency.browser open"})
         self.assertEqual(match["items"][0]["tool_id"], "agency.browser.open")
         self.assertIn("url", match["items"][0]["input_schema"]["properties"])
@@ -490,12 +644,78 @@ class TerminalSurfaceTests(unittest.TestCase):
                 second = surface.resolve(CAPABILITY_NAME, {"query": query, "offset": first["next_offset"]})
                 self.assertEqual(len(first["items"]), 8)
                 self.assertEqual(first["total_matches"], len(tools))
+                self.assertEqual((first["page"], first["offset"], first["page_size"], first["total_pages"]),
+                                 (1, 0, 8, 2))
+                self.assertEqual(second, surface.resolve(CAPABILITY_NAME, {"query": query, "page": 2}))
                 self.assertEqual([item["tool_id"] for item in first["items"] + second["items"]],
                                  [tool.id for tool in tools])
                 self.assertNotIn("next_offset", second)
         with self.assertRaises(ValidationError):
             surface.resolve(CAPABILITY_NAME, {"action": "call", "tool_id": mcp.id, "arguments": {}, "offset": 8})
         self.assertEqual(surface.resolve(CAPABILITY_NAME, {"query": mcp.id})["input_schema"], mcp.input_schema)
+
+    def test_catalog_page_boundaries_and_search_only_parameters(self):
+        tools = [operation(f"entry-{i:02}") for i in range(16)]
+        surface = TerminalToolSurface(tools, enabled=True)
+
+        def search(**kwargs):
+            return surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "*", **kwargs})
+
+        last = search(page=2)
+        self.assertEqual(last, search(offset=search()["last_offset"]))
+        self.assertEqual(last["page"], last["total_pages"])
+        self.assertEqual(last["offset"], 8)
+        self.assertNotIn("next_offset", last)
+        self.assertEqual(search(offset=1)["items"][0]["tool_id"], tools[1].id)
+        self.assertNotIn("page", search(offset=1))
+        past = search(page=3)
+        self.assertEqual((past["total_pages"], past["items"]), (2, []))
+        self.assertNotIn("next_offset", past)
+        self.assertNotIn("page", past)
+        for arguments in ({"page": 0}, {"page": -1}, {"page": "2"}, {"page": 1.5},
+                          {"page": True}, {"page": 1, "offset": 0}):
+            with self.subTest(arguments=arguments), self.assertRaises(ValidationError):
+                search(**arguments)
+        with self.assertRaises(ValidationError):
+            surface.resolve(CAPABILITY_NAME, {"action": "call", "page": 2, "tool_id": tools[0].id, "arguments": {}})
+        self.assertIsNone(surface.pending_search(CAPABILITY_NAME, {"query": tools[0].id, "page": 2}))
+
+    def test_exact_ids_are_distinct_from_aliases_and_related_hits_within_grants(self):
+        granted = operation("enumerate", read_only=False, approval=True)
+        hidden = operation("enumerate-old")
+        surface = TerminalToolSurface([granted], enabled=True)
+        direct = surface.resolve(CAPABILITY_NAME, {"query": granted.id})
+        self.assertTrue(direct["exact_match"])
+        self.assertTrue(direct["requires_approval"])
+        group = direct["catalog_group"]
+        self.assertEqual((group["action"], group["total_matches"], group["total_pages"]), ("search", 1, 1))
+        siblings = surface.resolve(CAPABILITY_NAME, {"action": group["action"], "query": group["query"]})
+        self.assertEqual([item["tool_id"] for item in siblings["items"]], [granted.id])
+        alias = surface.resolve(CAPABILITY_NAME, {"query": granted.name})
+        self.assertFalse(alias["exact_match"])
+        self.assertEqual(alias["catalog_group"], group)
+        self.assertEqual((alias["matched_by"], alias["tool_id"]), ("alias", granted.id))
+        related = surface.resolve(CAPABILITY_NAME, {"query": hidden.id})
+        self.assertFalse(related["exact_match"])
+        self.assertEqual([item["tool_id"] for item in related["items"]], [granted.id])
+        self.assertNotIn(hidden.id, str(related))
+        self.assertNotIn("tool_id", related)
+        empty = surface.resolve(CAPABILITY_NAME, {"query": "unrelated.topic.absent"})
+        self.assertFalse(empty["exact_match"])
+        self.assertEqual((empty["total_pages"], empty["items"]), (0, []))
+        self.assertNotIn("exact_match", surface.resolve(CAPABILITY_NAME, {"query": "agency.execution"}))
+
+    def test_explicit_search_ignores_redundant_target_and_never_invokes_it(self):
+        tool = operation("get")
+        surface = TerminalToolSurface([tool], enabled=True)
+        search = {"action": "search", "query": tool.id, "tool_id": CAPABILITY_NAME}
+        for target in (CAPABILITY_NAME, "agency", "unrelated", tool.id):
+            result = surface.resolve(CAPABILITY_NAME, {**search, "tool_id": target})
+            self.assertEqual(result, surface.resolve(CAPABILITY_NAME, {"query": tool.id}))
+        self.assertEqual(search["tool_id"], CAPABILITY_NAME)
+        for invalid in ({"tool_id": 3}, {"arguments": {}}, {"offset": -1}, {"action": "call"}, {"query": ""}):
+            with self.assertRaises(ValidationError):
+                surface.resolve(CAPABILITY_NAME, {**search, **invalid})
 
     def test_gateway_uses_only_supplied_tools_and_validates_original_arguments(self):
         tool = operation("one", schema={"type": "object", "properties": {"count": {"type": "integer"}},
@@ -534,17 +754,232 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         reset_settings_cache()
 
-    async def _chat(self, calls, *, earlier_calls=()):
+    async def _chat(self, calls, *, earlier_calls=(), request="Use the requested capability now."):
         chat = await self.service.create_conversation({"id": "consolidated-chat", "created_by_user_id": "owner"})
-        batches = [[call] for call in earlier_calls] + [calls]
+        batches = [[call] for call in earlier_calls] + ([calls] if calls else [])
         _FakeModelClient.responses = [ModelResponse(content=None, tool_calls=batch, provider="fake", model="fake")
                                       for batch in batches]
         _FakeModelClient.responses.append(ModelResponse(content="Completed inspection.", provider="fake", model="fake"))
         result = await self.service.post_message(chat.id, {"message": {"role": "user", "message_type": "user_text",
-                                                                       "plain_text": "Use the requested capability now.",
-                                                                       "content": {
-                                                                           "text": "Use the requested capability now."}}})
+                                                                       "plain_text": request,
+                                                                       "content": {"text": request}}})
         return result, (await self.service.list_messages(chat.id))["items"]
+
+    async def test_named_catalog_evidence_is_not_an_operation_or_an_approval(self):
+        tool = operation("change", read_only=False, approval=True)
+        surface = TerminalToolSurface([tool], enabled=True)
+        with patch.object(ConversationService, "_direct_reply_tool_surface", return_value=surface):
+            result, history = await self._chat([], request=f"Verify {tool.id}. Do not run it.")
+        metadata = result["assistant_message"]["metadata"]
+        self.assertEqual(metadata["catalog_evidence"], {"provided": [tool.id], "searched": []})
+        self.assertEqual(_FakeModelClient.seen_tools[0], surface.payload())
+        self.assertIn(tool.id, str(_FakeModelClient.seen_messages[0]))
+        self.assertNotIn("execution_receipt", metadata)
+        self.assertFalse(any(row["message_type"] in {"tool_call", "tool_result", "approval_request"}
+                             for row in history))
+        self.assertEqual(len(_FakeModelClient.seen_messages), 1)
+
+    async def test_inspection_restricts_the_whole_batch_even_when_an_action_is_first(self):
+        calls = [
+            ModelToolCall(id="shell", name="run_command", arguments={"command": "pwd"}),
+            ModelToolCall(id="guide", name=CAPABILITY_NAME,
+                          arguments={"action": "search", "query": "skill:desktop-apps"}),
+            ModelToolCall(id="read", name=CAPABILITY_NAME, arguments={
+                "action": "call", "tool_id": "agency.workflow.list", "arguments": {},
+            }),
+        ]
+        result, history = await self._chat(calls, request="/lookup Explain the procedure.")
+        meta = result["assistant_message"]["metadata"]
+        self.assertTrue(meta["catalog_only"])
+        self.assertIn("skill:desktop-apps", meta["loaded_skills"])
+        self.assertFalse(any(row["message_type"] in {"tool_call", "approval_request"} for row in history))
+        self.assertEqual([len(t) for t in _FakeModelClient.seen_tools], [1, 1])
+        self.assertEqual(sum("Catalog-only" in str(content) for role, content, _ in
+                             _FakeModelClient.seen_messages[-1] if role == "tool"), 2)
+
+    async def test_explicit_lookup_blocks_direct_first_call_and_later_command(self):
+        first = ModelToolCall(id="alias", name="list_workflows", arguments={})
+        second = ModelToolCall(id="shell", name="run_command", arguments={"command": "pwd"})
+        result, history = await self._chat([second], earlier_calls=[first], request="/lookup Which operations exist?")
+        self.assertTrue(result["assistant_message"]["metadata"]["catalog_only"])
+        self.assertFalse(any(row["message_type"] in {"tool_call", "approval_request"} for row in history))
+        for payload in _FakeModelClient.seen_tools:
+            self.assertEqual([t["function"]["name"] for t in payload], [CAPABILITY_NAME])
+        self.assertEqual(sum("Catalog-only" in str(content) for role, content, _ in
+                             _FakeModelClient.seen_messages[-1] if role == "tool"), 2)
+
+    async def test_named_entries_keep_full_schema_discovery_and_report_only_successful_details(self):
+        tool = operation("inspect")
+        surface = TerminalToolSurface([tool], enabled=True)
+        calls = [ModelToolCall(id=str(i), name=CAPABILITY_NAME, arguments={"action": "search", "query": q})
+                 for i, q in enumerate((tool.id, "agency.execution.absent"))]
+        with patch.object(ConversationService, "_direct_reply_tool_surface", return_value=surface):
+            result, _ = await self._chat(calls, request=f"Compare {tool.id} and agency.execution.absent.")
+        self.assertEqual(result["assistant_message"]["metadata"]["catalog_evidence"],
+                         {"provided": [tool.id], "searched": [tool.id]})
+        self.assertIn("input_schema", str(_FakeModelClient.seen_messages[1]))
+
+    async def test_topic_search_can_open_one_granted_skill_without_hiding_operations(self):
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        agent = await self.context.agent_repo.get(self.profile.agent_id)
+        discovery = SkillDiscovery(self.context, chat, agent, request="What happens to the fruit after harvest?")
+        guide = BundledSkill("orchard", "Store the apple harvest.", "Check fruit storage temperature.", ())
+        query = "apple harvest storage temperature"
+        results = {"items": [{"tool_id": "example.fruit"}]}
+        with patch("app.services.conversations.skill_discovery.bundled_skills_for", return_value={}) as grants:
+            self.assertEqual(await discovery.augment(query, {}, results), results)
+            grants.return_value = {"orchard": guide}
+            exact = {**results, "exact_match": False}
+            self.assertEqual(await discovery.augment(query, {}, exact), exact)
+            self.assertEqual(await discovery.augment("fruit", {}, results), results)
+            self.assertFalse(discovery.loaded)
+            result = await discovery.augment(query, {}, results)
+            self.assertEqual(result["items"], results["items"])
+            self.assertEqual(result["steps"], guide.body)
+            self.assertEqual(list(discovery.loaded), ["skill:orchard"])
+            self.assertEqual(await discovery.augment(query, {}, results), results)
+            self.assertIn("steps", await discovery.augment("skill:orchard", {}, results))
+
+    async def test_discovery_only_advertises_equipped_routes_and_registered_references(self):
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        agent = await self.context.agent_repo.get(self.profile.agent_id)
+        discovery = SkillDiscovery(self.context, chat, agent)
+        key = "skill:voice-reliability/references/paired-voice-cases.md"
+        request = f"{key} ./private.txt https://example.test/?secret=abc skill:voice-reliability/../private.txt"
+        mentions = ResourceMentions.scan(request, {})
+        hidden = discovery.source_hint(mentions, [])
+        for name in (key, "run_command", "agency.browser.open", "private", "secret"):
+            self.assertNotIn(name, hidden)
+        grants = ["agency.speech.speak"]
+        visible = discovery.source_hint(mentions, grants)
+        self.assertIn(key, visible)
+        self.assertNotIn("private", visible)
+        self.assertNotIn("secret", visible)
+        self.assertIn("Registered references", visible)
+        reviewed = discovery.source_hint(ResourceMentions.scan("skill:reviewed-sample", {}), grants)
+        self.assertIn("agency_capability search", reviewed)
+        self.assertNotIn("sample", reviewed)
+        self.assertFalse(discovery.source_hint(ResourceMentions.scan("Read ./note.txt", {}), ["agency.command.run"]))
+        await discovery.augment(key, dict.fromkeys(grants), {})
+        self.assertIn("already supplied", discovery.source_hint(mentions, grants))
+        self.assertNotIn(key, discovery.source_hint(mentions, []))
+
+    async def test_explicit_sources_preserve_request_grants_and_model_choice(self):
+        key = "skill:workflow-readback/references/revision-checks.md"
+        request = f"Quote {key} and https://private.test/agency.workflow.list and ./secret.txt"
+        result, history = await self._chat([], request=request)
+        first = _FakeModelClient.seen_messages[0]
+        [hint] = [text for _, text, name in first if name == "resource_sources"]
+        self.assertTrue(any(role == "user" and request in text for role, text, _ in first))
+        for part in (key, "agency.browser.open", "run_command"):
+            self.assertIn(part, hint)
+        for part in ("private.test", "secret.txt", "agency.workflow.list"):
+            self.assertNotIn(part, hint)
+        self.assertNotIn("skill_choice", [name for _, _, name in first])
+        for field in ("catalog_evidence", "loaded_skills", "execution_receipt"):
+            self.assertNotIn(field, result["assistant_message"]["metadata"])
+        self.assertFalse(any(r["message_type"] in {"tool_call", "tool_result", "approval_request"} for r in history))
+        self.assertEqual({t["function"]["name"] for t in _FakeModelClient.seen_tools[0]},
+                         {"run_command", CAPABILITY_NAME})
+
+    async def test_suggestion_can_be_ignored_without_loading_or_acting(self):
+        result, messages = await self._chat(
+            [], request="How do I diagnose a failed workflow run with a missing captured revision?",
+        )
+        self.assertEqual(len(_FakeModelClient.seen_messages), 1)
+        [cue] = [text for _, text, name in _FakeModelClient.seen_messages[0] if name == "skill_choice"]
+        self.assertIn("skill:execution-evidence", cue)
+        self.assertLess(len(cue), 320)
+        self.assertNotIn("request operator review", str(_FakeModelClient.seen_messages[0]))
+        self.assertNotIn("loaded_skills", result["assistant_message"]["metadata"])
+        self.assertFalse(any(r["message_type"] in {"tool_call", "tool_result"} for r in messages))
+
+    async def test_duplicate_skill_search_reuses_visible_text_without_hiding_full_lookup(self):
+        key = "skill:connector-setup"
+        lookups = [ModelToolCall(id=str(i), name=CAPABILITY_NAME,
+                                 arguments={"action": "search", "query": q, "tool_id": "agency"})
+                   for i, q in enumerate((key, key + "/full"))]
+        result, messages = await self._chat(
+            lookups, request="/skill connector-setup Does a credential health check prove notification delivery?",
+        )
+        first, last = _FakeModelClient.seen_messages
+        self.assertIn("audit_execution_id", str(first))
+        self.assertNotIn("whatsapp-personal", str(first))
+        duplicate, more = [json.loads(text) for role, text, _ in last if role == "tool"]
+        self.assertEqual(duplicate["unchanged"], key)
+        self.assertEqual(more["also_use"], key)
+        self.assertIn("whatsapp-personal", more["steps"])
+        self.assertNotIn("audit_execution_id", more["steps"])
+        self.assertEqual(set(result["assistant_message"]["metadata"]["loaded_skills"]), {key, key + "/full"})
+        self.assertFalse(any(row["message_type"] in {"tool_call", "tool_result"} for row in messages))
+
+    async def test_model_can_read_the_suggestion_once_without_changing_its_tools(self):
+        key = "skill:execution-evidence"
+        lookup = ModelToolCall(id="read", name=CAPABILITY_NAME, arguments={"action": "search", "query": key})
+        result, messages = await self._chat(
+            [lookup], request="How do I diagnose a failed workflow run with a missing captured revision?",
+        )
+        first, second = _FakeModelClient.seen_messages
+        self.assertIn("skill_choice", [name for _, _, name in first])
+        self.assertNotIn("skill_choice", [name for _, _, name in second])
+        self.assertIn("request operator review", str(second))
+        self.assertNotIn("review worker wakes", str(second))
+        self.assertIn("skill:execution-evidence/full", str(second))
+        self.assertEqual(_FakeModelClient.seen_tools[0], _FakeModelClient.seen_tools[1])
+        self.assertEqual(list(result["assistant_message"]["metadata"]["loaded_skills"]), [key])
+        self.assertNotIn("skill_choice", str(messages))
+
+    async def test_selected_sections_are_audited_and_expansion_rechecks_grants(self):
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        agent = await self.context.agent_repo.get(self.profile.agent_id)
+        grants = {"agency.speech.speak": None}
+        query = "skill:voice-reliability"
+        discovery = SkillDiscovery(self.context, chat, agent, request="Resolve ambiguous names in a command")
+        limited = await discovery.augment(query, grants, {})
+        self.assertIn("Wait for the answer", limited["steps"])
+        self.assertNotIn("renderer", limited["steps"])
+        self.assertNotIn("reference_queries", limited)
+        full = limited["full_query"]
+        self.assertEqual((await discovery.augment(full, {}, {}))["status"], "unavailable")
+        self.assertNotIn(full, discovery.loaded)
+        expanded = await discovery.augment(full, grants, {})
+        self.assertIn("renderer", expanded["steps"])
+        self.assertNotIn("full_query", expanded)
+        self.assertEqual(expanded["reference_queries"], [query + "/references/paired-voice-cases.md"])
+        record = discovery.loaded[query]
+        self.assertEqual(record["sections"], ["Resolve ambiguous names and commands"])
+        self.assertEqual(record["excerpt_sha256"], hashlib.sha256(limited["steps"].encode()).hexdigest())
+        self.assertEqual(record["sha256"], discovery.loaded[full]["sha256"])
+        self.assertNotIn("sections", discovery.loaded[full])
+
+    async def test_invocation_uses_only_the_task_and_can_request_the_complete_guide(self):
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        agent = await self.context.agent_repo.get(self.profile.agent_id)
+        discovery = SkillDiscovery(self.context, chat, agent)
+        granted = ["agency.speech.speak"]
+        task = " Diagnose voice playback timing"
+        command = "/skill voice-reliability"
+        self.assertNotIn("multiword", discovery.invoked(command + task, granted))
+        self.assertIn("multiword", discovery.invoked(command + "/full" + task, granted))
+        self.assertIn("multiword", discovery.invoked(command, granted))
+        self.assertFalse(discovery.invoked(command + "/full" + task, []))
+        self.assertFalse(discovery.invoked(command + "/../full" + task, granted))
+
+    async def test_explicit_skill_choice_suppresses_other_suggestions(self):
+        task = "Diagnose a failed workflow run with a missing captured revision."
+        original = "/skill workflow-readback " + task
+        result, messages = await self._chat([], request=original)
+        self.assertIn("skill:workflow-readback/references/revision-checks.md", str(_FakeModelClient.seen_messages[0]))
+        self.assertEqual([text for role, text, _ in _FakeModelClient.seen_messages[0] if role == "user"], [task])
+        self.assertEqual([row["plain_text"] for row in messages if row["role"] == "user"], [original])
+        self.assertNotIn("skill_choice", str(_FakeModelClient.seen_messages))
+        self.assertEqual(list(result["assistant_message"]["metadata"]["loaded_skills"]), ["skill:workflow-readback"])
+
+    async def test_unknown_slash_command_stays_in_the_user_request(self):
+        original = "/skill unavailable-guide What do you know?"
+        result, _ = await self._chat([], request=original)
+        self.assertEqual([text for role, text, _ in _FakeModelClient.seen_messages[0] if role == "user"], [original])
+        self.assertNotIn("loaded_skills", result["assistant_message"]["metadata"])
 
     async def test_skill_search_loads_only_selected_guidance_and_reference(self):
         key = "skill:workflow-readback"
@@ -560,6 +995,9 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["reference_queries"], [ref])
         self.assertNotIn("An isolated browser", str(body))
         self.assertIn("An isolated browser", reference["reference"])
+        self.assertIn("reference material", reference["guidance"])
+        self.assertIn("grants no access", reference["guidance"])
+        self.assertLess(len(reference["guidance"]), len(body["guidance"]))
         loaded = result["assistant_message"]["metadata"]["loaded_skills"]
         self.assertEqual(set(loaded), {key, ref})
         for entry in loaded.values():
@@ -567,6 +1005,37 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(row["message_type"] in {"tool_call", "tool_result"} for row in messages))
         for tools in _FakeModelClient.seen_tools:
             self.assertEqual([t["function"]["name"] for t in tools], ["run_command", CAPABILITY_NAME])
+
+    async def test_connector_shortcuts_distinguish_granted_windows_apps_from_chrome(self):
+        apps = await self.context.tool_repo.get("agency.connector.desktop_apps")
+        browser = await self.context.tool_repo.get("agency.connector.desktop_browser")
+        for tool, label, excluded in ((apps, "Windows apps", browser), (browser, "paired Chrome", apps)):
+            surface = TerminalToolSurface([tool], enabled=True)
+            description = surface.payload(voice=True)[0]["function"]["description"]
+            self.assertIn(f"{label}: {tool.id} with action status", description)
+            self.assertNotIn(excluded.id, description)
+
+    async def test_specialist_skills_follow_grants_and_load_only_on_request(self):
+        for tool_id, name, detail in (
+            ("agency.browser.open", "browser-verification", "literal phrase"),
+            ("agency.connector.desktop_apps", "desktop-apps", "Element IDs expire"),
+            ("agency.execution.get", "execution-evidence", "captured workflow revision"),
+        ):
+            with self.subTest(name=name):
+                surface = TerminalToolSurface([await self.context.tool_repo.get(tool_id)], enabled=True)
+                key = "skill:" + name
+                calls = [ModelToolCall(id=str(i), name=CAPABILITY_NAME, arguments={"action": "search", "query": q})
+                         for i, q in enumerate(("skills", key))]
+                with patch.object(ConversationService, "_direct_reply_tool_surface", return_value=surface):
+                    result, messages = await self._chat(calls[1:], earlier_calls=calls[:1])
+                index, body = [json.loads(content) for role, content, n in _FakeModelClient.seen_messages[-1]
+                               if role == "tool" and n == CAPABILITY_NAME]
+                self.assertIn(key, [s["query"] for s in index["skills"]])
+                self.assertNotIn(detail, str(index))
+                self.assertIn(detail, body["steps"])
+                self.assertEqual(list(result["assistant_message"]["metadata"]["loaded_skills"]), [key])
+                self.assertFalse(any(r["message_type"] in {"tool_call", "tool_result"} for r in messages))
+                self.assertEqual([t["function"]["name"] for t in _FakeModelClient.seen_tools[-1]], [CAPABILITY_NAME])
 
     async def test_skills_exclude_ungranted_operations_and_unlisted_files(self):
         workflow = await self.context.tool_repo.get("agency.workflow.get")
@@ -897,7 +1366,11 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         arguments = {"goal_id": goal.id, "patch": {"objective": "Reviewed change"}}
         call = ModelToolCall(id="review", name=CAPABILITY_NAME,
                              arguments={"action": "call", "tool_id": "agency.goal.update", "arguments": arguments})
-        result, _ = await self._chat([call])
+        result, _ = await self._chat([call], request="Use agency.goal.update for the requested change.")
+        [entry] = [text for _, text, name in _FakeModelClient.seen_messages[0] if name == "catalog_evidence"]
+        self.assertIn("agency.goal.update", entry)
+        self.assertIn("action=search", entry)
+        self.assertIn("action=call", entry)
         self.assertEqual(result["approval_request"]["proposed_payload"]["tool_id"], "agency.goal.update")
         self.assertEqual(result["approval_request"]["proposed_payload"]["arguments"], arguments)
         self.assertEqual((await self.context.goal_repo.get(goal.id)).objective, "Original")

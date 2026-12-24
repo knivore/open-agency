@@ -19,6 +19,7 @@ from app.tools.consolidation import (
     build_tool_payload, model_tool_schema, normalize_browser_arguments, normalize_desktop_arguments, resolve_action_call,
 )
 from app.tools.names import tool_call_name, tool_display_name, tool_matches_call_name
+from app.tools.resource_discovery import ResourceMentions
 from app.tools.system_specs import COMMAND_SYSTEM_TOOL_SPECS
 
 
@@ -30,19 +31,25 @@ _POWERSHELL_CMDLET = re.compile(
 )
 _POWERSHELL_ALIASES = {"cat": "Get-Content", "ls": "Get-ChildItem", "pwd": "Get-Location"}
 _SEARCH_LIMIT = 8
+_QUERIES = (
+    'Catalog only: action=search, query an exact ID for schema, "*" for all incl MCP, '
+    '"agency" for groups, agency.<group>, skills or keywords. Use page from 1 or offset=next_offset.'
+)
+CATALOG_HELP = _QUERIES + ' action=call executes tool_id with JSON arguments. Reviews apply.'
 _CAPABILITY_PARAMETERS = {
     "type": "object",
     "properties": {
         "action": {"type": "string", "enum": ["search", "call"]},
         "query": {"type": "string", "minLength": 1, "maxLength": 200},
         "offset": {"type": "integer", "minimum": 0},
+        "page": {"type": "integer", "minimum": 1},
         "tool_id": {"type": "string", "minLength": 1},
         "arguments": {"type": "object"},
     },
     "required": ["action"],
     "oneOf": [
-        {"properties": {"action": {"const": "search"}, "query": {}, "offset": {}},
-         "required": ["query"], "additionalProperties": False},
+        {"properties": {"action": {"const": "search"}, "query": {}, "offset": {}, "page": {}},
+         "required": ["query"], "maxProperties": 3, "additionalProperties": False},
         {"properties": {"action": {"const": "call"}, "tool_id": {}, "arguments": {}},
          "required": ["tool_id", "arguments"], "additionalProperties": False},
     ],
@@ -60,8 +67,72 @@ class TerminalToolSurface:
         self.enabled = enabled and not any(tool_matches_call_name(tool, CAPABILITY_NAME) for tool in tools)
         self.command = next((tool for tool in tools if tool.id == _COMMAND_ID), None) if self.enabled else None
         self.capabilities = {tool.id: tool for tool in tools if tool.id != _COMMAND_ID} if self.enabled else {}
+        self.lookup_only = False
 
-    def payload(self, *, voice: bool = False) -> list[dict[str, Any]]:
+    def needs_scope_check(self, calls, *, discovered: bool) -> bool:
+        """A catalog result alone does not authorize an otherwise automatic operation."""
+        if not discovered and not any(c.name == CAPABILITY_NAME and "query" in c.arguments for c in calls):
+            return False
+        for call in calls:
+            if call.name == CAPABILITY_NAME:
+                if call.arguments.get("action") in ("search", "context") or "query" in call.arguments:
+                    continue
+                target = call.arguments.get("tool_id")
+                if not isinstance(target, str) or not self._named_capability(target):
+                    continue
+            # A human-reviewed command already has a separate decision point.
+            # Managed reads can be delegated, so keep those inside the check.
+            if (self.command and self.command.security.requires_approval and not self.command.security.read_only
+                    and tool_matches_call_name(self.command, call.name)):
+                # Review suspends the batch. Later proposals are discarded, and
+                # only catalog addresses can be restored on the next model turn.
+                try:
+                    self.resolve(call.name, call.arguments)
+                except (ValueError, ValidationError):
+                    continue
+                return False
+            return True
+        return False
+
+    def named_entries(self, request: str | ResourceMentions) -> dict[str, str]:
+        """Project exact IDs from the local grant index. No alias guesses, dispatch or external reads."""
+        entries = {}
+        room = 512
+        mentions = ResourceMentions.scan(request, self.capabilities) if isinstance(request, str) else request
+        for key in mentions.operations:
+            tool = self.capabilities.get(key)
+            if tool is None or key in entries or len(key) > min(room, 128):
+                continue
+            schema = tool.input_schema
+            fields = schema.get("properties")
+            value = key
+            # Show complete field lists only. Descriptions, examples and arbitrary
+            # schema text never enter the gateway instructions.
+            if (isinstance(fields, dict) and all(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]{0,63}", f) for f in fields)
+                    and not any(k in schema for k in ("$ref", "oneOf", "anyOf", "allOf"))):
+                names = ",".join(f + ("*" if f in (schema.get("required") or []) else "") for f in fields)
+                if len(key) + len(names) + 2 <= room:
+                    value = f"{key}({names})"
+            entries[key] = value
+            room -= len(value) + 2
+            if len(entries) == 4:
+                break
+        return entries
+
+    def payload(self, *, voice: bool = False, client_context: bool = False,
+                local_files: bool = False) -> list[dict[str, Any]]:
+        if self.lookup_only:
+            if not self.capabilities:
+                return []
+            schema = deepcopy(_CAPABILITY_PARAMETERS)
+            schema["properties"]["action"]["enum"] = ["search"]
+            for key in ("tool_id", "arguments"):
+                del schema["properties"][key]
+            schema["oneOf"] = schema["oneOf"][:1]
+            return [{"type": "function", "function": {
+                "name": CAPABILITY_NAME, "parameters": schema,
+                "description": _QUERIES,
+            }}]
         if not self.enabled:
             return build_tool_payload(self.tools, approval_hint=True)
         payload = build_tool_payload([self.command], approval_hint=True) if self.command else []
@@ -82,10 +153,9 @@ class TerminalToolSurface:
                     and any(spec["id"] == self.command.id and spec["description"] == self.command.description
                             for spec in COMMAND_SYSTEM_TOOL_SPECS)):
                 function["description"] = (
-                    f"Run commands in the approved {platform.system()} backend workspace (possibly a container). "
-                    "Check installed programs here with shell lookups. "
-                    "Use scripts and pipes for files, Git, builds, tests or data. Results include exit status "
-                    "and overflow path. Human approval required. Use a host capability for another machine."
+                    f"Run commands, scripts and pipes in the {platform.system()} backend workspace (possibly a container). "
+                    "Check installed programs here. Returns exit status and overflow path. "
+                    "Human approval required. Other machines need host capabilities."
                 )
                 if sys.platform != "win32":
                     shell_hint = " Omitting mode uses Bash or sh."
@@ -94,24 +164,26 @@ class TerminalToolSurface:
                     f" The backend terminal runs on {platform.system()} in the backend filesystem, which can be "
                     "inside a container. Use an equipped host capability for work that needs a different host."
                 )
-            function["description"] += shell_hint + " Omit cwd to use the default workspace."
+            workspace = (" Try named files relative to the workspace first. Omit cwd." if local_files else
+                         " Omit cwd to use the default workspace.")
+            function["description"] += shell_hint + workspace
         if self.capabilities:
             # Keep short, grant-scoped shortcuts. Full contracts are returned by search.
             entry_points = {
-                "agency.repo.inspect": "local repos and folders: agency.repo.inspect (action=list or repo)",
+                "agency.repo.inspect": "agency.repo.inspect (folders: action=list or repo)",
                 "agency.browser.open": "call agency.browser.open with url, extract_mode=text",
                 "agency.browser.analyze-screenshot": "agency.browser.analyze-screenshot (text)",
                 "agency.connector.desktop_browser": "paired Chrome: agency.connector.desktop_browser with action status",
-                "agency.connector.desktop_apps": "agency.connector.desktop_apps",
+                "agency.connector.desktop_apps": "selected Windows apps: agency.connector.desktop_apps with action status",
                 "agency.workflow.list": "agency.workflow.list",
-                "agency.workflow.run": "agency.workflow.run (workflow_id, input_payload)",
-                "agency.workflow.propose-create": "agency.workflow.propose-create (goal)",
+                "agency.workflow.run": "agency.workflow.run(workflow_id,input_payload)",
+                "agency.workflow.propose-create": "agency.workflow.propose-create(goal)",
                 "agency.agent.models.list": "agency.agent.models.list",
                 "agency.agent.propose-update": "agency.agent.propose-update (patch.model_profile_id or patch.grant_public_github_repository)",
-                "agency.memory.list": "agency.memory.list (query)",
+                "agency.memory.list": "agency.memory.list(query)",
                 "agency.memory.remember": "agency.memory.remember (personal: scope=user)",
-                "agency.memory.update": "agency.memory.update (memory_id, content)",
-                "agency.tool.workspace.verify": "agency.tool.workspace.verify (candidate_name)",
+                "agency.memory.update": "agency.memory.update(memory_id,content)",
+                "agency.tool.workspace.verify": "agency.tool.workspace.verify(candidate_name)",
             }
             routes = "; ".join(hint for tool_id, hint in entry_points.items() if tool_id in self.capabilities)
             modules = sorted({tool.id.split(".")[1] for tool in self.capabilities.values()
@@ -120,18 +192,21 @@ class TerminalToolSurface:
             payload.append({"type": "function", "function": {
                 "name": CAPABILITY_NAME,
                 "description": (
-                    'Search authorized operations by keywords or exact ID for schemas. Search "skills" for reviewed procedures, "agency" for groups, '
-                    "* for all (including MCP), offset=next_offset to page. Call with tool_id and JSON arguments. "
-                    "Reviews apply."
+                    ("For steps the client does not handle automatically. " if client_context else "")
+                    + CATALOG_HELP
                     + (f' Search "module" for installed tools ({", ".join(modules)}).' if modules else "")
-                    + (' For repo edits, search "skill:local-coding-workflow".' if self.command else "")
-                    + (f" {routes}" if routes else "")
+                    + (' Repo edits: skill:local-coding-workflow.' if self.command else "")
+                    + (f" {routes}" if routes and not client_context else "")
                 ),
                 "parameters": deepcopy(_CAPABILITY_PARAMETERS),
             }})
         return payload
 
     def resolve(self, name: str, arguments: dict[str, Any]) -> tuple[ToolDefinition, dict[str, Any]] | dict[str, Any] | None:
+        if self.lookup_only and (name != CAPABILITY_NAME or not self.capabilities
+                                 or arguments.get("action", "search") != "search"
+                                 or "query" not in arguments):
+            raise ValueError("Catalog-only turn. No operation ran. Answer from catalog evidence or inspect another entry.")
         if self.command is not None and tool_matches_call_name(self.command, name):
             command = arguments.get("command")
             if (self.capabilities and isinstance(command, str)
@@ -189,7 +264,10 @@ class TerminalToolSurface:
             return tool, normalize_browser_arguments(tool.id, original_arguments)
         arguments = self._capability_arguments(arguments)
         if arguments["action"] == "search":
-            return self._search(arguments["query"].strip(), offset=arguments.get("offset", 0))
+            offset = arguments.get("offset", 0)
+            if "page" in arguments:
+                offset = (arguments["page"] - 1) * _SEARCH_LIMIT
+            return self._search(arguments["query"].strip(), offset=int(offset))
         tool = self._named_capability(arguments["tool_id"])
         if tool is None:
             raise ValueError("That tool ID is unavailable. Search for the operation or browse the granted catalog with '*'.")
@@ -226,8 +304,12 @@ class TerminalToolSurface:
 
     @staticmethod
     def _capability_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+        # An explicit search has no execution target. Ignore a redundant ID,
+        # but still validate the query, offset and absence of operation inputs.
+        if arguments.get("action") == "search" and isinstance(arguments.get("tool_id"), str):
+            arguments = {key: value for key, value in arguments.items() if key != "tool_id"}
         fields = set(arguments)
-        if fields in ({"query"}, {"query", "offset"}):
+        if fields in ({"query"}, {"query", "offset"}, {"query", "page"}):
             arguments = {"action": "search", **arguments}
         elif fields == {"tool_id", "arguments"}:
             arguments = {"action": "call", **arguments}
@@ -241,13 +323,28 @@ class TerminalToolSurface:
         try:
             validate(arguments, _CAPABILITY_PARAMETERS)
         except ValidationError as exc:
+            if arguments.get("action") == "search" and "page" in arguments and "offset" in arguments:
+                raise ValidationError("For a numbered page, keep page and omit offset. Offset counts entries.",
+                                      cause=exc) from exc
             raise ValidationError(
                 'agency_capability accepts {"action":"search","query":"keywords"} or '
                 '{"action":"call","tool_id":"<available tool ID>","arguments":{}}. '
-                "Put operation inputs inside arguments for a call. Use only the fields for the chosen action.",
+                "Search accepts either page (from 1) or offset (from 0). Put operation inputs inside arguments for a call.",
                 cause=exc,
             ) from exc
         return arguments
+
+    def pending_search(self, name: str, arguments: dict) -> str | None:
+        """Inspect a deferred gateway request without dispatching any operation."""
+        if not self.capabilities or name != CAPABILITY_NAME or arguments.get("action", "search") != "search":
+            return None
+        try:
+            request = self._capability_arguments(arguments)
+        except ValidationError:
+            return None
+        if request["action"] == "search" and not request.get("offset") and request.get("page", 1) == 1:
+            return request["query"].strip()
+        return None
 
     def _named_capability(self, name: str) -> ToolDefinition | None:
         exact = self.capabilities.get(name)
@@ -256,23 +353,35 @@ class TerminalToolSurface:
         matches = [tool for tool in self.capabilities.values() if tool_matches_call_name(tool, name)]
         return matches[0] if len(matches) == 1 else None
 
+    def _groups(self) -> dict[str, int]:
+        groups: dict[str, int] = {}
+        for tool_id in self.capabilities:
+            namespace, _, suffix = tool_id.partition(".")
+            family, _, operation = suffix.partition(".")
+            if namespace == "agency" and family and operation:
+                group = f"{namespace}.{family}"
+                groups[group] = groups.get(group, 0) + 1
+        return groups
+
     def _search(self, query: str, *, offset: int) -> dict[str, Any]:
         if exact := self._named_capability(query):
-            return self._describe(exact)
+            match = {"exact_match": True} if query == exact.id else {"exact_match": False, "matched_by": "alias"}
+            # An operation's records and its catalog group are different resources.
+            # Provide a search address for siblings without executing the operation.
+            group = ".".join(exact.id.split(".", 2)[:2])
+            result = {**match, **self._describe(exact)}
+            if count := self._groups().get(group):
+                result["catalog_group"] = {"action": "search", "query": group, "total_matches": count,
+                                           "total_pages": (count + _SEARCH_LIMIT - 1) // _SEARCH_LIMIT}
+            return result
         scope, _, keywords = query.partition(" ")
         scope = scope.casefold()
         tools = self.capabilities.values()
         if scope == "agency" and not keywords:
-            groups: dict[str, int] = {}
-            for tool in tools:
-                group, _, operation = tool.id.partition(".")
-                family, _, operation = operation.partition(".")
-                if group == "agency" and family and operation:
-                    group = f"agency.{family}"
-                    groups[group] = groups.get(group, 0) + 1
             return {"status": "ok", "groups": [
-                {"query": group, "operation_count": count} for group, count in sorted(groups.items())
+                {"query": group, "operation_count": count} for group, count in sorted(self._groups().items())
             ]}
+        scope = scope.removesuffix(".*")
         scoped = re.fullmatch(r"agency\.[\w-]+", scope) is not None
         if scoped:
             tools = [tool for tool in tools if tool.id.startswith(f"{scope}.")]
@@ -302,10 +411,27 @@ class TerminalToolSurface:
                 and matches and (len(matches) == 1 or matches[0][0] > matches[1][0])):
             # Give one clear match its schema so discovery can lead directly to a call.
             items[0].update(self._details(matches[0][2]))
-        result = {"status": "ok", "total_matches": len(matches), "items": items}
-        if page_end < len(matches):
+        total = len(matches)
+        result = {"status": "ok", "total_matches": total, "page_size": _SEARCH_LIMIT,
+                  "total_pages": (total + _SEARCH_LIMIT - 1) // _SEARCH_LIMIT, "offset": offset}
+        if items and offset % _SEARCH_LIMIT == 0:
+            result["page"] = 1 + offset // _SEARCH_LIMIT
+        if not scoped and re.fullmatch(r"[\w-]+(?:[.:][\w-]+)+", query):
+            result["exact_match"] = False
+            result["guidance"] = "No granted operation has this ID. Related results only. Search an ID for its schema."
+        elif words and not scoped and not offset:
+            # Keyword matches span groups. Offer the narrower, grant-scoped queries
+            # without silently treating a keyword as a request to change scope.
+            groups = [key for key in sorted(self._groups()) if key.split(".")[1] in words]
+            if groups:
+                result["group_queries"] = groups[:_SEARCH_LIMIT]
+        if page_end < total:
             result["next_offset"] = page_end
-        if not items:
+            result["last_offset"] = (result["total_pages"] - 1) * _SEARCH_LIMIT
+        result["items"] = items
+        if not items and total:
+            result["guidance"] = "Past the end. Use page=total_pages for the last page."
+        elif not items and "exact_match" not in result:
             result["guidance"] = (
                 "Try different operation keywords or search '*' to browse the granted catalog. "
                 "A missing dedicated tool does not rule out a general operation. Do not repeat this search. "

@@ -1,6 +1,14 @@
 ---
 name: browser-access
-description: Choose and use an available browser surface for managed pages or paired desktop Chrome.
+description: Choose managed pages or signed-in Chrome tabs, check browser extension pairing and recover a stopped bridge.
 ---
 
-For browser work, distinguish managed isolated browser sessions, paired desktop Chrome, and a user-visible browser viewing surface. A screenshot or an automation session is not proof of a live in-app viewer, and desktop Chrome access requires a verified pairing. For the user's existing signed-in Chrome, check desktop_browser status first. If disconnected, explain its Local Access next_action and wait for the user to grant access. Use tabs/read after pairing is connected. Reuse observed allowed tab IDs; pass tab_id to navigate rather than opening a replacement tab/login. Never extract browser cookies or bypass local consent. A stopped bridge requires human re-pairing; do not switch browser providers or automatically resume as a workaround.
+Distinguish managed isolated browser sessions, paired desktop Chrome and a user-visible browser viewer. A screenshot or automation session alone cannot confirm a live viewer. Never extract cookies or bypass local consent.
+
+## Chrome extension pairing and stopped bridge recovery
+
+For existing signed-in Chrome tabs, check desktop_browser status first. If disconnected, explain the Local Access next_action and wait for the user. A stopped bridge requires human re-pairing. Prepare pairing only on request. A pairing code alone cannot confirm a connection. Keep the original provider and wait for verified access before continuing. Never resume automatically.
+
+## Working with connected tabs
+
+Once connected, use tabs/read and reuse observed allowed tab IDs. Pass tab_id to navigate in the same tab without opening a replacement login. For evidence about page layout or a failed page interaction, consult `skill:browser-verification` if available.

@@ -61,6 +61,40 @@ Terminal-first chat retains standard task guidance by default. Set the model pro
 `terminal_guidance` to `brief` for a shorter variant. It leaves the agent's own instructions and
 capability grants intact. Compare each model on the same tasks before changing its profile.
 
+Both guidance levels ask the model to decide what a search would add on its first call.
+It can answer, clarify, propose a known operation or search immediately. There is no
+separate planning request. The later check for overlapping searches remains a fallback.
+
+When a client describes automatic behavior but supplies no handling decision, a simple
+page context omits unrelated entity instructions and the catalog's example calls.
+The terminal and catalog keep their schemas, grants, skills, pagination and review rules.
+An explicit client decline leaves the usual shortcuts available. Selected entities and
+page providers keep their targeting instructions. After a review, the model sees a
+reminder beside the receipt that it proves only that operation. Stored results stay intact.
+
+#### First-call replay on 2026-12-22
+
+The same nine voice transcripts ran in isolated test conversations against the preceding
+and updated harness with local Ollama `qwen3.8:27b`, temperature zero, thinking off,
+12,288 context tokens and a 280-token output budget. The fixture used a short owner
+instruction, a client description and a temporary report. Only catalog searches and
+a reviewed `cat report.txt` were allowed in the replay. Counts include input and output
+on all calls, including the response after review.
+
+| Transcript group | Calls before → after | Tokens before → after |
+| --- | ---: | ---: |
+| “Can you bring up the observatory?” with no client receipt | 3 → 1 | 5,547 → 1,423 |
+| Client action plus reading the report | 6 → 2 | 13,696 → 3,032 |
+| All nine, including context lookup, two file reads, autosave, missing passages, writing and quotation | 19 → 12 | 38,258 → 17,611 |
+
+For acceptance, check the actual proposals and replies. The mixed request must propose
+the file read first, wait for approval, report the file contents and leave the client
+outcome unconfirmed. Repeat with the default Main Agent prompt. Ask explicitly for a
+workflow ID and a browser schema to check that deliberate discovery still works.
+The standard ten-case Ollama suite passed nine cases before and after. Both missed
+the spool arithmetic case. These are transcript tests, with no microphone, playback
+or window state verification.
+
 The [five-phase checklist](ollama-voice-assistant-uat.md#five-phase-harness-goal) tracks how much guidance
 the Main Agent needs. Each direct model request records an estimated breakdown in the context health event
 under `estimated_prompt_components`. It separates standing instructions, named control messages, user and
@@ -79,9 +113,37 @@ After eight rounds Agency can continue up to sixteen, one decision at a time. Ea
 requires at least two distinct results, new evidence during the last two rounds, under 120 seconds
 of active loop time and projected context use under 85% of a known window. Usage so far plus two
 copies of the projected request and reserved reply must fit in 65,536 tokens. This allows room for
-a summary. These are scheduling checks for extra work. A running call can take longer or use more
-tokens than estimated. Normal provider timeouts and Stop still apply. Extended or curtailed turns
-report model calls, tokens, active seconds and any stop reason in `turn_usage`.
+a summary. Agency checks known context pressure, elapsed time and projected usage from the
+first response onward. A running call can take longer or use more tokens than estimated.
+Normal provider timeouts and Stop still apply. Extended or curtailed local turns report
+model calls, tokens, active seconds and any stop reason in `turn_usage`. Its `calls` list
+separates prompt, completion, cached tokens and search counts. Totals include repeated
+prompt context across requests. Cached tokens are a subset of input.
+
+The catalog tracks returned entries across differently worded queries. Previously listed
+operations appear by ID. Search by exact ID to retrieve full schemas.
+
+During initial local discovery, a new keyword search can return mostly familiar options.
+When at least half its results repeat and some are new, the Main Agent can use its next
+model call to decide what remains. This happens at most once per turn, while there is
+still room to act. It skips explicit paging, skill results, exact lookups and mixed batches.
+The model sees a compact list of matches and the original request. It can answer, clarify,
+identify a step that still needs tools, or describe an automatic client responsibility.
+The last option requires a quote from the client description and is unavailable if the
+client declined the request. A quote establishes what the client advertises. It does
+not verify execution. If any steps remain, Agency folds repetitive search results into
+a short reminder of the outstanding work and restores the original tools. Invalid
+decisions return to the original transcript. Normal tool validation and reviews apply.
+When a review pauses the turn, the approval checkpoint retains a bounded copy of the
+outstanding work. On approval the model sees its proposal alongside the actual receipt.
+The proposal supplies context only and cannot grant permissions or change command arguments.
+The decision uses the normal time and token budget. Inspect `turn_usage.calls[].decision`
+to see which option the agent chose.
+
+After at least three searches, two consecutive search-only rounds without new information
+trigger a final answer.
+Browsing more operation names alone cannot earn extra rounds. Real operations, skill content
+and context reads can still provide new evidence.
 
 After two identical failed requests the model gets one opportunity to change its approach.
 A third identical failure ends tool work and requests a summary of the evidence and gaps.
@@ -163,6 +225,56 @@ browse the entire granted catalog or page through filtered results, including op
 Let the model batch shell work and set a timeout within the runtime limit. It can keep notes and intermediate files
 in its authorized workspace. Agency keeps the durable conversation and audit records separately.
 
+### Catalog lookups in the capability gateway
+
+Use `agency_capability` with `action=search` to inspect a schema or list the current session's operations.
+Only `action=call` executes a managed operation. A catalog response grants no access and proves no action ran.
+
+For a firm boundary in Main Agent chat, start the message with `/lookup`, for example
+`/lookup Which inputs does agency.workflow.run require?` The direct reply offers only granted
+catalog and skill searches. The server rejects commands, direct aliases and operation calls before
+review or dispatch, including a call in the same batch as a search. The restriction expires with
+the reply. The transcript retains the prefix and the reply metadata records `catalog_only`.
+Normal conversation history, retrieval and audit still apply. This controls tool dispatch in
+the reply, not independent workflows or client actions.
+
+Ordinary questions retain the full tool surface. When catalog evidence precedes the first
+managed action, clients with async structured generation, including Ollama, can check scope
+in a tool-free round. The model sees the request and original proposals without the catalog
+text. A negative or malformed verdict restricts the rest of the reply to inspection.
+A positive verdict only returns the original proposals to normal validation and review.
+This check uses the existing turn budget. Direct answers, search-only turns and a command
+that already stops for human review avoid that extra inference. Natural-language scope is
+a model judgment. Use `/lookup` for a guaranteed restriction on the reply.
+
+Topic searches can return one strongly matched bundled skill alongside the operation results.
+The existing ranking uses the granted guide names, descriptions and bodies. Exact operation
+addresses and applicable reviewed procedures take priority. An optional first-turn suggestion
+is metadata. Only a resolved read appears in `loaded_skills`. Quoted examples are excluded
+from suggestion ranking. Explicit skill addresses remain available.
+
+| Search query | What it returns |
+| --- | --- |
+| A complete operation ID | The matching schema and `exact_match=true`. When available, `catalog_group.query` links to the group. A recognized alias returns its canonical ID with `matched_by=alias` and `exact_match=false` |
+| An unavailable qualified ID | `exact_match=false` with any related results. This says nothing about another session's access |
+| `agency` | Granted group queries and counts |
+| A group query such as `agency.workflow` or `agency.workflow.*` | Operations within that group. Append keywords to narrow it |
+| Keywords | Ranked matches across grants. Optional `group_queries` help narrow the search |
+| `*` | All granted operations, including MCP operations |
+| `skills` or a complete `skill:` address | Available procedures or the selected instructions |
+
+For an operation list, keep the same query and choose either a one-based `page` or a zero-based `offset`.
+For example, `{"action":"search","query":"*","page":3}` goes directly to the third page.
+Read `total_pages`, `total_matches`, `page_size` and `offset` from the response. A nonempty page aligned to
+a page boundary also reports `page`. If another page exists, `next_offset` and `last_offset` give the next
+and final starting positions. The final page has no next offset. An empty result past the end preserves
+the count. When overlapping results are shortened, use `item_order` for a mixed page or
+`previously_listed` if all of its entries were already seen.
+
+The [local terminal skill](../app/tools/skills/local-terminal-work/SKILL.md) covers checking derived
+quantities against source data. Label each value in a command's output so that a later step can tell
+which changes it already includes. The current request still controls what the agent may do.
+
 The compact instructions let the model choose how to reason, write, and build a solution. Terminal-first Main Agent
 turns keep their granted command and discovery interfaces when the optional intent router predicts a text reply, a
 tool group, or a clarification. The router can focus the context, and the Main Agent can still resolve ambiguity
@@ -189,6 +301,36 @@ request: Agency can feed each result into the next model call. The adapter instr
 needed tool, continued repair within scope, and truthful reporting of actual pending approvals. A live trial showed that
 ambiguous "next turn" wording led JARVIS to describe future actions and stop. Prompt changes are tested for inclusion
 but require live behavioral verification; durable scheduling is a separate concern.
+
+### Checking derived quantities
+
+For spoken decisions and numerical text questions, give the decisive fact or short
+calculation before the verdict. The user's requested format takes priority.
+A local terminal-first Ollama turn with budget left can check a draft once before
+publishing it. The check has no tools and
+receives only the current request, complete reviewed file text and the draft.
+
+The check looks for at least three distinct numeric values in up to 2,048 characters
+of input and a new value in a draft of up to 1,600 characters. It skips catalog and
+skill context, mixed operations, failed or truncated results and unaccounted numeric
+terminal output. This shortcut can miss qualitative errors and numbers written as words.
+Eligible drafts wait for the check before streaming, which can delay first speech.
+
+The calculation must mention a number from the original request or complete read.
+A proposed replacement must mention a number from that calculation. If either link
+is missing, the agent keeps the draft and records `check_inconclusive`. This can
+reject a valid revision expressed entirely in words. Matching digits alone cannot
+verify a sign, a unit or whether a transaction counted.
+
+In `turn_usage.calls`, `checked` means the model kept the draft and `corrected` means
+it changed the wording. Neither guarantees accuracy. An unavailable check also retains
+the draft. See the [first comparison](../evals/evidence-check.md) and the
+[draft-free and terminal experiments](../evals/independent-verification.md).
+
+For bare filenames, the terminal description suggests trying the named file
+relative to the workspace first. An unknown operation in a granted namespace does
+not trigger this hint. Explicit paths still count as file references. The suggestion
+does not restrict the filesystem or authorize a command.
 
 ### Learning from interactions
 
@@ -267,11 +409,139 @@ warning was bypassed.
 
 ### Teaching browser checks
 
-The canonical main-agent prompt in `docs/main-agent.md` contains the Browser Checks And Learning procedure. Existing
-customized agents must receive that procedure explicitly; editing the default document alone does not replace their
-saved instructions. Synchronize both the agent and its embedded default-workflow copy with
-`MainAgentSetupService.sync_active_main_agent_instructions`, preserving custom instructions. This procedure guides
-verification and durable lessons; it is not an automatic scheduled QA job or model-weight training.
+Keep browser procedures in [browser-access](../app/tools/skills/browser-access/SKILL.md) and
+[browser-verification](../app/tools/skills/browser-verification/SKILL.md). Use
+[desktop-apps](../app/tools/skills/desktop-apps/SKILL.md) for the companion and
+[execution-evidence](../app/tools/skills/execution-evidence/SKILL.md) for historical runs.
+Search `skills` in the capability catalog or use `/skill browser-verification` with a request.
+Only skills relevant to granted operations are discoverable. Loading instructions grants no access.
+On a clear match the first model call can include one short description and its search key.
+The model decides whether to retrieve the instructions. The suggestion disappears after that call.
+Keep skill descriptions specific to the procedure and check [retrieval and control cases](../evals/skill-choice.md)
+when changing them.
+
+### Writing a guide for section retrieval
+
+Use level-two Markdown headings for independent topics in a registered `SKILL.md`.
+Put shared requirements and prerequisites before the first heading. Agency includes this
+introduction in every excerpt. Keep an ordered procedure in one section, with level-three
+subheadings for individual steps. Keep references with the sections that need them.
+Leave short, inseparable procedures as plain Markdown.
+
+The main agent ranks the sections against the active request locally. It can read several
+sections together. A weak match, an unsectioned guide or a guide with fenced code returns
+the full text. To bypass selection, use `/skill connector-setup/full` followed by the task.
+The capability search equivalent is `skill:connector-setup/full`. Both require the same grant
+as the ordinary lookup. Reviewed owner procedures, exact spoken reports and operation schemas
+keep their existing behavior.
+
+Inspect the assistant message's `metadata.loaded_skills` to see the original guide hash.
+An excerpt also records the selected section names and a hash of the text supplied.
+An additional full lookup has its own entry. These records show what the model received.
+Check the reply and execution receipts separately. See the [section comparison](../evals/skill-sections.md).
+
+When an explicit guide links a bundled reference, its catalog address travels with the guide.
+The model can search that address without assuming the reference exists in the project directory.
+Every search still resolves against current grants. After context trimming, Agency checks what
+the model can still see in this turn. An identical catalog result can point back to the visible
+copy. A full guide can supply just the additional sections alongside an earlier excerpt.
+If that excerpt has fallen out of context, Agency sends the full result. This only changes
+the next model input. Tool call IDs, action receipts, approvals and fresh file reads remain
+intact. See the [evidence reuse trials](../evals/evidence-reuse.md).
+
+Ordinary questions can be answered without a skill lookup, so keep essential review boundaries in the
+agent's standing instructions and enforce them at execution.
+
+### Discovering resources in a request
+
+The Main Agent scans the current message for explicit addresses before suggesting
+a guide. It treats a URL, a path or a `skill:` key as a unit. A dotted operation ID
+inside one of these addresses does not count as a request for its schema.
+
+For up to four distinct skill addresses the agent checks the available catalog.
+When it finds a match, the model gets the exact search key, including any registered
+reference path. A missing link can show up to three registered alternatives from
+the same visible guide. Owner-reviewed procedures still require a live lookup.
+The model can also see which existing route reads public URLs and, for mixed
+requests, which route reads local files. The hint uses registered names and leaves
+user-supplied paths, URLs and query strings in the original message.
+
+Discovery does not read the target, issue a command, open a page or grant access.
+The model can quote an address directly, choose a different route or ask for more
+information. After a review, Agency checks grants again and distinguishes a restored
+catalog result from an outstanding read. A pending operation still needs a fresh
+decision. See the [resource discovery comparison](../evals/resource-discovery.md).
+
+### Writing references for questions that combine sources
+
+Give each independently useful procedure a short heading. Keep the action and
+its evidence together. For example, the [terminal reference](../app/tools/skills/local-terminal-work/references/terminal-cases.md)
+separates the evidence for running a test from the evidence for reading a file.
+One question can require both. In the [voice reference](../app/tools/skills/voice-reliability/references/paired-voice-cases.md),
+the example name and its spoken cue form one quotable phrase.
+
+When an answer mixes up sources, check the loaded keys and the receipts first.
+If the model had the right evidence, replay the question with a clearer reference
+and the same tools before changing the runtime. Reverse source order, include a
+plausible competing value and check a fact that appears in only one source.
+Score the source of each answer as well as the value. A correct value in a
+contradictory answer still fails. See the [source attribution trials](../evals/source-attribution.md).
+
+### Verifying named operations
+
+When the current request contains a dotted tool ID, Agency checks for an exact match in
+the current agent's granted catalog. It can supply up to four matches in a 512-character
+list. Parentheses contain top-level input names and an asterisk marks a required input.
+Complex or oversized entries can appear as an ID alone. If the list lacks a detail, such as
+a default, allowed value or numeric limit, the model can search for the complete schema.
+An omitted ID alone cannot establish that an operation is unavailable.
+
+The assistant message records the IDs supplied by the local index in
+`metadata.catalog_evidence.provided` and the exact schemas returned by successful model
+lookups in `metadata.catalog_evidence.searched`. Local turns that resume from an approval
+keep the latter IDs in their existing progress checkpoint. This record cannot authorize a
+call or prove an action ran. Check the operation's execution receipt for that.
+The [completion trials](../evals/completion-checks.md) compare both kinds of discovery
+with file reads, missing IDs and requests for additional detail.
+
+### Resuming catalog checks after approval
+
+A model can request a catalog search and a reviewed action together. In a local
+terminal-first turn, the first approval pauses that batch. Agency keeps up to four
+exact lookup keys in the existing server-side turn checkpoint. These can identify
+already resolved schemas, bundled guides and their registered references, or valid
+searches that came after the pause. The checkpoint does not retain the lookup bodies,
+free-form searches or an execution queue.
+
+When the same conversation and turn resume with an approved request and matching
+tool result, Agency checks those keys against the grants available now. It can
+rebuild a schema, selected input properties named in the request, a skill excerpt
+or a reference. The model sees these as paired catalog searches and results, separate
+from the execution receipt. Check `metadata.catalog_evidence.restored` on the reply
+for the keys supplied this way. The model can still search again for more detail.
+
+The additional results have a combined limit of 4,096 characters. Agency skips
+entries that do not fit or would consume the reserved answer or next round.
+Unrelated commands, writes and other operations in the paused batch do not run
+automatically. A later request starts without the checkpoint.
+See the [approval replay results](../evals/approval-evidence.md).
+
+Editing a default document does not update an installed profile. Back up the owner instructions,
+preserve any customization, then synchronize the agent and the embedded default-workflow copy with
+`MainAgentSetupService.sync_active_main_agent_instructions`. Compare with the same requests and grants
+before rollout. See the [voice comparison](../evals/lean-voice-comparison.md).
+
+### Reading execution receipts
+
+For a staged voice submission the authenticated client can return `handled` and an optional
+`window` containing the action and local target paths. The server records `metadata.client_receipt`
+on the original turn and copies a positive receipt to its acknowledgement. `dispatched` means the
+client queued an action. Verify page load or contents separately. Older clients report only
+`handled` or `not_handled`. A missing decision is unconfirmed. A page inventory provides no evidence of action.
+
+Each saved tool result has `metadata.execution_receipt` with the operation, call ID and status.
+Read the original result for details. A failed command can precede a successful fallback.
+For a queued run, check the run's subsequent events before reporting completion.
 
 Codex's bundled Browser plugin is enabled through **Settings > Browser** in Codex
 ([built-in browser guide](https://learn.chatgpt.com/docs/browser?surface=app)). It belongs to the Codex host. Agency

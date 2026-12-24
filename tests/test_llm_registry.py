@@ -695,6 +695,11 @@ class ModelProviderRegistryTests(unittest.TestCase):
         fenced = "```xml\n<think>\nExample text.\n</think>\n```"
         for raw, expected in (
             (duplicated, answer), (literal, literal), (fenced, fenced),
+            ((answer + "\n</think>\n\n") * 20, answer),
+            ("Draft.\n</think>\n\n" + duplicated, answer),
+            ("Draft.\n</think>\nA\n</think>\nB", "A\n</think>\nB"),
+            (answer + "\n" + answer, answer + "\n" + answer),
+            ("Draft.\n</think>\n" + fenced, fenced),
             ("Draft.\n</think>\n\n" + answer, answer),
             ("<think>\r\nDraft.\r\n</think>\r\n" + answer, answer),
             ("The closing tag is </think>.", "The closing tag is </think>."),

@@ -580,12 +580,19 @@ class OllamaModelClient:
         if isinstance(content, str):
             # Some local runners put a draft in content even with thinking disabled.
             # Only recognize the standalone boundary outside quoted code examples.
-            boundary = re.search(r"(?m)^[ \t]*</think>[ \t]*\r?$", content)
+            separator = r"(?m)^[ \t]*</think>[ \t]*\r?$"
+            boundary = re.search(separator, content)
             if boundary:
                 before = content[:boundary.start()]
                 if not re.search(r"(?m)^\s*(?:```|~~~)", before) and (
                         "<think>" not in before or before.lstrip().startswith("<think>")):
                     content = content[boundary.end():].strip()
+                    # A runner can repeat the same final segment to the token cap.
+                    # Preserve ordinary repetition, distinct answers and code samples.
+                    if "</think>" in content and not re.search(r"(?m)^\s*(?:```|~~~)", content):
+                        parts = [part.strip() for part in re.split(separator, content) if part.strip()]
+                        if len(parts) > 1 and len(set(parts)) == 1:
+                            content = parts[0]
         tool_calls: List[ModelToolCall] = []
         for tool_call in message.get("tool_calls", []) or []:
             function = tool_call.get("function", {}) if isinstance(tool_call, dict) else {}
