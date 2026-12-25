@@ -47,15 +47,27 @@ def _review_json(value):
     return json.dumps(value, default=str, separators=(",", ":"))
 
 
-def _fit_review(evidence: dict, budget: int) -> tuple[dict, bool]:
+def _fit_review(evidence: dict, budget: int, *, related_findings=()) -> tuple[dict, bool]:
     """Fit redacted evidence. Report when the current run itself had to be sampled."""
     sampled = "partial_evidence" in evidence
+
+    def mark(row):
+        return {**row, "review_target": True} if row["id"] in related_findings else row
+
+    def complete(view):
+        if related_findings:
+            tagged = {**view, "events": [mark(row) for row in view["events"]]}
+            # Never discard history or sample a complete run just to add markers.
+            if len(_review_json(tagged)) <= budget:
+                return tagged
+        return view
+
     if len(_review_json(evidence)) <= budget:
-        return evidence, sampled
+        return complete(evidence), sampled
     current = {k: v for k, v in evidence.items() if k not in {"prior_runs", "lessons"}}
     current["omitted_history"] = {key: len(evidence[key]) for key in ("prior_runs", "lessons") if evidence.get(key)}
     if len(_review_json(current)) <= budget:
-        return current, sampled
+        return complete(current), sampled
 
     events = current.pop("events", [])
     trigger = current.get("trigger_event_id")
@@ -87,19 +99,31 @@ def _fit_review(evidence: dict, budget: int) -> tuple[dict, bool]:
     if "main_agent_review" in current:
         current["main_agent_review"] = excerpt(current["main_agent_review"], budget // 8)
 
-    # Prefer the source event, earliest failures and recent outcomes. Send selected events in run order.
+    # Preserve the source and earliest failures before combining alerts. Return events in run order.
     def priority(index):
         event = events[index]
         if event["id"] == trigger:
             return 0, index
         if "failed" in event["event_type"]:
             return 1, index
-        return 2, -index
+        if event["id"] in related_findings:
+            return 2, index
+        return 3, -index
 
     remaining = budget - len(_review_json(current))
     selected = {}
+    full_trigger = False
     for index in sorted(range(len(events)), key=priority):
         event = events[index]
+        if related_findings and (event["id"] == trigger or (full_trigger and event["id"] in related_findings)):
+            # Reserve space for failures. Only count complete redacted events, never excerpts.
+            row = mark(event)
+            cost = len(_review_json(row)) + 1
+            if cost <= (remaining if full_trigger else remaining // 2):
+                selected[index] = row
+                remaining -= cost
+                full_trigger = True
+                continue
         row = {k: event[k] for k in ("id", "event_type", "task_id", "sequence", "status") if k in event}
         if event.get("payload"):
             row["payload"] = excerpt(event["payload"], min(1200, max(0, remaining // 3)))
@@ -350,7 +374,8 @@ class WorkflowReviewService:
             return None
         return matches[0]
 
-    async def _generate(self, agent, profile_id, workflow: WorkflowDefinition, evidence):
+    async def _generate(self, agent, profile_id, workflow: WorkflowDefinition, evidence, *, related_findings=(),
+                        included_findings=None):
         profile = await self.context.model_profile_repo.get(profile_id)
         if profile is None:
             raise ValueError("Workflow review model profile is unavailable")
@@ -391,7 +416,7 @@ class WorkflowReviewService:
             # Large run histories should not stall interactive turns on the event loop.
             def prepare():
                 redacted, _ = redactor.redact_value(evidence)
-                return _fit_review(redacted, budget)
+                return _fit_review(redacted, budget, related_findings=related_findings)
 
             evidence, partial = await asyncio.to_thread(prepare)
         else:
@@ -438,7 +463,29 @@ class WorkflowReviewService:
                 "outcome": "needs_review", "confidence": "low", "task_changes": [], "lesson": "",
                 "diagnosis": ("Partial run evidence. " + decision.diagnosis)[:4000],
             })
+        if included_findings is not None:
+            included_findings.extend(row["id"] for row in evidence["events"]
+                                     if row.get("review_target") and row["id"] in related_findings)
         return decision
+
+    async def _related_findings(self, job, events):
+        """Find fresh, equivalent alerts from this execution. Keep retries and independent issues separate."""
+        if (job.source_kind != ExecutionEventType.MONITOR_FINDING_CREATED.value
+                or job.attempts > 1 or job.result.get("status")):
+            return set()
+        source = next((event for event in events if event.id == job.source_event_id), None)
+        if not source or not source.payload.get("category") or not source.payload.get("severity"):
+            return set()
+
+        def scope(event):
+            return (event.execution_id, event.workflow_id, event.event_type, event.actor_type, event.actor,
+                    event.source, event.task_id, event.agent_id, event.payload.get("category"),
+                    event.payload.get("severity"))
+
+        jobs = await self.context.workflow_review_repo.list(job.workflow_id, execution_id=job.execution_id)
+        pending = {item.source_event_id for item in jobs if item.id != job.id and item.source_kind == job.source_kind
+                   and item.status == "queued" and not item.attempts and not item.result.get("status")}
+        return {event.id for event in events if event.id in pending and scope(event) == scope(source)}
 
     async def _event(self, job, kind, payload, *, agent_id=None):
         identity = stable_id(kind.value, job.id)
@@ -475,8 +522,10 @@ class WorkflowReviewService:
         events = [e for e in events if not e.event_type.value.startswith("workflow.review.")]
         recorded = next((e for e in await self.context.execution_store.list_events(execution.id)
                          if e.id == stable_id(ExecutionEventType.WORKFLOW_REVIEW_RECORDED.value, job.id)), None)
+        included = []
         if recorded:
             decision = WorkflowReviewDecision.model_validate(recorded.payload["decision"])
+            included = recorded.payload.get("included_finding_ids", [])
         else:
             previous = [e for e in await self.context.execution_store.list_executions()
                         if e.workflow_id == workflow.id and e.id != execution.id][-8:]
@@ -489,7 +538,8 @@ class WorkflowReviewService:
                                       await self.context.execution_store.list_artifacts(execution.id)],
                         "prior_runs": prior, "lessons": [m.model_dump(mode="json") for m in lessons]}
             decision = await self._generate(agent, agent.model_profile_id or profile.default_model_profile_id,
-                                            workflow, evidence)
+                                            workflow, evidence, related_findings=await self._related_findings(job, events),
+                                            included_findings=included)
         known_event_ids = {e.id for e in events}
         if not set(decision.evidence_event_ids).issubset(known_event_ids):
             raise ValueError("Review cited unavailable event evidence")
@@ -498,10 +548,11 @@ class WorkflowReviewService:
             raise ValueError("Review proposed edits to an unknown task")
         if len({c.task_id for c in decision.task_changes}) != len(decision.task_changes):
             raise ValueError("Review contains duplicate task edits")
+        coverage = {"included_finding_ids": included} if included else {}
         await self._event(job, ExecutionEventType.WORKFLOW_REVIEW_RECORDED,
                           {"decision": decision.model_dump(), "workflow_revision": workflow.versioning.revision,
                            "workflow_version_id": execution.workflow_version_id,
-                           "source_event_id": job.source_event_id, **launch_evidence}, agent_id=agent.id)
+                           "source_event_id": job.source_event_id, **coverage, **launch_evidence}, agent_id=agent.id)
         current = await self.context.workflow_repo.get(job.workflow_id)
         if current is None or not self.eligible(current):
             return {"status": "skipped", "reason": "workflow_became_exempt_during_review"}
@@ -526,7 +577,7 @@ class WorkflowReviewService:
             lesson_status = "requires_memory_confirmation"
         improvement = await self._propose(job, current, workflow, decision, profile, evaluation)
         validation = await self._validate_prior_improvements(job, workflow, execution, decision, evaluation)
-        return {"status": "reviewed", "review_job_id": job.id, "outcome": decision.outcome,
+        return {"status": "reviewed", "review_job_id": job.id, "outcome": decision.outcome, **coverage,
                 "lesson_id": lesson_id, "lesson_status": lesson_status, "improvement": improvement,
                 "validation": validation, "evaluation": evaluation}
 

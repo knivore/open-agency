@@ -219,6 +219,72 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             await self.service._generate(self.workflow.agent_definitions[0], "fake-profile", self.workflow, source)
         self.assertNotIn("0", {row["id"] for row in json.loads(generate.call_args.args[0][1].content)["events"]})
 
+    async def test_one_investigation_for_related_findings_preserves_other_jobs(self):
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="fake-profile", name="Local", provider="ollama", model="fixture", context_window=12288))
+        self.decision.update(lesson="", task_changes=[], evidence_event_ids=["latest"])
+        generate = AsyncMock(return_value=ModelResponse(content=self.decision))
+        self.context.llm_provider_registry.register(
+            "ollama", lambda profile, env: SimpleNamespace(agenerate_structured=generate))
+        repo = self.context.workflow_review_repo
+        when = utc_now()
+        for index, (identity, category, severity, task) in enumerate([
+            ("related", "loss", "high", "task-1"), ("different", "other", "high", "task-1"),
+            ("urgent", "loss", "critical", "task-1"), ("other-task", "loss", "high", "task-2"),
+            ("latest", "loss", "high", "task-1"),
+        ]):
+            event = self.event.model_copy(update={
+                "id": identity, "task_id": task, "timestamp": when + timedelta(seconds=index),
+                "event_type": ExecutionEventType.MONITOR_FINDING_CREATED,
+                "payload": {"category": category, "severity": severity, "evidence": [index],
+                            "api_key": "private-fixture"},
+            })
+            await self.context.execution_store.save_event(event)
+            await self.service.enqueue_event(self.execution, self.workflow, event)
+        await self.service.enqueue_terminal(self.execution, self.workflow)
+        result, = await self.service.process_once(limit=1)
+        self.assertEqual(result["included_finding_ids"], ["related"])
+        jobs = {job.source_event_id: job for job in await repo.list()}
+        self.assertEqual({key for key, job in jobs.items() if job.status == "completed"}, {"latest", "related"})
+        self.assertEqual(jobs["related"].result, {"status": "included_in_review",
+                                                  "review_job_id": jobs["latest"].id})
+        self.assertEqual(jobs["related"].attempts, 0)
+        self.assertEqual(jobs[self.event.id].status, "queued")
+        user = generate.call_args.args[0][1].content
+        self.assertNotIn("private-fixture", user)
+        rows = json.loads(user)["events"]
+        self.assertEqual([row["payload"]["evidence"] for row in rows if row.get("review_target")], [[0]])
+        saved = await self.context.execution_store.list_events(self.execution.id)
+        recorded, = [e for e in saved if e.event_type == ExecutionEventType.WORKFLOW_REVIEW_RECORDED]
+        self.assertEqual(recorded.payload["included_finding_ids"], ["related"])
+        await self.service.reconcile()
+        self.assertEqual((await self.service.review(jobs["latest"]))["included_finding_ids"], ["related"])
+        generate.assert_awaited_once()
+
+    def test_grouping_keeps_only_complete_redacted_events_and_respects_budget(self):
+        def alert(identity, size):
+            return {"id": identity, "event_type": "monitor.finding.created",
+                    "payload": {"reason": "x" * size, "review_target": True}}
+
+        source = {"trigger_event_id": "now", "events": [
+            alert("large", 10000), alert("small", 90), alert("now", 100),
+            {"id": "failure", "event_type": "tool.call.failed", "payload": {"error": "broken"}},
+        ]}
+        view, partial = _fit_review(source, 2800, related_findings={"small", "large"})
+        self.assertTrue(partial)
+        self.assertLessEqual(len(_review_json(view)), 2800)
+        rows = {row["id"]: row for row in view["events"]}
+        self.assertEqual(rows["failure"]["payload"]["error"], "broken")
+        self.assertEqual(rows["small"], {**source["events"][1], "review_target": True})
+        self.assertEqual(rows["now"], source["events"][2])
+        self.assertFalse(rows.get("large", {}).get("review_target"))
+        self.assertFalse(any("review_target" in row for row in source["events"]))
+        self.assertEqual(_fit_review(source, len(_review_json(source)), related_findings={"small"}),
+                         (source, False))
+        source["events"][2] = alert("now", 7000)
+        clipped, _ = _fit_review(source, 2800, related_findings={"small"})
+        self.assertFalse(any(row.get("review_target") for row in clipped["events"]))
+
     def test_review_drops_history_before_sampling_the_current_run(self):
         current = {"events": [{"id": "end", "event_type": "execution.completed"}], "trigger_event_id": "end"}
         source = {**current, "prior_runs": [{"output": "x" * 2000}], "lessons": [{"text": "earlier"}]}
@@ -639,7 +705,7 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         await self.context.main_agent_profile_repo.update("main-profile", {"policy": {
             "require_approval_for_mutations": False, "can_update_workflows": True}})
 
-        async def concurrent_update(*args):
+        async def concurrent_update(*args, **kwargs):
             changed = self.workflow.model_copy(deep=True)
             changed.versioning.revision = 2
             changed.task_definitions[0].instructions = "Human's replacement instruction"
@@ -716,6 +782,38 @@ class SQLReviewQueueTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(inspect(sync).has_table("workflow_review_jobs"))
 
                 await connection.run_sync(check)
+        finally:
+            await engine.dispose()
+
+    async def test_grouped_findings_only_finish_fresh_queued_work_under_a_valid_lease(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(WorkflowReviewJobORM.__table__.create)
+            for repo in (SQLWorkflowReviewRepository(async_sessionmaker(engine, expire_on_commit=False)),
+                         InMemoryWorkflowReviewRepository()):
+                first = WorkflowReviewJob(workflow_id="w", execution_id="e", source_event_id="first",
+                                          source_kind="monitor.finding.created")
+                await repo.enqueue(first)
+                stale = await repo.claim(lease_seconds=-1)
+                owner = await repo.claim()
+                await repo.enqueue(first.model_copy(update={"id": "peer", "source_event_id": "peer"}))
+                peer = await repo.claim()
+                for key, changes in (("fresh", {}), ("retry", {"attempts": 1}), ("other", {"execution_id": "x"}),
+                                     ("manual", {"status": "dead_letter"}),
+                                     ("feedback", {"source_kind": "workflow.feedback.received"})):
+                    await repo.enqueue(first.model_copy(update={"id": key, "source_event_id": key, **changes}))
+                self.assertTrue(await repo.retry("manual"))
+                self.assertEqual([item.id for item in await repo.list("w", execution_id="x")], ["other"])
+                result = {"status": "reviewed", "review_job_id": owner.id,
+                          "included_finding_ids": ["peer", "fresh", "retry", "manual", "other", "feedback"]}
+                self.assertFalse(await repo.finish(stale, status="completed", result=result))
+                self.assertFalse(any(job.status == "completed" for job in await repo.list()))
+                self.assertTrue(await repo.finish(owner, status="completed", result=result))
+                states = {job.source_event_id: job.status for job in await repo.list()}
+                self.assertEqual(states, {"first": "completed", "fresh": "completed", "peer": "running",
+                                          "retry": "queued", "manual": "queued", "other": "queued", "feedback": "queued"})
+                self.assertTrue(await repo.finish(peer, status="completed", result={}))
         finally:
             await engine.dispose()
 
