@@ -15,7 +15,7 @@ import wave
 from app.api.context import create_test_api_context
 from app.domain import Conversation, ConversationMessage, UserDefinition
 from app.services.recorded_speech import transcribe_recording
-from app.services.streamed_speech import start_pcm_reply
+from app.services.streamed_speech import PreparedCue, start_pcm_reply
 from paired_speech import _read_audio, heard_letters, paired_client
 
 
@@ -27,18 +27,25 @@ NAMES = (
 AMOUNTS = tuple(f"Your total is ${value}." for value in ("19", "1.19", "40", "1.40", "7", "101", "12.50", "1,000"))
 
 
-def render(client, url, headers, mode, *, spell=False):
+def render(client, url, headers, mode, *, spell=False, progress=None, pending_approval=False):
     timing = {}
 
     async def observe(*args, **kwargs):
         stream = await start_pcm_reply(*args, **kwargs)
         if stream and stream.first_sample:
             timing["first_pcm_ms"] = round(1000 * (time.monotonic() - start))
+            if progress or pending_approval:
+                timing["prepared"] = isinstance(stream, PreparedCue)
         return stream
 
     with patch("app.api.routes.conversations.core.start_pcm_reply", side_effect=observe):
         start = time.monotonic()
-        response = client.get(url, headers=headers, params={"format": mode, "verify_completion": True, "spell": spell})
+        params = {"format": mode, "verify_completion": True, "spell": spell}
+        if progress:
+            params["progress"] = progress
+        if pending_approval:
+            params["pending_approval"] = True
+        response = client.get(url, headers=headers, params=params)
     elapsed = time.monotonic() - start
     audio = _read_audio(response)
     if mode == "pcm" and response.headers["content-type"] != "audio/pcm":

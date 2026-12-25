@@ -102,7 +102,7 @@ function render() {
   handsFreeButton.disabled = !handsFree && Boolean(camera || capture || pendingClip || busy);
   handsFreeButton.setAttribute('aria-pressed', String(Boolean(handsFree)));
   byId('discard').hidden = !capture && !pendingClip;
-  byId('discard').disabled = busy && !capture;
+  byId('discard').disabled = busy && !capture && !pendingClip?.reconnect;
   byId('retry').hidden = !pendingClip || busy;
   byId('stop').hidden = !turn || turn.done;
   byId('stop').disabled = Boolean(capture || pendingClip || busy || stoppingTurn);
@@ -120,7 +120,8 @@ function render() {
     handsFree ? `Listening for “Hey ${device.wake_name || 'JARVIS'}”` : 'Ready to record';
   const activeStatus = turn && !turn.done && turn.status;
   const recordingStatus = playing ? 'Speaking and recording' : 'Recording';
-  const submittingStatus = pendingClip?.overlap ? 'Checking for an interruption' : 'Submitting recording';
+  const submittingStatus = pendingClip?.reconnect ? 'Waiting for connection to retry recording' :
+    pendingClip?.overlap ? 'Checking for an interruption' : 'Submitting recording';
   byId('status').textContent = recording ? recordingStatus : capture ? 'Opening microphone' : busy ? submittingStatus :
     pendingClip ? 'Recording ready to retry' : activeStatus && micState !== 'request' ?
       (handsFree ? `${activeStatus} · ${listening}` : activeStatus) : listening;
@@ -274,6 +275,7 @@ function discard() {
     releaseMicrophone(capture);
     capture.socket?.close();
   }
+  pendingClip?.reconnect?.abort();
   pendingClip?.socket?.close();
   capture = null;
   pendingClip = null;
@@ -387,8 +389,17 @@ function muteHandsFree() {
   if (!listener) return;
   handsFree = null;
   listener.stop();
+  if (pendingClip?.handsFree) pendingClip.reconnect?.abort();
   if (capture?.handsFree) discard();
   render();
+}
+
+function prepareVoice(standby) {
+  const query = new URLSearchParams({conversation_id: device.conversation_id});
+  if (!standby) query.set('standby', 'false');
+  void request(`/conversations/voice/prepare?${query}`, {method: 'POST'}).catch(() => {
+    // Capture can still prepare the model. Never delay the microphone.
+  });
 }
 
 async function toggleHandsFree() {
@@ -406,6 +417,9 @@ async function toggleHandsFree() {
       // playback after the server accepts a real utterance.
       if (!canStartHandsFreeClip()) return false;
       wake = {turn, revision: outputRevision, overlap: overlapTarget()};
+      // A runner can expire during a long silence. Use the normal capture
+      // check while the user starts speaking, without sending microphone data.
+      if (!wake.overlap && listener.state === 'armed') prepareVoice(false);
       return true;
     },
     begin: () => beginHandsFreeClip(wake),
@@ -434,6 +448,7 @@ async function toggleHandsFree() {
   render();
   try {
     await listener.start(device.wake_name);
+    if (handsFree === listener && device) prepareVoice(true);
   } catch (error) {
     if (handsFree !== listener) return;
     muteHandsFree();
@@ -452,6 +467,18 @@ async function commit() {
     if (clip.connectionError?.status === 401) throw clip.connectionError;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!device || pendingClip !== clip) return;
+      // Keep the existing second attempt for the returning connection. The
+      // original recording ID, buffered samples and Stop target stay together.
+      if (attempt && navigator.onLine === false) {
+        if (document.hidden || (clip.handsFree && !handsFree)) return;
+        const controller = new AbortController();
+        clip.reconnect = controller;
+        render();
+        await waitForConnection(controller.signal);
+        clip.reconnect = null;
+        if (controller.signal.aborted || pendingClip !== clip) return;
+        render();
+      }
       try {
         if (!clip.ready || clip.socket.readyState !== WebSocket.OPEN) await connectClip(clip);
         if (!device || pendingClip !== clip) return;
@@ -582,7 +609,7 @@ async function watchTurn(current) {
       if (controller.signal.aborted) return;
       current.status = 'Reconnecting to the request';
       render();
-      await waitForStreamRetry(controller.signal);
+      await waitForConnection(controller.signal);
     }
   } finally {
     if (turnStreams.get(current.origin) === controller) turnStreams.delete(current.origin);
@@ -638,7 +665,7 @@ function applyTurnMessage(current, message) {
   }
 }
 
-function waitForStreamRetry(signal) {
+function waitForConnection(signal) {
   const offline = !navigator.onLine;
   return new Promise((resolve) => {
     function resume() {
@@ -729,20 +756,27 @@ function stopOutput() {
   speaker.pause();
 }
 
-function scheduleAcknowledgment(current) {
+function scheduleAcknowledgment(current, progress = 'received') {
   // Fast replies can speak for themselves. Replay and reconnect never schedule this message again.
   acknowledgmentTimer = setTimeout(() => {
     acknowledgmentTimer = null;
     if (turn !== current || current.done || current.status !== 'Agency is working' || recordingBlocksOutput() ||
         document.hidden) return;
-    const receipt = playStream(current, {messageId: current.origin, progress: 'received'}).catch((error) => {
+    if (progress === 'waiting' && (handsFree?.state === 'request' || capture || pendingClip || !navigator.onLine)) return;
+    const receipt = playStream(current, {messageId: current.origin, progress}).catch((error) => {
       if (turn === current && [401, 403].includes(error.status)) sayError(error);
     });
     acknowledgment = receipt;
-    receipt.then(() => {
-      if (acknowledgment === receipt) acknowledgment = null;
+    receipt.then(played => {
+      if (acknowledgment !== receipt) return;
+      acknowledgment = null;
+      // Offer one update after a long silence. Stop, replay and review changes
+      // cancel this timer through the same path as the original receipt.
+      if (played && progress === 'received' && !current.done && !activeReview(current)) {
+        scheduleAcknowledgment(current, 'waiting');
+      }
     });
-  }, 650);
+  }, progress === 'received' ? 650 : 12000);
 }
 
 async function unlockReplyAudio() {
@@ -973,6 +1007,8 @@ newRequest.addEventListener('click', () => void startRecording(true).catch(sayEr
 requestPicker.addEventListener('change', () => {
   const selected = turns.get(requestPicker.value);
   if (!selected || selected === turn) return;
+  // A wake and any buffered speech belong to the request selected at onset.
+  if (handsFree?.state === 'request') handsFree.rearm();
   resetPlayer();
   turn = selected;
   notice = '';
@@ -994,6 +1030,7 @@ speaker.addEventListener('ended', () => {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;
   camera?.stop();
+  pendingClip?.reconnect?.abort();
   if (acknowledgment || (turn && !turn.done)) stopOutput();
   muteHandsFree();
   if (capture) discard();

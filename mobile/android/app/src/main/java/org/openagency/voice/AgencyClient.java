@@ -177,7 +177,7 @@ final class AgencyClient implements AutoCloseable {
     void play(String message, String mode, String workflowReview, VoiceOutput output)
             throws IOException, InterruptedException {
         var url = conversationUrl().addPathSegment("messages").addPathSegment(message).addPathSegment("speech");
-        if ("received".equals(mode)) url.addQueryParameter("progress", "received");
+        if ("received".equals(mode) || "waiting".equals(mode)) url.addQueryParameter("progress", mode);
         if ("spell".equals(mode)) url.addQueryParameter("spell", "true");
         if ("review".equals(mode)) url.addQueryParameter("pending_approval", "true");
         if ("workflow".equals(mode)) url.addQueryParameter("workflow_approval_id", workflowReview);

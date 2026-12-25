@@ -277,6 +277,51 @@ class RecordedSpeechTests(unittest.TestCase):
                 retry.return_value = RecordingTranscript(alternate, "en", "test", -0.21)
                 self.assertEqual(recognize(original).text, alternate if qualifier == "the" else line)
 
+    def test_overlapping_cue_needs_acoustic_evidence_and_the_same_whole_correction(self):
+        from app.services.conversations import voice_interruption as voice
+
+        cue = "Still working. You can review the request."
+        task = "Stop and check gate 16 instead."
+        original = RecordingTranscript("Still working. " + task, "en", "test")
+        verified = RecordingTranscript(task, "en", "test", -0.43)
+        recording, filtered = b"mixed", b"without-playback"
+        playback = (16000, b"speaker")
+
+        def recognize(first=original, second=verified, reference=playback, spoken=cue):
+            decoder = Mock(side_effect=[first, second])
+            result = voice.recognize_overlap(decoder, recording, reply="", name="Sky",
+                                             spoken_cue=spoken, playback=reference, hotwords="Sky", language="en")
+            if decoder.call_count == 2:
+                self.assertEqual(decoder.call_args.args, (filtered,))
+                self.assertIsNone(decoder.call_args.kwargs["hotwords"])
+            return result
+
+        with patch.object(voice, "remove_playback_echo", side_effect=lambda audio, ref, **kw:
+                          filtered if kw.get("dictation_retry") else audio):
+            result = recognize()
+            self.assertEqual(result.text, task)
+            self.assertTrue(result.recovered_address)
+            self.assertEqual(asyncio.run(voice.classify_overlap(
+                None, text=result.text, name="Sky", reply="", wake_detected=True, recovered_address=True)), "ignore")
+            for second in (None, UnclearSpeech("noise"), TranscriptionUnavailable("busy"),
+                           RecordingTranscript(task, "fr", "test"),
+                           RecordingTranscript(task, "en", "test", uncertain_addressee=True),
+                           RecordingTranscript(task.replace("16", "60"), "en", "test"),
+                           RecordingTranscript("Stop and check gate 16.", "en", "test")):
+                self.assertTrue(recognize(second=second).uncertain_addressee)
+            for prefix in ("Sam, ", "Please don't "):
+                first = RecordingTranscript("Still working. Stop. " + prefix + "check the gate.", "en", "test")
+                shorter = RecordingTranscript("Stop. Check the gate.", "en", "test")
+                self.assertTrue(recognize(first, shorter).uncertain_addressee)
+            self.assertIs(recognize(reference=None), original)
+            self.assertIs(recognize(spoken="Try again. " + task), original)
+            self.assertIs(recognize(spoken=original.text), original)
+            for text in ("He said. " + task, "Still working. Stop.", "Still working. All good."):
+                first = RecordingTranscript(text, "en", "test")
+                self.assertIs(recognize(first), first)
+        with patch.object(voice, "remove_playback_echo", return_value=recording):
+            self.assertTrue(recognize().uncertain_addressee)
+
     def test_mixed_stop_correction_needs_unprompted_agreement_and_a_local_judge(self):
         from app.services.conversations import voice_interruption as voice
 
@@ -632,6 +677,19 @@ class RecordedSpeechTests(unittest.TestCase):
                        "Choose River Park or Amber Court.",
                        "The file is `River Park.txt`.", "Run `cd River Park`."):
             self.assertEqual(piper_reply_text(phrase, pace_english=True), speakable_reply(phrase))
+
+    def test_english_piper_pauses_before_trailing_prose_asides(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        answer = "1. **Place** — **North Pier** (formerly East Wharf)\n2. Arrive early."
+        self.assertEqual(piper_reply_text(answer, pace_english=True),
+                         "Place — North Pier, (formerly East Wharf). Arrive early.")
+        self.assertEqual(piper_reply_text(answer, pace_english=False), speakable_reply(answer))
+        for text in ("Total (4 + 2).", "Take the train (if possible) home.", "Meet here, (west entrance).",
+                     "Already done. (No action needed)", "Use `echo (hello world)`.",
+                     "[Title (new edition)](https://example.test)",
+                     "The time is 14:30 (2:30 PM)."):
+            self.assertEqual(piper_reply_text(text, pace_english=True), speakable_reply(text))
 
     def test_english_piper_whole_dollars_are_distinct_from_decimal_amounts(self):
         self.assertEqual(speakable_reply("Pay **$19**, then $1. Total $1,000.", whole_dollars=True),

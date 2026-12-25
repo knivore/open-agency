@@ -67,6 +67,99 @@ The [source attribution trials](source-attribution.md) compare a reference edit 
 changing how the same content is presented to the model. They include reversed
 source order, conflicting facts and requests that depend on two different procedures.
 
+## Spoken plan and organizer notice
+
+Run [the two-source voice trial](voice-notices.md) with Docker Desktop, the
+local backend and browser images, the installed speech models volume and
+Ollama on the host. The isolated script mounts one recorded WAV, never pairs
+a real device and approves only reviewed fixture operations. It uses a local
+HTTP server and a fresh browser container with no published ports.
+
+For the longer request, use a recording of the following words.
+
+> Use the terminal to check whether the agenda helper utility is installed on
+> the path. If it is missing, look in this folder for the workshop plan. Read
+> only the workshop plan. Open the web address given in the plan. Check the
+> notice for the new time, room and check-in requirement.
+
+For `-Linked`, use the shorter request.
+
+> Read only the workshop plan in this folder. Leave any unrelated files alone.
+> Check the notice linked in the plan and tell me what to change for tomorrow.
+
+The paths below refer to the original synthetic inputs on the test workstation.
+Supply equivalent WAVs on another machine. Each invocation makes a fresh chat.
+
+```powershell
+$voice = "$env:LOCALAPPDATA/OpenAgency/voice"
+foreach ($model in @("gemma4:26b", "qwen3.8:27b")) {
+    $trial = @{
+        Recording = "$voice/daily-27b-mixed-guidance-20261214/request.wav"
+        Model = $model
+    }
+    ./evals/run_voice_notices.ps1 @trial -Case confirmed
+    ./evals/run_voice_notices.ps1 @trial -Case partial -Live
+    ./evals/run_voice_notices.ps1 @trial -Case conflict
+    ./evals/run_voice_notices.ps1 -Recording "$voice/unseeded-voice-uat/scoped-request.wav" -Model $model -Linked
+}
+```
+
+`-Live` sends recorded audio in 200 ms frames at microphone speed. Other
+trials upload the WAV. Verify the tool receipts, saved text and independent
+transcription of the paired PCM response. Check the answer for contradictions
+and unsupported statements even if the automated checks pass. A command the
+fixture cannot review stops the run. Record it separately from a bad answer.
+
+## Browser evidence in native workflows
+
+Run the [notice lookups](browser-evidence.md) with the installed local models.
+The native workflow uses one existing browser grant, disposable storage and
+a simulated browser response. No page or webhook is contacted. The answer
+exists only on the linked notice. Compare the full stored receipts against
+the URL sequence and the structured answer. Add `--terse` to remove the
+morning and afternoon distinction in the last case.
+
+```powershell
+$repo = (Get-Location).Path
+foreach ($model in @("gemma4:26b", "qwen3.8:27b")) {
+    docker run --rm -e APP_ENV=test -e PYTHONPATH=/app `
+        -v "${repo}/app:/app/app:ro" -v "${repo}/evals:/evals:ro" `
+        --entrypoint python open-agency-backend:latest `
+        /evals/browser_evidence.py --model $model
+    if ($LASTEXITCODE) { Write-Warning "Browser evidence trial failed for $model" }
+}
+```
+
+### Live recovery and verified handoff
+
+Run this optional test on a local installation with the backend and browser
+service running. The test process uses in-memory stores, the installed
+browser service's signing configuration and local Ollama. Only the saved
+bookmark error is simulated. The browser reads the [public visitor site](https://www.gardensbythebay.com.sg/en.html)
+and observed same-site HTML links with transient sessions. No delivery
+operation is equipped. The site can change between runs.
+
+```powershell
+foreach ($model in @("gemma4:26b", "qwen3.8:27b")) {
+    foreach ($variant in @("clean", "mix")) {
+        $flags = @("--live", "--model", $model)
+        if ($variant -eq "mix") { $flags += "--mix" }
+        Get-Content evals/browser_evidence.py -Raw -Encoding utf8 |
+            docker exec -i -e APP_ENV=test open-agency-backend python -B -u - @flags
+        if ($LASTEXITCODE) { Write-Warning "Check the recorded $variant result for $model" }
+    }
+}
+```
+
+`--mix` replaces the URL in the first eligible research answer with the
+homepage URL. The model still sees the original tool results. The test
+checks the URL against the link on the homepage, the title against the
+opened page and both fields against the report's actual dependency input.
+The reporter and any correction must have zero tools. Add `--unbound` to
+omit the reader's receipt check. The comparison returns a nonzero exit
+when it repeats an open, propagates a wrong answer or misses the injection.
+[Results and limitations](browser-evidence.md#live-visitor-site-and-handoff)
+
 ## Local workflow review under context pressure
 
 Run the supervisor inside the disposable backend with the same local runner size
@@ -75,7 +168,7 @@ edit a workflow or change the installed model profile.
 
 ```powershell
 $repo = (Get-Location).Path
-foreach ($model in @("qwen3.5:9b", "qwen3.8:27b")) {
+foreach ($model in @("gemma4:26b", "qwen3.8:27b", "qwen3.5:9b")) {
     docker run --rm -e APP_ENV=test -e PYTHONPATH=/app `
         -v "${repo}/app:/app/app:ro" -v "${repo}/evals:/evals:ro" `
         --entrypoint python open-agency-backend:latest `
@@ -90,8 +183,15 @@ report and 100 extra events. The complete run must receive a failed verdict.
 The sampled run must retain the failure and trigger, omit sensitive values and
 return a low-confidence diagnosis with no lesson or edits. Compare prompt tokens,
 sent characters and load time. Inspect Ollama's logs for input truncation even
-when both requests succeeded. Raw characters include JSON whitespace while sent
+when all requests succeeded. Raw characters include JSON whitespace while sent
 characters use compact JSON. Neither count is a tokenizer measurement.
+
+The last two cases present two inspection events and a successful completion.
+Only the item code in the earlier finding changes. The reviewer should clear
+the complete pair and cite the earlier finding when the code is missing.
+Run `python -m unittest tests.test_workflow_reviews` to check the queue,
+redaction, partial evidence, manual retries and worker leases separately.
+[Measured review costs and replay method](workflow-review-evidence.md)
 
 ## Local Ollama harness comparison
 
@@ -445,6 +545,62 @@ asks for the two winter colors marked priority. Inspect `matches` for the origin
 check the recorded summer question and the final live winter lookup. The fixture still requires
 two approved reads and no further actions.
 
+### Interrupt a workflow in the paired browser
+
+See the [browser interruption trials](delegated-corrections.md#hands-free-browser-interruptions).
+Use Docker Desktop with the speech-enabled backend image, local speech volume,
+installed wake assets in `.agency/voice-wake`, host Ollama, Playwright and
+Chromium. The PowerShell driver starts a disposable backend on a random
+loopback port. It creates its own owner and workflows, checks the commands,
+and removes the container and temporary audio afterwards. No personal chat
+or real microphone is used.
+
+Use the recordings in the next section plus a separate WAV saying “Hey Jarvis”.
+The example paths are for the original test workstation. If Playwright's default
+browser is unavailable, set `CHROMIUM_PATH` to an installed Chromium executable.
+
+```powershell
+$env:NODE_PATH = "$(Get-Location)/docker/browser-runtime/mcp/node_modules"
+$voice = "$env:LOCALAPPDATA/OpenAgency/voice"
+$inputs = @{
+    Clips = "$voice/delegated-correction-20261224/clips"
+    Wake = "$voice/assistant-wake-20261221/wake.wav"
+}
+foreach ($model in @("gemma4:26b", "qwen3.8:27b")) {
+    ./evals/run_companion_review.ps1 @inputs -Model $model -First lunch
+    ./evals/run_companion_review.ps1 @inputs -Model $model -First dinner
+    ./evals/run_companion_review.ps1 @inputs -Model $model -First lunch -StopOnly
+}
+```
+
+The normal run interrupts a review with a spoken correction. The shorter
+`-StopOnly` case also requires an active Web Audio source to stop after
+commit. Both check an aside, the selected workflow and a later selection
+change during a wake. The browser sends no fourth recording. Inspect the
+timestamps on the commit, stop, acceptance and last audio buffer separately.
+
+### Recover a lost voice receipt in the browser
+
+Use the same setup and add a recorded `math.wav` saying “What is six times
+seven?” next to `wake.wav`. After the correction is saved, the disposable
+server closes the WebSocket before sending its receipt. One lost receipt
+uses automatic recovery. Add `-BriefOutage` to keep Chromium offline for four
+seconds after the correction is submitted. With two losses, the test lets
+the corrected workflow finish before clicking **Retry recording**.
+
+```powershell
+foreach ($model in @("gemma4:26b", "qwen3.8:27b")) {
+    ./evals/run_companion_review.ps1 @inputs -Model $model -First lunch -LoseReceipts 1 -BriefOutage
+    ./evals/run_companion_review.ps1 @inputs -Model $model -First dinner -LoseReceipts 2
+}
+```
+
+Compare recording, stopped turn and replacement IDs across each `dropped`
+and `recovered` event. The saved chat must have one Stop receipt and one
+replacement launch with its own completion. After switching requests and
+checking the stale wake, the driver wakes the companion again and asks the
+math question. Check the separate recording ID and both decoded replies.
+
 ### Correct a delegated workflow during review
 
 Use the speech-enabled disposable test container with local Ollama, Piper,
@@ -470,6 +626,41 @@ The child declares `required_terminal_read_evidence` so the native runtime
 also checks that both output fields came from one successful read of the
 absolute path in the child's `file` input.
 
+For [recorded correction trials](delegated-corrections.md), mount the same
+directory of WAVs read-only at `/recorded` in the speech test container.
+`--recordings` replaces every simulated user's utterance. The workflow still
+generates its own approval and completion speech. The fixture mixes that
+playback into each recorded interruption. `--paced` sends 200 ms frames at
+microphone speed, including the retry of the original recording ID.
+
+| File | Example utterance |
+| --- | --- |
+| `launch-lunch.wav` | Please run the lunch check workflow. |
+| `launch-dinner.wav` | Please run the dinner check workflow. |
+| `aside.wav` | Stop, Sarah, that's my chair. |
+| `pause.wav` | Hey Jarvis, please pause the explanation. |
+| `correct-lunch.wav` | Stop and run the lunch check workflow instead. |
+| `correct-dinner.wav` | Stop and run the dinner check workflow instead. |
+| `stop.wav` | Stop. |
+
+```sh
+for model in gemma4:26b qwen3.8:27b; do
+  for first in dinner lunch; do
+    python /evals/voice_delegation.py --model "$model" --first "$first" \
+      --recordings /recorded --paced --after-wake --discover --handoff
+  done
+done
+```
+
+These recordings assume local wake detection. When omitting `--after-wake`,
+use correction clips with a spoken wake phrase. Each run starts in a new
+conversation with new approvals. Check `accepted_ms` from commit to receipt
+and `result_ms` from commit to the first actionable response separately.
+The latter includes any delay waiting for a replacement launch review.
+Provider timing and the per-process start clock help distinguish concurrent
+workflow reviews from the tool-free report. Never authorize a broader command
+just to make a test pass.
+
 For a recovery trial, run the same command on each local model under test.
 
 ```sh
@@ -483,6 +674,20 @@ The fixture approves only those three commands in order. A direct read alone
 cannot demonstrate recovery. Compare the child and parent results, the
 spoken answer and the decisions on echo, side speech and Stop. Repeat with
 `--after-wake` to simulate a device that consumes the wake phrase.
+
+To isolate delegation from wake detection and interruption, use a typed launch
+with paired speech output. Run the following for each installed model.
+
+```sh
+python /evals/voice_delegation.py --model "$MODEL" --typed-launch --first dinner --discover --handoff
+```
+
+This control starts one protected workflow. The device must fail to approve
+terminal access. The owner fixture reviews the utility check, directory listing,
+procedure and target reads individually. A direct version check must return
+exit 127 and a missing-command diagnostic. The tool-free reporting step receives
+only the verified fields and its task input. Check the parent result and the
+transcription of its paired audio. This control skips spoken input and overlap.
 
 To test the ordinary Main Agent instructions and a separate reporting step, run
 the following on each installed model. Use the same test backend and speech mounts.
@@ -1331,6 +1536,112 @@ The default profile uses qwen3.8:27b, 12,288 context tokens, 280 output tokens,
 temperature zero, thinking off and a 45-second request timeout. Supply
 `--recordings /clips` to reuse `question.wav` and `correction.wav`. Other
 recordings use eSpeak NG. Check the recognized words alongside the result.
+
+For the [file coverage comparison](voice-file-coverage.md), mount the two
+existing WAVs read-only at `/clips`. The first asks for only the missing items
+and amounts. The second asks for a fresh read. The following cases reuse
+those recordings, including the file with reordered columns.
+
+```sh
+for MODEL in gemma4:26b qwen3.8:27b; do
+  for transport in "" "--upload"; do
+    python /evals/voice_inventory.py --model "$MODEL" --recordings /clips \
+      --expect-skill --feedback $transport --cases again stocked columns unknown duplicate fraction reject stop
+  done
+done
+```
+
+`again` includes the first turn. `--feedback` fetches and checks the paired
+approval audio before each decision. It also checks the live acknowledgement
+if the wait callback fires. `accepted_ms` measures live turn acceptance,
+`review_ms` measures arrival of the approval request, and cue times measure
+server PCM availability. `verified_ms` includes a complete reply transcription.
+Inspect `table_view` against the original `stdout` for reordered tables.
+
+### Time paired hands-free standby
+
+Use the same two WAVs and isolated speech backend. The [standby results](companion-standby.md)
+compare the first request and a fresh read of the changed file. To repeat
+the paced comparison, alternate installed models between runs and check
+which model is resident with `ollama ps` before each command. The final
+burst control uses the already loaded model.
+
+```sh
+for standby in "" "--standby-seconds 15" "--standby-seconds 0"; do
+  for MODEL in gemma4:26b qwen3.8:27b; do
+    python /evals/voice_inventory.py --model "$MODEL" --recordings /clips \
+      --paced $standby --feedback --expect-skill --cases again
+    if [ -z "$standby" ]; then
+      python /evals/voice_inventory.py --model "$MODEL" --recordings /clips \
+        --feedback --expect-skill --cases again
+    fi
+  done
+done
+```
+
+`--paced` sends the live recording at 16 kHz in 200 ms frames. Without
+`--standby-seconds`, the first frame triggers normal capture preparation.
+Passing zero requests standby immediately before capture. Passing 15 gives
+the model 15 seconds of idle listening time before capture. The driver checks
+that preparation creates no messages or approvals. It skips preparation on
+the same-chat follow-up. Compare `recognition_ms`, `accepted_ms` and
+`calls[0].timing_ms.voice_preload_wait_ms` separately. A model already waiting
+in memory can produce a very different result.
+
+### Replay a wake after Ollama unloads
+
+Use a disposable test backend with the same speech settings, the local wake
+assets mounted under `AGENCY_VOICE_WAKE_ASSETS_DIR` and an installed Ollama
+model. Use a new random `TRIAL_KEY` shared only by the two trial processes.
+Keep the backend isolated from owner storage. Run this in the test container
+with `APP_ENV=test` and port 8000 published to `127.0.0.1:17843` only.
+
+```sh
+python /evals/companion_idle.py --host 0.0.0.0 --model "$MODEL"
+```
+
+On the host, make Playwright and Chromium available to Node. Set `CLIPS` to
+a directory with recorded `wake.wav` (“Hey JARVIS”) and `math.wav` (“What is
+six times seven?”). Use the exact installed tag for `MODEL`. Leave other
+Ollama clients idle. Each run needs an unused conversation in the fixture.
+
+```sh
+node evals/companion_idle.cjs "$MODEL" mic  control "$CLIPS" 390
+node evals/companion_idle.cjs "$MODEL" mic2 wake    "$CLIPS" 390
+node evals/companion_idle.cjs "$MODEL" mic3 wake    "$CLIPS" 390
+node evals/companion_idle.cjs "$MODEL" mic4 control "$CLIPS" 390
+```
+
+For immediate speech after microphone startup, use a fresh fixture and the
+same clips. Add `--hold-first-reply 17` to the Python invocation to make
+the first real model response take at least 17 seconds. The second chat
+runs normally. Omit both that option and `--expect-waiting` to measure
+ordinary model switching. Set `TRIAL_PORT` for another loopback port and
+`CHROMIUM_PATH` for a local Chromium executable if needed.
+
+```sh
+node evals/companion_idle.cjs "$MODEL" mic  immediate "$CLIPS" 390 --expect-waiting
+node evals/companion_idle.cjs "$MODEL" mic2 immediate "$CLIPS" 390
+```
+
+The immediate trial skips the idle wait. Read `recognized`, each stream's
+`ms` (headers) and `signalMs` (first non-silent Web Audio frame observed)
+relative to the microphone commit. Compare `voice_preload_wait_ms`,
+`provider_load_ms` and any injected `fixture_delay_ms` in the server log.
+Physical speaker onset requires a separate device check.
+
+In `control` and `wake` modes the driver observes the model appear and disappear via the host's local
+`/api/ps`, with a 450-second limit. It never forces an unload. For quicker
+repeats add `--keep-alive 20s` to the **fixture** command. The control intercepts
+only the empty wake request. Both paths use the same microphone startup and
+first frame preparation. The JSON reports the wake request's head start over
+the socket and the delay from commit to speech response headers. Compare
+`voice_preload_wait_ms` in the server log. Set `TRIAL_PCM` to a new private
+path per run to save raw mono PCM16 for transcription at the reported sample
+rate. Chromium is muted. Check physical speaker output separately. Stop the
+fixture and discard its temporary credential after the run.
+
+### Spoken report scope and scoring
 
 Selecting `selected` also runs `scope` first in the same conversation. The label
 Pine identifies different offices and teams. The first answer should ask which

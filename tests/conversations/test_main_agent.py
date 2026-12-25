@@ -1122,7 +1122,9 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                              if role == "tool" and "Elm,26" in content)
         self.assertEqual(_FakeModelClient.seen_message_tool_calls[-1][receipt_index - 1], [("read-scores", "run_command")])
         self.assertEqual(prompt[-1], ("user", current_request, None))
-        self.assertTrue(any(name == "spoken_reply" for _, _, name in prompt))
+        [calculation] = [text for _, text, name in prompt if name == "spoken_reply"]
+        self.assertIn("Give the verdict last", calculation)
+        self.assertNotIn("raw links", calculation)
         self.assertNotIn(later_text, [content for _, content, _ in prompt])
         saved = (await self.service.list_messages(chat.id))["items"]
         self.assertEqual(sum(item["role"] == "user" for item in saved), 3)
@@ -1238,6 +1240,15 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([name for _, _, name in final_prompt if name == "spoken_report"], ["spoken_report"])
         self.assertEqual(reply["plain_text"], "Five more tape rolls.")
         self.assertIn("skill:report-shortages", reply["metadata"]["loaded_skills"])
+
+    async def test_spoken_report_aligns_table_in_tool_context_only(self) -> None:
+        original = 'available,note,item,required\n2,"a,b",Tape rolls,7\n11,Same,Washers,9'
+        _, [final_prompt] = await self._spoken_report_trial(original)
+        [receipt] = [json.loads(body) for role, body, _ in final_prompt if role == "tool"]
+        self.assertEqual(receipt["table"], 'item,required,available,note\nTape rolls,7,2,"a,b"\nWashers,9,11,Same')
+        self.assertNotIn("stdout", receipt)
+        self.assertNotIn("output_text", receipt)
+        self.assertFalse(any("Washers" in str(body) for role, body, _ in final_prompt if role == "system"))
 
     async def test_invalid_spoken_table_returns_only_the_finding_without_another_call(self) -> None:
         reply, calls = await self._spoken_report_trial("item,required,available\nTape,7,2\nTape,7,4")
@@ -2029,6 +2040,7 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lookup_turns, [0])
         initial_attempt = _FakeModelClient.seen_messages[1]
         self.assertFalse(any("The program is missing." in (text or "") for _, text, _ in initial_attempt))
+        self.assertFalse(any("raw links" in (text or "") for _, text, _ in _FakeModelClient.seen_messages[0]))
         repair = _FakeModelClient.seen_messages[-1]
         self.assertTrue(any(role == "user" and name == "unperformed_tool_step" and request in text
                             and "The program is missing." in text for role, text, name in repair))
@@ -2084,7 +2096,11 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         execute.assert_awaited_once()
         final = (await self.service.list_messages(chat.id))["items"]
         self.assertEqual([item["plain_text"] for item in final if item["message_type"] == "assistant_text"], [answer])
-        self.assertTrue(any(name == "spoken_reply" for _, _, name in _FakeModelClient.seen_messages[-1]))
+        [report] = [text for _, text, name in _FakeModelClient.seen_messages[-1] if name == "spoken_reply"]
+        self.assertIn("including uncertainty", report)
+        self.assertIn("unless asked", report)
+        self.assertIn("requested format", report)
+        self.assertLess(len(report), 260)
         self.assertFalse(any(name in {"source_request", "fallback_source_evidence"}
                              for _, _, name in _FakeModelClient.seen_messages[-1]))
         self.assertEqual([item["plain_text"] for item in final if item["role"] == "user"], [request])

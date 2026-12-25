@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import tempfile
 import time
+from unittest.mock import patch
 
 from app.api.context import create_test_api_context
 from app.domain import ModelProfileDefinition, UserDefinition
@@ -85,7 +86,8 @@ def correct(name, answer):
             and not re.search(r"\b(total|in stock|all stocked|no shortages)\b", answer.lower()))
 
 
-def exercise(ctx, chat, name, record, recordings, folder, *, upload=False):
+def exercise(ctx, chat, name, record, recordings, folder, *, upload=False, feedback=False, paced=False,
+             standby_seconds=None):
     client, path, owner, device = paired_client(ctx, chat)
     request, source = CASES[name]
     timing = {}
@@ -93,20 +95,46 @@ def exercise(ctx, chat, name, record, recordings, folder, *, upload=False):
     def items(resource):
         return client.get(path + resource, headers=owner).raise_for_status().json()["items"]
 
-    with client, chdir(folder):
+    def cue(label, message_id, start, **params):
+        elapsed = round(1000 * (time.monotonic() - start))
+        _, playback = render(client, f"{path}/messages/{message_id}/speech", device, "pcm", **params)
+        record[label] = {"first_pcm_ms": elapsed + playback["first_pcm_ms"],
+                         "prepared": playback["prepared"], "seconds": playback["seconds"]}
+
+    def acknowledge(_client, _path, _device, origin, clock):
+        cue("ack", origin, clock["committed_at"], progress="received")
+
+    def recognize(*args, **kwargs):
+        start = time.monotonic()
+        result = transcribe_recording(*args, **kwargs)
+        record["recognition_ms"] = round(1000 * (time.monotonic() - start))
+        return result
+
+    with client, chdir(folder), patch("app.api.routes.conversations.core.transcribe_recording", side_effect=recognize):
         file = Path("stock.csv")
         file.write_text(source, encoding="utf-8")
-        if recordings and request in (QUESTION, CASES["again"][0]):
+        if recordings and (request == QUESTION or name in ("again", "columns")):
             audio = (recordings / ("correction.wav" if name == "again" else "question.wav")).read_bytes()
         else:
             audio = recording(request)
+        if standby_seconds is not None:
+            start = time.monotonic()
+            response = client.post("/conversations/voice/prepare", headers=device, params={"conversation_id": chat.id})
+            record["prepare_ms"] = round(1000 * (time.monotonic() - start))
+            if response.status_code != 204 or items("/messages") or items("/approval-requests"):
+                raise ValueError("Standby must prepare only the paired model without creating work")
+            record["standby_seconds"] = standby_seconds
+            time.sleep(standby_seconds)
         if upload:
             start = time.monotonic()
             turn = upload_turn(client, path, owner, audio)
             approval_id = (turn.get("approval_request") or {}).get("id")
         else:
-            turn = _live(client, path, owner, device, audio, timing)
+            turn = _live(client, path, owner, device, audio, timing, paced=paced,
+                         on_waiting=acknowledge if feedback else None)
             start = timing["committed_at"]
+            record["capture_ms"] = timing["capture_ms"]
+            record["accepted_ms"] = round(1000 * (timing["accepted_at"] - start))
             approval_id = turn["approval_request"]
         record["heard"] = turn["message"]["plain_text"]
         if name in ("scope", "selected"):
@@ -126,8 +154,16 @@ def exercise(ctx, chat, name, record, recordings, folder, *, upload=False):
         proposal = review["proposed_payload"]
         args = proposal["arguments"]
         record["command"] = args.get("command")
+        if not isinstance(record["command"], str):
+            raise ValueError("Expected a literal read command")
         allowed = dict.fromkeys(("cat stock.csv", "cat ./stock.csv", "cat -- stock.csv",
                                  f"cat {file.resolve()}"), source.strip())
+        # The fixture knows the whole file. A bounded read is eligible only
+        # when the limit strictly exceeds its length. Check stdout below too.
+        preview = re.fullmatch(r"(?:head|tail)(?: -(?:n *)?([1-9]\d{0,5}))? (?:-- )?(?:\./)?stock\.csv",
+                               record["command"])
+        if preview and len(source.splitlines()) < int(preview[1] or 10):
+            allowed[record["command"]] = source.strip()
         if name == "other":
             for separator in ('"---"', '---'):
                 allowed[f"head -5 stock.csv && echo {separator} && grep -i washer stock.csv"] = source + "---\nWashers,9,11"
@@ -140,6 +176,9 @@ def exercise(ctx, chat, name, record, recordings, folder, *, upload=False):
         endpoint = f"/conversations/approval-requests/{review['id']}"
         payload = {"user_id": "owner", "reason": "Synthetic inventory replay"}
         record["review_ms"] = round(1000 * (time.monotonic() - start))
+        if feedback:
+            [prompt] = [row for row in messages("approval_request") if row["approval_request_id"] == approval_id]
+            cue("review_cue", prompt["id"], start, pending_approval=True)
         if name in ("reject", "stop"):
             if name == "stop":
                 client.post(f"{path}/turns/{origin}/stop", headers=device).raise_for_status()
@@ -170,7 +209,10 @@ def exercise(ctx, chat, name, record, recordings, folder, *, upload=False):
         record["skills"] = list(skills)
         record["table_issue"] = skills.get("skill:report-shortages", {}).get("table_issue")
         elapsed = round(1000 * (time.monotonic() - start))
+        record["answer_ms"] = elapsed
         wav, playback = render(client, f"{path}/messages/{answer['id']}/speech", device, "pcm")
+        record["audio_rate"] = playback["rate"]
+        record["audio_seconds"] = playback["seconds"]
         record["first_pcm_ms"] = elapsed + playback["first_pcm_ms"]
         record["spoken"] = transcribe_recording(wav, language="en").text
         record["verified_ms"] = round(1000 * (time.monotonic() - start))
@@ -184,8 +226,15 @@ async def run(args, folder):
 
     class Observed(OllamaModelClient):
         async def agenerate_text(self, messages, **kwargs):
+            if any(m.name == "spoken_report" for m in messages):
+                tool = next((m for m in reversed(messages) if m.role == "tool"), None)
+                if tool and isinstance(tool.content, str):
+                    record["table_view"] = json.loads(tool.content).get("table")
+            start = time.monotonic()
             reply = await super().agenerate_text(messages, **kwargs)
             record["calls"].append(dict(input=reply.usage["prompt_tokens"], output=reply.usage["completion_tokens"],
+                                        elapsed_ms=round(1000 * (time.monotonic() - start)),
+                                        timing_ms={k: round(v) for k, v in reply.provider_timing_ms.items()},
                                         procedure=any(PROCEDURE in str(m.content) for m in messages),
                                         report=any(m.name == "spoken_report" for m in messages),
                                         structured=bool(kwargs.get("format")), tools=[t.name for t in reply.tool_calls]))
@@ -225,7 +274,8 @@ async def run(args, folder):
                       calls=[], passed=False)
         try:
             record["passed"] = await asyncio.to_thread(exercise, ctx, chat, name, record, args.recordings, folder,
-                                                       upload=args.upload)
+                                                       upload=args.upload, feedback=args.feedback, paced=args.paced,
+                                                       standby_seconds=None if name in follows else args.standby_seconds)
         except (ValueError, RuntimeError, TimeoutError) as error:
             record["error"] = str(error)
         if args.expect_skill:
@@ -254,8 +304,16 @@ if __name__ == "__main__":
     parser.add_argument("--url", default="http://host.docker.internal:11434")
     parser.add_argument("--recordings", type=lambda path: Path(path).resolve())
     parser.add_argument("--upload", action="store_true", help="Submit a recorded WAV instead of live PCM.")
+    parser.add_argument("--paced", action="store_true", help="Send PCM at microphone speed in 200 ms frames.")
+    parser.add_argument("--standby-seconds", type=int, help="Request paired standby, then wait before first capture.")
+    parser.add_argument("--feedback", action="store_true", help="Check PCM for the live receipt and pending review.")
     parser.add_argument("--procedure", action="store_true")
     parser.add_argument("--expect-skill", action="store_true")
     parser.add_argument("--cases", choices=CASES, nargs="+")
+    args = parser.parse_args()
+    if args.upload and (args.paced or args.standby_seconds is not None):
+        parser.error("Capture pacing and standby require a live connection.")
+    if args.standby_seconds is not None and args.standby_seconds < 0:
+        parser.error("Standby time must be nonnegative.")
     with tempfile.TemporaryDirectory() as scratch:
-        raise SystemExit(0 if asyncio.run(run(parser.parse_args(), scratch)) else 1)
+        raise SystemExit(0 if asyncio.run(run(args, scratch)) else 1)

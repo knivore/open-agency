@@ -53,6 +53,7 @@ public final class VoiceService extends Service {
     private static final int FOLLOWUP_ONSET_HOPS = 2000 / HOP_MS;
     private static final int END_OF_SPEECH_MS = 880;
     private static final int ACKNOWLEDGMENT_DELAY_MS = 650;
+    private static final int WAITING_DELAY_MS = 12_000;
     private static final String ARMED = "Listening for “Hey JARVIS”";
 
     static volatile boolean running;
@@ -97,6 +98,7 @@ public final class VoiceService extends Service {
     private volatile boolean listenRequested;
     private boolean microphoneReady;
     private Turn selected;
+    private long outputRevision;
     private Playing playing;
     private boolean awaitingReceipt;
     private AgencyClient.Clip unconfirmed;
@@ -597,8 +599,8 @@ public final class VoiceService extends Service {
             if (receipt.has("overlap_decision")) {
                 synchronized (this) {
                     if (closing) return;
-                    if ("quiet".equals(receipt.optString("overlap_decision")) && playing != null
-                            && playing.turn.origin.equals(clip.stopTarget)) stopOutput();
+                    if ("quiet".equals(receipt.optString("overlap_decision")) && selected != null
+                            && selected.origin.equals(clip.stopTarget)) stopOutput();
                     unconfirmed = null;
                     awaitingReceipt = false;
                     publish();
@@ -623,7 +625,7 @@ public final class VoiceService extends Service {
                     checkpoint();
                     publish();
                     watchers.execute(() -> watch(turn));
-                    handler.postDelayed(() -> acknowledge(turn), ACKNOWLEDGMENT_DELAY_MS);
+                    scheduleProgress(turn, "received", ACKNOWLEDGMENT_DELAY_MS);
                 }
             }
         } catch (AgencyClient.Rejected error) {
@@ -763,10 +765,16 @@ public final class VoiceService extends Service {
         publish();
     }
 
-    private synchronized void acknowledge(Turn turn) {
-        if (turn.pending && "Agency is working".equals(turn.stage) && playing == null) {
-            play(turn, turn.origin, "received", null, false);
-        }
+    private void scheduleProgress(Turn turn, String mode, int delay) {
+        long revision = outputRevision;
+        handler.postDelayed(() -> {
+            synchronized (this) {
+                if (revision != outputRevision || !turn.pending || playing != null ||
+                        !"Agency is working".equals(turn.stage)) return;
+                if ("waiting".equals(mode) && (captureStage != null || unconfirmed != null)) return;
+                play(turn, turn.origin, mode, null, false);
+            }
+        }, delay);
     }
 
     private void playReview(Turn turn, boolean manual) {
@@ -820,6 +828,8 @@ public final class VoiceService extends Service {
         if (!sound.turn.pending) {
             sound.turn.stage = null;
             followupAvailable = played;
+        } else if (played && "received".equals(mode)) {
+            scheduleProgress(sound.turn, "waiting", WAITING_DELAY_MS);
         }
         if (!played && !sound.output.cancelled()) {
             if (mode == null) playbackNotice = "Could not play the reply. Use Play reply to try again.";
@@ -832,6 +842,7 @@ public final class VoiceService extends Service {
     }
 
     private void stopOutput() {
+        outputRevision++;
         followupAvailable = false;
         playbackNotice = null;
         if (playing == null) return;

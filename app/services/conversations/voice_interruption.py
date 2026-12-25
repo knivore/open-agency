@@ -234,7 +234,35 @@ def _recheck_correction(decoder, recording, playback, original, name, options):
     return replace(clean, recovered_address=True)
 
 
-def recognize_overlap(decoder, recording, *, reply, name, playback=None, **options):
+def _correction_after_cue(decoder, recording, playback, original, cue, name, options):
+    """Confirm a correction obscured by the opening sentence of the current playback."""
+    sentences = re.split(r"(?<=[.!?])\s+", original.text.strip(), maxsplit=1)
+    if len(sentences) != 2 or original.uncertain_addressee:
+        return original
+    lead, rest = sentences
+    if len(_words(lead).split()) < 2 or _words(lead) != _words(re.split(r"(?<=[.!?])\s+", cue, maxsplit=1)[0]):
+        return original
+    command = split_spoken_stop(rest, wake_name=name)
+    if not command or not command[1] or _echo(original.text, cue):
+        return original
+    # Never turn a substring into a command. Require a waveform match and an
+    # unprompted decode of the complete remaining instruction, including names.
+    uncertain = replace(original, uncertain_addressee=True)
+    filtered = remove_playback_echo(recording, playback, dictation_retry=True)
+    if filtered is recording:
+        return uncertain
+    try:
+        candidate = decoder(filtered, **{**options, "hotwords": None})
+    except (InvalidRecording, TranscriptionUnavailable):
+        return uncertain
+    if (not candidate or candidate.uncertain_addressee or candidate.language != original.language
+            or candidate.text.strip().casefold() != rest.strip().casefold()):
+        return uncertain
+    # Keep the local addressee check mandatory, even with a recognized wake name.
+    return replace(candidate, recovered_address=True)
+
+
+def recognize_overlap(decoder, recording, *, reply, name, playback=None, spoken_cue=None, **options):
     """Check a short answer against a second acoustic alignment without prompting Whisper with choices."""
     captured = recording
     if playback:
@@ -254,6 +282,10 @@ def recognize_overlap(decoder, recording, *, reply, name, playback=None, **optio
             return decoder(retry, **options)
     if missed is not None:
         raise missed
+    if original and spoken_cue and playback:
+        checked = _correction_after_cue(decoder, captured, playback, original, spoken_cue, name, options)
+        if checked is not original:
+            return checked
     if original and original.avg_logprob is not None and name:
         if _words(original.text).startswith(_words(name) + " "):
             return _recover_address(captured, original, name, options)

@@ -42,6 +42,7 @@ _MODEL_LOAD_LOCK = Lock()
 _COMPOSE_SPEECH_MODEL_DIR = Path("/app/data/local-speech/small.en")
 _ADDRESS_MODEL_DIR = _COMPOSE_SPEECH_MODEL_DIR.with_name("large-v3-turbo")
 _SPOKEN_FILE_EXTENSION = re.compile(r"([\w][\w.-]*)\.(ics|csv|tsv|txt)", re.IGNORECASE)
+_TRAILING_ASIDE = re.compile(r"(?<![.,!?;:\s]) (?=\([A-Za-z]+ [A-Za-z][A-Za-z ’'-]*\)[.!?]?\s*$)")
 _WHOLE_DOLLARS = re.compile(
     r'(?<![^\s("“])\$(0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})'
     r'(?=$|\s|[.,!?;:)"”](?!\w))(?!\s+(?:hundred|thousand|million|billion|trillion|[kmbt]|dollars?)\b)',
@@ -544,7 +545,9 @@ def spoken_file_separators(text: str) -> str:
     return text.replace("-", " dash ").replace("_", " underscore ")
 
 
-def speakable_reply(text: str, *, code_words_first: bool = False, whole_dollars: bool = False) -> str:
+def speakable_reply(
+    text: str, *, code_words_first: bool = False, whole_dollars: bool = False, pace_asides: bool = False,
+) -> str:
     html = MarkdownIt("commonmark", {"html": False}).enable("table").render(text)
     document = BeautifulSoup(html, "html.parser")
     for element in document.find_all(("code", "li", "p", "strong", "em")):
@@ -589,6 +592,12 @@ def speakable_reply(text: str, *, code_words_first: bool = False, whole_dollars:
     # Keep a pause between headings, paragraphs, and list items in the synthesized reply.
     # A Markdown soft line wrap inside a paragraph still belongs to the same sentence.
     for block in document.find_all(("p", "li", "h1", "h2", "h3", "h4", "h5", "h6")):
+        # Piper can join a trailing aside to the preceding name. Pause only
+        # before prose, leaving commands, links and numeric notation alone.
+        if pace_asides and block.contents:
+            tail = block.contents[-1]
+            if isinstance(tail, str) and " (" in tail and not block.find(("code", "a")):
+                tail.replace_with(_TRAILING_ASIDE.sub(", ", tail))
         block.insert_before("\n\n")
         block.insert_after("\n\n")
     blocks = (" ".join(block.split()) for block in document.get_text().split("\n\n"))
@@ -627,7 +636,7 @@ def _validate_reply_wav(audio: bytes, *, piper_rate: int | None = None) -> None:
 
 def piper_reply_text(text: str, *, pace_english: bool) -> str:
     """Keep streamed and saved replies on the same pronunciation and pacing."""
-    spoken = speakable_reply(text, code_words_first=True, whole_dollars=pace_english)
+    spoken = speakable_reply(text, code_words_first=True, whole_dollars=pace_english, pace_asides=pace_english)
     if pace_english:
         # Separate a short final name from the lead-in. Reuse the bounded
         # spelling excerpt so commands, links and lists stay intact.

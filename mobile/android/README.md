@@ -86,6 +86,8 @@ The wake phrase opens a listening window while the current reply keeps playing. 
 backend checks overlapping speech before accepting a request. Side talk leaves playback alone.
 An answer or approval for the same request can start while the microphone is still recording.
 If the reply finishes immediately after the wake, the app still checks that clip against it.
+If the first result takes time, the app acknowledges the request. After another 12 seconds
+of silence it can play one waiting message. A review, result or Stop cancels that reminder.
 Asking to pause silences the speaker. A spoken Stop during active work targets the selected request.
 Update the backend and app together for this behavior. Earlier results are saved in Assistant.
 The app uses Android echo cancellation when the input route supports it. Physical lock-screen behavior and

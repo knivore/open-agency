@@ -424,9 +424,9 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
         return result
 
     @router.post("/voice/prepare", summary="Prepare Local Voice Inference", status_code=204)
-    async def prepare_live_voice(request: Request, conversation_id: str | None = None):
+    async def prepare_live_voice(request: Request, conversation_id: str | None = None, standby: bool = True):
         user = await resolve_current_user(request, context, required_scopes=["conversations:write"])
-        await prepare_voice_model(conversation_id, owner=user.id, standby=True)
+        await prepare_voice_model(conversation_id, owner=user.id, standby=standby)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     async def screen_overlap(profile, source, transcript, wake_detected=False, spoken_cue=None):
@@ -471,7 +471,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             spoken_cue = playback.spoken_cue(conversation_id, source.id)
             transcript = await run_in_threadpool(
                 recognize_overlap, preview_recording, recording, name=name,
-                playback=playback.snapshot(conversation_id, source.id),
+                playback=playback.snapshot(conversation_id, source.id), spoken_cue=spoken_cue,
                 reply=source.plain_text if source.role == ConversationRole.ASSISTANT else "",
                 hotwords=wake_name_hint(name), interruption=True,
             )
@@ -601,7 +601,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                     reference = playback.snapshot(conversation_id, source.id)
                     transcript = await run_in_threadpool(
                         recognize_overlap, transcribe_recording, recording, name=profile.name if profile else "",
-                        playback=reference,
+                        playback=reference, spoken_cue=spoken_cue,
                         reply=source.plain_text if source.role == ConversationRole.ASSISTANT else "",
                         language=language, hotwords=hotwords,
                     )

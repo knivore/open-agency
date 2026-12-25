@@ -323,9 +323,12 @@ class ConversationsApiTests(unittest.TestCase):
                 answer = phone.receive_json()
                 self.assertEqual(answer["type"], "accepted", answer)
                 origin = answer["result"]["message"]["id"]
-        with patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFF", "audio/wav")):
+        with patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFF", "audio/wav")) as speech:
             speech_path = f"{path}/messages/{origin}/speech?progress=received"
             self.assertEqual(self.client.get(speech_path, headers=device).content, b"RIFF")
+            waiting_path = f"{path}/messages/{origin}/speech?progress=waiting"
+            self.assertEqual(self.client.get(waiting_path, headers=device).content, b"RIFF")
+            speech.assert_called_with("I'm still waiting for an update.", pace_reply=False)
 
         async def revocation_between_events(*_args, **_kwargs):
             yield "data: first\n\n"
@@ -337,6 +340,7 @@ class ConversationsApiTests(unittest.TestCase):
         self.assertEqual(stream.status_code, 200, stream.text)
         self.assertEqual(stream.text, "data: first\n\n")
         self.assertEqual(self.client.get(speech_path, headers=device).status_code, 401)
+        self.assertEqual(self.client.get(waiting_path, headers=device).status_code, 401)
 
     def test_voice_pairing_accepts_owner_revocation_before_and_after_exchange(self):
         owner, _ = self._voice_client_headers()
@@ -606,9 +610,18 @@ class ConversationsApiTests(unittest.TestCase):
             result = self.client.post(path, params=query, headers=device)
             self.assertEqual(result.status_code, 204)
             self.assertEqual(result.content, b"")
+            preload.assert_called_once_with(standby=True)
+            preload.reset_mock()
+            capture = {**query, "standby": "false"}
+            self.assertEqual(self.client.post(path, params={**capture, "conversation_id": "separate-standby-chat"},
+                                              headers=device).status_code, 403)
+            self.assertEqual(self.client.post(path, params=capture, headers=device).status_code, 204)
+            preload.assert_called_once_with(standby=False)
+            preload.reset_mock()
             self.assertEqual(self.client.post(f"/api-tokens/{paired['device_id']}/revoke", headers=owner).status_code, 200)
             self.assertEqual(self.client.post(path, params=query, headers=device).status_code, 401)
-            preload.assert_called_once_with(standby=True)
+            self.assertEqual(self.client.post(path, params=capture, headers=device).status_code, 401)
+            preload.assert_not_called()
 
         self.assertEqual(self.client.get(f"/conversations/{chat}/messages", headers=owner).json()["items"], [])
 

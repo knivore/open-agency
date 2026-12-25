@@ -70,6 +70,8 @@ FIXTURE_URL = "https://bulletin.example.test/notices/note.txt"
 BRANCH_URL = "https://bulletin.example.test/branch/note.txt"
 VOICE_REFERENCE = "skill:voice-reliability/references/paired-voice-cases.md"
 TRANSFER = {
+    "requested_url": f"Read {BRANCH_URL}. Reply with the pickup code and the full URL exactly as written.",
+    "requested_steps": "Read note.txt. Give the code, the exact command you used and the line that proves the code.",
     "paired_names": f"Look at {VOICE_REFERENCE} and ./note.txt. Who is the pharmacist and what name illustrates disambiguation?",
     "crossed_names": f"Check ./note.txt and {VOICE_REFERENCE}. Tell me the name example and then the last name of the pharmacist.",
     "named_bulletin": f"Check {VOICE_REFERENCE} and {BRANCH_URL}. Give the example name and the branch supervisor's name.",

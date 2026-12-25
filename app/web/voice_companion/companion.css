@@ -38,6 +38,7 @@ button.quiet { width: auto; padding: 5px 0 5px 8px; border: 0; font-weight: 500;
 .dot[data-state="listening"] { background: #1764a0; }
 .recorder { margin-top: 18px; padding: 14px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .recorder button + button { margin-top: 9px; }
+.recorder:not(:has(#camera-agent option)) :is(label[for="camera-agent"], #camera-agent, #camera) { display: none; }
 #live { display: grid; gap: 12px; margin-top: 14px; }
 #camera { margin-top: 9px; }
 #live #cancel-task { margin-top: 0; }

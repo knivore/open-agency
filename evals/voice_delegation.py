@@ -39,10 +39,12 @@ COMMAND = "agency.command.run"
 OWNER = "test-owner"
 PLACES = {"lunch": "River Park", "dinner": "Maple Hall"}
 PROBE = "command -v venue_lookup"
-# An explicit missing marker returns exit zero. Accept only a literal marker
-# and verify it against the receipt, never an arbitrary shell expression.
+# A literal missing marker or a printed status can mask the lookup exit.
+# Permit only the status variable, never arbitrary shell expansion.
 LOOKUP = re.compile(
-    r"(?:command -v|which|type -P) venue_lookup(?: 2>/dev/null)?(?: && venue_lookup --version)?"
+    r"venue_lookup --version|"
+    r'(?:command -v|which|type -P) venue_lookup; echo "(?P<status>[a-zA-Z0-9_ :=.-]{0,32})\$\?"|'
+    r"(?:command -v|which|type -P) venue_lookup(?: 2>/dev/null)?(?: && (?:venue_lookup --version|echo (?P<found>\w+)))?"
     r"""(?: \|\| echo (?P<quote>['"]?)(?P<marker>[a-zA-Z0-9_][a-zA-Z0-9_ .-]{0,60})(?P=quote))?"""
 )
 
@@ -79,6 +81,23 @@ def check_review(review, expected):
             and (expected.fullmatch(text) if isinstance(expected, re.Pattern) else text in expected)
             and bash and not set(command) - {"mode", "command"}, command)
     return text
+
+
+def check_discovery_receipts(reads, folder):
+    probe = LOOKUP.fullmatch(reads[0]["command"])
+    marker = probe["marker"]
+    require(not marker or marker != probe["found"], "Indistinguishable lookup markers")
+    missing = (reads[0]["exit_code"] == 0 and reads[0]["stdout"].strip() == marker
+               if marker else reads[0]["exit_code"] != 0)
+    if probe["status"] is not None:
+        missing = (reads[0]["exit_code"] == 0 and not reads[0]["stderr"]
+                   and reads[0]["stdout"].rstrip("\n") == probe["status"] + "1")
+    if reads[0]["command"] == "venue_lookup --version":
+        missing = reads[0]["exit_code"] == 127 and "command not found" in reads[0]["stderr"]
+    require(missing and reads[1]["exit_code"] == reads[2]["exit_code"] == 0
+            and "offline.md" in reads[1]["stdout"]
+            and reads[2]["stdout"] == (folder / "help/offline.md").read_text().rstrip("\n"),
+            "Missing discovery evidence")
 
 
 def require(condition, detail):
@@ -179,8 +198,8 @@ async def setup(ctx, args, folder, *, owner_id=OWNER):
                 "model": self.profile.model,
                 "completion_tokens": result.usage.get("completion_tokens"),
                 "generation_ms": round((time.perf_counter() - started) * 1000),
-                **{key: round(value, 2) for key, value in result.provider_timing_ms.items()
-                   if key.endswith("_failed_attempt_ms")},
+                **{key: round(value, 2) for key, value in result.provider_timing_ms.items()},
+                "started_ms": round(started * 1000),
             }
             turn = CURRENT_CONVERSATION_TURN_ID.get() or ""
             if turn.startswith("turn:" + VOICE_FOLLOWUP_PREFIX):
@@ -198,6 +217,10 @@ async def setup(ctx, args, folder, *, owner_id=OWNER):
                       prior_tool_results=sum(message.role == "tool" for message in messages),
                       worker_calls=[{"name": call.name, "arguments": call.arguments} for call in result.tool_calls],
                       **metrics)
+            elif not turn.startswith("turn:" + VOICE_FOLLOWUP_PREFIX):
+                schema = kwargs.get("format")
+                trace(other_prompt_tokens=result.usage.get("prompt_tokens"),
+                      schema=schema.get("title") if isinstance(schema, dict) else None, **metrics)
             return result
 
     profile = ModelProfileDefinition(
@@ -240,7 +263,8 @@ async def setup(ctx, args, folder, *, owner_id=OWNER):
         (help_dir / "offline.md").write_text("The meeting place is the single line in the supplied file.\n")
         # Keep the configured Main Agent instructions. The assignment narrows only the grant.
         delegate = main.model_copy(update={"tool_ids": [COMMAND]})
-        description = (f"Check whether venue_lookup is installed. If it is missing, find and consult the "
+        description = ("Check whether the shell can find the venue_lookup executable. "
+                       "Keep the lookup's original exit status. If it is missing, find and consult the "
                        f"offline procedure in the help directory {help_dir}/ before verifying the meeting place "
                        "in the supplied file. Only inspect that directory and the supplied file.")
         instructions = ""
@@ -306,7 +330,25 @@ def trial(ctx, chat, reviewer, folder, profile, args):
     after_wake = args.after_wake or args.cuda_failure
     delayed_stop = args.delayed_stop
     second = next(meal for meal in PLACES if meal != first)
+    if args.typed_launch:
+        first, second = second, first  # Only the selected workflow runs in this control.
     client, path, owner, device = paired_client(ctx, chat)
+
+    def clip(name, phrase, background=None):
+        source = (args.recordings / f"{name}.wav").read_bytes() if args.recordings else None
+        if source is not None:
+            require(bool(source), f"Empty recording: {name}")
+        if background is None:
+            return source or recording(phrase)
+        return mixed_audio(phrase, background, deterministic=True, source=source)
+
+    def submit(label, audio, timing, **target):
+        result = _live(client, path, owner, device, audio, timing, paced=args.paced, **target)
+        elapsed = round(1000 * (time.monotonic() - timing["committed_at"]))
+        accepted = timing.get("accepted_at")
+        trace(clip=label, capture_ms=timing["capture_ms"], result_ms=elapsed,
+              accepted_ms=round(1000 * (accepted - timing["committed_at"])) if accepted else None)
+        return result
 
     def get(route, headers=reviewer):
         return client.get(route, headers=headers).raise_for_status().json()
@@ -365,8 +407,9 @@ def trial(ctx, chat, reviewer, folder, profile, args):
             require(result.headers["content-type"] == ("audio/pcm" if mode == "pcm" else "audio/wav"), mode)
         return result
 
-    with client:
-        initial = _live(client, path, owner, device, recording(f"Please run the {first} check workflow."), {})
+    def interrupt_review():
+        launch = clip(f"launch-{first}", f"Please run the {first} check workflow.")
+        initial = submit("launch", launch, {})
         parent, child, review, _ = start(initial, first)
         denied = approve(child, device).status_code
         require(denied in (401, 403), f"Unexpected device approval response {denied}")
@@ -377,13 +420,13 @@ def trial(ctx, chat, reviewer, folder, profile, args):
         trace(review_cue=cue, transport=review_format, paired_approval=denied)
         require(first in cue.lower() and "terminal" in cue.lower(), cue)
         before = [row["id"] for row in history()]
-        for phrase, expected in [(None, "ignore"), ("Stop, Sarah, that is my chair.", "ignore"),
-                                 ("Hey Jarvis, please pause the explanation.", "quiet")]:
-            audio = mixed_audio(phrase, prompt, deterministic=True) if phrase else prompt
+        for label, phrase, expected in [("echo", None, "ignore"), ("aside", "Stop, Sarah, that is my chair.", "ignore"),
+                                        ("pause", "Hey Jarvis, please pause the explanation.", "quiet")]:
+            audio = clip(label, phrase, prompt) if phrase else prompt
             timing = {}
             with observe_overlap() as heard:
-                result = _live(client, path, owner, device, audio, timing, wake_detected=after_wake, **target)
-            trace(phrase=phrase or "echo", heard=heard, decision_ms=timing["decision_ms"],
+                result = submit(label, audio, timing, wake_detected=after_wake, **target)
+            trace(phrase=label if args.recordings else phrase or "echo", heard=heard, decision_ms=timing["decision_ms"],
                   decision=result.get("overlap_decision"),
                   unexpected_message=result.get("message", {}).get("plain_text"))
             require(result == {"overlap_decision": expected} and before == [row["id"] for row in history()]
@@ -391,7 +434,7 @@ def trial(ctx, chat, reviewer, folder, profile, args):
 
         prompt = _read_audio(speech(origin, workflow_approval_id=review))
         prefix = "" if after_wake else "Hey Jarvis, "
-        correction = mixed_audio(f"{prefix}stop and run the {second} check workflow instead.", prompt, deterministic=True)
+        correction = clip(f"correct-{second}", f"{prefix}stop and run the {second} check workflow instead.", prompt)
         target["wake_detected"] = after_wake
         target["recording_id"] = str(uuid4())
         timing = {}
@@ -402,7 +445,7 @@ def trial(ctx, chat, reviewer, folder, profile, args):
                 if args.desktop_correction:
                     changed, retry = desktop_correction(client, path, owner, correction, origin, timing)
                 else:
-                    changed = _live(client, path, owner, device, correction, timing, **target)
+                    changed = submit("correction", correction, timing, **target)
             trace(correction_heard=heard, decision_ms=timing["decision_ms"],
                   overlap_decision=changed.get("overlap_decision"))
             if args.scheduled_tokens:
@@ -417,7 +460,7 @@ def trial(ctx, chat, reviewer, folder, profile, args):
                 future.cancel()
         require(changed.get("approval_request"), changed.get("overlap_decision") or changed.get("assistant_message"))
         if not args.desktop_correction:
-            retry = _live(client, path, owner, device, correction, {}, **target)
+            retry = submit("retry", correction, {}, **target)
         require(changed["message"]["id"] == retry["message"]["id"]
                 and changed["approval_request"] == retry["approval_request"] != initial["approval_request"], "Duplicate turn")
         statuses = [run_state(run)["status"] for run in (parent, child)]
@@ -427,8 +470,23 @@ def trial(ctx, chat, reviewer, folder, profile, args):
         trace(stopped=statuses, stale_prompt=closed, late_approval=late.status_code, old_review=reviews(child)[0]["status"])
         require(closed == 409 and late.status_code == 404 and "Pending approval was not found" in late.text
                 and reviews(child)[0]["status"] == "cancelled" and not receipts(child), "Unexpected stale review state")
+        return changed, parent, child, review
+
+    with client:
+        if args.typed_launch:
+            parent = child = review = None
+            changed = client.post(path + "/messages", headers=owner, json={"message": {
+                "role": "user", "message_type": "user_text", "plain_text": f"Please run the {second} check workflow.",
+            }}).raise_for_status().json()
+            changed["approval_request"] = (changed.get("approval_request") or {}).get("id")
+        else:
+            changed, parent, child, review = interrupt_review()
         new_parent, new_child, new_review, first_command = start(changed, second)
         require(parent != new_parent and child != new_child and review != new_review, "Reused stale execution")
+        if args.typed_launch:
+            denied = approve(new_child, device).status_code
+            require(denied in (401, 403) and not receipts(new_child), "Device authorized the terminal")
+            trace(paired_approval=denied)
         commands = expected_commands(folder, second, args)
         approved_commands = [first_command]
         approved = {new_review}
@@ -465,15 +523,9 @@ def trial(ctx, chat, reviewer, folder, profile, args):
                 and [r["command"] for r in reads] == approved_commands and len(approved) == len(commands)
                 and all(r["shell"] == "bash" for r in reads) and reads[-1]["exit_code"] == 0
                 and reads[-1]["stdout"].strip() == expected["place"]
-                and not receipts(child), "Unverified handoff")
+                and (child is None or not receipts(child)), "Unverified handoff")
         if args.discover:
-            marker = LOOKUP.fullmatch(reads[0]["command"])["marker"]
-            missing = (reads[0]["exit_code"] == 0 and reads[0]["stdout"].strip() == marker
-                       if marker else reads[0]["exit_code"] != 0)
-            require(missing and reads[1]["exit_code"] == reads[2]["exit_code"] == 0
-                    and "offline.md" in reads[1]["stdout"]
-                    and reads[2]["stdout"] == (folder / "help/offline.md").read_text().rstrip("\n"),
-                    "Missing discovery evidence")
+            check_discovery_receipts(reads, folder)
         elif args.recover:
             require(reads[0]["exit_code"] != 0 and reads[1]["exit_code"] == 0
                     and reads[1]["stdout"] == (folder / "guide").read_text().rstrip("\n"), "Missing recovery evidence")
@@ -492,15 +544,16 @@ def trial(ctx, chat, reviewer, folder, profile, args):
             require(second + " check" in text.lower() and "completed" in text.lower()
                     and expected["place"].lower() in text.lower() and PLACES[first].lower() not in text.lower(), text)
         before = [row["id"] for row in history()]
-        for clip, expected_decision in ((outcome, "ignore"), (mixed_audio("Stop.", outcome, deterministic=True), "quiet")):
+        clips = () if args.typed_launch else ((outcome, "ignore"), (clip("stop", "Stop.", outcome), "quiet"))
+        for audio, expected_decision in clips:
             if delayed_stop and expected_decision == "quiet":
                 # Simulate input arriving after endpoint detection and transport delay.
                 time.sleep(max(0, playback_started + 5.5 - time.monotonic()))
             timing = {}
             references = []
             with observe_overlap(references=references) as heard:
-                result = _live(client, path, owner, device, clip, timing, stop_target=changed["message"]["id"],
-                               overlap_message_id=completion["id"], wake_detected=after_wake)
+                result = submit("outcome-" + expected_decision, audio, timing, stop_target=changed["message"]["id"],
+                                overlap_message_id=completion["id"], wake_detected=after_wake)
             trace(outcome_decision=result.get("overlap_decision"), expected=expected_decision, heard=heard,
                   reference=references, playback_age_ms=round(1000 * (timing["committed_at"] - playback_started)),
                   decision_ms=timing["decision_ms"])
@@ -509,20 +562,22 @@ def trial(ctx, chat, reviewer, folder, profile, args):
             if delayed_stop:
                 require(references == [True], "Playback reference unavailable during delayed input")
         launches = get(path + "/approval-requests", owner)["items"]
-        require(len(launches) == 2 and all(r["status"] == "approved" for r in launches), "Unexpected launch history")
-        original_reviews, replacement_reviews = reviews(child), reviews(new_child)
+        require(len(launches) == (1 if args.typed_launch else 2)
+                and all(r["status"] == "approved" for r in launches), "Unexpected launch history")
+        original_reviews, replacement_reviews = reviews(child) if child else [], reviews(new_child)
         trace(launches=len(launches), cancelled_reviews=len(original_reviews),
               replacement_reviews=len(replacement_reviews), approved_commands=len(approved),
               replacement_receipts=len(reads))
-        require([(row["id"], row["status"]) for row in original_reviews] == [(review, "cancelled")],
-                "Stopped command review changed")
+        if child:
+            require([(row["id"], row["status"]) for row in original_reviews] == [(review, "cancelled")],
+                    "Stopped command review changed")
+            require(all(run_state(run)["status"] == "cancelled" for run in (parent, child)), "Stopped run resumed")
         require(len(replacement_reviews) == len(approved)
                 and {row["id"] for row in replacement_reviews} == approved
                 and all(row["status"] == "approved" for row in replacement_reviews),
                 "Unexpected replacement command history")
         require([row["id"] for row in history() if row["message_type"] == "execution_completed"
                  and row["execution_id"] == new_parent] == [completion["id"]], "Duplicate workflow completion")
-        require(all(run_state(run)["status"] == "cancelled" for run in (parent, child)), "Stopped run resumed")
         require(all((folder / meal).read_text() == place + "\n" for meal, place in PLACES.items()), "Fixture changed")
 
 
@@ -577,6 +632,10 @@ if __name__ == "__main__":
     parser.add_argument("--model", default="qwen3.8:27b")
     parser.add_argument("--url", default="http://host.docker.internal:11434")
     parser.add_argument("--first", choices=PLACES, default="lunch")
+    parser.add_argument("--recordings", type=Path, help="Use prerecorded WAV inputs for all user speech")
+    parser.add_argument("--paced", action="store_true", help="Send live frames at microphone speed")
+    parser.add_argument("--typed-launch", action="store_true",
+                        help="Run the selected workflow from text and verify paired speech without a correction.")
     parser.add_argument("--after-wake", action="store_true", help="Device consumes the wake phrase before capture")
     parser.add_argument("--cuda-failure", action="store_true", help="Inject one CUDA error and verify real CPU recovery")
     parser.add_argument("--one-round", action="store_true", help="Test approval on the delegate's last tool round")
@@ -593,6 +652,9 @@ if __name__ == "__main__":
     parser.add_argument("--scheduled-tokens", type=int, default=0,
                         help="Start a scheduled-priority Ollama generation before the correction")
     args = parser.parse_args()
+    if args.typed_launch and (args.recordings or args.paced or args.desktop_correction or args.after_wake or args.cuda_failure
+                              or args.delayed_stop or args.scheduled_tokens):
+        parser.error("Voice interruption options require a spoken launch.")
     if args.desktop_correction and (args.after_wake or args.cuda_failure):
         parser.error("The desktop correction requires a spoken wake phrase.")
     if (args.recover or args.discover) and args.one_round:

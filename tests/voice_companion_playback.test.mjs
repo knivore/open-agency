@@ -32,7 +32,7 @@ test('a short interjection ends promptly and a pause between two phrases keeps o
 
 // Drive the actual stream subscriber and playback buttons with a paired, in-flight turn.
 async function companion(t, {enable = true, block = false, delayResume = false, fresh = false, decision, previous,
-                             supportsWakeHint = true} = {}) {
+                             supportsWakeHint = true, startup, prepareStatus = 204, lostReceipts = 0} = {}) {
   const elements = new Map();
   function element(id) {
     if (!elements.has(id)) elements.set(id, Object.assign(new EventTarget(), {
@@ -46,6 +46,7 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
     turns: fresh ? [] : [{origin: 'one', cursor: 'one', transcript: 'A question'}]};
   if (previous) saved.turns.unshift(previous);
   const requests = [];
+  const preparations = [];
   const commits = [];
   const resume = Promise.withResolvers();
   let stream, speaker, context, listener;
@@ -71,6 +72,7 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
     }
   }
   const browser = {
+    navigator: {onLine: true},
     location: new URL('https://example.test/voice-companion'),
     WebSocket: class extends EventTarget {
       static OPEN = 1;
@@ -80,6 +82,12 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
         if (typeof data !== 'string') return;
         const command = JSON.parse(data);
         if (command.type === 'commit') commits.push(command);
+        if (command.type === 'commit' && commits.length <= lostReceipts) {
+          navigator.onLine = false;
+          this.readyState = 3;
+          this.dispatchEvent(Object.assign(new Event('close'), {code: 1012}));
+          return;
+        }
         const frame = command.type === 'authenticate'
           ? {type: 'ready', sample_rate_hz: 16000, encoding: 'pcm_s16le', supports_wake_hint: supportsWakeHint}
           : command.overlap_message_id ? {type: 'accepted', result: {overlap_decision: decision}}
@@ -98,6 +106,10 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
     Audio: Player, AudioContext: PlaybackContext,
     async fetch(url, options) {
       assert.equal(options.headers.get('Authorization'), 'Bearer device');
+      if (url.startsWith('/conversations/voice/prepare?')) {
+        preparations.push({url, method: options.method, body: options.body, credentials: options.credentials});
+        return new Response(null, {status: prepareStatus});
+      }
       if (url.includes('/stream?')) return new Response(new ReadableStream({start(c) { stream = c; }}));
       requests.push(url);
       return new Response(new Uint8Array([1, 2]), {headers: {'Content-Type': 'audio/wav'}});
@@ -116,7 +128,11 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
     prior.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
     Object.defineProperty(globalThis, name, {configurable: true, value});
   }
-  t.mock.method(HandsFree.prototype, 'start', async function () { listener = this; this.rearm(); });
+  t.mock.method(HandsFree.prototype, 'start', async function () {
+    listener = this;
+    if (startup) await startup;
+    if (!this.stopped) this.rearm();
+  });
   await import(`../app/web/voice_companion/companion.js?test=${encodeURIComponent(t.name)}`);
   const click = async id => { element(id).dispatchEvent(new Event('click')); await settle(); };
   if (enable) {
@@ -134,7 +150,106 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
     stream.enqueue(new TextEncoder().encode('data: ' + event + '\n\n'));
     await settle();
   }
-  return {send, element, click, requests, speaker, resume, listener, commits};
+  return {send, element, click, requests, speaker, resume, get listener() { return listener; }, commits, preparations};
+}
+
+for (const action of ['recover', 'discard', 'mute', 'hide', 'forget']) {
+  test(`offline recording keeps one retry for reconnection (${action})`, async t => {
+    const c = await companion(t, {lostReceipts: 1, decision: 'ignore'});
+    assert.ok(c.listener.handlers.wake());
+    assert.ok(c.listener.handlers.begin());
+    c.listener.handlers.audio(new ArrayBuffer(2560));
+    c.listener.handlers.end();
+    await settle();
+    assert.equal(c.commits.length, 1);
+    assert.equal(c.element('discard').disabled, false);
+    assert.match(c.element('status').textContent, /connection/);
+    if (action === 'hide') {
+      document.hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+    } else if (action !== 'recover') await c.click(action === 'mute' ? 'hands-free' : action);
+    navigator.onLine = true;
+    window.dispatchEvent(new Event('online'));
+    await settle();
+    assert.equal(c.commits.length, action === 'recover' ? 2 : 1);
+    if (action === 'recover') assert.deepEqual(c.commits[1], c.commits[0]);
+    if (action === 'mute' || action === 'hide') {
+      document.hidden = false;
+      assert.equal(c.element('retry').hidden, false);
+      await c.click('retry');
+      assert.deepEqual(c.commits[1], c.commits[0]);
+    }
+  });
+}
+
+test('a long outage leaves the saved recording available for manual retry without looping', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const c = await companion(t, {lostReceipts: 2, decision: 'ignore'});
+  assert.ok(c.listener.handlers.begin());
+  c.listener.handlers.audio(new ArrayBuffer(2560));
+  c.listener.handlers.end();
+  await settle();
+  t.mock.timers.tick(11999);
+  await settle();
+  assert.equal(c.commits.length, 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(c.commits.length, 2);
+  assert.equal(c.element('retry').hidden, false);
+  navigator.onLine = true;
+  window.dispatchEvent(new Event('online'));
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.equal(c.commits.length, 2);
+  await c.click('retry');
+  assert.deepEqual(c.commits, Array(3).fill(c.commits[0]));
+  assert.equal(c.element('retry').hidden, true);
+});
+
+test('an idle wake can prepare capture without submitting a clip, even if preparation fails', async t => {
+  const c = await companion(t, {enable: false, fresh: true, prepareStatus: 503});
+  await c.click('hands-free');
+  assert.equal(c.listener.state, 'armed');
+  assert.equal(c.listener.handlers.wake(), true);
+  await settle();
+  assert.equal(c.preparations.length, 2);
+  assert.deepEqual(c.preparations[1], {url: '/conversations/voice/prepare?conversation_id=chat&standby=false',
+    method: 'POST', body: undefined, credentials: 'omit'});
+  assert.deepEqual(c.commits, []);
+  assert.deepEqual(c.requests, []);
+  c.listener.followup();
+  assert.equal(c.listener.handlers.wake(), true);
+  assert.equal(c.preparations.length, 2);
+});
+
+test('hands-free prepares only the paired model after microphone setup and tolerates a failed warmup', async t => {
+  const c = await companion(t, {enable: false, fresh: true, prepareStatus: 503});
+  assert.deepEqual(c.preparations, []);
+  await c.click('hands-free');
+  assert.deepEqual(c.preparations, [{url: '/conversations/voice/prepare?conversation_id=chat',
+    method: 'POST', body: undefined, credentials: 'omit'}]);
+  assert.match(c.element('status').textContent, /Listening for .*Hey JARVIS/);
+  assert.deepEqual(c.commits, []);
+  await c.click('hands-free');
+  assert.equal(c.element('status').textContent, 'Ready to record');
+  assert.equal(c.preparations.length, 1);
+});
+
+for (const outcome of ['muted', 'denied']) {
+  test(`no model preparation when microphone startup is ${outcome}`, async t => {
+    const gate = Promise.withResolvers();
+    const c = await companion(t, {enable: false, fresh: true, startup: gate.promise});
+    await c.click('hands-free');
+    assert.equal(c.preparations.length, 0);
+    if (outcome === 'muted') {
+      await c.click('hands-free');
+      gate.resolve();
+    } else gate.reject(new DOMException('Blocked', 'NotAllowedError'));
+    await settle();
+    assert.equal(c.element('status').textContent, 'Ready to record');
+    assert.equal(c.preparations.length, 0);
+    assert.deepEqual(c.commits, []);
+  });
 }
 
 async function playingReceipt(t, decision, supportsWakeHint) {
@@ -153,6 +268,57 @@ async function playingReceipt(t, decision, supportsWakeHint) {
   assert.match(c.requests[0], /progress=received/);
   assert.equal(signal.aborted, false);
   return {...c, signal, finish: async () => { finish.resolve(); await settle(); }};
+}
+
+test('one waiting cue follows a long silence, then the answer plays once', async t => {
+  const c = await playingReceipt(t);
+  await c.finish();
+  t.mock.timers.tick(11999);
+  await settle();
+  assert.equal(c.requests.length, 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.match(c.requests[1], /messages\/one\/speech\?progress=waiting/);
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.equal(c.requests.length, 2);
+  await c.send('assistant_text');
+  assert.equal(c.requests.length, 3);
+  assert.match(c.requests[2], /messages\/two\/speech/);
+});
+
+for (const action of ['answer', 'approval', 'stop', 'hide', 'workflow', 'offline', 'wake', 'speaking', 'quiet']) {
+  test(`a pending waiting cue stays silent on ${action}`, async t => {
+    const c = await playingReceipt(t, 'quiet');
+    await c.finish();
+    if (action === 'stop') await c.click('stop');
+    if (action === 'answer') await c.send('assistant_text');
+    if (action === 'approval') {
+      await c.send('approval_request', {approval_request_id: 'review'});
+      await c.send('approval_result', {id: 'three', approval_request_id: 'review'});
+    }
+    if (action === 'workflow') await c.send('execution_started');
+    if (action === 'offline') navigator.onLine = false;
+    if (action === 'hide') {
+      document.hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      document.hidden = false;
+    }
+    if (action === 'wake') {
+      assert.ok(c.listener.handlers.wake());
+      c.listener.listen('request', 6000);
+    }
+    if (action === 'speaking' || action === 'quiet') {
+      assert.ok(c.listener.handlers.wake());
+      assert.ok(c.listener.handlers.begin());
+      c.listener.handlers.audio(new ArrayBuffer(2560));
+      if (action === 'quiet') c.listener.handlers.end();
+      await settle();
+    }
+    t.mock.timers.tick(60000);
+    await settle();
+    assert(!c.requests.some(url => url.includes('progress=waiting')));
+  });
 }
 
 test('the spelling button names the excerpt and replays only the saved message', async t => {
@@ -203,6 +369,7 @@ test('a wake alone leaves the receipt and subsequent result audible', async t =>
   const c = await playingReceipt(t);
   await c.send('assistant_text');
   assert.equal(c.listener.handlers.wake(), true);
+  assert.equal(c.preparations.length, 1);
   assert.equal(c.signal.aborted, false);
   await c.finish();
   assert.equal(c.requests.length, 2);
@@ -312,6 +479,36 @@ test('hands-free file replay renews the echo reference while resume uses the exi
   assert.match(c.requests[1], /messages\/two\/speech/);
   assert.notEqual(c.speaker.src, original);
   assert.equal(c.speaker.plays, 3);
+});
+
+test('a wake followed by a request switch cannot target the newly selected review', async t => {
+  const c = await companion(t, {decision: 'ignore', previous: {
+    origin: 'older', transcript: 'Other request', reviews: [{id: 'other', messageId: 'approval'}],
+  }});
+  assert.ok(c.listener.handlers.wake());
+  c.listener.listen('request', 6000);
+  const frame = () => new Int16Array(1280).fill(800).buffer;
+  c.listener.acceptAudio(frame()); // First 80 ms still local while confirming onset.
+  const picker = c.element('request-picker');
+  assert.equal(picker.disabled, false);
+  picker.value = 'older';
+  picker.dispatchEvent(new Event('change'));
+  c.listener.worker = {postMessage() {}, terminate() {}};
+  c.listener.acceptAudio(frame());
+  if (c.listener.state === 'capturing') c.listener.end();
+  await settle();
+  assert.deepEqual(c.commits, []);
+  assert.equal(c.listener.state, 'armed');
+  assert.equal(c.listener.lead.length, 0);
+  assert.ok(c.listener.handlers.wake());
+  c.listener.listen('request', 6000);
+  c.listener.acceptAudio(frame());
+  c.listener.acceptAudio(frame());
+  c.listener.end();
+  await settle();
+  assert.equal(c.commits.length, 1);
+  assert.equal(c.commits[0].stop_target, 'older');
+  assert.equal(c.commits[0].overlap_message_id, 'approval');
 });
 
 test('a wake on the last syllable still screens the clip after the speaker goes idle', async t => {

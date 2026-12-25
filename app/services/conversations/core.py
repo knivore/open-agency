@@ -64,7 +64,7 @@ from app.runtime.governance.context_health import (
     context_usage_status, estimate_context_health, estimate_model_messages_tokens, resolve_model_context_window,
 )
 from app.services.conversations.calendar_evidence import reviewed_calendar_answer
-from app.tools.file_read_evidence import missing_file_from_read, reviewed_file_read, reviewed_read_path
+from app.tools.file_read_evidence import line_preview, missing_file_from_read, reviewed_file_read, reviewed_read_path
 from app.services.conversations.file_totals import reviewed_column_total, signed_ranking_correction
 from app.services.conversations.coding_worktree import CodingWorktree, coding_project
 from app.tools.implementations.github_repository_access import (
@@ -448,15 +448,6 @@ CALCULATION_VALUE_CLAIM_RE = re.compile(
     r"|^\s*[*` ]*[+-]?\d+(?:[.,]\d+)*[.*` ]*\s*$",
     re.IGNORECASE,
 )
-FILE_LINE_PREVIEW_RE = re.compile(
-    r"^(?:head|tail)(?:\s+-(?:n\s*)?(?P<lines>[1-9]\d{0,5}))?\s+(?:--\s+)?"
-    r"(?:\"[^\"\n]+\"|'[^'\n]+'|[^\s|;&<>]+)$"
-)
-POWERSHELL_LINE_PREVIEW_RE = re.compile(
-    r"^Get-Content\b[^\r\n|;&>]*?\s-(?:TotalCount|Head|First|Tail)\s+(?P<lines>[1-9]\d{0,5})"
-    r"(?=\s|$)[^\r\n|;&>]*$",
-    re.IGNORECASE,
-)
 FILE_CALCULATION_GUIDANCE = (
     "Use a bounded read of the same source to verify the columns and stored row labels. "
     "Read a small file in full, or verify the header and scan all matching rows in a larger file. "
@@ -657,11 +648,14 @@ def _terminal_result_has_calculation_values(result: Any, *, require_computation:
     if not isinstance(output, str) or not output.strip():
         return False
     command = str(result.get("command") or "").strip()
-    preview = FILE_LINE_PREVIEW_RE.fullmatch(command) or POWERSHELL_LINE_PREVIEW_RE.fullmatch(command)
+    preview = line_preview(command, result.get("shell"))
     if require_computation and (preview or TERMINAL_DIRECTORY_LIST_RE.fullmatch(command) or reviewed_file_read(result)):
         return False
     # A preview shorter than the requested limit reached the end of the file.
-    return preview is None or len(output.splitlines()) < int(preview.group("lines") or "10")
+    return preview is None or (
+        preview.path is not None and not result.get("stderr") and result.get("file_coverage") != "line limit reached"
+        and len(output.splitlines()) < preview.limit
+    )
 
 
 def _unverified_tool_deferral_reason(
@@ -9529,9 +9523,8 @@ class ConversationService:
                 listing_decision = bool(fallback_listing and source_step and not spoken_calculation)
                 if spoken_request and not listing_decision:
                     spoken_calculation_guidance = (
-                        " For local data, read the source before calculating if the fields or labels are unknown. "
-                        "Never guess column positions. Change files only on request. "
-                        "Give only the requested figures. Omit extra counts and intermediate values."
+                        " For local data, read the complete source once. Use actual headers and labels. "
+                        "Change files only on request. Give only the requested figures, without intermediate values."
                         if spoken_calculation and model_profile.provider == "ollama" else ""
                     )
                     procedure_guidance = (
@@ -9539,13 +9532,22 @@ class ConversationService:
                         "ordering and omissions, unless the user explicitly requests a different result."
                         if routing_metadata.get("reviewed_procedure") else ""
                     )
-                    messages.append(ModelMessage(role="system", name="spoken_reply", content=(
+                    # When a voice turn resumes after tool use, the receipts already
+                    # record the process. Keep the original decision and calculation cues
+                    # on first answers and calculations.
+                    voice_guidance = (
+                        "Answer in short spoken sentences. State only the requested outcome, including uncertainty. "
+                        "Skip the process and raw links unless asked. For decisions, give the decisive fact or "
+                        "calculation with units before the verdict. Honor the requested format."
+                        if current_tool_call_ids and not spoken_calculation else
                         "For a decision, start with the decisive fact or a short calculation with units. "
                         "Give the verdict last. Follow any requested wording, length or format first. "
                         "Speak naturally in short sentences. Give important names and places their own phrase. "
                         "For dictation, say the name, then 'spelled' and its verified spelling with "
                         "hyphen-separated letters and spaces between words. Include only requested items."
-                        + spoken_calculation_guidance + procedure_guidance)))
+                    )
+                    messages.append(ModelMessage(role="system", name="spoken_reply",
+                                                 content=voice_guidance + spoken_calculation_guidance + procedure_guidance))
                 if turn_memory_prompt:
                     messages.append(ModelMessage(role="system", name="turn_memory", content=turn_memory_prompt))
                 if named_entries:
@@ -9662,7 +9664,7 @@ class ConversationService:
                     and isinstance(item.content, dict) and item.content.get("tool_id") == "agency.browser.open"
                     for item in history
                 ) if linked_page_requested else False
-                guided_source_steps: set[str] = set()
+                linked_page_guided = False
                 repaired_source_steps: set[str] = set()
                 if (model_profile.provider == "ollama" and latest_terminal_result is not None and latest_user_text
                         and active_turn_id == f"turn:{latest_user_message_id}"
@@ -9714,6 +9716,7 @@ class ConversationService:
                             "Please check the data and try again."
                         )})
                     if report:
+                        report.present_table(messages, latest_terminal_result, current_tool_call_ids)
                         messages.append(ModelMessage(role="system", name="spoken_report", content=report.guidance))
                 if terminal_calculation_unverified and not terminal_calculation_required:
                     evidence_requirement = (
@@ -9790,17 +9793,15 @@ class ConversationService:
                         elif (isinstance(latest_terminal_result, dict) and latest_terminal_result.get("exit_code") == 0
                               and TERMINAL_DIRECTORY_LIST_RE.fullmatch(str(latest_terminal_result.get("command") or ""))):
                             linked_source_step = "file"
-                    if linked_source_step and linked_source_step not in guided_source_steps:
-                        guided_source_steps.add(linked_source_step)
-                        cue = (
-                            "The directory listing gives file names. If it identifies the requested file, propose a "
-                            "review of that file read before trying to find its link."
-                            if linked_source_step == "file" else
+                    # A listing is enough for the model to choose a read under normal review.
+                    # Supply the browser calling convention only once an actual URL is available.
+                    if linked_source_step == "page" and not linked_page_guided:
+                        linked_page_guided = True
+                        messages.append(ModelMessage(role="system", name="linked_source_evidence", content=(
                             "The user asked to consult a linked source. A successful terminal read returned a URL. "
                             "When it identifies the requested source, use agency_capability to call agency.browser.open "
                             "with the observed URL and read the result before answering. Follow normal review."
-                        )
-                        messages.append(ModelMessage(role="system", name="linked_source_evidence", content=cue))
+                        )))
                     if (file_ranking_requested and terminal_calculation_required and not terminal_calculation_unverified
                             and _terminal_result_has_calculation_values(latest_terminal_result, require_computation=True)):
                         source_reads = [result for result in terminal_results if reviewed_file_read(result) is not None]

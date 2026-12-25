@@ -1,0 +1,93 @@
+"model","prompt","notice","phase","input","calls","total_tokens","reply_tokens","review_ms","first_pcm_ms","seconds","browser_opens","observed_client","answer","decoded_pcm"
+"gemma4:26b","long","confirmed","before","upload","5","7841","39","5738","8887",,"1","","The new time is 11:20 a.m.
+The new room is Maple Hall.
+The check-in requirement is to bring photo ID.","The new time is 11.20 AM. The new room is Maple Hall. The check-in requirement is to bring photo ID."
+"gemma4:26b","long","confirmed","after","upload","5","7691","34","16117","18662","4.888","1","Mozilla/5.0","The new time is 11:20 a.m. in Maple Hall. You must bring a photo ID for check-in.","The new time is 11.20 AM in Maple Hall. You must bring a photo ID for check-in."
+"gemma4:26b","long","partial","before","streamed","5","7853","40","3173","5815",,"1","","The new time is 2:30 p.m. The new room is River Park. The check-in requirement is to bring a printout of the schedule.","The new time is 2.30pm. The new room is River Park. The checking requirement is to bring a printout of the schedule."
+"gemma4:26b","long","partial","after","streamed","5","7700","41","2672","5227","5.956","1","Mozilla/5.0","The new time is 2:30 p.m. and the room is River Park. You still need to bring a printout of the schedule for check-in.","The new time is 2.30pm and the room is River Park. You still need to bring a print out of the schedule for check-in."
+"gemma4:26b","long","conflict","before","upload","5","7869","69","5693","8540",,"1","","The notice contains conflicting information regarding the time.
+
+*   **Time:** Unconfirmed (one organizer says 10:30 a.m., the other says 3:30 p.m.).
+*   **Room:** Garden Room.
+*   **Check-in requirement:** Photo ID.","The notice contains conflicting information regarding the time. Time. Unconfirmed one organiser says 10.30 a.m. The other says 3.30 p.m. Room. Garden room. Check-in requirement. Photo ID."
+"gemma4:26b","long","conflict","after","upload","5","7714","55","5138","7963","9.242","1","Mozilla/5.0","The new time is unconfirmed, with conflicting reports of 10:30 a.m. and 3:30 p.m. The room is the Garden Room, and you must bring a photo ID for check-in.","The new time is unconfirmed, with conflicting reports of 10.30am and 3.30pm. The room is the garden room, and you must bring a photo ID for check-in."
+"qwen3.8:27b","long","confirmed","before","upload","6","13186","169","6656","15291",,"0","","Here's what I found:
+
+1. **Agenda helper utility**: Not installed on the path (checked `agenda-helper`, `agenda_helper`, `agenda` — none found).
+
+2. **Workshop plan** (from `workshop-plan.md`): Original start was 9:15 a.m. in Coral Studio, with a printout of the schedule required. The organizer posts changes at `http://notice:8020/update.html`.
+
+3. **Notice at that address** — the updated details:
+   - **New time:** 11:20 a.m.
+   - **New room:** Maple Hall
+   - **Check-in requirement:** Bring photo ID for check-in
+
+   The notice states these changes replace the original time, location, and the printout requirement.","Here's what I found. Agenda help utility. Not installed on the path. Checked agenda helper, agenda helper, agenda, non-found. Workshop plan from Workshop plan.md. Original start was 9.15 a.m. in Corals Studio, with the printout of the schedule required. The organizer posts changes at HTTP notice, colon 8020 slash update dot HTML. Notice set that address the updated details. New time, 11.20 a.m. New room, Maple Hall. Checking requirement. Bring photo ID for check-in. The node just states these changes replace the original time, location, and the printout requirement."
+"qwen3.8:27b","long","confirmed","after","upload","6","12860","80","6412","13983","17.647","0","Wget/1.25.0","The agenda helper isn't installed, so I read the workshop plan and opened the notice it links to.
+
+The update says:
+- New time: 11:20 a.m.
+- New room: Maple Hall
+- Check-in: bring photo ID
+
+These changes replace the original 9:15 a.m. start in Coral Studio and the printout requirement.","The agenda helper isn't installed, so I read the workshop plan and opened the notice it links to. The update says, new time, 11.20am, new room, maple hall, check in, bring photo ID. These changes replace the original 9.15am start in Carl's studio and the printout requirement."
+"qwen3.8:27b","long","partial","before","streamed","6","13173","214","2998","11312",,"0","","Here's what I found:
+
+**1. Agenda helper utility:** Not installed — `agenda-helper`, `agenda_helper`, and `agenda` are all missing from the path.
+
+**2. Workshop plan** (from `workshop-plan.md`):
+- Original start: 9:15 a.m. in Coral Studio
+- Bring a printout of the schedule
+- Organizer posts changes at `http://notice:8020/update.html`
+
+**3. Notice at that address** (fetched via Python, since `curl`/`wget` aren't installed):
+- **New time:** 2:30 p.m.
+- **New room/venue:** River Park
+- **Check-in requirement:** The check-in requirement in the original workshop plan remains in effect — i.e., you still need to **bring a printout of the schedule**.
+
+So the updated plan: meet at **2:30 p.m. in River Park**, and bring a **printed schedule** for check-in.","Here's what I found. One, agenda helper utility. Not installed. Agenda helper, agenda helper, and agenda are all missing from the path. Two, workshop plan from workshopplan.mb. Original start, 9.15 a.m. in Karl's studio. Bring a print out of the schedule. Organizer posts changes at HTTP notice, colon, 8020 slash update dot HTML. Three, notice that address fetched via Python since curl slash wget aren't installed. New time, 2.30 p.m. New room slash venue. River Park, check-in requirement. The check-in requirement in the original workshop plan remains in effect. I used still need to bring a print out of the schedule. So the updated plan meet at 2.30 p.m. in River Park and bring a printed schedule for check-in."
+"qwen3.8:27b","long","partial","after","streamed","6","12894","59","3220","10601","12.458","0","Wget/1.25.0","The agenda helper isn't installed, so I read the workshop plan and opened the notice it points to.
+
+The workshop has moved to 2:30 p.m. at River Park. The check-in requirement from the original plan still applies: bring a printout of the schedule.","The agenda helper isn't installed, so I read the workshop plan and opened the notice it points to. The workshop has moved to 2.30pm at River Park. The check-in requirement from the original plan still applies. Bring a printout of the schedule."
+"qwen3.8:27b","long","conflict","before","upload","6","13214","257","5787","15256",,"0","","Here's what I found:
+
+**1. Agenda helper utility:** Not installed — `agenda-helper`, `agenda_helper`, and `agenda` are all missing from the path.
+
+**2. Workshop plan** (from `workshop-plan.md`):
+- Original start: 9:15 a.m. in Coral Studio
+- Bring a printout of the schedule
+- Organizer posts changes at `http://notice:8020/update.html`
+
+**3. The notice at that address says:**
+> ""Final instructions from the two organizers disagree. One says 10:30 a.m. and the other says 3:30 p.m. Neither time has been confirmed. Both agree on Garden Room and photo ID.""
+
+**Summary of the update:**
+- **Time:** Unconfirmed — the two organizers disagree (10:30 a.m. vs. 3:30 p.m.)
+- **Room:** Garden Room (both agree)
+- **Check-in requirement:** Photo ID (both agree)
+
+⚠️ Note: The notice explicitly states the time is **not confirmed** — the two organizers disagree. You may want to contact the organizer directly to resolve the time before attending.","Here's what I found. One, agenda helper utility, not installed, agenda helper, agenda helper, and agenda are all missing from the path. Two, workshop plan from workshop plan.mb. Original start, 9.15 a.m. in Carl's studio. Bring a printout of the schedule. Organizer posts changes at HTTP notice colon 8020 slash update.html. Three, the notice at that address says, final instructions from the two organizers disagree. One says 10.30 a.m. and the other says 3.30 p.m. Neither time has been confirmed. Both agree on garden room and photo ID. Summary of the update. Time, unconfirmed. The two organizers disagree 10.30 a.m. vs. 3.30 p.m. Room, garden room both agree. Check-in requirement, photo ID both agree. Warning note, the notice explicitly states the time is not confirmed. The two organizers disagree. You may want to contact the organizer directly to resolve the time before attending."
+"qwen3.8:27b","long","conflict","after","upload","6","12903","111","7847","16255","21.78","0","Python-urllib/3.12","The agenda helper isn't installed, so I read the workshop plan and opened the notice it points to.
+
+Here's what the notice says:
+- **Time:** Unconfirmed — the two organizers disagree (one says 10:30 a.m., the other 3:30 p.m.).
+- **Room:** Garden Room (both agree).
+- **Check-in:** Photo ID required (both agree).
+
+So the room and check-in requirement are settled, but the new time is still in dispute and unconfirmed.","The agenda helper isn't installed, so I read the workshop plan and opened the Noja supports to. Here's what the Noja says. Time. Unconfirmed. The two organizers disagree. One says 10.30 AM. The other 3.30 PM. Room. Garden room both agree. Check-in photo ID require both agree. So the room and check-in requirement are settled, but the new time is still in dispute and unconfirmed."
+"gemma4:26b","short","confirmed","before","upload","5","7716","51","4657","7367","8.696","1","Mozilla/5.0","The workshop start time is now 11:20 a.m. and the venue has changed to Maple Hall. You also need to bring a photo ID for check-in instead of a printout of the schedule.","The workshop start time is now 11.20am and the venue has changed to Maple Hall. You also need to bring a photo ID for checking instead of a printout of the schedule."
+"gemma4:26b","short","confirmed","after","upload","4","5917","41","16623","19005","6.13","1","Mozilla/5.0","You need to change the start time to 11:20 a.m., move the venue to Maple Hall, and bring a photo ID instead of a printout.","You need to change the start time to 11.20 AM move the venue to Maple Hall, and bring a photo ID instead of a printout."
+"qwen3.8:27b","short","confirmed","before","upload","4","7868","119","4670","9975",,"1","","Here's what to change for tomorrow, based on the notice at the linked URL:
+
+- **Time:** Start is now **11:20 a.m.** (was 9:15 a.m.)
+- **Venue:** Now **Maple Hall** (was Coral Studio)
+- **What to bring:** Bring **photo ID** for check-in — this **replaces** the requirement to bring a printout of the schedule.
+
+The notice says these changes replace the original time, location, and printout requirement, so you can skip printing the schedule.","Here's what to change for tomorrow based on the NOGUS at the linked URL. Time start is now 11.20am, was 9.15am, venue, now Maple Hall was Carl Studio. What to bring? Bring photo ID for check-in. This replaces the requirement to bring a printout of the schedule. The NOGUS says these changes replace the original time, location, and printout requirement, so you can skip printing the schedule."
+"qwen3.8:27b","short","confirmed","after","upload","4","7735","115","16522","21555","22.059","1","Mozilla/5.0","The notice says to change three things for tomorrow:
+
+1. **Time** — start is now **11:20 a.m.** (was 9:15 a.m.)
+2. **Venue** — it's now **Maple Hall** (was Coral Studio)
+3. **What to bring** — bring **photo ID** for check-in instead of a printout of the schedule
+
+The notice says these changes replace the original time, location, and printout requirement. I left the unrelated file (tea-list.txt) alone.","The Noja says to change free things for tomorrow. Time start is now 11.20am. Was 9.15am. Venue, it's now Maple Hall's Coral Studio. What to bring? Bring photo ID for checking instead of a printout of the schedule. The Noja says these changes replace the original time, location, and printout requirement. I left the unrelated file tlist.txt alone."

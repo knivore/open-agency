@@ -82,6 +82,11 @@ def background_inference_active() -> bool:
     return _active_here(_BACKGROUND_INFERENCE)
 
 
+def voice_response_inference():
+    """Let background reviews and schedules yield while a voice reply is generating."""
+    return _track_current(_VOICE_FOLLOWUPS)
+
+
 async def run_background_inference(operation, *, interactive_active=conversation_turn_active):
     """Cancel only the model request when an interactive turn needs the runner."""
     if interactive_active():
@@ -121,7 +126,7 @@ async def run_when_foreground_idle(operation, *, check_running: Callable[[], Non
     loop = asyncio.get_running_loop()
     interrupted = False
     idle_since = None
-    with _track_current(_VOICE_FOLLOWUPS) if voice_followup else nullcontext():
+    with voice_response_inference() if voice_followup else nullcontext():
         while True:
             busy = foreground_busy()
             if busy:

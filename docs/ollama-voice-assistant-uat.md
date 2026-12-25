@@ -39,9 +39,14 @@ tokens, duplicated calls, and correct permission behavior. Repeat the comparison
 
 ## Five-phase harness goal
 
-**Paused at the owner's request.** The December 24 comparisons are bounded evaluations.
-The broader goal stays paused pending an explicit request to resume. Outstanding device
-tests, user acceptance and workflow checks remain open.
+**Paused for manual verification on December 24, 2026.** Start with the
+[short owner checklist](#owner-session-in-assistant). Leave the physical checks open
+until the owner confirms what they heard and which task ran. The latest
+[local voice and delegation trials](../evals/voice-file-coverage.md),
+[idle wake trials](../evals/companion-standby.md#waking-after-model-expiry),
+[hands-free browser corrections](../evals/delegated-corrections.md#final-check-before-manual-verification) and
+[two-source voice trials](../evals/voice-notices.md) used
+recorded inputs. Physical playback and owner sign-off remain open.
 
 JARVIS should solve unfamiliar everyday requests in ordinary language, including those
 that combine a correction, local evidence and a public source. The owner should not need
@@ -126,7 +131,21 @@ first request can still cost more if it forces extra calls. Compare full journey
   - [x] Reproduce oversized review requests on both local models. Confirm the installed
     retry behavior and test bounded evidence, citations and learning on synthetic runs.
     [Workflow review comparison](main-agent-capability-trials.md#keeping-workflow-reviews-within-local-context-2026-12-14)
-  - [ ] Verify the evidence budget on a newly captured installed run.
+  - [x] Verify the evidence budget on a newly captured installed run. Replay the December 24
+    failure from a read-only database session with both local models. Check supplied citations,
+    runner truncation and the block on learning from sampled evidence.
+    [Review budgets and measured cost](../evals/workflow-review-evidence.md)
+  - [x] Compare separate and grouped monitor reviews. Preserve complete evidence from each
+    included alert, the terminal review, different scopes, retries and active leases. Test
+    a completed workflow where only an earlier observation proves the result wrong.
+  - [ ] Compare the next live bursts of monitor findings with the replay. Count overlapping
+    jobs, partial diagnoses and interruptions during voice use.
+  - [x] Reconstruct the original oversized browser results. Include active tool schemas in
+    context estimates, keep tool calls paired with errors and retain a usable source link
+    under pressure. [Browser evidence replay](../evals/browser-evidence.md)
+  - [ ] Check a subsequent live research execution for repeated opens and actual prompt
+    usage. Verify recovery after four redundant rounds, accessible alternate sources and
+    a briefing grounded in opened pages. Keep delivery out of the replay.
   - [x] Compare quiet and concurrent voice latency with the same resident model and runner
     options. [Voice load comparison](main-agent-capability-trials.md#comparing-idle-gpus-and-spoken-approvals-2026-12-14)
 - [ ] Retest opening words and similar-sounding nouns with natural speech. Listen to the two
@@ -266,6 +285,11 @@ first request can still cost more if it forces extra calls. Compare full journey
     Account for recognition, runner preparation and speech generation separately. Confirm
     that standby memory and repeated rendering stay within the host's available resources.
     [Concurrent Piper trial](main-agent-capability-trials.md#preparing-four-public-phrases)
+  - [x] Trace a competing model load and measure actual browser audio separately from
+    response headers. Check a single delayed update, a result arriving during the update,
+    a fast reply and a reviewed correction with both Gemma 26B and Qwen 27B. Verify
+    screen-off Android emulator playback with and without the update.
+    [Runner timing and voice feedback](../evals/companion-standby.md#first-speech-after-a-model-switch)
   - [ ] Check first audible feedback, interruption and final playback on a physical device.
     Keep timing cold starts and repeated failures. Even after a successful GPU retry the
     final reply took about 18–23 seconds. Check other models and workloads before deployment.
@@ -394,7 +418,7 @@ first request can still cost more if it forces extra calls. Compare full journey
   the current description and 17/24 with complete skill addresses. The index saved
   11–21 initial tokens on affected requests. Only Qwen opened an indexed guide, on
   one refund problem. It repeated that success at the cost of two extra calls.
-  Keep both index variants in evaluation. The broader goal remains paused.
+  Keep both index variants in evaluation.
 - [x] Compare shorter gateway descriptions on both models. In the
   [December 24 evaluation](../evals/gateway-verification.md), each passed 8/10 with
   current help, 7/10 with the shortest help and 9/10 after clarifying lookup and
@@ -403,7 +427,7 @@ first request can still cost more if it forces extra calls. Compare full journey
 - [x] Test voluntary checks using installed skills and the terminal. Putting the
   same guidance near the active request increased Qwen's calculation attempts
   from five tasks to nine out of twelve. Gemma attempted none. Both passed all
-  four no-action controls. The goal remains paused.
+  four no-action controls.
 - [x] Test page numbers, bounds, group links and exact-ID status on fresh requests.
   [December 24 comparison](../evals/discovery-transfer.md) — both models passed
   10/14 catalog requests. Total catalog tokens fell 48% on Gemma and 55% on Qwen.
@@ -434,7 +458,7 @@ first request can still cost more if it forces extra calls. Compare full journey
 - [ ] Before rollout, test independent owner requests with multiple actions and
   a change in scope. Keep conflicting first sentences, incorrect margins and
   ambiguous required fields in the regression set. Measure tokens on both
-  models. The broader goal remains paused.
+  models.
 - [ ] Repeat with fresh owner requests, real paired audio and representative external sources.
   Measure recognition, audible output and execution separately before changing the default profile.
 
@@ -543,6 +567,19 @@ contracts so all three interface modes use the same permissions.
   its first decode, and complete a reviewed paired voice task after preparation. Check that the standby request
   contains no microphone audio and creates no turn.
   [Standby preparation trial](main-agent-capability-trials.md#preparing-ollama-when-hands-free-capture-opens-2026-12-14)
+  - [x] Verify paired browser startup with an authenticated, empty preparation request. Compare immediate
+    speech with 15 seconds of idle listening on Gemma 26B and Qwen 27B. Confirm that denied or abandoned
+    microphone startup sends nothing and a failed warm-up leaves the listener available.
+    [Paced timing comparison](../evals/companion-standby.md)
+  - [x] Run the browser wake detector, reviewed read and wake-free follow-up with recorded inputs. Check
+    the approval cue, each file receipt, the decoded audio, uninterrupted playback and microphone release.
+    [Browser evidence](../evals/companion-standby.md#browser-verification)
+  - [x] Observe actual runner expiry in paired Chromium with recorded speech. Verify silence sends no
+    microphone samples or turns, time the acknowledgement and final streams, transcribe the answer and
+    check mute releases the microphone. [Ten Gemma and Qwen trials](../evals/companion-standby.md#waking-after-model-expiry)
+  - [ ] Repeat after the local runner has expired during a real hands-free session. Time the first audible
+    feedback and final answer separately. Compare a request spoken immediately after activation with one
+    spoken after standby. Check battery use and model residency before changing any keep-alive policy.
 - [x] Stall the primary model on a paired turn, let the configured local backup continue, and verify the spoken
   answer against the same reviewed source. Check the recovery reason in the conversation audit and verify that
   Stop cancels the primary attempt before a backup call. [Backup model trial](main-agent-capability-trials.md#recovering-a-stalled-voice-request-on-the-configured-backup-model-2026-12-13)
@@ -654,6 +691,11 @@ contracts so all three interface modes use the same permissions.
   - [x] Lose both Android recording receipts after the backend saves the turn. Retry from the app and
     notification and verify the same recording ID and turn, one terminal review, and one verified result.
     [Android recording retry trial](main-agent-capability-trials.md#recovering-a-lost-android-recording-receipt-2026-12-13)
+  - [x] Drop the paired browser's receipt after a Stop and replacement are saved. Hold the browser
+    offline for four seconds and check that the automatic retry waits for connectivity. Drop both
+    receipts in a separate run and retry after the revised workflow completes. Verify one replacement,
+    its spoken result and a fresh question on the same pairing.
+    [Browser receipt recovery](../evals/delegated-corrections.md#a-lost-recording-receipt)
   - [x] Revoke an open companion microphone connection while it is idle and while PCM frames are arriving.
     Verify that the revoked connection closes, uncommitted audio creates no turn, and another paired device
     keeps access. Revoke after a turn has been saved and before its receipt is sent, and verify that the owner
@@ -1196,6 +1238,11 @@ GPU trials when both are available.
   [Fresh local voice setup evidence](main-agent-capability-trials.md#fresh-local-voice-setup-on-windows-2026-12-12)
 - [x] Prove the backend audio-to-reply path with synthetic audio, local speech providers, and a real Ollama model.
   Record which parts still need a human voice and browser trial. [Recorded voice evidence](main-agent-capability-trials.md#recorded-voice-api-trial-on-windows-2026-12-08)
+  - [x] Repeat recorded WAV and paired PCM requests on Gemma 26B and Qwen 27B. Verify the approval audio,
+    a fresh receipt after a change, reordered columns, invalid data and the transcribed reply. Confirm
+    rejection and Stop prevent execution. [File and audio checks](../evals/voice-file-coverage.md)
+  - [ ] Repeat on unfamiliar owner files, including one too large to read into context. Check the
+    selected rows and quantities against the source and time the first audible feedback separately.
 - [x] Connect the chat microphone and audio attachments to the recorded voice API. In a browser fixture, verify the
   transcript, automatic playback, playback controls, and typed recovery in the same conversation.
   [Recorded chat evidence](main-agent-capability-trials.md#recorded-voice-in-assistant-chat-on-windows-2026-12-08)
@@ -1273,6 +1320,10 @@ GPU trials when both are available.
     the first request. Verify the second review remains available, the result stays silent while another request
     is selected, and the selected reply plays on demand.
     [Paired overlap trial](main-agent-capability-trials.md#overlapping-requests-in-the-paired-companion-2026-12-13)
+  - [x] Change the selected request after a wake, before the microphone confirms speech. Verify
+    that buffered speech cannot send Stop to the newly selected review. Confirm the next wake
+    targets that review and a stale wake opens no connection in the paired browser.
+    [Switching requests during a wake](../evals/delegated-corrections.md#switching-requests-during-a-wake)
 - [x] Run a terminal task during live voice with synthetic Windows input. Hear acknowledgement and the review request,
   approve the command, and verify that chat starts playback of a progress update and the verified result.
   [Spoken progress trial](main-agent-capability-trials.md#spoken-progress-for-long-turns-on-windows-2026-12-08)
@@ -1301,6 +1352,10 @@ GPU trials when both are available.
   without starting another run. [Late workflow outcome evidence](main-agent-capability-trials.md#late-workflow-outcome-playback-on-windows-2026-12-12)
 - [ ] Verify the owner's microphone timing and retry behavior on their network. Include a fresh utterance after a
   dropout and rejoining a conversation from a new browser session.
+  - [x] Exercise automatic retry, manual retry after a long outage, discard, mute, hiding the
+    page and forgetting the pairing while waiting. Check that the browser cannot submit the old
+    recording automatically after the wait has been cancelled.
+    [Playback and retry tests](../tests/voice_companion_playback.test.mjs)
 - [ ] Measure the time from end of speech to the first audible response and to the verified result. Review those
   timings with the owner on their actual mic, speakers, and selected local model.
 
@@ -1331,8 +1386,28 @@ GPU trials when both are available.
     Replay both saved replies through paired PCM and WAV. Verify the new time, room, and check-in requirement
     while preserving the conversation's saved text.
     [Practical voice comparison](main-agent-capability-trials.md#comparing-daily-reasoning-on-practical-voice-work-2026-12-14)
+  - [x] Compare Gemma 26B and Qwen 27B on confirmed, partial and conflicting updates with the
+    same recorded request. Check that a missing utility leads to a scoped read, the unchanged
+    requirement comes from the plan and a disputed time stays unconfirmed in text and speech.
+    [Results and token costs](../evals/voice-notices.md#measured-results)
+  - [x] Remove the premature file reminder and check that an explicit request for a linked
+    source still results in one managed read after the plan supplies the URL. Keep normal file
+    review and verify both models can provide the exact URL or command when asked.
+    [Linked read trials](../evals/voice-notices.md#when-to-guide-a-linked-read)
+  - [x] Compare streamed and saved playback for the same nine answers before and after pausing
+    for a parenthetical aside. Check words as well as identical audio samples across formats.
+    [Speech replay evidence](../evals/voice-notices.md#separating-names-in-speech)
+  - [ ] Listen on the paired device for the current and previous venues. Include Birch Gate and
+    Cedar Hall to distinguish recognition errors from what the owner can actually hear.
 - [x] Complete a public research request using capability discovery and a sequence of existing operations. Verify
   the model follows an extracted link and uses both the observed destination and the destination's published content.
+  - [x] Run the native workflow with a 461-link directory, read the linked notice and check the
+    exact answer and URL against separate receipts. Compare repeated opens and model cost on
+    both local models. [Controlled notice lookups](../evals/browser-evidence.md#fresh-notice-lookups)
+  - [x] Start from an unavailable bookmark, navigate the public visitor site and check that a
+    shortened page still gives the reader its exact title and final URL. Compare what happens
+    when a satisfied tool reminder stays in the prompt.
+    [Live recovery trial](../evals/browser-evidence.md#live-visitor-site-and-handoff)
 - [x] Inject a recoverable browser failure and verify the agent retries the authorized read and completes the
   original research request. [Research and recovery evidence](main-agent-capability-trials.md#multi-page-research-and-browser-recovery-on-windows-2026-12-08)
 - [x] Recover when local Ollama names the equipped operation directly and sends the gateway's argument
@@ -1433,6 +1508,18 @@ GPU trials when both are available.
   - [x] Compare simultaneous and sequential recognition on the same mixed correction.
     Verify both checks agree, playback survives an aside, and only the corrected task runs.
     [Timing and controls](main-agent-capability-trials.md#checking-a-mixed-voice-correction-in-parallel-2026-12-21)
+  - [x] Recover a correction when transcription includes the opening sentence of the spoken
+    review. Check the playback waveform, the full instruction, the intended listener and the
+    active review. Test that a background review yields to a voice-launched model call.
+    [Recorded corrections and negative controls](../evals/delegated-corrections.md)
+  - [x] Verify that a delegated agent receives a mirrored instruction once, keeps distinct
+    instructions and can still ask for more evidence. Compare the same receipts on both
+    models before changing the prompt. [Evidence replay](../evals/delegated-corrections.md#reusing-the-evidence-already-in-the-turn)
+  - [x] Use the real browser wake detector and recorded microphone input on Gemma 26B and Qwen
+    27B. Check an aside, both directions of a workflow correction, a separate Stop during
+    active review audio, the two levels of cancellation and the decoded outcome. Time the
+    browser source stop and server acceptance separately.
+    [Browser interruption trials](../evals/delegated-corrections.md#hands-free-browser-interruptions)
   - [ ] Measure the pause and correction on the owner's speakers and microphone.
     Note whether speech cuts out during an aside and which words the transcript missed.
 - [x] Run an isolated workflow with a scoped snapshot of the configured Main Agent, a saved caller identity,
@@ -1440,6 +1527,12 @@ GPU trials when both are available.
   [Workflow briefing evidence](main-agent-capability-trials.md#scoped-main-agent-workflow-briefing-on-windows-2026-12-08)
 - [x] Consume the research result in a downstream briefing step and verify that the final output carries the
   verified finding and evidence URL.
+- [x] Bind the reader's copied fields to one successful receipt, then verify the reporter's dependency input.
+  Mix a title and a URL from separate reads. Check that the answer can be corrected without repeating
+  an action and that a second mismatch fails. Keep explicit failures on the failure path.
+  [Reader and reporter evidence](../evals/browser-evidence.md#live-visitor-site-and-handoff)
+- [ ] Repeat with an owner-selected research task that requires interpreting multiple sources.
+  Check relevance and unsupported conclusions separately from exact fields. Keep delivery out of the trial.
 - [x] Require the native downstream briefing to preserve values from a declared Main Agent task. Verify the
   exact title and source URL with Qwen and Gemma. Replay an omitted title and a changed source URL, and
   verify the repair retains the single browser receipt.
@@ -1463,6 +1556,9 @@ GPU trials when both are available.
     read a guide and verify the caller's file through separately approved commands. Reject a handoff that
     cites only the guide. Confirm the spoken result, cancellation and stale review behavior.
     [Cross-model recovery](main-agent-capability-trials.md#reviewed-recovery-across-models-2026-12-21)
+  - [x] Isolate recovery from wake detection with a typed launch. Test both model families with a missing
+    utility, an authorized procedure directory and a tool-free downstream step. Verify that the spoken
+    completion agrees with the requested source. [Recovery and handoff](../evals/voice-file-coverage.md#workflow-recovery)
   - [x] Recover a spoken wake and workflow correction obscured by the review cue. Test the paired
     connection and the desktop preview-to-upload path on the daily profile. Reject a mismatched
     Stop target, verify retry identity and listen for the replacement's result.
@@ -1605,12 +1701,29 @@ Use [Assistant](http://127.0.0.1:3000/assistant) on the Windows workstation afte
 Main Agent shows the daily local Ollama model. Run the speech checks with the microphone, speakers, browser,
 and network you normally use.
 
-For a quick first pass, enable voice, allow microphone access and follow the listening cue.
-Say “Hey Jarvis” and ask for five ways to spend a rainy afternoon. While the answer plays,
-say “Sarah, could you close the door?” Speech should continue. Then say “Hey Jarvis, pause
-the explanation.” Check that it goes quiet. Ask a new question and listen for an audible
-answer. If anything fails, note what you said, the transcript, whether audio played and
-the approximate delay. End live voice before replaying any reference audio.
+Use a fresh chat and one microphone at a time. On the paired device, select
+**Enable hands-free** and use its configured wake name. Keep the browser visible.
+For a screen-off check, use the Android app.
+
+- [ ] Say “Hey Jarvis”, wait for the cue, then ask “What is six times seven?”
+  Hear **42** and check that only one question appears. Ask “And plus eight?”
+  during the follow-up window. Listen for **50** without a second wake.
+- [ ] Ask for five rainy-day activities. While the answer plays, say “Sarah, could
+  you close the door?” The answer should continue. Say “Hey Jarvis, pause the
+  explanation.” Check that speech stops and another question still works.
+- [ ] Ask for the terminal's operating system. If a review opens, leave it pending
+  and say “Hey Jarvis, stop. Instead, use the terminal to tell me its working
+  directory.” Check that the old review closes. Review only the read-only
+  replacement and compare the spoken path with the command result. If no review
+  opened, leave the cancellation check open.
+- [ ] If **Retry recording** appears after a disconnect, select it once after
+  reconnecting. Check for one saved request, one result and no repeated action.
+- [ ] Mute the microphone. Check that the device stops listening. In Assistant,
+  send a recorded voice message and confirm the saved reply plays aloud.
+
+Record the device, model, words spoken, transcript, first sound, final answer and
+any unexpected action. A fast reply can skip the receipt. A paired companion may
+give one waiting update on a slow turn. End live voice before playing reference audio.
 
 | Check | Try it in Assistant | Pass condition |
 | --- | --- | --- |

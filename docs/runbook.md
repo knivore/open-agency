@@ -192,10 +192,18 @@ share the load. When background inference is active in the same backend process,
 in place. The existing foreground priority applies once a voice turn is accepted. Ollama controls how long the
 runner stays resident. Set `voice_preload` to `false` in a model profile's parameters to skip automatic preparation.
 
-When hands-free capture opens in Assistant, the browser also requests preparation before the first utterance.
+When hands-free capture opens in Assistant or the paired web companion, the browser requests preparation before
+the first utterance.
 Ollama evaluates one token from a fixed local prompt. The standby microphone remains on the device while the
 runner prepares. Ollama gets up to three minutes for preparation, or the profile's request timeout if it is
 longer. An accepted voice turn still has its configured reply deadline and backup policy.
+
+The paired web companion also checks the local runner at an idle wake. The empty, authenticated
+`POST /conversations/voice/prepare?conversation_id=…&standby=false` starts the same check as the first
+audio frame. It can reload an expired model even if the speaker never follows the wake phrase with a
+request. The wake alone sends no microphone samples and creates no conversation message. There is no
+periodic refresh. Follow-ups and speech during playback skip the extra request. Restart the backend
+with the matching web assets when upgrading so that it recognizes the capture flag.
 
 To load a runner in advance, start Ollama on the host and send an empty chat request. Match the model name,
 `num_gpu`, and `num_ctx` to the active profile. The example uses the Windows 9B CPU acceptance profile.
@@ -344,14 +352,28 @@ Creative Commons Attribution-NonCommercial-ShareAlike 4.0 license. [openWakeWord
 
 Pair the companion from Assistant and open the companion page over HTTPS on the device. Select **Enable
 hands-free** and grant microphone access. Say “Hey” followed by the displayed name, wait for **Listening for your request**, then speak.
-After the reply finishes playing, ask a follow-up within ten seconds. Repeat the wake phrase during playback to cut
-the audio, then say “Stop” to stop the originating turn. **Mute microphone** or leaving the page releases
+After the reply finishes playing, ask a follow-up within ten seconds. During playback, a wake opens the microphone
+window while speech continues. Say “Stop” to stop the originating turn, or ask JARVIS to pause the explanation
+to quiet playback while work continues. If you switch requests before starting to speak, wake JARVIS again.
+**Mute microphone** or leaving the page releases
 the microphone. The browser disarms when the page goes into the background, so return to the page and re-enable
 hands-free mode. [Companion voice API](frontend-api.md#companion-microphone-stream)
+
+In the paired browser and Android app, a fast answer can play immediately. If the request is
+still pending after 650 ms, the companion says “Request received.” After 12 more seconds of
+silence following that receipt, it can say “I'm still waiting for an update” once. This means
+the companion is waiting for the first result. Check the transcript or approval before repeating
+the request. A reply, review, Stop or request change cancels the pending reminder.
 
 If the transcript shows the wrong file while a terminal command awaits approval, wake the companion
 and say “Stop and read the schedule instead.” Check the new command in Assistant. The original review
 closes, and the new request needs its own review. Say “Stop” by itself to cancel without replacing it.
+
+After a dropped connection, keep the companion open. If the browser reports it is offline, the companion
+waits up to 12 seconds for connectivity before using its remaining retry. Muting hands-free input or hiding
+the page during that wait cancels the automatic retry. Choose **Retry recording** to resend the same recording
+and recover its saved result. Speaking the request again creates a new recording. **Discard recording** removes
+the local copy. A request that reached the server can still be running, so check Assistant before repeating it.
 
 If a short name sounds unclear, use **Spell reply** in Assistant's voice controls or on the companion.
 The same saved reply plays letter by letter with phonetic cues. **Play reply** returns to normal speech.

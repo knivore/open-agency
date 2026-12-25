@@ -52,7 +52,7 @@ def observe_overlap(*, references=None):
 
 
 def _live(client, path, owner, device, audio, timing, *, stop_target=None, recording_id=None, on_waiting=None,
-          overlap_message_id=None, wake_detected=False):
+          overlap_message_id=None, wake_detected=False, paced=False):
     pcm = subprocess.run(
         ["ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
         input=audio, capture_output=True, check=True,
@@ -60,9 +60,15 @@ def _live(client, path, owner, device, audio, timing, *, stop_target=None, recor
     with client.websocket_connect(path + "/voice/input", headers=device) as socket:
         if socket.receive_json()["type"] != "ready":
             raise RuntimeError("Voice input unavailable")
+        capture = time.monotonic()
         for offset in range(0, len(pcm), 6400):
-            socket.send_bytes(pcm[offset:offset + 6400])
+            frame = pcm[offset:offset + 6400]
+            if paced:
+                deadline = capture + (offset + len(frame)) / 32000  # 16 kHz mono PCM16
+                time.sleep(max(0, deadline - time.monotonic()))
+            socket.send_bytes(frame)
         timing["committed_at"] = time.monotonic()
+        timing["capture_ms"] = round(1000 * (timing["committed_at"] - capture))
         commit = {"type": "commit", "recording_id": recording_id or str(uuid4()), "language": "en"}
         if overlap_message_id:
             commit["overlap_message_id"] = overlap_message_id
