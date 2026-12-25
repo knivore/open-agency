@@ -2,17 +2,19 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import unittest
 from unittest.mock import MagicMock, patch
 
 import httpx
 
 from app.browser_runtime.client import BrowserRuntimeClient
-from app.browser_runtime.model_result import browser_result_for_model
+from app.browser_runtime.model_result import browser_result_for_model, excerpt_browser_page
 from app.core.outbound_http import validate_outbound_http_url
 from app.api.context import create_test_api_context
 from app.domain import AgentDefinition, ModelProfileDefinition
 from app.llm.ollama import OllamaModelClient
+from app.llm.base import ModelMessage
 from app.tools.definitions import build_tool_catalog_specs
 from app.tools.implementations.browser import open_browser, screenshot_and_analyse
 
@@ -211,6 +213,39 @@ class BrowserOpenToolTests(unittest.TestCase):
                 self.assertEqual(result["retryable"], status_code == 503)
                 self.assertEqual(result["Error Message"], result["error"])
                 self.assertNotIn("retryable", interactive)
+
+    def test_repeated_error_references_only_an_identical_prior_browser_failure(self):
+        failure = {"version": "agency.browser.v1", "status": "error", "message": "No access",
+                   "requested_url": "https://example.test/", "timings": {"total_ms": 70},
+                   "diagnostics": {"status": 403}, "interactive": False}
+        previous = ModelMessage(role="tool", name="browser", tool_call_id="first", content=json.dumps(failure))
+        again = {**failure, "timings": {"total_ms": 90}}
+        def render(value):
+            return browser_result_for_model(value, history=[previous], tool_name="browser")
+        self.assertEqual(render(again), {"status": "error", "requested_url": failure["requested_url"],
+                                         "message": "No access", "timings": again["timings"],
+                                         "same_result_as_tool_call_id": "first"})
+        self.assertEqual(json.loads(previous.content), failure)
+        for changes in ({"diagnostics": {"status": 503}}, {"status": "human_action_required"},
+                        {"interactive": 0}, {"requested_url": "https://example.test/another"}):
+            changed = {**again, **changes}
+            self.assertIs(render(changed), changed)
+        previous.name = "another"
+        self.assertIs(render(again), again)
+        previous.name = "browser"
+        previous.role = "user"
+        self.assertIs(render(again), again)
+
+    def test_page_excerpt_can_keep_a_short_relevant_anchor_amid_long_unrelated_links(self):
+        links = [{"url": f"https://example.test/{i}", "text": f"Community announcements and updates {i}"}
+                 for i in range(120)]
+        target = {"url": "https://example.test/p", "text": "Piers"}
+        links.append(target)
+        result = {"extraction": {"text": "Visitor calendar " * 300, "links": links}}
+        short = json.loads(excerpt_browser_page(result, 1000, query="Which piers are closed?"))["extraction"]
+        self.assertIn(target, short["links"])
+        self.assertLess(len(short["links"]), len(links))
+        self.assertTrue(short["truncated"])
 
     def test_model_browser_result_keeps_links_and_receipt_remains_complete(self):
         receipt = {

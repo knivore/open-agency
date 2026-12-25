@@ -1,3 +1,10 @@
+def reports_failure(payload: dict) -> bool:
+    """Use the same explicit failure signals for routing and evidence validation."""
+    status = str(payload.get("status") or "").strip().lower()
+    return (status in {"blocked", "cancelled", "canceled", "error", "failed", "failure", "incomplete", "stopped"}
+            or any(payload.get(key) is False for key in ("completed_normally", "ok", "success")))
+
+
 class NativeRuntimeError(Exception):
     """Base error for the native workflow runtime."""
 

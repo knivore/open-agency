@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain import TaskDefinition
+from app.runtime.native.errors import reports_failure
 from app.runtime.native.state import NativeExecutionState
 from app.services.agent_tools import SYSTEM_COMMAND_RUN_TOOL_ID
 from app.tools.file_read_evidence import missing_file_from_read, reviewed_file_read, reviewed_read_path
@@ -28,6 +29,60 @@ def required_tool_ids(task: TaskDefinition) -> list[str]:
 def missing_required_tool_ids(task: TaskDefinition, state: NativeExecutionState) -> list[str]:
     attempted = {str(row.get("tool_id") or "") for row in state.task_tool_results.get(task.id, [])}
     return [tool_id for tool_id in required_tool_ids(task) if tool_id not in attempted]
+
+
+class ToolEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, str_min_length=1)
+
+    tool_id: str
+    fields: dict[str, str] = Field(min_length=1)
+
+    def instruction(self) -> str:
+        mapping = ", ".join(f"{field} from {key}" for field, key in self.fields.items())
+        return f"Copy exactly from the same successful '{self.tool_id}' result: {mapping}."
+
+
+def tool_evidence_rule(task: TaskDefinition) -> ToolEvidence | None:
+    if "required_tool_evidence" not in task.metadata:
+        return None
+    rule = ToolEvidence.model_validate(task.metadata["required_tool_evidence"])
+    if rule.tool_id not in required_tool_ids(task):
+        raise ValueError("Tool evidence must name a tool in required_tool_ids.")
+    statuses = task.metadata.get("required_tool_success_statuses")
+    allowed = statuses.get(rule.tool_id) if isinstance(statuses, dict) else None
+    if not isinstance(allowed, list) or not allowed or any(
+        not isinstance(s, str) or s.strip().lower() in {"", "denied", "human_action_required"}
+        or reports_failure({"status": s})
+        for s in allowed
+    ):
+        raise ValueError("Tool evidence requires explicit success statuses for the named tool.")
+    properties = task.output_schema.get("properties")
+    if (task.output_schema.get("type") != "object" or not isinstance(properties, dict) or any(
+        not isinstance(properties.get(key), dict) or properties[key].get("type") != "string"
+        for key in rule.fields
+    )):
+        raise ValueError("Tool evidence must map declared string output fields to result keys.")
+    return rule
+
+
+def tool_evidence_error(task: TaskDefinition, state: NativeExecutionState, output: Any) -> str | None:
+    """Compare the entire claim with one recorded result, never a union of different calls."""
+    rule = tool_evidence_rule(task)
+    if rule is None or (isinstance(output, dict) and reports_failure(output)):
+        return None
+    allowed = {s.strip().lower() for s in task.metadata["required_tool_success_statuses"][rule.tool_id]}
+    for item in state.task_tool_results.get(task.id, []):
+        receipt = item.get("result")
+        if (item.get("tool_id") != rule.tool_id or not isinstance(receipt, dict) or reports_failure(receipt)
+                or str(receipt.get("status") or "").strip().lower() not in allowed):
+            continue
+        if isinstance(output, dict) and all(
+            isinstance(output.get(field), str) and output[field].strip() and output[field] == receipt.get(key)
+            for field, key in rule.fields.items()
+        ):
+            return None
+    # Never inject a receipt into a repair prompt or handoff through an error.
+    return rule.instruction()
 
 
 class TerminalReadEvidence(BaseModel):

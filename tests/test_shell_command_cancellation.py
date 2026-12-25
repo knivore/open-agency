@@ -16,6 +16,7 @@ from app.runtime.native.errors import ExecutionCancelledError, ToolExecutionErro
 from app.tools.cli_discovery import list_builtin_tool_definitions
 from app.tools.executors.base import ToolExecutionContext
 from app.tools.executors.shell_command import ShellCommandToolExecutor
+from app.tools.file_read_evidence import reviewed_file_read, reviewed_read_path
 from app.tools.registry import ToolRegistry
 from app.tools.runtime.executor import ToolRuntimeExecutor
 
@@ -55,6 +56,58 @@ class ShellModeTests(unittest.TestCase):
 
 
 class TerminalHostTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preview_coverage_is_measured_before_normalizing_blank_lines(self):
+        from app.services.conversations.core import _terminal_result_has_calculation_values
+
+        with tempfile.TemporaryDirectory(prefix="agency-preview-") as directory:
+            tool = next(t for t in list_builtin_tool_definitions() if t.id == "agency.command.run")
+            tool = tool.model_copy(update={"security": tool.security.model_copy(update={"allowed_paths": [directory]})})
+            path = Path(directory) / "two words.csv"
+            mode, command = (("powershell", "Get-Content -LiteralPath 'two words.csv' -TotalCount 3")
+                             if os.name == "nt" else ("bash", "head -n 3 'two words.csv'"))
+            for suffix in (b"", b"Elm,7\n", b"\nPine,3\n"):
+                with self.subTest(suffix=suffix):
+                    path.write_bytes(b"team,score\nOak,1\n" + suffix)
+                    result = await ShellCommandToolExecutor().aexecute(
+                        tool, {"mode": mode, "command": command, "cwd": directory},
+                        ToolExecutionContext(execution_id="preview"),
+                    )
+                    self.assertEqual(result["exit_code"], 0, result["stderr"])
+                    self.assertEqual(result["file_coverage"], "line limit reached" if suffix else "entire file")
+                    self.assertEqual(reviewed_read_path(result), None if suffix else path.resolve().as_posix())
+                    self.assertEqual(_terminal_result_has_calculation_values(result), not suffix)
+                    self.assertFalse(_terminal_result_has_calculation_values(result, require_computation=True))
+
+    def test_preview_needs_complete_receipt_and_one_literal_path(self):
+        receipt = {"exit_code": 0, "file_coverage": "entire file", "stdout": "row\nvalue"}
+        for shell, command in (("bash", "head -- 'one file'"), ("sh", "tail -n3 'one file'"),
+                               ("pwsh", "Get-Content -LiteralPath 'one file' -Tail 3"),
+                               ("powershell", "Get-Content -TotalCount 3 -LiteralPath 'one file'")):
+            with self.subTest(command=command):
+                result = dict(receipt, command=command, shell=shell)
+                self.assertEqual(reviewed_read_path(result), "one file")
+                for change in ({"exit_code": 1}, {"truncated": True}, {"stderr": "error"}, {"shell": "cmd"},
+                               {"file_coverage": None}, {"stdout": "row\n" * 10}, {"stdout": ""}):
+                    self.assertIsNone(reviewed_file_read({**result, **change}))
+        quoted = "Get-Content -LiteralPath 'one -TotalCount 7 file'"
+        self.assertEqual(reviewed_read_path(dict(receipt, command=quoted)), "one -TotalCount 7 file")
+        for command in ("head *.csv", "head -n 2 a.csv", "tail $x", "head a b", "tail a | head",
+                        "Get-Content $name -Head 3",
+                        "Get-Content -LiteralPath a -Tail 3; echo a"):
+            with self.subTest(command=command):
+                self.assertIsNone(reviewed_file_read(dict(receipt, command=command)))
+
+    def test_powershell_file_lists_are_not_one_reviewed_source(self):
+        receipt = dict(exit_code=0, stdout="first\nsecond", shell="pwsh", file_coverage="entire file")
+        for command in ("Get-Content -LiteralPath a.csv,b.csv", "cat a.csv,b.csv",
+                        "Get-Content -LiteralPath a.csv,b.csv -TotalCount 3",
+                        "Get-Content -Tail 3 -LiteralPath a.csv,b.csv"):
+            with self.subTest(command=command):
+                self.assertIsNone(reviewed_file_read(dict(receipt, command=command)))
+                quoted = command.replace("a.csv,b.csv", "'a.csv,b.csv'")
+                self.assertEqual(reviewed_read_path(dict(receipt, command=quoted)), "a.csv,b.csv")
+        self.assertEqual(reviewed_read_path(dict(receipt, command="cat a.csv,b.csv", shell="bash")), "a.csv,b.csv")
+
     async def test_host_shell_composes_file_operations_and_pipeline(self):
         with tempfile.TemporaryDirectory(prefix="agency-terminal-") as directory:
             root = Path(directory)

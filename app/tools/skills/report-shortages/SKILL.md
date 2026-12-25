@@ -22,6 +22,6 @@ metadata:
     - items that are missing and how many are missing
 ---
 
-Use the current receipt and match columns by header. For duplicate names, blank or invalid quantities, say only 'I cannot verify [name] because [reason].' Omit all numbers in that case.
+Match the current receipt's columns by header. For duplicate names, blank or invalid quantities, say only 'I cannot verify [name] because [reason].' Omit numbers in that case.
 
-Otherwise subtract available from required for each item. Keep exact decimals without rounding. Skip zero and negative results. Say only positive differences as 'For [name], you need [difference] more.' If none are positive say 'Nothing is short.' Omit the source counts and all other commentary.
+Keep only rows where `required > available`. For each, calculate `required - available` without rounding. Say only 'For [name], you need [difference] more.' If no rows qualify, say 'Nothing is short.'

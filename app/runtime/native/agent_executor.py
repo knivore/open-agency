@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from dataclasses import asdict
 from jsonschema import ValidationError as JSONSchemaValidationError, validate
 from typing import Any, Awaitable, Callable, Dict, List, Tuple
@@ -51,10 +52,10 @@ from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import NativeExecutionState, record_graph_context_working_set_entry
 from app.runtime.native.tool_evidence import (
     missing_required_tool_ids, required_tool_ids, required_tool_result_error,
-    terminal_read_evidence_rule, terminal_read_for_model,
+    terminal_read_evidence_rule, terminal_read_for_model, tool_evidence_error, tool_evidence_rule,
 )
 from app.runtime.native.tool_executor import ToolExecutor
-from app.services.conversation_turn_control import SCHEDULED_INFERENCE
+from app.services.conversation_turn_control import SCHEDULED_INFERENCE, voice_response_inference
 from app.tools.consolidation import build_tool_payload, resolve_action_call
 
 MemoryPromptBuilder = Callable[
@@ -183,13 +184,15 @@ def _task_runtime_context(
         if key in _RUNTIME_WORKFLOW_METADATA_KEYS
     }
     dependency_outputs = state.dependency_outputs(workflow, task) if task.depends_on_task_ids else {}
-    if not task.metadata and not workflow_metadata and not dependency_outputs:
+    # The receipt mapping already appears in the tool requirement instruction.
+    task_metadata = {key: value for key, value in task.metadata.items() if key != "required_tool_evidence"}
+    if not task_metadata and not workflow_metadata and not dependency_outputs:
         return {}
     return {
         "workflow_id": workflow.id,
         "execution_id": execution.id,
         "task_id": task.id,
-        "task_metadata": task.metadata,
+        "task_metadata": task_metadata,
         "workflow_metadata": workflow_metadata,
         "dependency_outputs": dependency_outputs,
     }
@@ -221,15 +224,17 @@ def _model_message_from_payload(payload: dict[str, Any]) -> ModelMessage:
     )
 
 
-def _tool_requirement_prompt(task: TaskDefinition) -> str:
+def _tool_requirement_prompt(task: TaskDefinition, *, satisfied: bool = False) -> str:
     required_tools = required_tool_ids(task)
     terminal_read = terminal_read_evidence_rule(task)
+    evidence = tool_evidence_rule(task)
     if not required_tools:
         return ""
-    prompt = (
-        f"Required tool calls before the final answer: {', '.join(required_tools)}. "
-        "Use actual tool results as evidence and carry any requested artifact reference from the tool result."
-    )
+    if satisfied and terminal_read:
+        return evidence.instruction() if evidence else "Required tool calls completed."
+    prompt = "" if satisfied else f"Required tool calls before the final answer: {', '.join(required_tools)}. "
+    prompt += (evidence.instruction() if evidence else
+               "Use actual tool results as evidence and carry any requested artifact reference from the tool result.")
     if terminal_read:
         prompt += (
             "\nUse a direct cat or Get-Content -LiteralPath command for the final verified file read. "
@@ -239,6 +244,23 @@ def _tool_requirement_prompt(task: TaskDefinition) -> str:
         if terminal_read.input_path_field:
             prompt += f" Only the file at input '{terminal_read.input_path_field}' qualifies."
     return prompt
+
+
+def _retire_tool_reminder(task: TaskDefinition, state: NativeExecutionState,
+                          system: ModelMessage, *, verified_read: bool) -> None:
+    if not verified_read:
+        # An attempt alone proves nothing. A source-bound file read needs the
+        # requested file, even if a different command already succeeded.
+        statuses = task.metadata.get("required_tool_success_statuses")
+        if not isinstance(statuses, dict) or "required_terminal_read_evidence" in task.metadata:
+            return
+        required = required_tool_ids(task)
+        if not required or not all(isinstance(statuses.get(key), list) and statuses[key] for key in required):
+            return
+    reminder = _tool_requirement_prompt(task)
+    if (system.role == "system" and isinstance(system.content, str) and system.content.endswith(reminder)
+            and not required_tool_result_error(task, state)):
+        system.content = system.content.removesuffix(reminder) + _tool_requirement_prompt(task, satisfied=True)
 
 
 def _graph_context_prompt_for_task(
@@ -358,10 +380,12 @@ class AgentExecutor:
             execution_input: Dict[str, Any],
             state: NativeExecutionState,
     ) -> List[ModelMessage]:
+        # AgentDefinition mirrors a lone prompt into both legacy fields.
+        instructions = agent.instructions if agent.instructions != agent.system_prompt else None
         system_parts = [
             agent.system_prompt or "",
             f"Role: {agent.role}" if agent.role else "",
-            f"Instructions: {agent.instructions}" if agent.instructions else "",
+            f"Instructions: {instructions}" if instructions else "",
             f"Backstory: {agent.backstory}" if agent.backstory else "",
             task.instructions or "",
             f"Expected output: {task.expected_output}" if task.expected_output else "",
@@ -884,6 +908,7 @@ class AgentExecutor:
             iteration: int,
             model_request_id: str,
             reason: str,
+            tool_payload: list[dict[str, Any]] | None = None,
             extra_payload: dict[str, Any] | None = None,
             extra_metadata: dict[str, Any] | None = None,
             extra_metrics: dict[str, Any] | None = None,
@@ -938,6 +963,7 @@ class AgentExecutor:
                 compacted_messages,
                 model_profile=profile,
                 reserved_completion_tokens=profile.max_tokens,
+                tools=tool_payload,
             )
             if reason != "context_health_threshold" or not compaction_result.record.reason:
                 compaction_result.record.reason = reason
@@ -1109,21 +1135,24 @@ class AgentExecutor:
             # Pause still occurs at a workflow checkpoint. Stop can also abandon in-flight inference.
             priority = SCHEDULED_INFERENCE.set((lambda: self._assert_not_cancelled(state)) if scheduled else None)
             try:
+                voice = execution.metadata.get("conversation_voice_origin") is True
                 voice_timeout = (
                     model_client.local_voice_timeout()
-                    if isinstance(model_client, FallbackModelClient)
-                    and execution.metadata.get("conversation_voice_origin") is True else None
+                    if voice and isinstance(model_client, FallbackModelClient) else None
                 )
                 voice_options = {"primary_voice_timeout": voice_timeout} if voice_timeout is not None else {}
                 if voice_options and (preferred := state.voice_model_fallbacks.get(profile.id)):
                     voice_options["preferred_voice_fallback"] = preferred
-                return await model_client.agenerate_text(
-                    messages,
-                    temperature=profile.temperature,
-                    max_tokens=profile.max_tokens,
-                    tools=model_tools,
-                    **voice_options,
-                )
+                # A delegated voice task can outlive its chat turn. Never hold
+                # priority through human approval, tool execution or other waits.
+                with voice_response_inference() if voice and not scheduled else nullcontext():
+                    return await model_client.agenerate_text(
+                        messages,
+                        temperature=profile.temperature,
+                        max_tokens=profile.max_tokens,
+                        tools=model_tools,
+                        **voice_options,
+                    )
             finally:
                 SCHEDULED_INFERENCE.reset(priority)
         return await asyncio.to_thread(
@@ -1208,6 +1237,7 @@ class AgentExecutor:
             context_health: ContextHealth,
             budget_statuses: list[TokenBudgetStatus],
             iteration: int,
+            tool_payload: list[dict[str, Any]] | None = None,
             start_index: int = 0,
             first_context_already_persisted: bool = False,
     ) -> List[ModelMessage]:
@@ -1270,6 +1300,7 @@ class AgentExecutor:
                         [*messages, graph_context_message],
                         model_profile=profile,
                         reserved_completion_tokens=profile.max_tokens,
+                        tools=tool_payload,
                     )
                     if projected_health.status in {"critical", "overflow"}:
                         await emitter.emit(
@@ -1333,16 +1364,15 @@ class AgentExecutor:
             tool_id = resolved_tool.id if resolved_tool is not None else tool_call.name
             state.task_tool_results.setdefault(task.id, []).append({"tool_id": tool_id, "result": tool_result})
             read_result = terminal_read_for_model(task, tool_id, tool_result, execution.input_payload)
-            model_result = read_result if read_result is not None else browser_result_for_model(tool_result)
-            if read_result is not None and not required_tool_result_error(task, state):
-                # Retire only our generated reminder. Keep the task instructions,
-                # tool access and raw receipts intact for any further work.
-                reminder = _tool_requirement_prompt(task)
-                system = messages[0]
-                if system.role == "system" and isinstance(system.content, str) and system.content.endswith(reminder):
-                    system.content = system.content.removesuffix(reminder) + "Required tool calls completed."
+            model_result = read_result if read_result is not None else browser_result_for_model(
+                tool_result, history=messages, tool_name=tool_call.name)
+            # Keep the actual task, receipt mapping, grants and evidence available for further work.
+            _retire_tool_reminder(task, state, messages[0], verified_read=read_result is not None)
+            # References to a prior call only make sense in the paired transcript.
+            linked = isinstance(model_result, dict) and "same_result_as_tool_call_id" in model_result
+            memory_result = tool_result if linked else model_result
             state.memory_entries.append(
-                {"tool_name": tool_call.name, "arguments": tool_call.arguments, "output": model_result}
+                {"tool_name": tool_call.name, "arguments": tool_call.arguments, "output": memory_result}
             )
             messages.append(
                 ModelMessage(
@@ -1436,6 +1466,7 @@ class AgentExecutor:
                 messages,
                 model_profile=profile,
                 reserved_completion_tokens=profile.max_tokens,
+                tools=tool_payload,
             )
             messages = await self._execute_tool_calls(
                 workflow=workflow,
@@ -1447,6 +1478,7 @@ class AgentExecutor:
                 emitter=emitter,
                 messages=messages,
                 tool_calls=resumed_tool_calls,
+                tool_payload=tool_payload,
                 context_health=resumed_context_health,
                 budget_statuses=[],
                 iteration=resumed_iteration,
@@ -1459,19 +1491,29 @@ class AgentExecutor:
             finalization_grace = resumed_iteration == max_iterations
 
         # Allow one tool-free finalization turn after the ordinary loop uses its
-        # last iteration for a tool call, plus one schema-only repair turn.
+        # last iteration for a tool call, plus one output repair turn.
         # Neither turn receives tools, preventing follow-up formatting or finalization
         # from replaying side effects.
-        for iteration in range(first_iteration, max_iterations + 2):
+        for iteration in range(first_iteration, max_iterations + 3):
+            if iteration > max_iterations + 1 and not structured_output_repair:
+                break
             if iteration > max_iterations and not structured_output_repair and not finalization_grace:
                 break
             self._assert_not_interrupted(state)
             model_request_id = str(uuid4())
             log_prompts = bool(workflow.metadata.get("log_prompts", True))
+            active_tools = [] if structured_output_repair or finalization_grace else tool_payload
+            if finalization_grace and not finalization_prompt_added:
+                messages.append(
+                    ModelMessage(role="user",
+                                 content="The tool budget is exhausted. Write the final structured output now; do not call any tools.")
+                )
+                finalization_prompt_added = True
             context_health = estimate_context_health(
                 messages,
                 model_profile=profile,
                 reserved_completion_tokens=profile.max_tokens,
+                tools=active_tools,
             )
             await self._record_context_health(
                 agent=agent,
@@ -1499,15 +1541,9 @@ class AgentExecutor:
                     iteration=iteration,
                     model_request_id=model_request_id,
                     reason="context_health_threshold",
+                    tool_payload=active_tools,
                     failure_reason="compaction_failed",
                 )
-
-            if finalization_grace and not finalization_prompt_added:
-                messages.append(
-                    ModelMessage(role="user",
-                                 content="The tool budget is exhausted. Write the final structured output now; do not call any tools.")
-                )
-                finalization_prompt_added = True
             try:
                 response = await self._request_model_response(
                     agent=agent,
@@ -1518,7 +1554,7 @@ class AgentExecutor:
                     state=state,
                     emitter=emitter,
                     messages=messages,
-                    tool_payload=[] if structured_output_repair or finalization_grace else tool_payload,
+                    tool_payload=active_tools,
                     context_health=context_health,
                     iteration=iteration,
                     model_request_id=model_request_id,
@@ -1561,6 +1597,7 @@ class AgentExecutor:
                     iteration=iteration,
                     model_request_id=model_request_id,
                     reason="context_length_error",
+                    tool_payload=active_tools,
                     extra_payload={"model_error": str(exc)},
                     extra_metadata={"model_error": str(exc)},
                     failure_reason="context_length_compaction_failed",
@@ -1576,7 +1613,7 @@ class AgentExecutor:
                     state=state,
                     emitter=emitter,
                     messages=messages,
-                    tool_payload=[] if structured_output_repair or finalization_grace else tool_payload,
+                    tool_payload=active_tools,
                     context_health=context_health,
                     iteration=iteration,
                     model_request_id=model_request_id,
@@ -1749,6 +1786,8 @@ class AgentExecutor:
             )
 
             if response.tool_calls:
+                if structured_output_repair:
+                    raise ToolExecutionError("A tool call during output correction was rejected without execution.")
                 if finalization_grace:
                     raise MaxIterationsReachedError(f"Max iterations reached for task '{task.id}'")
                 normalized_tool_calls = [
@@ -1770,7 +1809,7 @@ class AgentExecutor:
                         ],
                     )
                 )
-                if iteration >= max_iterations and not structured_output_repair:
+                if iteration >= max_iterations:
                     finalization_grace = True
                 if response.content:
                     await emitter.emit(
@@ -1791,6 +1830,7 @@ class AgentExecutor:
                     emitter=emitter,
                     messages=messages,
                     tool_calls=normalized_tool_calls,
+                    tool_payload=active_tools,
                     context_health=context_health,
                     budget_statuses=budget_statuses,
                     iteration=iteration,
@@ -1812,6 +1852,7 @@ class AgentExecutor:
                         iteration=iteration,
                         model_request_id=model_request_id,
                         allow_compaction=True,
+                        tool_payload=active_tools,
                     )
                 continue
             if response.content:
@@ -1845,18 +1886,19 @@ class AgentExecutor:
                     continue
 
             try:
-                return _structured_model_output(response.content, task.output_schema), messages
+                output = _structured_model_output(response.content, task.output_schema)
             except (JSONSchemaValidationError, json.JSONDecodeError) as exc:
                 if structured_output_repair:
                     raise
-                messages.append(
-                    ModelMessage(
-                        role="user",
-                        content=_structured_output_repair_message(task.output_schema, exc),
-                    )
-                )
-                structured_output_repair = True
-                continue
+                correction = _structured_output_repair_message(task.output_schema, exc)
+            else:
+                # Share the existing tool-free repair turn. The engine independently
+                # verifies the final output before any downstream task can use it.
+                correction = tool_evidence_error(task, state, output)
+                if not correction or structured_output_repair or required_tool_result_error(task, state):
+                    return output, messages
+            messages.append(ModelMessage(role="user", content=correction))
+            structured_output_repair = True
 
         raise MaxIterationsReachedError(f"Max iterations reached for task '{task.id}'")
 
@@ -1878,6 +1920,7 @@ class AgentExecutor:
             iteration: int,
             model_request_id: str,
             allow_compaction: bool,
+            tool_payload: list[dict[str, Any]] | None = None,
     ) -> List[ModelMessage]:
         exceeded = next((item for item in budget_statuses if item.status == "exceeded"), None)
         if exceeded is None or token_budget_policy is None or token_budget_policy.action == "warn_only":
@@ -1911,6 +1954,7 @@ class AgentExecutor:
             iteration=iteration,
             model_request_id=model_request_id,
             reason="budget_exceeded",
+            tool_payload=tool_payload,
             extra_payload={
                 "budget": exceeded.model_dump(mode="json"),
                 "policy": token_budget_policy.model_dump(mode="json"),

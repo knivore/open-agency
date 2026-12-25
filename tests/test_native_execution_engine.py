@@ -626,6 +626,50 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, ExecutionStatus.CANCELLED)
         self.assertEqual(result.output_payload["node_outputs"], {})
 
+    async def test_spoken_workflow_model_call_yields_the_runner_from_a_background_review(self):
+        from app.services.conversation_turn_control import (
+            BackgroundInferenceDeferred, conversation_turn_active, run_background_inference,
+        )
+
+        started, released = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def review():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                released.set()
+
+        class Worker(FakeModelClient):
+            async def agenerate_text(self, messages, **kwargs):
+                calls.append(conversation_turn_active())
+                if calls[-1]:
+                    await asyncio.wait_for(released.wait(), timeout=2)
+                return ModelResponse(content="Finished", provider="fake", model="fake-model")
+
+        self.model_registry.register("fake", Worker)
+        workflow = self._agent_node_workflow()
+        await self.runtime_registry.register_workflow(workflow)
+        background = asyncio.create_task(run_background_inference(review))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2)
+            for voice in (False, True):
+                execution = await self.runtime_registry.create_execution(
+                    workflow.id, {}, {"type": "conversation", "created_by": "owner"}, conversation_voice_origin=voice,
+                )
+                result = await self.runtime_registry.start_execution(execution.id)
+                self.assertEqual(result.status, ExecutionStatus.COMPLETED, result.error)
+                self.assertFalse(conversation_turn_active())
+                self.assertEqual(released.is_set(), voice)
+            with self.assertRaises(BackgroundInferenceDeferred):
+                await background
+            self.assertEqual(calls, [False, True])
+            self.assertEqual(await run_background_inference(lambda: asyncio.sleep(0, result="resumed")), "resumed")
+        finally:
+            background.cancel()
+            await asyncio.gather(background, return_exceptions=True)
+
     async def test_voice_execution_prefers_its_backup_after_approval_and_on_the_next_task(self):
         from app.runtime.native.approvals import ApprovalManager
 
@@ -1129,6 +1173,103 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
                 }}]
                 self.assertIsNone(required_tool_result_error(task, state))
 
+    def test_reminder_retires_only_after_all_declared_successes_and_keeps_field_mapping(self):
+        from app.llm.base import ModelMessage
+        from app.runtime.native.agent_executor import _retire_tool_reminder, _tool_requirement_prompt
+
+        task = TaskDefinition(
+            id="read", name="Read", description="Check the location.",
+            output_schema={"type": "object", "properties": {"source": {"type": "string"}}},
+            metadata={"required_tool_ids": ["index", "lookup"],
+                      "required_tool_success_statuses": {"index": ["ready"], "lookup": ["ok"]},
+                      "required_tool_evidence": {"tool_id": "lookup", "fields": {"source": "location"}}},
+        )
+        state = NativeExecutionState(execution_id="run", workflow_id="workflow")
+        results = state.task_tool_results.setdefault(task.id, [])
+        initial = "Read both sources. " + _tool_requirement_prompt(task)
+        system = ModelMessage(role="system", content=initial)
+        for tool, status in (("lookup", "error"), ("index", "ready")):
+            results.append({"tool_id": tool, "result": {"status": status}})
+            _retire_tool_reminder(task, state, system, verified_read=False)
+            self.assertEqual(system.content, initial)
+        results.append({"tool_id": "lookup", "result": {"status": "ok", "location": "A"}})
+        _retire_tool_reminder(task, state, system, verified_read=False)
+        self.assertTrue(system.content.startswith("Read both sources. "))
+        self.assertNotIn("Required tool calls before", system.content)
+        self.assertIn("source from location", system.content)
+        del task.metadata["required_tool_success_statuses"]["index"]
+        system.content = initial
+        _retire_tool_reminder(task, state, system, verified_read=False)
+        self.assertEqual(system.content, initial)
+
+    def test_evidence_requires_one_successful_receipt_in_the_right_task(self):
+        from app.runtime.native.tool_evidence import tool_evidence_error
+
+        task = TaskDefinition(
+            id="read", name="Read", description="Check a source",
+            output_schema={"type": "object", "properties": {k: {"type": "string"} for k in ("source", "value")}},
+            metadata={"required_tool_ids": ["lookup"], "required_tool_success_statuses": {"lookup": ["ok"]},
+                      "required_tool_evidence": {"tool_id": "lookup", "fields": {"source": "id", "value": "name"}}},
+        )
+        state = NativeExecutionState(execution_id="run", workflow_id="workflow")
+        correct = {"status": "ok", "id": "private-a", "name": "North"}
+        mixed = {**correct, "name": "South"}
+        state.task_tool_results = {
+            "other": [{"tool_id": "lookup", "result": mixed}],
+            "read": [{"tool_id": "lookup", "result": correct},
+                     {"tool_id": "lookup", "result": {**mixed, "id": "private-b"}},
+                     {"tool_id": "lookup", "result": {**mixed, "status": "error"}},
+                     {"tool_id": "lookup", "result": {**mixed, "ok": False}},
+                     {"tool_id": "lookup", "result": {**mixed, "name": "  "}},
+                     {"tool_id": "other", "result": mixed}],
+        }
+        self.assertIsNone(tool_evidence_error(task, state, {"source": "private-a", "value": "North"}))
+        for claim in (None, {}, {"value": "North"}, {"source": "made-up", "value": "North"},
+                      {"source": "private-a", "value": "South"}, {"source": "private-a", "value": "  "},
+                      {"source": "private-a", "value": "North "}):
+            with self.subTest(claim=claim):
+                error = tool_evidence_error(task, state, claim)
+                self.assertIn("same successful", error)
+                self.assertNotIn("private", error)
+                self.assertNotIn("North", error)
+        del task.metadata["required_tool_evidence"]
+        self.assertIsNone(tool_evidence_error(task, state, {}))
+
+    async def test_mismatched_result_gets_only_one_tool_free_correction_before_handoff(self):
+        from app.tools.cli_discovery import list_builtin_tool_definitions
+
+        tool = next(t for t in list_builtin_tool_definitions() if t.id == "agency.browser.open")
+        workflow = self._workflow(tool=tool, max_iterations=1)
+        task = workflow.task_definitions[0]
+        task.output_schema = {"type": "object", "properties": {"answer": {"type": "string"}}}
+        task.metadata.update(required_tool_ids=[tool.id], required_tool_success_statuses={tool.id: ["ok"]},
+                             required_tool_evidence={"tool_id": tool.id, "fields": {"answer": "title"}})
+        await self.runtime_registry.register_workflow(workflow)
+        action = ModelResponse(content=None, tool_calls=[
+            ModelToolCall(id="open", name=tool.name, arguments={"url": "https://example.org/"})])
+        right, wrong = '{"answer":"Our library"}', '{"answer":"My library"}'
+        for attempts, expected in (([right], ExecutionStatus.COMPLETED),
+                                   (['{"status":"incomplete"}'], ExecutionStatus.FAILED),
+                                   ([wrong, right], ExecutionStatus.COMPLETED),
+                                   ([wrong, wrong], ExecutionStatus.FAILED),
+                                   ([wrong, action], ExecutionStatus.FAILED)):
+            with self.subTest(attempts=attempts):
+                client = ScriptedModelClient(self.profile, None, [action, *attempts])
+                self.model_registry.register("fake", lambda profile, env: client)
+                execute = AsyncMock(return_value={"status": "ok", "title": "Our library"})
+                self.engine.agent_executor.tool_executor.execute = execute
+                execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+                result = await self.runtime_registry.start_execution(execution.id)
+                self.assertEqual(result.status, expected, result.error)
+                execute.assert_awaited_once()
+                self.assertEqual(client.calls, 1 + len(attempts))
+                if len(attempts) == 2:
+                    self.assertFalse(client.last_tools)
+                if attempts == [wrong, wrong]:
+                    self.assertIn("same successful", result.error)
+                if attempts == [wrong, action]:
+                    self.assertIn("rejected without execution", result.error)
+
     def test_terminal_read_can_be_bound_to_the_requested_input_across_recovery(self):
         from app.runtime.native.tool_evidence import (
             terminal_read_evidence_rule, terminal_read_for_model, terminal_read_output_error,
@@ -1157,6 +1298,13 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(other=other):
                 self.assertIsNone(terminal_read_for_model(task, command, target, other))
                 self.assertIsNotNone(terminal_read_output_error(task, state, output, other))
+        target.update(command="head -n 2 venue", shell="bash", file_coverage="entire file")
+        self.assertIsNotNone(terminal_read_for_model(task, command, target, requested))
+        self.assertIsNone(terminal_read_output_error(task, state, output, requested))
+        target["file_coverage"] = "line limit reached"
+        self.assertIsNone(terminal_read_for_model(task, command, target, requested))
+        self.assertIsNotNone(terminal_read_output_error(task, state, output, requested))
+        del target["file_coverage"]
         target.update(cwd="C:/uat", command="Get-Content -LiteralPath 'venue'", shell="powershell")
         windows = {"file": r"C:\uat\venue"}
         self.assertIsNone(terminal_read_output_error(task, state, {**output, "source": "C:/uat/venue"}, windows))
@@ -1288,6 +1436,27 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         runtime_context = payload["runtime_context"]
         self.assertEqual(runtime_context["workflow_metadata"]["discord_delivery"]["channel_id"], "channel-123")
         self.assertEqual(runtime_context["task_metadata"]["delivery_target"]["provider"], "discord")
+
+    async def test_agent_prompt_aliases_do_not_repeat_or_hide_instructions(self):
+        workflow = self._agent_node_workflow()
+        task = TaskDefinition(id="read", name="Read", description="Read", instructions="Keep task detail.")
+        execution = SimpleNamespace(id="prompt-fields")
+        state = NativeExecutionState(execution_id=execution.id, workflow_id=workflow.id)
+        for fields in (
+            {"instructions": "Agent policy."},
+            {"system_prompt": "Agent policy."},
+            {"system_prompt": "Agent policy.", "instructions": "Additional guidance."},
+        ):
+            with self.subTest(fields=fields):
+                agent = AgentDefinition(name="Reader", role="Reviewer", **fields)
+                system, _ = await self.engine.agent_executor._build_messages(
+                    workflow, task, agent, execution, {}, state
+                )
+                self.assertEqual(system.content.count("Agent policy."), 1)
+                self.assertIn("Role: Reviewer", system.content)
+                self.assertIn("Keep task detail.", system.content)
+                if len(fields) == 2:
+                    self.assertIn("Instructions: Additional guidance.", system.content)
 
     async def test_explicit_dependencies_appear_once_in_structured_task_input(self):
         workflow = self._agent_node_workflow()
@@ -3239,7 +3408,11 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         governance = updated.metadata["runtime_governance"]
         self.assertEqual(governance["token_usage"]["total"]["total_tokens"], 25)
         self.assertEqual(governance["token_usage"]["by_agent"]["agent-1"]["total_tokens"], 25)
-        self.assertEqual(governance["context_health"]["last"]["status"], "normal")
+        from app.runtime.governance.context_health import estimate_text_tokens
+        health = governance["context_health"]["last"]
+        # The unused tool still takes space in the model request.
+        self.assertEqual(health["status"], "warning")
+        self.assertLess(health["estimated_total_context_tokens"] - estimate_text_tokens(FakeModelClient.last_tools), 70)
 
     async def test_native_runtime_fails_when_token_budget_policy_requests_failure(self):
         self.model_registry.register(

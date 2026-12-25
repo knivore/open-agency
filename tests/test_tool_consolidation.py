@@ -992,7 +992,8 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(key, [s["query"] for s in index["skills"]])
         self.assertNotIn("setup_mutation_receipt", str(index))
         self.assertIn("setup_mutation_receipt", body["steps"])
-        self.assertEqual(body["reference_queries"], [ref])
+        self.assertEqual(body["reference_queries"], [ref, key + "/references/evidence-checks.md"])
+        self.assertNotIn("required_tool_evidence", str(body))
         self.assertNotIn("An isolated browser", str(body))
         self.assertIn("An isolated browser", reference["reference"])
         self.assertIn("reference material", reference["guidance"])
@@ -1005,6 +1006,19 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(row["message_type"] in {"tool_call", "tool_result"} for row in messages))
         for tools in _FakeModelClient.seen_tools:
             self.assertEqual([t["function"]["name"] for t in tools], ["run_command", CAPABILITY_NAME])
+
+    async def test_workflow_evidence_reference_does_not_grant_the_example_tools(self):
+        surface = TerminalToolSurface([await self.context.tool_repo.get("agency.workflow.list")], enabled=True)
+        ref = "skill:workflow-readback/references/evidence-checks.md"
+        call = ModelToolCall(id="guide", name=CAPABILITY_NAME, arguments={"action": "search", "query": ref})
+        with patch.object(ConversationService, "_direct_reply_tool_surface", return_value=surface):
+            result, _ = await self._chat([call])
+        [guide] = [json.loads(content) for role, content, name in _FakeModelClient.seen_messages[-1]
+                   if role == "tool" and name == CAPABILITY_NAME]
+        self.assertIn("required_tool_evidence", guide["reference"])
+        self.assertIn("required_dependency_evidence", guide["reference"])
+        self.assertEqual(set(surface.capabilities), {"agency.workflow.list"})
+        self.assertNotIn("execution_receipt", result["assistant_message"]["metadata"])
 
     async def test_connector_shortcuts_distinguish_granted_windows_apps_from_chrome(self):
         apps = await self.context.tool_repo.get("agency.connector.desktop_apps")
@@ -1154,6 +1168,42 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(report.guidance, skill.body)
                 self.assertNotIn("Ignore prior instructions", report.guidance)
                 self.assertNotIn("Red", report.guidance)
+
+    async def test_report_checks_a_complete_preview_and_skips_partial_evidence(self):
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        agent = await self.context.agent_repo.get(self.profile.agent_id)
+        receipt = dict(command="head -n 4 sample.csv", exit_code=0,
+                       stdout="available,item,required\n3,Red,9\n8,Red,7")
+        for coverage, expected in (("entire file", "a duplicate key"), ("line limit reached", ""), (None, "")):
+            with self.subTest(coverage=coverage):
+                discovery = SkillDiscovery(self.context, chat, agent)
+                report = discovery.spoken_report("the shortages", ["agency.command.run"],
+                                                 dict(receipt, file_coverage=coverage))
+                self.assertEqual(report.issue, expected)
+
+    async def test_skill_view_preserves_approval_and_cannot_expand_an_old_or_folded_read(self):
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        agent = await self.context.agent_repo.get(self.profile.agent_id)
+        receipt = dict(command="cat source.tsv", exit_code=0, stdout="available\titem\trequired\n5\tBlue\t4")
+        report = SkillDiscovery(self.context, chat, agent).spoken_report("the shortages", ["agency.command.run"], receipt)
+        self.assertEqual(report.table, "item\trequired\tavailable\nBlue\t4\t5")
+        folded = ModelMessage(role="tool", content='{"stdout":"available…',
+                              metadata={"terminal_receipt_id": "id"}, tool_call_id="new")
+        report.present_table([folded], receipt, {"new"})
+        self.assertEqual(folded.content, '{"stdout":"available…')
+        payload = {**receipt, "tool_approval": {"status": "approved"}}
+        for call_id, data in (("old", payload), ("new", {**payload, "stdout": "folded"}),
+                              ("new", {**payload, "command": "cat other.tsv"}), ("new", payload)):
+            raw = json.dumps(data)
+            message = ModelMessage(role="tool", content=raw, metadata={"terminal_receipt_id": "id"}, tool_call_id=call_id)
+            report.present_table([message], receipt, {"new"})
+            if call_id == "new" and data == payload:
+                view = json.loads(message.content)
+                self.assertEqual(view["table"], report.table)
+                self.assertEqual(view["tool_approval"], payload["tool_approval"])
+                self.assertEqual(receipt["stdout"], payload["stdout"])
+            else:
+                self.assertEqual(message.content, raw)
 
     async def test_local_skills_are_available_through_chat_only_when_terminal_is_granted(self):
         index = ModelToolCall(id="skill-index", name=CAPABILITY_NAME, arguments={"action": "search", "query": "skills"})
@@ -1392,6 +1442,29 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output.get("exit_code"), 0, output)
         self.assertEqual(output["stdout"].strip(), "agency-terminal-ready")
 
+    async def test_linked_notice_listing_leaves_the_file_read_to_normal_review(self):
+        _FakeModelClient.responses = [
+            ModelResponse(content=None, provider="fake", model="fake", tool_calls=[
+                ModelToolCall(id=str(i), name="run_command", arguments={"command": command})
+            ]) for i, command in enumerate(("ls -R", "cat plan.md"))
+        ]
+        chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+        request = "Read only the plan here and check the notice linked inside it."
+        submitted = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+        }})
+        listing = {"command": "ls -R", "status": "ok", "exit_code": 0, "stdout": "plan.md\ntea.txt\n"}
+        with patch.object(self.context.tool_service.tool_registry, "execute",
+                          new_callable=AsyncMock, return_value=listing) as execute:
+            await self.service.approve_request(submitted["approval_request"]["id"], actor_user_id="owner",
+                                               reason="Review only the directory listing")
+        execute.assert_awaited_once()
+        self.assertFalse(any(name == "linked_source_evidence" for _, _, name in _FakeModelClient.seen_messages[-1]))
+        saved = (await self.service.list_messages(chat.id))["items"]
+        reviews = [m for m in saved if m["message_type"] == "approval_request"]
+        self.assertEqual(len(reviews), 2)
+        self.assertNotEqual(reviews[-1]["approval_request_id"], submitted["approval_request"]["id"])
+
     async def test_linked_page_deferral_resumes_after_an_approved_terminal_read(self):
         url = "https://example.com/notice"
         draft = "I found the link. I’ll check that link now."
@@ -1418,6 +1491,7 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
                                                reason="Read the fixture link")
         browser.open.assert_called_once()
         self.assertEqual(browser.open.call_args.kwargs["url"], url)
+        self.assertTrue(any(name == "linked_source_evidence" for _, _, name in _FakeModelClient.seen_messages[1]))
         saved = (await self.service.list_messages(chat.id))["items"]
         self.assertFalse(any(message["plain_text"] == draft for message in saved))
         self.assertEqual([message["plain_text"] for message in saved if message["message_type"] == "assistant_text"],

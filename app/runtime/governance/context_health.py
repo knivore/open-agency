@@ -8,6 +8,7 @@ from app.llm.base import ModelMessage
 
 ESTIMATE_METHOD = "plain_text_chars_div_4_with_message_overhead"
 ESTIMATOR_VERSION = "v2"
+CRITICAL_CONTEXT_RATIO = 0.85
 
 
 def _json_dump(value: Any) -> str:
@@ -76,7 +77,7 @@ def context_usage_status(usage_ratio: float | None) -> str:
         return "unknown"
     if usage_ratio >= 1:
         return "overflow"
-    if usage_ratio >= 0.85:
+    if usage_ratio >= CRITICAL_CONTEXT_RATIO:
         return "critical"
     if usage_ratio >= 0.70:
         return "warning"

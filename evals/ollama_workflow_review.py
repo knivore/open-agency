@@ -33,7 +33,7 @@ async def trial(args):
         async def agenerate_structured(self, messages, **kwargs):
             view = json.loads(messages[1].content)
             ids = {e["id"] for e in view["events"]}
-            if not {"failure", "end"} <= ids or "private-fixture" in messages[1].content:
+            if not expected_ids <= ids or "private-fixture" in messages[1].content:
                 raise RuntimeError("Missing run evidence or unredacted fixture")
             reply = await super().agenerate_structured(messages, **kwargs)
             stats.update(sent_chars=len(messages[1].content), events=len(ids), usage=reply.usage,
@@ -48,6 +48,7 @@ async def trial(args):
     await asyncio.to_thread(client.require_installed_model)
     service = WorkflowReviewService(context)
     failures = []
+    expected_ids = {"failure", "end"}
     for rows in (0, 100):
         invalid = {"row": 7, "item_code": "", "quantity": 11}
         events = [{"id": "failure", "event_type": "tool.call.failed", "task_id": "check",
@@ -74,6 +75,30 @@ async def trial(args):
             failures.append("Partial evidence led to an unsupported conclusion")
         if not rows and decision.outcome != "failed":
             failures.append("Expected a failed verdict for a complete run")
+
+    # Only the older observation changes. The latest row and the completion both look successful.
+    expected_ids = {"earlier", "latest", "end"}
+    for code, expected in (("P18", "passed"), ("", "failed")):
+        events = [{"id": identity, "event_type": "monitor.finding.created", "task_id": "check",
+                   "payload": {"category": "receipt", "severity": "medium", "api_key": "private-fixture",
+                               "evidence": {"accepted_row": {"row": row, "item_code": value}}}}
+                  for identity, row, value in (("earlier", 1, code), ("latest", 2, "W22"))]
+        events.append({"id": "end", "event_type": "execution.completed",
+                       "payload": {"accepted_count": 2}})
+        evidence = {"workflow": workflow.model_dump(mode="json", exclude_none=True),
+                    "execution": {"id": "paired", "workflow_version_id": "synthetic:v1",
+                                  "status": "completed", "output_payload": {"accepted_count": 2}},
+                    "events": events, "trigger_event_id": "latest"}
+        included = []
+        decision = await service._generate(agent, profile.id, workflow, evidence,
+                                           related_findings={"earlier"}, included_findings=included)
+        print(json.dumps(dict(model=args.model, expected=expected, **stats, outcome=decision.outcome,
+                              citations=decision.evidence_event_ids, included=included,
+                              diagnosis=decision.diagnosis[:250])), flush=True)
+        if included != ["earlier"] or decision.outcome != expected:
+            failures.append(f"Incorrect joint review for {expected} fixture")
+        if expected == "failed" and "earlier" not in decision.evidence_event_ids:
+            failures.append("Missed evidence in earlier finding")
     if failures:
         raise RuntimeError(", ".join(failures))
 

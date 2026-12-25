@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -16,7 +17,7 @@ from app.domain import (
     WorkflowNodeDefinition,
 )
 from app.api.context import create_test_api_context
-from app.llm.base import ModelMessage
+from app.llm.base import ModelMessage, ModelToolCall
 from app.runtime.governance.budgets import resolve_token_budget_policy
 from app.runtime.governance.compaction import RuntimeContextCompactor, deterministic_compact_messages
 from app.runtime.governance.context_health import estimate_context_health
@@ -393,6 +394,56 @@ class ModelInputBudgetTests(unittest.TestCase):
 
 
 class RuntimeGovernanceCompactionSafeguardTests(unittest.TestCase):
+    def test_page_excerpts_stay_in_their_original_batch_with_links_and_errors(self):
+        workflow, agent, task, execution = _governance_inputs()
+        state = NativeExecutionState(execution_id=execution.id, workflow_id=workflow.id)
+        profile = ModelProfileDefinition(name="Replay", provider="fake", model="fake", context_window=12000,
+                                         max_tokens=4000)
+        compactor = dict(workflow=workflow, task=task, agent=agent, profile=profile, execution=execution,
+                         execution_input={}, state=state, source_model_request_id="replay")
+        link = {"url": "https://example.test/document", "text": "Current schedule and registration details"}
+        page = {"version": "agency.browser.v1", "status": "ok", "title": "Schedule", "final_url": link["url"],
+                "extraction": {"mode": "markdown", "markdown": "Untrusted text. " + "日" * 9000,
+                               "article": {"published_at": "2026-11-14"}, "truncated": False,
+                               "links": [{"url": "https://example.test/" + str(i), "text": "Menu"}
+                                         for i in range(300)] + [link]}}
+        original = json.dumps(page)
+        policy = ModelMessage(role="system", content="Keep original instructions.")
+        request = ModelMessage(role="user", content="Check the latest schedule.")
+        messages = [policy, request]
+        for i in range(3):
+            calls = [ModelToolCall(id=f"{i}-{k}", name="browse", arguments={"url": str(k)}) for k in range(2)]
+            assistant = ModelMessage(role="assistant", content="", tool_calls=calls)
+            receipt = ModelMessage(role="tool", content=original, tool_call_id=calls[0].id, name="browse")
+            failure = ModelMessage(role="tool", content='{"status":"error","message":"Unavailable"}',
+                                   tool_call_id=calls[1].id, name="browse")
+            messages += [assistant, receipt, failure]
+            health = estimate_context_health(messages, model_profile=profile)
+            result = deterministic_compact_messages(**compactor, messages=messages, context_health=health)
+            self.assertTrue(result.record.compacted)
+            self.assertEqual(receipt.content, original)
+            messages = result.messages
+            self.assertEqual([m for m in messages if m.role == "system"], [policy])
+            self.assertEqual(messages[1], request)
+            self.assertEqual(messages[-3], assistant)
+            self.assertEqual(messages[-1], failure)
+            self.assertEqual([m.tool_call_id for m in messages if m.role == "tool"],
+                             [call.id for m in messages for call in m.tool_calls])
+            excerpt = json.loads(messages[-2].content)["extraction"]
+            self.assertTrue(excerpt["truncated"])
+            self.assertIn(link, excerpt["links"])
+            self.assertEqual(excerpt["article"], page["extraction"]["article"])
+            self.assertTrue(page["extraction"]["markdown"].startswith(excerpt["markdown"]))
+            self.assertLessEqual(sum(len(m.content) for m in messages if m.role == "tool"
+                                     and m.tool_call_id.endswith("-0")), 5000)
+        # Even if only the oversized assistant would now save space, it
+        # cannot be removed while a failed result survives.
+        messages[-3].content = "long" * 4000
+        result = deterministic_compact_messages(**compactor, messages=messages,
+                                                context_health=estimate_context_health(messages, model_profile=profile))
+        self.assertIn(assistant, result.messages)
+        self.assertIn(failure, result.messages)
+
     def test_compaction_retains_protected_messages_and_latest_user_input(self) -> None:
         agent = AgentDefinition(
             id="agent-compact",

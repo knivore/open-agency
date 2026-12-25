@@ -243,12 +243,10 @@ _OPERATION_GUIDANCE = (
     ("agency.browser.", (_BROWSER_ACCESS,)),
     ("agency.connector.", (_CONNECTOR_SETUP,)),
     ("agency.workflow.propose-", (_WORKFLOW_PLANNING, _WORKFLOW_READBACK,
-        "To preserve an upstream finding or source verbatim in a native workflow, include the full workflow payload. "
-        "Declare the source task in depends_on_task_ids, the target field in output_schema, and a "
-        "metadata.required_dependency_evidence rule with field, dependency_task_id, source_field, and match. "
-        "Use match 'exact' for an entire field or 'contains' for literal text within a briefing. "
-        "For the source task that copies a full terminal read, require agency.command.run and set "
-        "metadata.required_terminal_read_evidence with path_field and content_field from the output schema.")),
+        "For verified native handoffs, use the full workflow payload. Bind exact output fields to one result "
+        "with metadata.required_tool_evidence or a full file read with required_terminal_read_evidence. "
+        "Preserve those fields downstream with depends_on_task_ids and required_dependency_evidence. "
+        "See skill:workflow-readback/references/evidence-checks.md for the metadata.")),
     ("agency.workflow.run", ("Chat workflow launch remains queued work requiring execution readback. "
                              "Use the returned execution ID to verify the result and any pending approval.",)),
     ("agency.workflow.", (_WORKFLOW_READBACK,)),

@@ -8,7 +8,7 @@ from app.domain import ToolType, WorkflowDefinition
 from app.domain.tools import ToolDefinition
 from app.integrations.connectors import normalize_connector_provider_key
 from app.runtime.native.dependency_evidence import dependency_evidence_rules
-from app.runtime.native.tool_evidence import terminal_read_evidence_rule
+from app.runtime.native.tool_evidence import terminal_read_evidence_rule, tool_evidence_rule
 from app.services.workflow_result_delivery import RESULT_PATH_KEY, conversation_result_path
 
 
@@ -163,6 +163,14 @@ class WorkflowValidationService:
                     code="task.dependency_evidence.invalid",
                     message=f"Task '{task.name}': {exc}",
                     field="metadata.required_dependency_evidence",
+                ))
+            try:
+                tool_evidence_rule(task)
+            except ValueError as exc:
+                errors.append(ValidationIssue(
+                    code="task.tool_evidence.invalid",
+                    message=f"Task '{task.name}': {exc}",
+                    field="metadata.required_tool_evidence",
                 ))
             try:
                 terminal_read_evidence_rule(task)

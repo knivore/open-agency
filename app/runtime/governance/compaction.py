@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 
+from app.browser_runtime.model_result import excerpt_browser_page
 from app.core.config import get_settings
 from app.core.time import utc_now
 from app.domain import (
@@ -19,11 +20,12 @@ from app.domain import (
 )
 from app.llm.base import ModelMessage
 from app.runtime.native.state import NativeExecutionState
-from .context_health import estimate_model_messages_tokens, estimate_text_tokens
+from .context_health import CRITICAL_CONTEXT_RATIO, estimate_model_messages_tokens, estimate_text_tokens
 
 COMPACTION_SUMMARY_HEADER = "Runtime Context Compaction Summary"
 COMPACTION_STATE_HEADER = "Runtime Context Compaction State"
 COMPACTION_STRATEGY_VERSION = "deterministic-runtime-summary-v1"
+PAGE_EXCERPTS = "browser-page-excerpts-v1"
 
 
 @dataclass(slots=True)
@@ -187,6 +189,51 @@ def _leading_system_count(messages: list[ModelMessage]) -> int:
             break
         count += 1
     return count
+
+
+def _page_excerpts(messages, eligible, health, limit, query):
+    """Shrink browser content in place in the model view. Keep the entire call/result sequence."""
+    pages = {}
+    for i in eligible:
+        message = messages[i]
+        if message.role != "tool" or not isinstance(message.content, str):
+            continue
+        result = _message_payload(message)
+        if (result.get("version") == "agency.browser.v1" and result.get("status") == "ok"
+                and isinstance(result.get("extraction"), dict)):
+            pages[i] = result
+    if not pages:
+        return {}
+    # The rest of the request includes the tool catalog, protected failures and reply allowance.
+    remaining = limit
+    if health.context_window:
+        fixed = health.estimated_total_context_tokens - sum(estimate_text_tokens(messages[i].content) for i in pages)
+        # Keep a margin on the remaining page budget. Applying the warning
+        # threshold to fixed history can erase all page content on later turns.
+        remaining = min(limit, int(max(0, health.context_window - fixed) * 4 * CRITICAL_CONTEXT_RATIO))
+    replacements = {}
+    # Small receipts can stay whole. Share the remaining space among the larger ones.
+    for rank, i in enumerate(sorted(pages, key=lambda n: len(messages[n].content))):
+        share = remaining // (len(pages) - rank)
+        message = messages[i]
+        if len(message.content) > share:
+            content = excerpt_browser_page(pages[i], share, query=query)
+            if len(content) < len(message.content):
+                replacements[i] = replace(message, content=content)
+        remaining = max(0, remaining - len(replacements.get(i, message).content))
+    return replacements
+
+
+def _whole_groups(messages, eligible):
+    """Never summarize a tool call independently of its results, including mixed error batches."""
+    selected = set(eligible)
+    replies = {m.tool_call_id: i for i, m in enumerate(messages) if m.role == "tool" and m.tool_call_id}
+    for i, message in enumerate(messages):
+        if message.tool_calls:
+            group = {i, *(replies.get(call.id) for call in message.tool_calls)}
+            if not group <= selected:
+                selected.difference_update(group)
+    return sorted(selected)
 
 
 class ModelInputBudgetExceeded(ValueError):
@@ -401,7 +448,7 @@ def _build_summary(
 
 
 def _annotate_compaction_state(result: ContextCompactionResult) -> None:
-    if not result.record.compacted:
+    if not result.record.compacted or result.record.metadata.get("strategy") == PAGE_EXCERPTS:
         return
     state_lines = [
         f"# {COMPACTION_STATE_HEADER}",
@@ -461,6 +508,9 @@ def deterministic_compact_messages(
 
     compact_indices = _compactable_message_indices(messages, config)
     protected_indices = _protected_message_indices(messages)
+    limit = _int_config(config, "max_summary_chars", 5000, minimum=1200, maximum=20000)
+    excerpts = _page_excerpts(messages, compact_indices, context_health, limit, task.description or "")
+    compact_indices = sorted(excerpts) if excerpts else _whole_groups(messages, compact_indices)
     if not compact_indices:
         return ContextCompactionResult(
             messages=messages,
@@ -472,7 +522,8 @@ def deterministic_compact_messages(
         )
 
     before_tokens = estimate_model_messages_tokens(messages)
-    summary = _build_summary(
+    strategy = PAGE_EXCERPTS if excerpts else COMPACTION_STRATEGY_VERSION
+    summary = "" if excerpts and not _persist_context_pack_enabled(workflow) else _build_summary(
         workflow=workflow,
         task=task,
         agent=agent,
@@ -483,33 +534,21 @@ def deterministic_compact_messages(
         compact_indices=compact_indices,
         protected_indices=protected_indices,
         context_health=context_health,
-        max_chars=_int_config(config, "max_summary_chars", 5000, minimum=1200, maximum=20000),
+        max_chars=limit,
     )
-    summary_message = ModelMessage(
-        role="system",
-        content=summary,
-        name="runtime_context_compaction",
-        metadata={
-            "runtime_governance": {
-                "compacted": True,
-                "strategy": COMPACTION_STRATEGY_VERSION,
-                "source_model_request_id": source_model_request_id,
-                "protected_context_retained": True,
-                "protected_message_count": len(protected_indices),
-            }
-        },
-    )
-    compact_index_set = set(compact_indices)
-    leading_systems = _leading_system_count(messages)
-    compacted_messages = (
-            messages[:leading_systems]
-            + [summary_message]
-            + [
-                message
-                for index, message in enumerate(messages[leading_systems:])
-                if index + leading_systems not in compact_index_set
-            ]
-    )
+    if excerpts:
+        compacted_messages = [excerpts.get(i, message) for i, message in enumerate(messages)]
+    else:
+        summary_message = ModelMessage(
+            role="system", content=summary, name="runtime_context_compaction",
+            metadata={"runtime_governance": {
+                "compacted": True, "strategy": strategy, "source_model_request_id": source_model_request_id,
+                "protected_context_retained": True, "protected_message_count": len(protected_indices),
+            }},
+        )
+        compact_index_set = set(compact_indices)
+        compacted_messages = [m for i, m in enumerate(messages) if i not in compact_index_set]
+        compacted_messages.insert(_leading_system_count(messages), summary_message)
     after_tokens = estimate_model_messages_tokens(compacted_messages)
     tokens_saved = max(before_tokens - after_tokens, 0)
     min_saved = _int_config(config, "min_estimated_tokens_saved", 50, minimum=0)
@@ -525,7 +564,7 @@ def deterministic_compact_messages(
                     "before_estimated_prompt_tokens": before_tokens,
                     "after_estimated_prompt_tokens": after_tokens,
                     "min_estimated_tokens_saved": min_saved,
-                    "strategy": COMPACTION_STRATEGY_VERSION,
+                    "strategy": strategy,
                     "protected_context_retained": True,
                     "protected_message_count": len(protected_indices),
                     "protected_message_roles": [messages[index].role for index in protected_indices],
@@ -551,7 +590,7 @@ def deterministic_compact_messages(
                 "context_window": context_health.context_window,
                 "context_usage_ratio_before": context_health.usage_ratio,
                 "model_profile_id": profile.id,
-                "strategy": COMPACTION_STRATEGY_VERSION,
+                "strategy": strategy,
                 "protected_context_retained": True,
                 "protected_message_count": len(protected_indices),
                 "protected_message_roles": [messages[index].role for index in protected_indices],

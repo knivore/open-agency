@@ -5,6 +5,7 @@ import asyncio
 import csv
 import hashlib
 import io
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from app.tools.resource_discovery import ResourceMentions
 
 if TYPE_CHECKING:
     from app.api.context import ApiContext
+    from app.llm.base import ModelMessage
 
 _CATALOG_HINT = (
     'Skills are instructions. Read one with {"action":"search","query":"<exact query from skills>"}. '
@@ -103,41 +105,69 @@ def _title_match(words: set[str], title: str) -> bool:
     return len({word for word, _ in pairs}) >= 2 and len({term for _, term in pairs}) >= 2
 
 
-def _table_issue(receipt: object, columns: tuple[str, ...]) -> str:
-    """Only check complete tables with the skill's declared columns. The first column is the key."""
+def _report_table(receipt: object, columns: tuple[str, ...]) -> tuple[str, str]:
+    """Return an issue or a reordered view of the complete table. The first declared column is the key."""
     if not columns or not (read := reviewed_file_read(receipt)):
-        return ""
+        return "", ""
     path, contents = read
     delimiter = {".csv": ",", ".tsv": "\t"}.get(path.suffix.casefold())
     if not delimiter:
-        return ""
+        return "", ""
     try:
         rows = csv.reader(io.StringIO(contents.lstrip("\ufeff")), delimiter=delimiter, strict=True)
-        headers = [cell.strip().casefold() for cell in next(rows, [])]
+        original = next(rows, [])
+        headers = [cell.strip().casefold() for cell in original]
         if not set(columns).issubset(headers):
-            return ""
+            return "", ""
         if any(headers.count(column) != 1 for column in columns):
-            return "duplicate column names"
+            return "duplicate column names", ""
         indices = [headers.index(column) for column in columns]
+        view = io.StringIO()
+        writer = None
+        if indices != list(range(len(indices))):
+            order = indices + [i for i, name in enumerate(headers) if name not in columns]
+            writer = csv.writer(view, delimiter=delimiter, lineterminator="\n")
+            writer.writerow([original[i] for i in order])
         seen = set()
         for row in rows:
             if not row:
                 continue
             if len(row) != len(headers) or not all(row[index].strip() for index in indices):
-                return "a missing value"
+                return "a missing value", ""
             key = row[indices[0]].strip().casefold()
             if key in seen:
-                return "a duplicate key"
+                return "a duplicate key", ""
             seen.add(key)
-        return "" if seen else "no data rows"
+            if writer:
+                writer.writerow([row[i] for i in order])
+        return ("", view.getvalue().rstrip("\n")) if seen else ("no data rows", "")
     except csv.Error:
-        return "malformed rows"
+        return "malformed rows", ""
 
 
 @dataclass(frozen=True)
 class SpokenReport:
     guidance: str
     issue: str
+    table: str
+
+    def present_table(self, messages: list[ModelMessage], receipt: dict, call_ids: set[str]) -> None:
+        """Replace only the matching full tool payload. Keep the saved receipt and guidance intact."""
+        if not self.table:
+            return
+        message = next((m for m in reversed(messages)
+                        if m.role == "tool" and m.metadata.get("terminal_receipt_id")), None)
+        if not message or message.tool_call_id not in call_ids or not isinstance(message.content, str):
+            return
+        try:
+            data = json.loads(message.content)
+        except json.JSONDecodeError:
+            return  # A shortened tool message may no longer contain a full JSON object.
+        if (isinstance(data, dict) and data.get("stdout") == receipt["stdout"]
+                and data.get("command") == receipt["command"] and "output_text" not in data):
+            del data["stdout"]
+            data["table"] = self.table
+            message.content = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
 
 
 @dataclass
@@ -173,10 +203,10 @@ class SkillDiscovery:
             return None
         skill = matches[0]
         self.loaded[f"skill:{skill.name}"] = {"sha256": hashlib.sha256(skill.body.encode()).hexdigest()}
-        issue = _table_issue(receipt, skill.table_columns)
+        issue, table = _report_table(receipt, skill.table_columns)
         if issue:
             self.loaded[f"skill:{skill.name}"]["table_issue"] = issue
-        return SpokenReport(skill.body, issue)
+        return SpokenReport(skill.body, issue, table)
 
     def invoked(self, text: str, tool_ids: list[str]) -> str:
         match = _SKILL_INVOCATION.match(text.lstrip())

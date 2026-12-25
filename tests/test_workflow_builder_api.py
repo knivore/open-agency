@@ -1157,6 +1157,24 @@ class WorkflowBuilderApiTests(unittest.TestCase):
         error_codes = {item["code"] for item in result.validation_errors}
         self.assertIn("task.dependency.not_executable", error_codes)
 
+    def test_workflow_validation_checks_receipt_bindings(self):
+        workflow = self._workflow_payload()
+        read = workflow["task_definitions"][0]
+        read["output_schema"] = {"type": "object", "properties": {"source": {"type": "string"}}}
+        valid = {"required_tool_ids": ["tool-1"], "required_tool_success_statuses": {"tool-1": ["ok"]},
+                 "required_tool_evidence": {"tool_id": "tool-1", "fields": {"source": "location"}}}
+        validator = WorkflowValidationService(self.context)
+        for change in ({}, {"required_tool_ids": []}, {"required_tool_success_statuses": {}},
+                       {"required_tool_success_statuses": {"tool-1": ["error"]}},
+                       {"required_tool_evidence": {"tool_id": "tool-1", "fields": {"missing": "location"}}},
+                       {"required_tool_evidence": {"tool_id": "tool-1", "fields": {"source": "  "}}},
+                       {"required_tool_evidence": {"tool_id": "tool-1", "fields": {}}}):
+            with self.subTest(change=change):
+                read["metadata"] = {**valid, **change}
+                result = asyncio.run(validator.validate(WorkflowDefinition.model_validate(workflow)))
+                errors = [e for e in result.validation_errors if e["code"] == "task.tool_evidence.invalid"]
+                self.assertEqual(bool(errors), bool(change))
+
     def test_workflow_validation_accepts_explicit_evidence_from_an_agent_dependency(self):
         workflow = self._workflow_payload()
         report = workflow["task_definitions"][0]

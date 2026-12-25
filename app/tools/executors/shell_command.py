@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from app.domain import ToolDefinition, ToolType
 from app.runtime.native.errors import ExecutionCancelledError, ExecutionPausedError, ToolExecutionError
+from app.tools.file_read_evidence import line_preview
 from app.tools.policies.command import blocked_command_reason
 from app.tools.policies.paths import blocked_path_reason
 from app.tools.process_control import await_process_cleanup, shell_process_options, terminate_shell_process_tree
@@ -127,8 +128,16 @@ class ShellCommandToolExecutor:
             duration_ms=duration_ms,
             context=context,
         )
+        # Count before output normalization can drop trailing blank lines.
+        # Reaching the requested limit cannot establish end of file.
+        evidence = {}
+        if (completed.returncode == 0 and not binary_notes and not stderr and not presentation["truncated"]
+                and (preview := line_preview(terminal["command"].strip(), terminal["shell"])) and preview.path):
+            count = len(stdout.splitlines())
+            if count <= self._DEFAULT_MAX_OUTPUT_LINES and len(completed.stdout) <= self._DEFAULT_MAX_OUTPUT_BYTES:
+                evidence["file_coverage"] = "entire file" if count < preview.limit else "line limit reached"
         return {
-            **terminal,
+            **terminal, **evidence,
             "status": "ok" if completed.returncode == 0 else "error",
             "stdout": self._truncate_for_return(stdout),
             "stderr": self._truncate_for_return(stderr),

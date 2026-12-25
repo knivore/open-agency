@@ -56,6 +56,7 @@ from app.runtime.native.errors import (
     ExecutionNotFoundError,
     ExecutionPausedError,
     WorkflowNotFoundError,
+    reports_failure,
 )
 from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.planner import LinearWorkflowPlanner
@@ -68,7 +69,7 @@ from app.runtime.native.state import (
     WorkflowRepository,
     record_graph_context_working_set_entry,
 )
-from app.runtime.native.tool_evidence import required_tool_result_error, terminal_read_output_error
+from app.runtime.native.tool_evidence import required_tool_result_error, terminal_read_output_error, tool_evidence_error
 from app.runtime.native.tool_executor import ToolExecutor
 from app.runtime.workflow_snapshot import resolve_execution_workflow
 
@@ -122,17 +123,6 @@ WORKFLOW_APPROVAL_TOOL_ID_PREFIX = "workflow:"
 TASK_APPROVAL_POLICIES = {"none", "required", "on_failure"}
 TASK_RETRY_METADATA_KEY = "task_retry"
 WORKFLOW_APPROVAL_MODES = {"task_policy", "before_run", "all_tasks"}
-FAILURE_OUTCOME_STATUSES = {
-    "blocked",
-    "cancelled",
-    "canceled",
-    "error",
-    "failed",
-    "failure",
-    "incomplete",
-    "stopped",
-}
-SUCCESS_OUTCOME_STATUSES = {"complete", "completed", "ok", "sent", "success", "succeeded"}
 
 
 def _output_mapping(output: Any) -> dict[str, Any]:
@@ -150,15 +140,7 @@ def _output_mapping(output: Any) -> dict[str, Any]:
 
 
 def _node_outcome(output: Any) -> str:
-    payload = _output_mapping(output)
-    status = str(payload.get("status") or "").strip().lower()
-    if status in FAILURE_OUTCOME_STATUSES:
-        return "failure"
-    if payload.get("completed_normally") is False or payload.get("ok") is False or payload.get("success") is False:
-        return "failure"
-    if status in SUCCESS_OUTCOME_STATUSES:
-        return "success"
-    return "success"
+    return "failure" if reports_failure(_output_mapping(output)) else "success"
 
 
 def _node_failure_message(output: Any) -> str:
@@ -872,6 +854,7 @@ class ExecutionEngine:
                 self._raise_if_cancelled(state)
                 required_tool_error = (
                     (required_tool_result_error(task, state)
+                     or tool_evidence_error(task, state, output)
                      or terminal_read_output_error(task, state, output, execution.input_payload))
                     if _node_outcome(output) == "success"
                     else None
