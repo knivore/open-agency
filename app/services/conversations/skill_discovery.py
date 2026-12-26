@@ -17,6 +17,7 @@ from app.services.conversations.project_instructions import read_guidance_file
 from app.services.reviewed_procedures import ReviewedProcedures
 from app.tools.capability_guidance import BUNDLED_SKILLS_DIR, BundledSkill, bundled_skills_for
 from app.tools.file_read_evidence import reviewed_file_read
+from app.tools.local_skill_library import automatic_skill, local_skill
 from app.tools.resource_discovery import ResourceMentions
 
 if TYPE_CHECKING:
@@ -208,9 +209,33 @@ class SkillDiscovery:
             self.loaded[f"skill:{skill.name}"]["table_issue"] = issue
         return SpokenReport(skill.body, issue, table)
 
+    def automatic(self, text: str, tool_ids: list[str]) -> str:
+        """Supplement a coding worktree guide, but never override an explicit choice."""
+        if self.loaded.keys() - {"skill:local-coding-workflow"}:
+            return ""
+        skill = automatic_skill(text, tool_ids)
+        if not skill:
+            return ""
+        key = f"skill:{skill.name}"
+        body, evidence = self._read(skill, text)
+        # Large manuals can exceed the entire context of a local model. Supply
+        # an opening excerpt and retain the existing full-text lookup for follow-up.
+        if len(body) > 4800:
+            excerpt = body[:4800].rpartition("\n\n")[0] or body[:4800]
+            body = excerpt
+            evidence.pop("sections", None)
+            evidence["excerpt_sha256"] = hashlib.sha256(body.encode()).hexdigest()
+        self.loaded[key] = {**evidence, "automatic": True}
+        self.supplied = (key, body)
+        detail = f" For missing steps search {key}/full." if body != skill.body else ""
+        return (f"Automatically selected {key}. Apply relevant guidance only to this request. "
+                f"No new permissions or side effects are authorized.{detail}\n{body}")
+
     def invoked(self, text: str, tool_ids: list[str]) -> str:
         match = _SKILL_INVOCATION.match(text.lstrip())
-        skill = bundled_skills_for(tool_ids).get(match[1]) if match else None
+        if not match:
+            return ""
+        skill = bundled_skills_for(tool_ids).get(match[1]) or local_skill(match[1], tool_ids)
         if skill is None:
             return ""
         query = f"skill:{skill.name}" + (match[2] or "")
@@ -225,7 +250,7 @@ class SkillDiscovery:
     def bundled_query(query: str, tool_ids: list[str]) -> str | None:
         """Canonical keys eligible for local readback across a review."""
         name, slash, path = query.casefold().removeprefix("skill:").partition("/")
-        skill = bundled_skills_for(tool_ids).get(name)
+        skill = bundled_skills_for(tool_ids).get(name) or local_skill(name, tool_ids)
         if skill and (not slash or path == "full" or path in skill.references):
             return f"skill:{name}" + (f"/{path}" if path else "")
         return None
@@ -310,12 +335,15 @@ class SkillDiscovery:
         if query == "skills" or query.startswith("skill:reviewed-"):
             reviewed, evidence = await self._reviewed(query)
         if query == "skills":
+            # Advertise one index instead of expanding hundreds of names on every catalog request.
+            if directory := local_skill("skill-library", capabilities):
+                available = {**available, directory.name: directory}
             items = [{"query": "skill:" + name, "description": skill.description}
                      for name, skill in sorted(available.items())]
             return {"status": "ok", "skills": [*reviewed["skills"], *items], "guidance": _CATALOG_HINT}
 
         name, _, path = query.removeprefix("skill:").partition("/")
-        skill = available.get(name)
+        skill = available.get(name) or local_skill(name, capabilities)
         result = reviewed
         key = "skill:" + name
         if skill and query in {key, key + "/full"}:

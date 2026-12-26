@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import unittest
 from copy import deepcopy
 from jsonschema import Draft202012Validator, ValidationError
@@ -965,6 +966,18 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(discovery.invoked(command + "/full" + task, []))
         self.assertFalse(discovery.invoked(command + "/../full" + task, granted))
 
+    async def test_automatic_local_skill_is_applied_before_first_reply_without_a_tool_call(self):
+        request = "Create a workbook with monthly totals."
+        example = BundledSkill("xlsx", "Spreadsheet", "Check the computed totals.", ())
+        with patch("app.tools.local_skill_library._catalog", return_value={"xlsx": {"description": "Spreadsheet"}}), \
+                patch("app.tools.local_skill_library.local_skill", return_value=example):
+            result, messages = await self._chat([], request=request)
+        first = _FakeModelClient.seen_messages[0]
+        self.assertIn("Check the computed totals.", str(first))
+        self.assertEqual([text for role, text, _ in first if role == "user"], [request])
+        self.assertTrue(result["assistant_message"]["metadata"]["loaded_skills"]["skill:xlsx"]["automatic"])
+        self.assertFalse(any(m["message_type"] in {"tool_call", "approval_request"} for m in messages))
+
     async def test_explicit_skill_choice_suppresses_other_suggestions(self):
         task = "Diagnose a failed workflow run with a missing captured revision."
         original = "/skill workflow-readback " + task
@@ -1443,17 +1456,20 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output["stdout"].strip(), "agency-terminal-ready")
 
     async def test_linked_notice_listing_leaves_the_file_read_to_normal_review(self):
+        # Auto mode validates commands before review. Windows cmd.exe may have no Unix tools on PATH.
+        list_command, read_command = ("dir /b", "type plan.md") if os.name == "nt" else ("ls -R", "cat plan.md")
         _FakeModelClient.responses = [
             ModelResponse(content=None, provider="fake", model="fake", tool_calls=[
                 ModelToolCall(id=str(i), name="run_command", arguments={"command": command})
-            ]) for i, command in enumerate(("ls -R", "cat plan.md"))
+            ]) for i, command in enumerate((list_command, read_command))
         ]
         chat = await self.service.create_conversation({"created_by_user_id": "owner"})
         request = "Read only the plan here and check the notice linked inside it."
         submitted = await self.service.post_message(chat.id, {"message": {
             "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
         }})
-        listing = {"command": "ls -R", "status": "ok", "exit_code": 0, "stdout": "plan.md\ntea.txt\n"}
+        self.assertEqual(submitted["approval_request"]["proposed_payload"]["arguments"], {"command": list_command})
+        listing = {"command": list_command, "status": "ok", "exit_code": 0, "stdout": "plan.md\ntea.txt\n"}
         with patch.object(self.context.tool_service.tool_registry, "execute",
                           new_callable=AsyncMock, return_value=listing) as execute:
             await self.service.approve_request(submitted["approval_request"]["id"], actor_user_id="owner",
@@ -1464,6 +1480,9 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         reviews = [m for m in saved if m["message_type"] == "approval_request"]
         self.assertEqual(len(reviews), 2)
         self.assertNotEqual(reviews[-1]["approval_request_id"], submitted["approval_request"]["id"])
+        pending = await self.context.conversation_approval_repo.get(reviews[-1]["approval_request_id"])
+        self.assertEqual(pending.status.value, "pending")
+        self.assertEqual(pending.proposed_payload["arguments"], {"command": read_command})
 
     async def test_linked_page_deferral_resumes_after_an_approved_terminal_read(self):
         url = "https://example.com/notice"

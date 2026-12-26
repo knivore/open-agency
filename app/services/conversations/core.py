@@ -9326,15 +9326,18 @@ class ConversationService:
                         ]
                 if skills and latest_user_message and tool_surface.enabled:
                     request = latest_user_message.plain_text or ""
-                    invoked_skill = skills.invoked(
-                        "/skill local-coding-workflow" if coding_note else request,
-                        [tool.id for tool in tool_surface.tools],
-                    )
+                    skill_grants = [tool.id for tool in tool_surface.tools]
+                    # Explicit skills supplement the required worktree procedure in coding mode.
+                    coding_skill = "/skill local-coding-workflow"
+                    if coding_note and request.split(maxsplit=2)[:2] != coding_skill.split():
+                        if guidance := skills.invoked(coding_skill, skill_grants):
+                            instructions = f"{instructions or ''}\n\n{guidance}".strip()
+                    invoked_skill = skills.invoked(request, skill_grants)
                     if invoked_skill:
                         instructions = f"{instructions or ''}\n\n{invoked_skill}".strip()
                         # A fulfilled slash command isn't another search request. Keep the
                         # original for the transcript, authorization and any later review.
-                        if not coding_note and (task := skill_task(request)):
+                        if task := skill_task(request):
                             model_history = [
                                 row.model_copy(update={"plain_text": task}) if row.id == latest_user_message.id else row
                                 for row in history
@@ -9433,6 +9436,14 @@ class ConversationService:
                             task_guidance = (latest_user_message.id, (
                                 "Count from your last question, not the directory listing. "
                                 "Read only the selected file with run_command under normal review."))
+                # Match only a new owner's request. A review continuation must not
+                # introduce fresh procedures after the user inspected an action.
+                if (skills and tool_surface.enabled and not catalog_only and not current_tool_call_ids
+                        and not followup_id and not task_guidance and latest_user_message
+                        and not (routing_metadata or {}).get("reviewed_procedure")):
+                    selected = skills.automatic(latest_user_message.plain_text or "", skill_grants)
+                    if selected:
+                        instructions = f"{instructions or ''}\n\n{selected}".strip()
                 messages = build_model_messages(
                     instructions=instructions, history=model_history, workflow_outcomes=workflow_outcomes,
                     photo_origin=photo_origin, task_guidance=task_guidance,
