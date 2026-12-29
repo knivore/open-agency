@@ -1,6 +1,6 @@
 # Memory
 
-The [JARVIS learning and context design](jarvis-learning.md) builds on the memory services described here. It
+The [main agent learning and context design](jarvis-learning.md) builds on the memory services described here. It
 defines the acceptance work for immediate corrections, selective recall, and the scheduled learning review.
 
 ## Overview
@@ -295,13 +295,13 @@ unavailable, or has no matching records.
 
 Context-pack creation and listing are globally gated by `MEMORY_CONTEXT_PACK_ENABLED`, which defaults to enabled.
 Context-pack prompt injection is separately gated by `MEMORY_CONTEXT_PACK_PROMPT_INJECTION_ENABLED` and defaults to
-disabled. When enabled, prompt assembly can include recent active `context_pack` records before normal operational
+enabled. When enabled, prompt assembly can include recent active `context_pack` records before normal operational
 memory. `MEMORY_CONTEXT_PACK_PROMPT_LIMIT` controls how many packs are injected.
 
 `MEMORY_CONTEXT_PACK_AUTO_CREATE_ENABLED` controls best-effort automatic handoff-pack creation for long conversations
-and defaults to disabled. When enabled, prompt assembly can create an older-than-recent handoff pack before model
+and defaults to enabled. When enabled, prompt assembly can create an older-than-recent handoff pack before model
 request assembly if no active handoff pack exists.
-`MEMORY_CONTEXT_PACK_HISTORY_COMPACTION_ENABLED` controls whether long prompt history may be shortened when an active
+`MEMORY_CONTEXT_PACK_HISTORY_COMPACTION_ENABLED` (default enabled) controls whether long prompt history may be shortened when an active
 handoff context pack exists. `MEMORY_CONTEXT_PACK_HISTORY_MIN_MESSAGES` sets the minimum raw message count before
 compaction is considered, and `MEMORY_CONTEXT_PACK_HISTORY_RECENT_MESSAGES` controls how many recent raw messages remain
 verbatim in the model request. `MEMORY_CONTEXT_PACK_HISTORY_MAX_RAW_TOKENS` adds an estimated-token threshold for
@@ -339,8 +339,8 @@ Behavior:
 - writes are suppressed for near-duplicate recent executions
 - failure summaries are disabled by default unless the workflow config explicitly allows them
 
-Keep `AGENT_PERSISTENT_RUN_SUMMARY_ENABLED=false` until the deployment is ready for durable workflow learning. Enabling
-the global flag only opens the outer gate; each workflow must still opt in with `main_agent_monitoring` summary settings
+`AGENT_PERSISTENT_RUN_SUMMARY_ENABLED` defaults to true; set it to `false` to keep a deployment from durable workflow
+learning. The global flag only opens the outer gate; each workflow must still opt in with `main_agent_monitoring` summary settings
 and `safe_to_summarize=true`.
 
 ## Ranking And Embeddings

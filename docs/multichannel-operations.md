@@ -181,7 +181,7 @@ Common mistakes:
 - confusing the Public Key with the Bot Token
 - using the backend webhook route as the Public Key value
 - enabling the interactions webhook and expecting plain channel messages to arrive without the Gateway listener
-- assuming Discord DMs are supported with the current listener path
+- expecting Discord DMs before the credential is completed in direct mode
 - skipping the trusted identity mapping and expecting protected mutations to work
 
 ### Telegram
@@ -296,8 +296,13 @@ External channel identities should map to internal Agency users before you allow
 
 Use the channel identity mapping API:
 
-- `POST /integrations/conversations/channel-identity-mappings`
-- `GET /integrations/conversations/channel-identity-mappings`
+- `POST /integrations/conversations/channel-identity-mappings` creates or updates a mapping. The body takes
+  `channel_type`, `channel_user_id` and `internal_user_id` (all required), plus `channel_display_name`, `trusted`
+  (defaults to `true`) and `metadata`. Needs the `integrations:write` scope; invalid input returns 422.
+- `GET /integrations/conversations/channel-identity-mappings` lists mappings. Needs `integrations:read`.
+- `DELETE /integrations/conversations/channel-identity-mappings/{mapping_id}` removes a mapping and returns
+  `{"deleted": true}`, or 404 if the id is unknown. Needs `integrations:write`. Remove a mapping when a channel
+  account should lose access to trusted actions.
 
 Use trusted mappings for:
 
@@ -306,6 +311,21 @@ Use trusted mappings for:
 - agent edits
 - tool mutations
 - other protected actions
+
+## Delivering Outbound Messages
+
+`POST /integrations/conversations/adapters/{provider}/deliver` sends provider-native outbound messages through a
+stored credential. The body is `credential_id` and `provider_outbound_messages` (a list of provider payloads).
+It needs the `integrations:write` scope and only uses credentials owned by the calling user.
+
+- 404 `Credential not found`: the credential id does not exist for this owner.
+- 422: the credential belongs to a different provider than `{provider}`, is not active, or (for WhatsApp Cloud API)
+  the installation is not active for this owner. A personal WhatsApp installation only accepts `whatsapp` or
+  `whatsapp-personal` as the provider.
+- A credential whose secret ref uses OneCLI needs `ONECLI_ENABLED=true`, otherwise delivery fails with 422.
+
+To deliver to a specific conversation instead, use the conversation-bound variant with the same scope and
+`credential_id`, sending `outbound_messages`.
 
 ## Approval Testing
 

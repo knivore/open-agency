@@ -5,7 +5,7 @@ worked in each trial.
 
 ## Product contract
 
-Users describe an outcome to JARVIS in the same conversation across supported devices. The Main Agent chooses how
+Users describe an outcome to the main agent in the same conversation across supported devices. The Main Agent chooses how
 to prepare, execute and verify the work. It can carry out the request directly or hand off work that needs a workflow
 or a scoped worker. Agency records actions and reviews and gives the user controls to pause or stop work. For
 continuing work, link runs and verified outcomes to a durable goal.
@@ -15,7 +15,7 @@ local live media and companion devices, capability recovery, two-way workflow de
 improvements. Codex helps build and evaluate these capabilities. Agency's Main Agent serves requests on the owner's
 host using its own model profiles and the governance controls described here.
 
-Harness capabilities belong in the tool registry. JARVIS is the main orchestrator, with broad policy-authorized tool
+Harness capabilities belong in the tool registry. The main agent coordinates the work, with broad policy-authorized tool
 access; workflow agents receive explicit tool assignments. Operators can bind resources and activate event or timer
 evaluation. Workflow dispatch is separately approved by default, or follows an exact setup-approved fixed plan with a
 bounded run allowance; see the timed activation contract below for restart, pacing and recovery limits. A capability
@@ -119,6 +119,15 @@ Normal provider timeouts and Stop still apply. Extended or curtailed local turns
 model calls, tokens, active seconds and any stop reason in `turn_usage`. Its `calls` list
 separates prompt, completion, cached tokens and search counts. Totals include repeated
 prompt context across requests. Cached tokens are a subset of input.
+
+For an ordinary spoken answer with a completion budget, the Main Agent aims for
+one word per four available output tokens, between 1 and 70 words. The user's requested
+length and format take priority. Calculations, reviewed procedures and replies after
+tool use retain their own guidance. The provider's output limit stays unchanged.
+When the provider reports a length stop on a nonempty direct answer, Agency saves
+the text with `metadata.output_truncated` set to `true`. Treat that reply as partial.
+A natural stop still needs a check against the requested facts and format.
+[Exact values and reply budgets](../evals/guide-accuracy.md)
 
 The catalog tracks returned entries across differently worded queries. Previously listed
 operations appear by ID. Search by exact ID to retrieve full schemas.
@@ -299,7 +308,7 @@ vary by model tier, so measuring with Agency's own Ollama profiles matters.
 The Codex adapter accepts one response envelope per model call. That is not a one-tool limit for the entire user
 request: Agency can feed each result into the next model call. The adapter instructions explicitly ask for the next
 needed tool, continued repair within scope, and truthful reporting of actual pending approvals. A live trial showed that
-ambiguous "next turn" wording led JARVIS to describe future actions and stop. Prompt changes are tested for inclusion
+ambiguous "next turn" wording led the main agent to describe future actions and stop. Prompt changes are tested for inclusion
 but require live behavioral verification; durable scheduling is a separate concern.
 
 ### Checking derived quantities
@@ -334,7 +343,7 @@ does not restrict the filesystem or authorize a command.
 
 ### Learning from interactions
 
-Keep turn-specific state in the conversation or a compact pack. Let JARVIS retrieve relevant scoped knowledge
+Keep turn-specific state in the conversation or a compact pack. Let the main agent retrieve relevant scoped knowledge
 and load approved procedures when it needs them. Use bounded daily review to turn retained evidence into candidates
 for evaluation. Code enforces access, revisions, and execution rules. Reviewed memory, instructions, skills,
 and workflows carry the behavior that needs to change over time.
@@ -381,14 +390,14 @@ and retain evidence of the improvement.
 
 Generated definitions carry `generated_tool`, `agent_assignable` and a package association tag. Listing is read-only;
 scaffolding and registration require approval in the catalog and chat path. The source validator reports static checks
-separately from runtime tests. Registration does not automatically assign the tool to JARVIS. Reviewed adoption and
+separately from runtime tests. Registration does not automatically assign the tool to the main agent. Reviewed adoption and
 composed runtime dispatch require current owned passing case evidence and the reviewed source revision; republication
 cannot reuse old equipment or approval. These gates do not establish autonomous continuous improvement or cover every
 alternate mutation entry point. This is reusable code and knowledge growth, not retraining model weights.
 
 ## Browser behavior
 
-JARVIS's managed browser tools retain sessions in a stable conversation scope. Previously each call used a new execution
+The main agent's managed browser tools retain sessions in a stable conversation scope. Previously each call used a new execution
 identifier, so follow-up calls could not address the page. Non-browser tools retain separate execution identifiers.
 Setup reconciles built-in browser grants under `enable_computer_use` and refreshes saved schemas without weakening saved
 approval/security settings.
@@ -424,19 +433,29 @@ when changing them.
 
 Use level-two Markdown headings for independent topics in a registered `SKILL.md`.
 Put shared requirements and prerequisites before the first heading. Agency includes this
-introduction in every excerpt. Keep an ordered procedure in one section, with level-three
+introduction with selected sections. Keep an ordered procedure in one section, with level-three
 subheadings for individual steps. Keep references with the sections that need them.
 Leave short, inseparable procedures as plain Markdown.
 
-The main agent ranks the sections against the active request locally. It can read several
-sections together. A weak match, an unsectioned guide or a guide with fenced code returns
-the full text. To bypass selection, use `/skill connector-setup/full` followed by the task.
+The Main Agent ranks sections against the active request locally and can read several
+in source order. Short guides with fenced examples stay intact. For long guides with
+fences, Agency uses Markdown block boundaries to distinguish actual headings from sample text.
+
+Automatic previews from the pinned local collection require the terminal grant and use at most
+4,800 characters of guide text. If a long guide yields a single section made entirely of
+one-line bullets with bold labels, the preview can select individual entries. Use that
+layout for independent reference topics. Keep required steps together in an ordered list.
+If no matching section fits, Agency can supply the opening blocks that fit, or omit the
+preview if even the first block is too large. The [guide trials](../evals/pinned-guides.md)
+cover this fallback and the distinction between retrieval and answer quality.
+
+To bypass selection, use `/skill connector-setup/full` followed by the task.
 The capability search equivalent is `skill:connector-setup/full`. Both require the same grant
 as the ordinary lookup. Reviewed owner procedures, exact spoken reports and operation schemas
 keep their existing behavior.
 
 Inspect the assistant message's `metadata.loaded_skills` to see the original guide hash.
-An excerpt also records the selected section names and a hash of the text supplied.
+An excerpt also records a hash of the text supplied and, when selected, the section names.
 An additional full lookup has its own entry. These records show what the model received.
 Check the reply and execution receipts separately. See the [section comparison](../evals/skill-sections.md).
 
@@ -599,15 +618,15 @@ Compose command uses the current development entrypoint from the mounted workspa
 ## Validation and remaining work
 
 The chronological [capability trial log](main-agent-capability-trials.md) records failures, fixes and live evidence.
-Current verified journeys include JARVIS goal and a complete synthetic Persona
+Current verified journeys include a main agent goal and a complete synthetic Persona
 review/synthesis/approval/publication/invocation journey, a synthetic review workflow, generated-package listing,
 managed browser open/view/user-close, and a guided generated-tool journey through implementation, tests, registration,
-JARVIS assignment and actual execution. No personal accounts have been imported.
+main agent assignment and actual execution. No personal accounts have been imported.
 
 Focused tests cover shared setup routing, approval dispatch, owner isolation, static generated-source validation,
 browser classification and cancellation. Mocked routing tests prove dispatch boundaries; they do not prove a real agent
 can implement, test, register, assign and use a new tool. A synthetic workflow agent has now executed the same generated
-checker used by JARVIS, with matching call/result events. Automatic JARVIS assignment, durable recovery of uncertain
+checker used by the main agent, with matching call/result events. Automatic main agent assignment, durable recovery of uncertain
 running follow-ups and complete feature setup remain unfinished. Pending follow-up recovery has separate tests/live
 evidence below. Latest frontend TypeScript checking passes.
 
@@ -635,11 +654,11 @@ unit test does not substitute for the full user journey.
 
 | User requirement                                          | Current evidence and remaining gate                                                                                                                                                                                                                                          |
 |-----------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Turn requirements into durable, stoppable goals           | Setup/child goals retained through JARVIS; direct assistant Stop verified in Chrome with persisted cancelled response. Autonomous pursuit, restart behavior and Stop across every activated action remain gates.                                                             |
+| Turn requirements into durable, stoppable goals           | Setup/child goals retained through the main agent; direct assistant Stop verified in Chrome with persisted cancelled response. Autonomous pursuit, restart behavior and Stop across every activated action remain gates.                                                             |
 | Configure Persona as a second brain                       | Complete synthetic source/review/synthesis/approval/publication/invocation journey verified through Agency. Version and approved-memory provenance read back. The user's selected personal sources and actual second brain remain gates.                                     |
 | Configure and operate workflows                           | Synthetic workflow and generated tool execution observed. A live reviewed event Operator automatically dispatched one fixed-notes workflow to successful completion. Audit the complete feature surface, assignment and mutation parity, with stop and restart verification. |
-| Configure monitors and Operators                          | Event evaluation and Stop observed; one live JARVIS setup/activation/event/automatic dispatch journey completed a fictional workflow. Timer dispatch and resume have focused runtime tests; live timer/resume and monitoring-to-improvement remain gates.                    |
-| Reuse existing authenticated Chrome and show browser work | Agency Chrome pairing, allowed-tab discovery, reading and same-tab navigation live-verified on localhost through JARVIS. Chat Stop during pending screenshot approval also verified revocation. Viewer/vision, other interruption paths and private-app work remain gates.   |
+| Configure monitors and Operators                          | Event evaluation and Stop observed; one live main agent setup/activation/event/automatic dispatch journey completed a fictional workflow. Timer dispatch and resume have focused runtime tests; live timer/resume and monitoring-to-improvement remain gates.                    |
+| Reuse existing authenticated Chrome and show browser work | Agency Chrome pairing, allowed-tab discovery, reading and same-tab navigation live-verified on localhost through the main agent. Chat Stop during pending screenshot approval also verified revocation. Viewer/vision, other interruption paths and private-app work remain gates.   |
 | Share every new capability with other agents              | Registry/shared handlers and equipped worker tests exist; audit remaining catalog parity and actual operator/workflow reuse of every new family.                                                                                                                             |
 | Grow and equip capabilities from observed needs           | Generated package/tool implementation and usage observed; source-specific cases now retained in SQL. Automatic main-agent assignment, ongoing improvement and complete restart/approval recovery remain gates.                                                               |
 | Personal account setup and import                         | GitHub/Notion sources selected; Outlook, Telegram, personal WhatsApp, Google Calendar/Tasks/Drive and GitHub require end-to-end connection/import evidence. No personal import claimed.                                                                                      |
@@ -686,7 +705,7 @@ all persisted agent fields in the update predicate; the in-memory store compares
 
 Focused tests cover missing/deleted tool IDs, stale approvals, a race after acceptance, positive
 persistence/continuation, and two SQL-backed writers claiming one baseline. SQLite is the exercised SQL backend.
-Cross-table registry deletion racing the final agent write, concurrent workflow synchronization and live JARVIS
+Cross-table registry deletion racing the final agent write, concurrent workflow synchronization and live main agent
 assignment remain unverified or incomplete. Workflow proposal routing is described below. This is not yet a claim of
 complete automatic capability assignment.
 
@@ -824,7 +843,7 @@ distributed transaction or a guarantee that no external side effect can occur.
 The dispatch test checks binding/goal requirements, owner propagation, duplicate reuse, conflicting retry input and Stop
 during creation. Live dispatch evidence must be recorded separately; scheduled activation is still incomplete.
 
-The synthetic retained-decision dispatch is now live verified through JARVIS:
+The synthetic retained-decision dispatch is now live verified through the main agent:
 creation, goal linkage, dispatch approval, completed execution inspection and retained-record readback. See the trial
 log for IDs and evidence. dispatch_status records whether dispatch was accepted; inspect execution_id for current run
 status. Background activation remains a separate unfinished capability.
@@ -843,7 +862,7 @@ evidence, evaluated all five trial criteria and completed only the synthetic tri
 
 ## Reviewable improvements and budget visibility
 
-JARVIS has live-created and read back a draft workflow improvement proposal from an actual monitor finding. Creating a
+The main agent has live-created and read back a draft workflow improvement proposal from an actual monitor finding. Creating a
 review record is separate from enabling automatic proposals or applying a workflow change; current monitoring policy
 still disables automatic proposal generation. The trial log identifies the draft.
 
@@ -853,7 +872,7 @@ redacted. This makes new budget readbacks inspectable without treating usage cou
 messages are not reconstructed. The focused regression covers nested metrics, credential values, malformed types and
 explicit redaction overrides; fresh browser readback is still required.
 
-Budget display verification remains incomplete: JARVIS can report the numerical fields, but the stored result card still
+Budget display verification remains incomplete: the main agent can report the numerical fields, but the stored result card still
 redacts them. The frontend now permits only known typed metrics and preserves credential/string redaction (focused card
 test passes). Investigate upstream persistence redaction before claiming the UI fix is complete; fresh tool readback is
 required.
@@ -966,7 +985,7 @@ create and update across fresh repository instances, including source hashes. Li
 republication remains to be verified. These records document static validation, not proof of runtime tests or sandbox
 safety.
 
-Live follow-up: at 19:39 Singapore, same-definition republication followed by JARVIS get_tool verified persisted
+Live follow-up: at 19:39 Singapore, same-definition republication and a subsequent `get_tool` call by the main agent verified persisted
 generated-tool metadata, both source hashes, display name and catalog tags after the SQL migration. Static validation
 flags remained distinct from runtime test evidence. Approval-to-readback continuation completed without a second user
 instruction. This closes the observed SQL persistence gap; it does not validate every generated-tool lifecycle or
@@ -1011,7 +1030,7 @@ completed tool action. Manual Pause still uses the existing workflow checkpoints
 
 ### Chat and workflow identity at the shared tool boundary
 
-A live JARVIS trial exposed a gap in the owner-bound schedule change: generic shared tools arrived at
+A live main agent trial exposed a gap in the owner-bound schedule change: generic shared tools arrived at
 ToolRuntimeExecutor with actor=None. The schedule was saved without schedule_owner_actor; its execution was
 created_by=scheduler, and Goal Stop recorded skipped_unowned_count=1. The run later completed, so that trial did not
 prove cancellation.
@@ -1022,7 +1041,7 @@ owner from the persisted execution, checking the workflow ID, so model arguments
 schedule service then binds the schedule owner and the scheduler attributes eligible goal-linked runs to that owner. A
 focused test covers chat, workflow and attempted owner override.
 
-The follow-up local Agency chat trial used a fresh disabled manual schedule and synthetic notes. JARVIS created the
+The follow-up local Agency chat trial used a fresh disabled manual schedule and synthetic notes. The main agent created the
 schedule with schedule_owner_actor matching the goal owner, triggered it once, stopped the goal on the next tool step
 and read the run back. Goal Stop recorded one requested execution, no failed IDs and skipped_unowned_count=0. The
 execution reported created_by equal to the owner, goal_id equal to the test goal, status=cancelled,
@@ -1047,7 +1066,7 @@ path. Concurrency across independent schedule mutations is still not transaction
 
 ### Multi-step follow-through
 
-The main-agent planning contract instructs JARVIS to execute every authorized, available tool action in a multi-step
+The main-agent planning contract instructs the main agent to execute every authorized, available tool action in a multi-step
 request and read back the result before a final reply while its turn budget remains. It explicitly disallows ending with
 an acknowledgement or partial first result when more requested tool actions are available. If a real budget or blocker
 intervenes, the final reply must name the exact unfinished actions. This is a model instruction, not a durable
@@ -1077,7 +1096,7 @@ evaluation reservation. A busy or stale delivery does not stamp the trigger or i
 Provider failure remains inspectable in evaluation history. The SQL aggregate compare-and-swap protects duplicate
 reservations and firing state; leased recovery of abandoned provider calls remains future work.
 
-The September 28 live synthetic trial verified the entire event decision and Stop path through JARVIS; see
+The September 28 live synthetic trial verified the entire event decision and Stop path through the main agent; see
 `main-agent-capability-trials.md`. Its initial trigger payload put `event_type` at top level and failed only after a
 human approval. The prepare tool now constrains create_trigger input to known trigger fields, points the agent to
 `metadata.event_type`, and requires operator_id; invalid shape can be rejected before the approval request. Six approval
@@ -1121,7 +1140,7 @@ remains required.
 
 The equipable `inspect_operator action=readiness` and owner-scoped
 `GET /operators/{id}/readiness?workspace_id=...` report whether event and timed activation can pass their current
-preflight. JARVIS and workflow agents can use this before requesting activation approval and resolve the next reported
+preflight. The main agent and workflow agents can use this before requesting activation approval and resolve the next reported
 blocker rather than discovering it through a failed approved mutation. Both modes reuse the activation validators,
 including linked goals, resources, draft lifecycle, trigger configuration and the timer scheduler switch. Timed
 preflight computes proposed deadlines on a detached aggregate; inspection never saves state or contacts a model. It does
@@ -1132,7 +1151,7 @@ approval; a Stop or changed resource can invalidate a prior ready result. The re
 mode, not an exhaustive setup checklist. Missing resources produce a generic owned- resource diagnostic rather than
 revealing foreign resource details. Tests cover nonmutation, owner isolation, disabled scheduler, ready event/timer
 modes, Stop after readiness and routing through the shared workflow tool executor. Existing Chrome sign-in is available;
-this readiness journey still needs live JARVIS verification.
+this readiness journey still needs live main agent verification.
 
 ## Resuming paused Operators (October 3, 2026)
 
@@ -1143,7 +1162,7 @@ can resume. Stop stays terminal; a draft that was paused before activation canno
 approval-free pause/stop contract and cannot start work.
 
 Resume reuses activation preflight: all linked goals must already be runnable, resource access and trigger configuration
-must still pass, and timed resume needs the server scheduler enabled. JARVIS can explicitly resume a paused goal through
+must still pass, and timed resume needs the server scheduler enabled. The main agent can explicitly resume a paused goal through
 the goal tools, then inspect Operator readiness and request Operator resume approval. Readiness automatically checks
 resume rather than activation when the Operator is paused. This separation avoids silently reactivating a goal or old
 run the user intended to keep paused.
@@ -1153,7 +1172,7 @@ one-shot is rejected. Consumed one-shot triggers stay disabled. Cancelled evalua
 activation timestamps remain historical evidence and metadata.resume_report records the resumption without claiming any
 goals or executions were resumed. The aggregate revision check means a concurrent Stop wins over stale resume. Resume
 restores decision wakeups and, when explicitly approved, the fixed automatic dispatch plan below. Recovery of abandoned
-calls and live JARVIS verification remain separate required work.
+calls and live main agent verification remain separate required work.
 
 ## Automatic workflow continuation (October 3, 2026)
 
@@ -1202,7 +1221,7 @@ a restart, even when no timer is due. An event retry can continue such a decisio
 preparing dispatch is uncertain and never replayed automatically. Pending continuation waits while another decision is
 running to avoid invalidating its revision. Stop/Pause still win over stale saves, and Stop during run creation cancels
 the created run without queueing it. One-shot triggers remain consumed. External signal ingestion, abandoned-request
-reconciliation, broader decision kinds (such as create_goal/notify), and live JARVIS verification remain incomplete.
+reconciliation, broader decision kinds (such as create_goal/notify), and live main agent verification remain incomplete.
 Earlier evaluation-only trial results remain historical evidence for the default mode; they do not verify this opt-in
 path.
 
@@ -1215,11 +1234,11 @@ workflow requests an approval- required echo tool: it reaches waiting_for_approv
 and Operator Stop cancels the waiting run and linked goal. Automatic setup approval therefore does not bypass the
 workflow's tool approval boundary. The Operator aggregate uses SQL in these tests; other test repositories are
 in-memory. Operator decisions and workflow text use deterministic synthetic model clients. No user account data is read,
-no real LLM behavior is proven, and these tests do not replace live JARVIS setup verification.
+no real LLM behavior is proven, and these tests do not replace live main agent setup verification.
 
 ## Inspecting and registering generated capabilities (October 3, 2026)
 
-JARVIS and equipped workflow agents can use `list_generated_tool_packages` with
+The main agent and equipped workflow agents can use `list_generated_tool_packages` with
 `package_id` and `include_details: true` to read the package README preview, manifest, file inventory, source validation
 and registered definitions. The catalog schema requires a nonempty package ID for detailed inspection. This shared
 read-only route does not execute authored code and reports runtime tests as unverified. It gives the harness access to a
@@ -1238,7 +1257,7 @@ still does not prove runtime test results.
 The shared Python function executor now verifies a generated package's registered source inventory and hashes before
 importing its entrypoint. Changed or added Python files require inspection, tests and republication; a definition
 without source provenance requires republication too. Publication records the execution source policy. This check is
-shared by chat and workflow use of that executor, not a private JARVIS path.
+shared by chat and workflow use of that executor, not a private main agent path.
 
 Execution loads verified bytes into a namespace derived from the package revision, bypassing timestamp-based bytecode
 caches. Relative package imports resolve to the same verified snapshot, including helpers imported after an async wait.
@@ -1258,7 +1277,7 @@ inventory changes and legacy provenance rejection, along with ordinary Python to
 
 ## Equippable generated-tool runtime tests (October 3, 2026)
 
-`agency.tool.workspace.test` (`test_generated_tool_cases`) is now a shared, approval-required tool for JARVIS and
+`agency.tool.workspace.test` (`test_generated_tool_cases`) is now a shared, approval-required tool for the main agent and
 equipped workflow agents. It accepts a registered generated Python tool ID, an owned runnable goal, 1–20 explicit
 `{input, expected_output}` cases and one shared batch deadline of 1–120 seconds (default 30). Testing invokes real code
 and may have side effects; the approval shows the target and cases. It cannot test arbitrary catalog tools or use a
@@ -1284,7 +1303,7 @@ permissions remain required. External sandboxed workers are a separate capabilit
 The authenticated `/tools/{id}/test` route also now records its authenticated owner. Existing direct ToolService callers
 may omit ownership only for legacy non-goal tests; the new equipped action always requires it. Tests cover actual shared
 workflow execution, ownership and parent/goal linkage, exact assertions, foreign-goal rejection, source provenance, Stop
-during an async call and deadline batch termination. Live JARVIS approval/test setup remains pending sign-in.
+during an async call and deadline batch termination. Live main agent approval/test setup remains pending sign-in.
 
 ### Backend source reload and persistent views
 
@@ -1328,7 +1347,7 @@ baseline. Existing workflow approval/assignment checks remain in force; no tool 
 Four adapter tests cover proposal and approval, another user's chat, equipment validation, stopped runs/goals, and Stop
 arriving during profile lookup. A focused positive check also verifies that approving an additive grant equips the
 target agent while preserving its instructions. This proves the adapter/service path; it does not prove a model-driven
-workflow or live JARVIS completed this journey.
+workflow or live main agent completed this journey.
 
 ### Recovering approval follow-ups
 
@@ -1353,12 +1372,12 @@ in one chat. Stop checks precede generation; they do not atomically fence every 
 remaining gaps must not be described as solved by the pending-work recovery worker.
 
 Tests cover fresh SQL repository lookup, competing claims, HTTP/worker races, non-replay, archived chats, cancelled
-source executions, paused goals, cancellation retention, and application worker startup/shutdown. Live JARVIS restart
+source executions, paused goals, cancellation retention, and application worker startup/shutdown. Live main agent restart
 verification still requires the local signed-in product session.
 
 ### Standalone tool trial evidence and SQL foreign keys (2026-10-03)
 
-The signed-in Chrome JARVIS trial exposed a gap hidden by in-memory tests:
+The signed-in Chrome main agent trial exposed a gap hidden by in-memory tests:
 `ToolService.test_tool` wrote `workflow_id="tool-test"`, but PostgreSQL requires any non-null workflow reference to
 exist. The initial insert failed before code execution or retained evidence; it is not a failed runtime assertion or a
 passed trial. Standalone trials now persist `workflow_id=null`, while retaining owner, goal, source hashes, case
@@ -1446,7 +1465,7 @@ audit evidence.
 
 The conversation-scoped synthetic Maple fixture is labelled as test material and is not a user preference or production
 second-brain import. Publication and use remain separate reviewed steps. This extraction fix is in the Persona pipeline
-used by HTTP, JARVIS and equipped workflow Persona tools.
+used by HTTP, the main agent and equipped workflow Persona tools.
 
 ### Direct assistant turn Stop
 
@@ -1530,7 +1549,7 @@ owner-scoped Persona setup tools. Explicit cross-user sharing is a separate feat
 publication. The regression first exposed the missing check; it now verifies that a foreign package/version is never
 loaded, while existing synchronous/asynchronous owned invocations remain functional.
 
-JARVIS completed the synthetic Maple fixture through separate reviewed actions:
+The main agent completed the synthetic Maple fixture through separate reviewed actions:
 `approve_item`, `synthesize`, `approve_run`, `publish`, then readback. Persona
 `c122cca2-1d4c-4e7c-a4c3-55c1c43151a6` now points to published version
 `4293e12a-cdc6-4b33-8744-af08013c4bbf` (1.0.0) and canonical agent
@@ -1778,7 +1797,7 @@ this check does not establish atomic cancellation against a concurrent commit.
 ### Shared workflow proposal tools for workflow agents
 
 `agency.workflow.propose-create` and `agency.workflow.propose-update` are equippable by workflow agents as well as
-JARVIS. The workflow adapter now bridges them to the same reviewed conversation service; it previously returned
+the main agent. The workflow adapter now bridges them to the same reviewed conversation service; it previously returned
 `requires_conversation_context` even when equipped. An equipped agent can inherit `conversation_id` from its saved
 execution's trigger/metadata or supply an existing chat owned by the execution owner. The source workflow's requesting
 agent must carry the specific proposal tool. Caller-supplied actor identity cannot select another owner's chat.
@@ -1796,7 +1815,7 @@ For example, an equipped workflow agent can call:
 
 Use the create tool for that request; use the update tool with `workflow_id` for a visible, mutable workflow the
 approval chat is permitted to edit. Natural-language drafting and complete workflow payloads use the same builder/repair
-and generated-capability evidence checks as JARVIS. No editing policy is enabled as a side effect. The originating
+and generated-capability evidence checks as the main agent. No editing policy is enabled as a side effect. The originating
 message identifies an automated assistant request, rather than fabricating a human instruction.
 
 Drafting/repair may take time. Before review is persisted, the service rechecks the saved source execution and goal and
@@ -1807,12 +1826,12 @@ consistent with the existing approval continuation rules; it cannot initiate a n
 
 These checks do not atomically couple Stop to the eventual workflow database commit, undo earlier changes, or terminate
 physical processes. The direct standalone CLI/API proposal path still requires conversation approval context; this
-addition covers the equipped workflow adapter. Model-driven workflow/Operator use and live JARVIS verification remain
+addition covers the equipped workflow adapter. Model-driven workflow/Operator use and live main agent verification remain
 pending.
 
 ### Responsive shell commands and owned process cleanup
 
-The equippable `agency.command.run` shell executor now advertises an asynchronous registry path. JARVIS chat tool calls,
+The equippable `agency.command.run` shell executor now advertises an asynchronous registry path. Main agent chat tool calls,
 shared workflow agents and native tool trials use that registry, so waiting for a shell command no longer blocks the
 agent event loop. Command policy, required approval/sandbox flags, allowed working directories, timeout bounds, output
 formatting and binary-output handling remain enforced. The explicit synchronous compatibility entry point used by
@@ -1845,7 +1864,7 @@ saved Stop marker still acknowledges a durable fence, not a general proof that e
 
 ### Inspect whether a saved goal has an automation path
 
-The existing equippable `agency.goal.get` tool accepts `include_automation: true`. JARVIS and equipped workflow agents
+The existing equippable `agency.goal.get` tool accepts `include_automation: true`. The main agent and equipped workflow agents
 receive the same owner-scoped `automation` snapshot through the shared handler and contract runtime. This addresses the
 gap between a saved goal/plan and an actual configured pursuit path. Example:
 
@@ -1881,7 +1900,7 @@ require separate evidence.
 ### One reviewed complete Operator draft
 
 `prepare_operator` (`agency.operator.prepare`) `action=create` now accepts `goal_ids` and `triggers` alongside the
-existing standing order, resource bindings and policy dictionaries. JARVIS or an equipped workflow agent can prepare the
+existing standing order, resource bindings and policy dictionaries. The main agent or an equipped workflow agent can prepare the
 entire inactive setup in one tool request rather than creating a bare draft and separately asking the human to approve
 each goal link and trigger. The normal tool approval reviews the complete payload. Example fictional setup:
 
@@ -1943,7 +1962,7 @@ until the user explicitly resumes it. Event configuration does not subscribe to 
 triggers have no `next_fire_at` until timed activation; an enabled draft trigger is configuration, not a scheduled job.
 
 Backend tests exercise the actual chat review/application boundary and SQL aggregate readback, without running a model
-follow-up. They do not establish that a live JARVIS setup conversation or Operator timer completed this journey.
+follow-up. They do not establish that a live main agent setup conversation or Operator timer completed this journey.
 Cross-repository ownership/Stop changes are not one transaction with the final draft commit; activation rechecks control
 before work is allowed.
 
@@ -1957,7 +1976,7 @@ mocked. The fixture advances the scheduler clock instead of waiting for wall tim
 disables auxiliary browser cleanup because it creates no browser session.
 
 This proves those backend boundaries work together for a one-shot fictional trial. It does not prove a running
-background scheduler service, SQL recovery across this entire journey, a live JARVIS model choosing the setup tools,
+background scheduler service, SQL recovery across this entire journey, a live main agent model choosing the setup tools,
 generated-tool execution, external accounts or browser pairing. Those remain separate live verification gates.
 Successful execution also leaves the goal incomplete pending criterion evidence.
 
@@ -2153,7 +2172,7 @@ Tests reproduce rejected setup dispatch across Persona, Operator and goal famili
 validate paused/terminal/missing/foreign source goals, and retain narrowing controls without accepting forged actor
 hints or mismatched workflows. A native durable Persona approval test pauses the source goal before approval is applied,
 resumes the execution and verifies that no Persona is created and the goal stays paused. This is synthetic backend
-verification, not proof of a live signed-in JARVIS setup journey.
+verification, not proof of a live signed-in main agent setup journey.
 
 ### Generated workspace and trial source fencing
 
@@ -2176,7 +2195,7 @@ code is not dispatched. General process-crash recovery remains separate.
 
 Validation: 42 selected generated-case, shared-setup and tool-registry API tests passed together. Two additional focused
 tests passed for the final ownerless-parent check and synchronous-thread late-result discard. These synthetic backend
-results do not prove a live JARVIS tool-building or Chrome journey.
+results do not prove a live main agent tool-building or Chrome journey.
 
 ### Runtime evidence for generated tools
 
@@ -2202,7 +2221,7 @@ Limits: this is a dispatch preflight, not an atomic transaction spanning registr
 effects. Passing supplied cases is not general correctness. The same registered ID can be republished and retested;
 reviewed generated assignments now retain per-recipient revision pins as described below. Generated execution approvals
 also retain their reviewed revision. This gate blocks untested upgrades and stale definitions, but does not claim that
-complete revision-pinning feature or live JARVIS verification.
+complete revision-pinning feature or live main agent verification.
 
 Validation: all 56 selected generated-case, generated-source-version, tool-registry API and shared-feature-setup tests
 passed in the final combined run. Eight new runtime cases cover missing/foreign proof, stale and republished
@@ -2237,7 +2256,7 @@ and desktop vision suite passed all 143 tests. After strengthening the saved-rev
 approval-manager/ordinary-target substitution checks and three native generated-approval reruns passed. The SQL case
 closes and reopens a file-backed SQLite connection: an old approved revision cannot satisfy new code, while the newly
 reviewed revision is consumable after another reopen. This proves database persistence across connection reopening, not
-process-crash recovery or a live JARVIS/browser journey. The first chat replacement test failed before the fix; an
+process-crash recovery or a live main agent/browser journey. The first chat replacement test failed before the fix; an
 intermediate focused run exposed only a fixture using payload instead of the actual request_payload key, which was
 corrected without relaxing runtime checks. Scoped whitespace checks passed.
 
@@ -2283,7 +2302,7 @@ for actual output/version enforcement, Stop, goal pause, deadline and approval r
 node. Six final checks passed for real agent review/refresh through SQL followed by connection reopen, exact configured
 node arguments, and four ordinary main-chat tool/approval/agent-update journeys. The initial saved-agent regression
 failed before the fix; an intermediate node test exposed the skipped-node behavior and was strengthened to assert output
-and a completion event. These synthetic checks do not prove live model selection, a live Chrome/JARVIS journey,
+and a completion event. These synthetic checks do not prove live model selection, a live Chrome/main agent journey,
 process-crash recovery or completion of the full feature audit.
 
 ### Native agent nodes and trigger routing (2026-10-07)
@@ -2396,7 +2415,7 @@ Focused evidence: six synthetic native-engine checks passed for actual equipped 
 handoff, saved-task precedence, durable approval followed by engine recreation, cooperative Stop dropping late output,
 and deadline enforcement. A generated-tool agent-node journey also passed:
 missing owned cases blocks dispatch, tested/reviewed equipment executes once, republished code without cases fails, and
-retesting new code still cannot borrow the old equipment pin. These use deterministic fixture models, not JARVIS's live
+retesting new code still cannot borrow the old equipment pin. These use deterministic fixture models, not the main agent's live
 configured provider. They do not prove general process-crash recovery, physical termination of synchronous calls or
 rollback of submitted effects.
 
@@ -2408,7 +2427,7 @@ personal second-brain setup are still unfinished. The broad harness goal stays a
 Validation update: all 132 combined native-engine, generated-case, workflow-agent proposal, approval-manager and
 Operator-runtime regressions passed. The added standalone generated-equipment journey passed separately after the
 combined suite had started. The six agent/trigger focused checks also passed. Whitespace checks passed. No live
-configured model, authenticated JARVIS setup or personal Chrome pairing is established by these backend checks.
+configured model, authenticated main agent setup or personal Chrome pairing is established by these backend checks.
 
 ### Shared child-workflow tool controls and completion (2026-10-07)
 
@@ -2454,7 +2473,7 @@ At this trial, child waits retained the parent's coroutine and subworkflow graph
 subworkflow, durable-wait and handoff sections supersede those limitations. Hard-process recovery remains unverified.
 Ownership/revision checks are preflights, not an atomic transaction with target edits and launch. Synchronous threads
 and submitted external effects may outlive cooperative cancellation. Dynamic direct-tool input bindings, the
-authenticated JARVIS/Chrome setup audit and the personal second-brain import remain unfinished. No live personal
+authenticated main agent/Chrome setup audit and the personal second-brain import remain unfinished. No live personal
 workflow was launched or modified by these fixture checks. The broad goal remains active.
 
 Composed continuation follow-up: executing a protected child through a real native parent tool initially turned
@@ -2475,12 +2494,12 @@ Final validation before that transcript refinement passed 154 combined checks; t
 setup/control-plane/ordinary-chat focus passed 31. After the refinement, the two composed parent review/transcript
 checks passed. The final current-source regression run passed all 153 tests in 167.612 seconds across workflow setup
 tools, native execution, generated-tool cases and approval management. These are deterministic fixture checks, not
-authenticated JARVIS or personal-account verification.
+authenticated main agent or personal-account verification.
 
 Read-only completion audit: the original Agency goal was still planning with all 14 original success criteria and three
 historical execution IDs. No goal criterion, evidence, approval, plan or lifecycle state was changed through a
 repository shortcut. Browser reuse/viewing, live personal Persona setup, live workflow/Operator/monitor automation,
-reusable capability adoption through JARVIS, durable pursuit, human-control readback and verified live documentation
+reusable capability adoption through the main agent, durable pursuit, human-control readback and verified live documentation
 remain unproved at the requested scope. The retained original Chrome tab still shows sign-in. Next implementation work
 must address durable child wait/wake and its pause/resume semantics before claiming generic subworkflow completion; the
 full authenticated feature audit remains necessary.
@@ -2507,7 +2526,7 @@ Completed child output is checkpointed: tests reconstruct an engine around both 
 parent review and verify that only one child was launched. A separate real native-engine fixture holds the child at its
 own task approval, verifies the parent remains pending, then completes the child and checks the returned saved output.
 Another stops the parent during that wait and verifies the child is cancelled. Fixture models are deterministic; these
-checks do not prove authenticated JARVIS behavior or personal data setup.
+checks do not prove authenticated main agent behavior or personal data setup.
 
 This supersedes the earlier statement that subworkflow graph nodes were skipped. Durability is still incomplete **after
 a child has launched but before its node output is saved**: the parent currently retains a live waiter, with no durable
@@ -2523,7 +2542,7 @@ authorization; dispatch still verifies owner access, ancestry and protected revi
 acceptance before the fix; all four and a valid configuration passed the focused check afterward. The combined
 workflow-setup/native-engine suite passed 95 tests in 89.261 seconds before this validation-only follow-up. The final
 current-source setup/builder API suite passed 65 tests in 84.146 seconds. These suites overlap in setup cases; their
-counts must not be added as unique tests. Scoped diff checks also passed. No authenticated JARVIS trial or
+counts must not be added as unique tests. Scoped diff checks also passed. No authenticated main agent trial or
 personal-account operation was performed.
 
 ### Child-workflow control-plane dispatch (2026-10-07)
@@ -2548,7 +2567,7 @@ evidence. A separate missing-control-plane test ensures no child is created when
 
 This fixes dispatch, not durable child continuation. The parent still holds a live waiter between launch and its saved
 node/tool result. Durable launch receipts, wake/recovery after interruption, general pause/resume semantics and live
-authenticated JARVIS/browser verification remain required. No personal account was imported and no live user workflow
+authenticated main agent/browser verification remain required. No personal account was imported and no live user workflow
 was launched for these checks. The broad goal remains active.
 
 Queue handoff follow-up: a controlled lease barrier reproduced another Stop gap. A queued worker overwrote a
@@ -2611,7 +2630,7 @@ This supersedes the earlier statement that there is no durable launch receipt. I
 the parent still retains a live waiter until a child result is returned, and automatic parent wake/recovery, structured
 pause/resume, safe recovery of an in-flight child worker and crash-point tests remain required. Stable execution
 creation does not guarantee exactly-once external side effects. Worker leases and owner/Stop checks remain separate
-preflights, not one transaction with every subsequent action. Live authenticated JARVIS, Agency's own paired
+preflights, not one transaction with every subsequent action. Live authenticated main agent, Agency's own paired
 Chrome/viewer and personal Persona/integration trials remain unproved. The full 14-criterion goal remains active.
 
 Snapshot follow-up: a tampered saved snapshot revision was initially accepted by the existing-child observation path. It
@@ -2620,7 +2639,7 @@ now uses Agency's shared
 regression reproduced acceptance before this refinement. The broad receipt/setup/native/generated/control-plane suite
 passed 197 tests in 237.792 seconds. After the snapshot-resolver refinement, the final receipt module passed all 11
 cases in 24.471 seconds, including SQL parent reconstruction and snapshot mismatch refusal. These suites overlap; their
-counts must not be added as unique tests. Scoped diff checks passed. No live personal workflow or authenticated JARVIS
+counts must not be added as unique tests. Scoped diff checks passed. No live personal workflow or authenticated main agent
 trial was performed, and the broad goal remains active with automatic recovery/wake and the original live feature
 criteria unfinished.
 
@@ -2645,7 +2664,7 @@ Verification: the child-wait/service/receipt/setup suite passed 65 checks in 85.
 child model open, verify parent worker release, finish the child and wake the parent to its actual saved output. They
 also cover Stop, pause, expiry and rejection of invented completion events. Additional SQL-reopen, lease and
 agent-transcript checks are recorded below when complete. These fixtures use synthetic data and fake providers, not
-personal accounts or live JARVIS feature setup.
+personal accounts or live main agent feature setup.
 
 Limits: this supersedes the earlier live-parent-waiter limitation for native calls with node coordinates, but does not
 establish full crash-safe pursuit. Wait creation, parent checkpoint/status, resolution and resume dispatch are separate
@@ -2713,7 +2732,7 @@ Final verification after control cleanup: all 192 child-wait, continuation CAS, 
 workflow-setup, wait-service, child-receipt and goal-control checks passed in 208.154 seconds. This final run includes
 the corrected fault-injection fixtures and verifies that pause/Stop clear both the continuation intent and stale
 active-wait display metadata. Scoped diff checks passed. Counts overlap earlier runs and must not be added as unique
-cases. No live personal workflow, authenticated JARVIS journey or real process kill was performed; database/runtime
+cases. No live personal workflow, authenticated main agent journey or real process kill was performed; database/runtime
 reconstruction and synthetic failure injection are the evidence for this change. The full goal remains active.
 
 ### Atomic execution leases and isolated renewal (2026-10-07)
@@ -2749,7 +2768,7 @@ This supersedes the earlier SQL/Mongo read/update lease-acquisition limitation. 
 worker recovery: a lease claim alone is not a fencing token for every later runtime state write or external action. An
 old worker that resumes after expiry still needs authority/lease-loss enforcement through the engine/tool path, and
 initial wait creation/startup race windows and hard process-kill recovery remain in the audit. The original
-authenticated JARVIS, Agency-owned Chrome/viewer, personal integration/Persona and workflow/ Operator/monitor criteria
+authenticated main agent, Agency-owned Chrome/viewer, personal integration/Persona and workflow/ Operator/monitor criteria
 remain unfinished. The full goal stays active.
 
 Final verification: all 218 lease, continuation, native-engine, worker, workflow-setup, wait-service, child-receipt and
@@ -2776,7 +2795,7 @@ these corrections protect the shared runtime used by all equipped agents.
 
 These checks do not fence all runtime state writes, revalidate ownership inside an atomic lifecycle transaction, stop an
 expired in-flight worker, or undo an external side effect. Those controls and real process-kill recovery remain open.
-Live JARVIS verification is also incomplete: the current Codex browser inventory exposes no existing Chrome connection;
+Live main agent verification is also incomplete: the current Codex browser inventory exposes no existing Chrome connection;
 no replacement browser or authentication bypass was used. The broader harness objective remains unfinished.
 
 Verification: both regression fixtures failed before their respective fixes. The worker/lease run completed 29 checks
@@ -2821,7 +2840,7 @@ PostgreSQL takeover. A final nine-check supervisor/isolated-worker/timeout-clean
 Awaitables as well as coroutines. Eight documentation/hygiene checks, scoped Pyflakes and whitespace checks pass. A
 read-only query found zero remaining lease-trial schemas. Counts overlap; the whole 94-check group was not rerun after
 the final fixture and Awaitable refinements. No live Mongo, hard process kill, original Chrome pairing or authenticated
-JARVIS journey was performed.
+main agent journey was performed.
 
 ### Normal completion respects saved control state (2026-10-13)
 
@@ -2847,7 +2866,7 @@ constructed SQL stores. Mongo uses the equivalent conditional update but has no 
 
 The existing `agency.repo.inspect` capability now returns query-centered code excerpts and accepts `excerpt_start_line`
 for bounded follow-up reads. Focused files retain priority, while query matches beyond the file preview can now appear
-in excerpts. This fixes an observed JARVIS verification failure where symbol locations were visible but the
+in excerpts. This fixes an observed main agent verification failure where symbol locations were visible but the
 implementation body was inaccessible. Read access still follows the existing repository allowlist; no shell or write
 grant is added.
 
@@ -2887,7 +2906,7 @@ the change. Other metadata and editing permission are preserved; becoming visibl
 monitoring paths, subject to their separate policies and approvals.
 
 Any of the backend's five explicit main-agent denial flags disables the control and explains the restriction. The
-control never clears these denials. No existing workflow is migrated automatically. JARVIS's workflow_hidden recovery
+control never clears these denials. No existing workflow is migrated automatically. The main agent's workflow_hidden recovery
 message points to this control and warns about autosave, while still returning no hidden definition and advising against
 duplication. This is a human access-review route, not permission for an agent to grant itself access.
 

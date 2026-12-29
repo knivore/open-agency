@@ -24,6 +24,10 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+`requirements.txt` lists neither `pytest` nor `vulture`. The unittest commands below need nothing extra, but the
+`-m pytest` commands (including `make check-module-separation`) and the dead-code pass need those tools installed
+in the same environment first.
+
 ## Environment variables
 
 Most tests only need:
@@ -346,6 +350,13 @@ scratch-file read and host probe. It checks the receipt's `host_os`, `shell`, `c
 running host and the command output. It also checks that the final reply belongs to the original turn and contains
 the value from the file. Save the JSON result for each run. For macOS acceptance, verify `Darwin` and `bash` from
 a process started directly on the Mac.
+
+## Continuous integration
+
+Pull requests run `PR Smoke` on Python 3.12. The workflow runs terminal tests on macOS and
+Windows. Linux jobs exercise the browser runtime and run the runtime, capability, module
+separation, optional module and tool registry checks. See [the workflow](../.github/workflows/pr-smoke.yml)
+for the exact test groups.
 
 ## Notes
 

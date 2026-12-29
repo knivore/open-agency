@@ -7,7 +7,8 @@ Current scope:
 
 - supported: outbound JSON `POST` notifications from Agency to registered external targets
 - supported: retries, timeouts, idempotency headers, HMAC signing, bearer auth, audit events, and attempt persistence
-- deferred: public inbound third-party webhook endpoints that trigger or resume workflow executions
+- not part of this client: workflow-scoped inbound triggers and completion-webhook subscriptions, described under
+  [Related Workflow Webhook Features](#related-workflow-webhook-features)
 - separate existing feature: conversation adapter webhooks under
   `/integrations/conversations/adapters/{provider}/webhook`
 
@@ -57,8 +58,9 @@ When adding an outbound runtime notification:
 4. Call `send` only after workflow state, callback state, or execution events have been persisted.
 5. Treat `WebhookSendResult.ok=false` as delivery telemetry, not workflow failure.
 
-Do not use this client to let external webhook traffic drive workflow state. Public inbound runtime triggers need a
-separate design with authentication, replay protection, rate limiting, and signature verification.
+Do not use this client to let external webhook traffic drive workflow state. Inbound traffic goes through the
+workflow webhook trigger, which has its own authentication, replay protection, rate limiting, and signature
+verification.
 
 ## Target Registration
 
@@ -238,12 +240,30 @@ For a live smoke test, create a local HTTP receiver, register a target whose `ur
 - an attempt row is recorded
 - response preview and errors are sanitized
 
+## Related Workflow Webhook Features
+
+Two owner-managed workflow features sit next to this client. Both require the `webhooks:manage` scope and workflow
+owner (or admin) access.
+
+- Completion-webhook subscriptions (`/workflows/{workflow_id}/webhook-endpoints`) let a workflow owner register an HTTPS
+  URL that receives `execution.completed` and `execution.failed` notifications by default (`execution.cancelled` can be added). URLs must be absolute HTTPS on port 443
+  and cannot be literal private or loopback addresses. Deliveries are stored durably before sending, signed with
+  `Agency-Timestamp` and `Agency-Signature` (`v1=` HMAC-SHA256) when a signing secret reference is set, retried with
+  capped backoff, and dead-lettered after five attempts. An endpoint that fails ten times in a row is disabled so the
+  outbox cannot grow without bound. This path is separate from `OutboundWebhookClient` and its registered targets.
+- Inbound webhook triggers (`/workflows/{workflow_id}/webhook-trigger`, invoked at `POST /triggers/webhooks/{trigger_token}`)
+  let an external system start a workflow run. The token is shown once at creation and only its hash is stored. A
+  trigger can require a signed request (`Agency-Timestamp` within five minutes plus `Agency-Signature`), cap the
+  payload size, rate-limit per minute, and restrict source IPs. The body must be a JSON object; `Idempotency-Key` or
+  `Agency-Event-ID` deduplicates repeated events, and the request returns `202` with the queued execution ID. The same
+  token also accepts signed run feedback at `POST /triggers/webhooks/{trigger_token}/feedback`.
+
 ## Not Implemented Here
 
 The outbound webhook client does not provide:
 
-- public inbound webhook endpoints
-- workflow-triggering webhooks
+- public inbound webhook endpoints (see the workflow webhook trigger above)
+- workflow-triggering webhooks (see the workflow webhook trigger above)
 - user-facing frontend target configuration
 - receiver-side idempotency enforcement
 - generic agent-callable HTTP execution

@@ -243,6 +243,7 @@ Runtime behavior:
 - `@slug` resolves the current published Persona version.
 - `@slug:version` resolves a specific published version label or version id.
 - Unknown slugs return `persona_error: "not_found"`.
+- A `@slug:version` target that matches no published version returns `persona_error: "version_not_found"`.
 - Draft, in-review, approved-but-unpublished, and archived personas return `persona_error: "not_published"`.
 - Missing published agent/version records return `persona_error: "runtime_incomplete"`.
 - Assistant message metadata includes `persona_provenance` with package strategy, source ids, source memory ids,
@@ -477,7 +478,7 @@ Keep backend Persona developer guidance in this file. Keep stable operator steps
 runbook. Keep API overview in `docs/frontend-api.md` as the consolidated frontend/backend contract document, with
 Persona as one section rather than a separate API guide.
 
-## Using a reviewed procedure with JARVIS
+## Using a reviewed procedure with the main agent
 
 From **Memory Ops → Summaries**, select **Create skill draft** on a skill suggestion with current reusable
 evidence. **Review skill draft** opens its private Persona. The draft carries the proposed steps and the

@@ -70,8 +70,9 @@ This keeps MCP as an adapter layer, not a new execution model.
 ## Security Model
 
 - MCP servers are disabled by default.
-- MCP server executables must be allowlisted with `MCP_SERVER_ALLOWED_COMMANDS`; the default permits only `npx` and
-  `uvx` for the built-in package-based adapters.
+- The command and environment variable allowlists are empty by default. The example configuration
+  lists `npx` and `uvx` in `MCP_SERVER_ALLOWED_COMMANDS` for the bundled adapters.
+  Only enable commands and environment variables your servers need.
 - In production, `npx` packages must use an exact numeric version such as `package@1.2.3`, and `uvx` packages must use
   an exact equality pin such as `package==1.2.3`. Tags, ranges, unversioned names, and package-selection flags are
   rejected before an MCP subprocess is created. Configure exact reviewed versions for enabled built-in servers;

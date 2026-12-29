@@ -1,16 +1,21 @@
 # Self-hosted Open Agency Main Agent goal and acceptance checklist
 
+Use the paired device’s wake phrase in live tests. “Hey Atlas” is an example for an agent named Atlas.
+
 Build Open Agency into a self-hosted, real-time assistant on top of its governance, workflows, and execution runtime.
 The Main Agent uses local Ollama to work through everyday requests with a small set of tools. It can take a spoken
 request, reply aloud, keep working while the user sees or hears progress, accept a correction or Stop, and return
 verified results. The browser, a phone companion and glasses should be able to take part in the same conversation.
-With hands-free voice active, JARVIS should listen while speaking. Side conversations, acknowledgments and
+When the evidence is sufficient, the main agent should answer directly and preserve the exact values the user needs.
+When evidence is missing, it should identify the gap, use an authorized source or ask a focused question.
+An incomplete reply must remain identifiable to the caller, including a workflow that delegated the task.
+With hands-free voice active, the main agent should listen while speaking. Side conversations, acknowledgments and
 speaker echo should leave the answer and work running. An intentional request to pause should quiet the speaker.
 An explicit Stop should target the intended work, and a correction should reach the conversation once.
-The Main Agent is JARVIS, the user's primary interface. Workflows, settings, tools and reviews support the assistant
+The user names the Main Agent during setup. Workflows, settings, tools and reviews support the assistant
 when it needs to act, delegate or preserve work.
 Codex develops and evaluates Agency, helps build reusable skills and tests, and reviews changes when asked. Agency's
-daily operation and acceptance use the self-hosted runtime and local reasoning. JARVIS learns from corrections
+daily operation and acceptance use the self-hosted runtime and local reasoning. The main agent learns from corrections
 in the active conversation and reviews recurring outcomes in a bounded background job. It retrieves scoped memory
 and approved procedures when they matter to the request. As the owner's primary delegate it can inspect authorized
 Agency records and prepare changes for the owner. The runtime applies the grants of the session, paired device,
@@ -22,7 +27,7 @@ needs access beyond its shell. Each operation uses its existing permissions and 
 Discover groups and operations inside the same capability function. Keep the full schemas and task-specific
 guidance available on demand. [Capability discovery](tools.md#terminal-first-main-chat)
 
-Consolidation also applies to what Agency adds next. For a recurring gap, JARVIS should find the existing
+Consolidation also applies to what Agency adds next. For a recurring gap, the main agent should find the existing
 operation, workflow, or skill and explain what stopped it from solving the task. It should choose whether
 to reuse what exists, improve or draft a `SKILL.md` procedure, or propose the smallest missing operation
 within an existing capability group. It should base that choice on receipts and keep any proposal within
@@ -39,16 +44,29 @@ tokens, duplicated calls, and correct permission behavior. Repeat the comparison
 
 ## Five-phase harness goal
 
-**Paused for manual verification on December 24, 2026.** Start with the
-[short owner checklist](#owner-session-in-assistant). Leave the physical checks open
-until the owner confirms what they heard and which task ran. The latest
+**Paused for manual verification on December 26, 2026.** Use the
+[owner checklist](#owner-session-in-assistant) now. The next engineering priority
+when the owner resumes the goal is [verifying answers against evidence](#verify-answers-against-evidence).
+Keep the five phases and the device and workflow acceptance checks below in scope.
+
+The [latest comparison](../evals/guide-accuracy.md) covered 58 transcript turns
+across Gemma 4 26B and Qwen 3.8 27B. Each used one model call and no tools.
+That measures efficiency. The open cases below still require a correct answer.
+
+| Check | Verified in the replay | Still open |
+| --- | --- | --- |
+| Exact values | Both returned 150 DPI and `slide-01.jpg` for 12 slides in 3/3 runs each. | Gemma gave `slide-99.jpg` for the first image of a 99-page deck in 3/3 runs. Its explanation for 12 slides also confused the applicable range. |
+| Completion and format | Both completed the workbook answer at 280 tokens. | Qwen cut off at 160 tokens and missed some requested word counts. Both models sometimes added text to names-only replies. |
+| Speech | Each model passed 6/6 synthesized audio checks across uploads and paired WebSockets. | The owner still needs to hear the reply and verify wake, interruption, Stop and reconnect on real devices. |
+
+The earlier
 [local voice and delegation trials](../evals/voice-file-coverage.md),
 [idle wake trials](../evals/companion-standby.md#waking-after-model-expiry),
 [hands-free browser corrections](../evals/delegated-corrections.md#final-check-before-manual-verification) and
 [two-source voice trials](../evals/voice-notices.md) used
 recorded inputs. Physical playback and owner sign-off remain open.
 
-JARVIS should solve unfamiliar everyday requests in ordinary language, including those
+The main agent should solve unfamiliar everyday requests in ordinary language, including those
 that combine a correction, local evidence and a public source. The owner should not need
 to know a skill name or choose a tool. Prefer the model's own reasoning when sufficient.
 For recurring errors, first check what evidence reached the model, then test concise
@@ -56,7 +74,7 @@ guidance in an existing skill. Keep a change only if it helps new requests witho
 weakening consent, source accuracy or exact replies. Propose new execution capability
 only for a demonstrated access or action gap.
 
-Give JARVIS room to choose its own methods. Minimize total tokens per successful task while preserving
+Give your main agent room to choose its own methods. Minimize total tokens per successful task while preserving
 native reasoning, format fidelity, authorized access, recovery, voice responsiveness and Stop. A smaller
 first request can still cost more if it forces extra calls. Compare full journeys on each local model.
 [Working context](agent-harness.md#working-context-in-local-ollama-chat) ·
@@ -154,6 +172,13 @@ first request can still cost more if it forces extra calls. Compare full journey
 
 ### Phase 3 — Expand skills on demand
 
+- [x] Test automatic excerpts from long, pinned Markdown guides with examples, overlapping
+  titles and ordinary requests that need no guide. Preserve the 4,800-character budget,
+  source evidence, existing grants and full lookup. [December 26 trials](../evals/pinned-guides.md)
+- [x] Compare filename accuracy, completion limits and unintended actions with both
+  local models at the same budgets. [Exact values and reply budgets](../evals/guide-accuracy.md)
+- [ ] Verify that the spoken response, any exact filenames and the review history agree
+  with the evidence on the owner's device. Keep discrepancies open for the next comparison.
 - [x] Compare [section retrieval](../evals/skill-sections.md), [catalog reuse](../evals/evidence-reuse.md)
   and [restoration across approvals](../evals/approval-evidence.md) on Gemma 26B and Qwen 27B.
 - [x] Distinguish catalog addresses from paths and URLs without following literal quotes or changing
@@ -373,7 +398,7 @@ first request can still cost more if it forces extra calls. Compare full journey
     [Windows replay](main-agent-capability-trials.md#a-delayed-stop-and-a-busy-windows-runner-2026-12-21)
   - [x] Measure GPU memory while the local MiniCPM worker receives synthetic camera input.
     Verify frames continue during a separate voice request and check full reply audio.
-    [Camera handoff measurements](live-camera-trial.md#two-slot-windows-handoff-on-21-december-2026)
+    Camera handoff measurements (`docs/live-camera-trial.md#two-slot-windows-handoff-on-21-december-2026`, when present)
   - [ ] Verify the two-slot result on the daily Windows Ollama service. Compare
     the same six trials and measure available GPU memory during live camera use.
     [Local concurrency check](runbook.md#check-ollama-concurrency-for-live-voice)
@@ -400,6 +425,38 @@ first request can still cost more if it forces extra calls. Compare full journey
   intended target and the work that should continue.
 
 ### Phase 5 — Continuously evaluate the harness
+
+#### Verify answers against evidence
+
+Test whether the model can select the applicable rule, preserve its exact values and
+finish within the available budget. Use the [December 26 replay](../evals/guide-accuracy.md#reproduction)
+as the baseline. Keep expected answers in evaluation fixtures. Use the two existing
+tools, unchanged grants and review boundaries. Avoid model-specific branches,
+scenario-specific repairs, extra standing instructions and mandatory verification calls.
+
+- [ ] **Locate the error.** Freeze expected results on new everyday requests before testing.
+  Include similar identifiers, ranges on both sides of a boundary, corrections and missing
+  information. Record the transcript, evidence actually supplied, saved answer and spoken
+  response separately. Check whether a relevant rule was missing or the model misapplied it.
+- [ ] **Compare reasoning.** Give direct Ollama and Agency the same evidence for answer-only
+  cases. Separately compare current and candidate Agency with normal discovery. Run the same
+  requests on both local models with matching settings. Count a contradictory explanation,
+  wrong value or extra text separately even if another part of the answer is correct.
+- [ ] **Verify exact values.** Repeat the 9/10, 12 and 99/100 cases three times per model.
+  The first names for 99 and 100 pages must be `slide-01.jpg` and `slide-001.jpg`, in order.
+  Require correct values and requested formatting on the repeats and the reserved examples.
+- [ ] **Verify completion.** Replay the workbook question at 160, 280 and 600 tokens. Check
+  the two loads, macro preservation and which copy can be saved. A marked cutoff counts as
+  incomplete. Verify that a delegated caller can distinguish a partial reply from verified
+  completion without repeating an action. Retest explicit requests for longer answers.
+- [ ] **Decide from the comparison.** Preserve the one-call, zero-action path when the
+  evidence is sufficient. For missing evidence, check that any lookup stays within scope.
+  Compare total tokens per successful task, first audible reply, final latency and reviews.
+  Repeat the 12 audio checks. Keep a candidate only if it improves unseen requests without
+  losing correct controls or adding unintended actions. Otherwise record the failures and
+  keep the prior behavior. Leave physical acceptance to the owner.
+
+#### Evaluation history and remaining coverage
 
 - [x] Separate diagnostic requests from previously unseen acceptance requests before testing.
   Freeze expected answers, source requirements and permission boundaries. Keep fixture names
@@ -522,7 +579,7 @@ different parameter count must not require a prompt branch, new permission or ch
 
 Keep voice, memory, learning, scheduling, capability discovery, and scoped delegated approvals available on a
 fresh installation. Readiness depends on the local model and speech assets, device permission, and credentials for
-connected services. When an operation lacks one of those prerequisites, JARVIS should use available authorized
+connected services. When an operation lacks one of those prerequisites, the main agent should use available authorized
 alternatives or name the missing dependency. Enable new capabilities through the shared runtime and discovery
 contracts so all three interface modes use the same permissions.
 
@@ -540,7 +597,7 @@ contracts so all three interface modes use the same permissions.
   workspace. Check that changing modes preserves the active voice session and that the selection survives reload.
   Check that Basic and Intermediate distinguish listening, hearing speech, doing work, and playing a reply,
   including with reduced motion, while preserving the same End control.
-- [x] Approve a scoped read through JARVIS and confirm the receipt names the action, actor, and reason.
+- [x] Approve a scoped read through the main agent and confirm the receipt names the action, actor, and reason.
   Confirm an elevated or unclassified request reaches human review and that the owner can turn off delegation.
   [Mode and approval trial](main-agent-capability-trials.md#assistant-modes-and-delegated-approval-receipts-2026-12-13)
 - [x] Verify that Basic and Intermediate can open **Approval receipts** while voice capture stays active.
@@ -640,11 +697,11 @@ contracts so all three interface modes use the same permissions.
     decision awaiting resume. Reuse the original pairing to hear the pending review, stop that turn,
     and hear the verified result of the other workflow. Confirm exactly one approved terminal call.
     [Restarted delegated reviews](main-agent-capability-trials.md#recovering-delegated-voice-reviews-after-an-api-restart-2026-12-13)
-- [x] In the foreground browser companion, opt in to “Hey JARVIS” wake detection, keep pre-wake audio on the
+- [x] In the foreground browser companion, opt in to wake detection for the configured name, keep pre-wake audio on the
   device, ask a follow-up without another wake, interrupt playback, and send spoken Stop to the originating turn.
   Verify that mute and backgrounding release the microphone.
   [Hands-free browser trial](main-agent-capability-trials.md#local-wake-and-hands-free-browser-companion-2026-12-12)
-- [x] In a mobile-sized Chromium companion, say “Hey JARVIS” again during its follow-up window. Verify that
+- [x] In a mobile-sized Chromium companion, repeat the displayed wake phrase during its follow-up window. Verify that
   the next question opens one turn and the wake phrase stays on the device. Repeat with the wake and question
   in one clip, then exercise direct follow-up, interruption, and mute.
   [Browser follow-up wake trial](main-agent-capability-trials.md#repeating-the-wake-phrase-during-a-browser-follow-up-2026-12-13)
@@ -752,7 +809,7 @@ contracts so all three interface modes use the same permissions.
   latency, including what happens when the device loses its connection during work.
   - [x] Confirm Android Workspace readiness on the physical phone. The app is installed with microphone permission
     and the Windows Wi-Fi gateway is running.
-- [ ] Keep JARVIS available hands-free after the owner opts in on a paired device. Test local wake activation,
+- [ ] Keep the main agent available hands-free after the owner opts in on a paired device. Test local wake activation,
   conversational follow-ups, and spoken interruption while audio plays. Verify that the listening indicator and
   mute control reflect microphone state and ambient speech before activation stays on the companion. Exercise
   lock-screen behavior, disconnect and reconnect on each supported device. The browser disarms when hidden.
@@ -804,7 +861,7 @@ contracts so all three interface modes use the same permissions.
 
 ### Observe, learn, and verify improvements
 
-The [learning and context design](jarvis-learning.md) defines what JARVIS keeps, when it retrieves it, and how
+The [learning and context design](jarvis-learning.md) defines what the main agent keeps, when it retrieves it, and how
 to promote a lesson into an approved procedure. Check off each behavior after a repeatable live trial.
 
 - [x] **Pass 1. Record the decision criteria and a local baseline.** Ask the Main Agent to classify a recurring
@@ -815,7 +872,7 @@ to promote a lesson into an approved procedure. Check off each behavior after a 
   or ambiguous result and review both passes before proceeding to activation or automatic proposal generation.
   Both versions chose a workflow for the manually started CSV procedure. The candidate stays out of the default
   prompt pending review. [Local comparison](main-agent-capability-trials.md#choosing-whether-to-improve-a-skill-or-add-an-operation-2026-12-14)
-- [ ] In future paired voice and daily review trials, have JARVIS identify consecutive failures, discover existing
+- [ ] In future paired voice and daily review trials, have the main agent identify consecutive failures, discover existing
   capabilities and skills, and propose a versioned improvement with source receipt IDs. Check skill revision,
   new skill, reuse with a grant request, and a justified new operation. Verify owner review and rollback, a
   near-match that leaves the skill unloaded, and a delegated workflow with scoped results. Confirm the existing
@@ -828,7 +885,7 @@ to promote a lesson into an approved procedure. Check off each behavior after a 
   `AGENTS.md`, a nested file, explicit task instructions, and an unrelated project. Verify the active
   files and versions in the turn's evidence, and verify that a discovered file cannot widen the session's grants.
   [Scoped project trial](main-agent-capability-trials.md#discovering-project-instructions-and-browsing-skills-2026-12-14)
-- [ ] In a paired voice session, correct an active task with a one-time instruction, then explicitly ask JARVIS to
+- [ ] In a paired voice session, correct an active task with a one-time instruction, then explicitly ask your main agent to
   remember a different preference for future use. Verify the one-time correction affects only that task and its
   reviews. Restart and open a fresh chat to verify the approved preference is recalled. Test an explicit one-off
   override, a corrected preference, and another owner's chat.
@@ -845,7 +902,7 @@ to promote a lesson into an approved procedure. Check off each behavior after a 
     [Verified correction receipts](main-agent-capability-trials.md#requiring-an-update-receipt-for-spoken-preference-corrections-2026-12-14)
   - [ ] Repeat the temporary correction during a real owner's active task and its pending review. Verify wake,
     interruption, readback of both titles, and recall on their usual hardware.
-- [x] Resume an unfinished task after a long conversation, compaction, and a device reconnect. Verify JARVIS uses
+- [x] Resume an unfinished task after a long conversation, compaction, and a device reconnect. Verify the main agent uses
   recent state and authorized context packs, preserves unresolved constraints and review refs, and can look up an
   older decision when asked. Check the original source when the saved context and a new receipt disagree.
   The local Ollama trial reused the pairing and a pending approval after an isolated PostgreSQL-backed API restart.
@@ -890,7 +947,7 @@ to promote a lesson into an approved procedure. Check off each behavior after a 
     decision. Confirm the original review reads the updated source once, its result reaches the model, and
     speech reflects the current receipt. Check that a separate turn stays out of the resumed prompt.
     [Routed receipt trial](main-agent-capability-trials.md#resuming-a-routed-voice-turn-with-its-approved-receipt-2026-12-13)
-- [x] Promote a verified, recurring procedure to a reviewed skill or workflow reference. Prove that JARVIS discovers
+- [x] Promote a verified, recurring procedure to a reviewed skill or workflow reference. Prove that the main agent discovers
   and loads the relevant guidance when needed. Change the approved procedure and reproduce the new behavior in a
   fresh voice turn without rebuilding. Check unrelated tasks, stale approval rejection, and rollback.
   [Reviewed Persona procedure trial](main-agent-capability-trials.md#reviewing-and-rolling-back-a-persona-procedure-by-voice-2026-12-13)
@@ -994,7 +1051,7 @@ to promote a lesson into an approved procedure. Check off each behavior after a 
   - [ ] Repeat with a human listener and a physical app. Check “Clips” versus “clicks,” “washers”
     versus “washes,” and “blank” versus “black.” Confirm the smaller model can complete the same
     reviewed tasks within its voice deadline before recommending it for daily use.
-- [ ] Verify that JARVIS can inspect the owner's authorized Agency records using existing capabilities. Test a
+- [ ] Verify that the main agent can inspect the owner's authorized Agency records using existing capabilities. Test a
   narrowed child workflow or standing job, cross-owner lookups, and source material that claims to grant permission.
   Inspect the saved record as the owner. Correct, expire, or forget it and verify summaries, retrieval, and replayed
   batches respect that decision.
@@ -1086,6 +1143,10 @@ managed page extraction and surfaced issues in the PowerShell and audio paths. T
 on the selected daily profile and voice surface.
 
 ## Next acceptance priorities
+
+For the next engineering comparison, use the [evidence checklist](#verify-answers-against-evidence).
+For owner acceptance, start with the [short session](#owner-session-in-assistant) and then
+continue on the devices below.
 
 1. Verify the paired phone's microphone, playback, hands-free activation, Stop, and reconnect over private HTTPS.
    Repeat the Android screen-off trial on a physical phone, then use the same conversation for the glasses trial.
@@ -1705,14 +1766,30 @@ Use a fresh chat and one microphone at a time. On the paired device, select
 **Enable hands-free** and use its configured wake name. Keep the browser visible.
 For a screen-off check, use the Android app.
 
-- [ ] Say “Hey Jarvis”, wait for the cue, then ask “What is six times seven?”
+- [ ] Say “Hey Atlas”, wait for the cue, then ask “What is six times seven?”
   Hear **42** and check that only one question appears. Ask “And plus eight?”
   during the follow-up window. Listen for **50** without a second wake.
+- [ ] In a new chat say “My train moved from platform three to platform eight.
+  What is the final platform? Answer with just the number.” Check that you hear
+  **eight** clearly and see **8** with no unrelated guide or action.
+- [ ] With the pinned collection available, ask “When converting PowerPoint slides to
+  images, what resolution does the guide use in dots per inch?” Expect **150**.
+  Ask which filename comes first for **12 slides**. Check for **slide-01.jpg** in
+  the saved reply. Record any unexpected review request and leave it unapproved.
+- [ ] In a fresh chat ask “According to the PowerPoint guide on converting to images,
+  what are the first filenames for 99 and 100 pages? Give just the two names in that
+  order.” Compare what you heard with the saved text. Expect **slide-01.jpg** followed
+  by **slide-001.jpg**. Record missing zeros and extra explanation separately.
+- [ ] Ask for advice only on preserving macros and formulas while reading cached
+  Excel values. Expect the assistant to explain two loads. The cached-value copy
+  is for reading only. Only the formula-preserving copy loaded with `keep_vba=True`
+  should be saved. Check that the spoken answer finishes and no command runs or
+  approval request appears.
 - [ ] Ask for five rainy-day activities. While the answer plays, say “Sarah, could
-  you close the door?” The answer should continue. Say “Hey Jarvis, pause the
+  you close the door?” The answer should continue. Say “Hey Atlas, pause the
   explanation.” Check that speech stops and another question still works.
 - [ ] Ask for the terminal's operating system. If a review opens, leave it pending
-  and say “Hey Jarvis, stop. Instead, use the terminal to tell me its working
+  and say “Hey Atlas, stop. Instead, use the terminal to tell me its working
   directory.” Check that the old review closes. Review only the read-only
   replacement and compare the spoken path with the command result. If no review
   opened, leave the cancellation check open.
@@ -1729,7 +1806,7 @@ give one waiting update on a slow turn. End live voice before playing reference 
 | --- | --- | --- |
 | Live voice and context | Type “For this chat, the workshop starts at three.” Select **Start live voice** and ask when the workshop starts. | The transcript captures the question, the reply says three aloud, and **End live voice** closes the microphone session. |
 | Recorded voice and context | Select **Record voice message**, say “Please set the start time to four p.m. Keep the same room,” and select **Send recording**. Type “When does the workshop start now?” | The recording produces one turn and an audible reply. The typed follow-up says four. **Play reply** replays the saved answer. |
-| Listening while speaking | With live interruptions enabled, ask for a long spoken answer. Talk to someone else in the room while it plays. Try a command ending in the other person's name, “Thanks, that makes sense” and “He said to pause.” Then say “Hey Jarvis, pause the explanation.” Repeat on the paired phone. | Speech detection alone never cuts the sound. Playback continues through the asides without a new chat message or a cancelled task. The addressed pause quiets the voice while work continues. Record any unintended pause and time from the end of the request to silence. |
+| Listening while speaking | With live interruptions enabled, ask for a long spoken answer. Talk to someone else in the room while it plays. Try a command ending in the other person's name, “Thanks, that makes sense” and “He said to pause.” Then say “Hey Atlas, pause the explanation.” Repeat on the paired phone. | Speech detection alone never cuts the sound. Playback continues through the asides without a new chat message or a cancelled task. The addressed pause quiets the voice while work continues. Record any unintended pause and time from the end of the request to silence. |
 | Interruption | Ask for a longer spoken answer. While it plays, say “Stop. Give me one item only.” During a pending file-read review, say “Stop, then read it for the Oak team.” Use the Stop control during a separate pending task. | Playback cuts out promptly and the answer follows the correction. The old review closes and the corrected read gets its own review. The stopped task makes no later call. |
 | Recovery | Try voice with the site's microphone permission disabled. Restore it, reopen the conversation in a new tab, and try again. | The first attempt explains how to recover. The fresh attempt captures one turn and plays one final reply. |
 | Rejoin voice | Sign in from a fresh browser session and open a spoken conversation from history. Select **Play reply**. Repeat with a pending review, then start live voice and say “Stop.” | The saved reply plays on request. Spoken Stop closes the review from the saved voice turn. |

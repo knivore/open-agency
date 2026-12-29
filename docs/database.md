@@ -98,6 +98,10 @@ need local Postgres client tools installed. Use `--database langfuse` to snapsho
 `--database all` for both configured Postgres databases. Use `--timestamped` if you also want an archive copy such as
 `agency-20260514T120000Z.dump`.
 
+`make db-export`, `make db-import`, `make db-export-all` and `make db-import-all` wrap the same helper for the `agency`
+database or for both databases. The import targets pass `--yes`, so they overwrite existing objects in the target
+database without asking again.
+
 These snapshots can contain credentials, API tokens, memory records, conversations, and other sensitive local data. Do
 not commit raw snapshots; use sanitized fixtures or migrations for anything that must live in the repository.
 

@@ -95,9 +95,10 @@ With the published OneCLI image, Discord ordinary chat for installed integration
 - interaction webhooks still cover slash commands and buttons
 - outbound delivery still works through the saved credential
 - server/channel chat works through the background listener
-- Discord DMs do not work in the current listener path
+- Discord DMs work when the credential is completed in direct mode, including through the OneCLI image
 
-Document this limitation clearly in operator and setup guides instead of implying full Discord Gateway parity.
+In proxy mode the listener covers server and channel chat only, so say which mode an install uses instead of implying
+full Discord Gateway parity.
 
 ## Telegram Notes
 

@@ -1,5 +1,8 @@
 # Main Agent capability trials
 
+These trials used an agent named JARVIS. The name in the recorded prompts and results belongs to that test
+installation. Choose your own display name during [setup](setup.md#create-the-first-model-and-main-agent).
+
 Historical trial record. The [harness overview](agent-harness.md) describes current behavior and open boundaries;
 earlier failures or pending steps below may have been superseded. Following the 2026-10-13 quality review, focused
 verification and launcher fixes have resumed; broad feature expansion remains deferred. No personal source import or
@@ -19,6 +22,15 @@ sessions for Agency tools.
 5. Retry through the same Main Agent conversation. Unit tests alone do not prove that the agent can discover and use a
    tool in the running product.
 6. Report separately: implemented, tested in isolation, verified through chat, and awaiting user authentication/consent.
+
+## Exact values and completion limits, 2026-12-26
+
+The [pinned guide trial](../evals/pinned-guides.md) separated section retrieval from
+answer quality. The [follow-up comparison](../evals/guide-accuracy.md) tested Gemma 4 26B
+and Qwen 3.8 27B on the original questions, nearby boundaries and tighter reply budgets.
+Both recovered the requested 12-slide filename and completed the workbook answer at
+280 tokens. Gemma still missed the 99-page boundary, and Qwen's 160-token workbook
+answer was marked partial. See the [remaining acceptance checks](ollama-voice-assistant-uat.md#verify-answers-against-evidence).
 
 ## Local Ollama voice assistant baseline, 2026-12-08
 
@@ -11963,7 +11975,7 @@ and 1,629 ms. The desktop preview accepted a correction in 1,626 ms.
 The paired request received text in 5,514 ms and complete PCM in
 5,599 ms. Local transcription confirmed “tomato soup”.
 
-After the [camera handoff](live-camera-trial.md#two-slot-windows-handoff-on-21-december-2026)
+After the camera handoff (`docs/live-camera-trial.md#two-slot-windows-handoff-on-21-december-2026`, when present)
 we closed the temporary server and restored the full-GPU daily runner.
 The deployed change allows up to eight seconds for the local judgment
 when Agency is busy and the device reports a wake or the speaker addresses

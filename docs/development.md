@@ -110,7 +110,8 @@ Prerequisites:
 
 - Docker Desktop
 - Python 3.12 or newer
-- Node.js/npm only when `AGENCY_FRONTEND_RUNTIME=native`; automatic/container mode supplies Node.js through Docker
+- Node.js 20.9 or newer and npm for the native frontend (always on macOS/Linux; on Windows only when `AGENCY_FRONTEND_RUNTIME=native`, since
+  automatic/container mode supplies Node.js through Docker)
 
 When `open-agency-fe` is present locally and setup has already been completed, the default dev login is:
 
@@ -129,8 +130,9 @@ AGENCY_PUBLIC_TUNNEL_PROVIDER=ngrok ./agency start
 AGENCY_PUBLIC_TUNNEL_PROVIDER=cloudflare ./agency start
 ```
 
-If `AGENCY_PUBLIC_TUNNEL_PROVIDER` is unset or `auto`, interactive startup can prompt for `local`, `ngrok`, or
-`cloudflare`. Use tunnels only for local development. If you later deploy Agency to a real public host, disable local
+If `AGENCY_PUBLIC_TUNNEL_PROVIDER` is unset or `auto`, the launcher applies the browser-saved preference, then detects
+an installed provider and otherwise tries a Cloudflare quick tunnel; pass `--local` to stay local-only. The only tunnel
+prompt is for a missing ngrok token. Use tunnels only for local development. If you later deploy Open Agency to a real public host, disable local
 tunneling and point providers at the deployed backend instead.
 
 ## Manual Local Setup
@@ -677,7 +679,7 @@ Current validation: 103 runtime/lease/reconciliation/documentation/hygiene check
 lease contention and takeover. Frontend unused checks and lint pass, with all 969 tests across 173 files passing. A
 separate 72-check architecture/registry/repository group passes, as do optional-module persistence validation and the
 mocked Windows launcher preflight. Chrome extension and WhatsApp protocol tests pass (17). These groups overlap with
-broader checks; counts are not a unique total. Authenticated JARVIS/Chrome behavior and personal imports remain
+broader checks; counts are not a unique total. Authenticated main agent/Chrome behavior and personal imports remain
 unverified. Atomic fencing of stale worker writes remains an open correctness limitation, documented in the harness
 guide; cleanup does not resolve it.
 
@@ -766,7 +768,7 @@ constructed SQL stores. Mongo uses the equivalent conditional update but has no 
 
 ### Repository excerpts and invocation evidence (2026-10-13)
 
-Live JARVIS verification found that `agency.repo.inspect` could locate a symbol but returned only each file's header.
+Live main agent verification found that `agency.repo.inspect` could locate a symbol but returned only each file's header.
 Query inspections now center each excerpt three lines before its first match. An optional `excerpt_start_line` provides
 bounded 1-based follow-up reads for later matches. Explicitly focused files stay first; otherwise matching files are no
 longer displaced by unrelated preview files. Results retain line ranges, add total line counts and indicate whether more
@@ -782,7 +784,7 @@ change tool permissions or approval requirements.
 
 Validation for these follow-ups: 184 selected execution/control/repository/catalog/ documentation checks passed,
 including isolated PostgreSQL trials. A final 76-check native-engine/repository/documentation/hygiene run passed after
-separating saved invocation record IDs from correlation IDs. JARVIS then verified the changed engine and SQL completion
+separating saved invocation record IDs from correlation IDs. The main agent then verified the changed engine and SQL completion
 implementation through its own repository tool. These checks overlap; they do not replace the full-suite result or
 resolve the installer requirements recorded above.
 
@@ -835,7 +837,7 @@ active runtime turn after the catalog. Corrections remain inside eight full-agen
 still win); freshness corrections require distinct successful safe read progress before renewal. Stale/fabricated
 receipt claims cannot substitute for the current request's actual results. Stop remains a runtime fence.
 
-Live verification used the original long JARVIS conversation through Agency's own chat/tools. A reviewed partial
+Live verification used the original long main agent conversation through Agency's own chat/tools. A reviewed partial
 evidence attachment continued to its own get_goal readback without follow-up. A separate request made four fresh reads
 and completed its comparison from one user message; a scoped record check matched all final receipts to current calls.
 The subsequent Stop trial saved cancellation with zero tool calls. Goal planning status and incomplete broader scope

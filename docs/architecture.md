@@ -71,8 +71,10 @@ Main areas:
 
 - `main.py`
 - `context.py`
+- `identity.py` and `module_guards.py` for caller identity and optional-module route gating
 - `routes/`
 - `schemas/`
+- `streaming/` (SSE) and `websocket/` for live runtime and graph event delivery
 
 ## app/runtime
 
@@ -86,6 +88,10 @@ Main areas:
 - `native/`
 - `adapters/`
 - `control_plane.py`
+- `registry.py` for adapter lookup and execution-host selection
+- `callbacks/` for sub-agent callback delivery and `events/` plus `streaming/` for canonical runtime events
+- `governance/` for token budgets, context health, and context compaction
+- `reconcile.py`, `worker.py`, and `execution_lease.py` for isolated worker lifecycle and durable-wait recovery
 
 Current adapters:
 
@@ -247,9 +253,19 @@ For backend developer guidance, see `docs/persona-factory.md`. For backend-only 
 runtime invocation examples, see `docs/persona-factory-cli.md`. Recurring operator commands belong in
 `docs/runbook.md`.
 
+## app/services, app/core, and supporting packages
+
+- `app/services/` holds the business logic behind the routes (conversations, workflows, memory, connectors, goals,
+  personas, and so on). Import concrete services from their owning modules; the package does not re-export them.
+- `app/core/` holds environment-backed settings (`config.py`), logging, storage, TLS, and outbound HTTP helpers.
+- `app/modules/` is the optional-module host boundary described above.
+- `app/integrations/` holds connector and OneCLI catalog helpers; `app/coding_agent/` holds the coding-agent workspace,
+  Git, and test-runner helpers; `app/vision/` holds camera and scene-analysis helpers.
+
 ## app/security
 
-There is no dedicated `app/security/` package yet. Security is currently cross-cutting:
+`app/security/` is not an enforcement layer: it only contains `confirmation_models.py`, compatibility exports for the
+ambient confirmation models (the package has no `__init__.py`). Security is otherwise cross-cutting:
 
 - tool permission and approval metadata in `app/domain/tools.py`
 - validation rules in `app/tools/validation.py`

@@ -1,8 +1,8 @@
 # Open Agency
 
-Open Agency is building JARVIS, a self-hosted, voice-first assistant for everyday work. Speak to the Main Agent,
-ask it to handle a task, and keep the conversation going while it works. Workflows, memory, tools, approvals,
-and observability support that assistant.
+Open Agency is a self-hosted assistant for everyday work. Choose a name for your main agent in the **Agent name**
+field during [setup](http://localhost:3000/setup). Ask it to handle a task and keep the conversation going while it works.
+Workflows, memory, tools, approvals and observability support the assistant.
 
 [Quick start](#quick-start) · [Documentation website](http://localhost:3000/docs) ·
 [Backend guides by audience](docs/index.md) · [Module Manager](docs/module-manager.md)
@@ -10,7 +10,7 @@ and observability support that assistant.
 The documentation website runs on the companion frontend. The backend guides are available directly
 in this repository before installation.
 
-## How JARVIS works
+## How the main agent works
 
 The Main Agent uses local Ollama to choose how to carry out a request. It uses `run_command` for terminal work and
 `agency_capability` to discover and call authorized browser, desktop, media, MCP, and workflow operations. A workflow
@@ -33,7 +33,7 @@ for **Listening**, then ask a question. [First start and voice settings](docs/ru
 Assistant accepts recorded voice and live browser microphone input. Paired companions can stream microphone audio to
 the self-hosted backend, receive local transcription previews, and stream reply audio using the same conversation and
 Stop controls. The paired browser detects “Hey” followed by the Main Agent name locally. The page must stay
-visible, and the native Android app listens for “Hey JARVIS” with a foreground microphone notification. Follow-up
+visible, and the native Android app listens for “Hey JARVIS” (its device wake phrase) with a foreground microphone notification. Follow-up
 turns can start without the wake phrase for a short time after a reply. The Android emulator trials cover screen-off
 requests, spoken interruption, reconnection, and asking about one attached photo with a local vision model.
 If you miss a name, ask “Could you spell that for me?” The paired web and Android
@@ -50,11 +50,16 @@ assistant on the user's host with its own models and permissions.
 Agency should learn from the results of its work. Its existing monitoring and proposal features are the foundation for
 an explicit cycle of observing an outcome, evaluating a candidate tool, instruction, skill, or workflow, and adopting a
 version after review. Reusable procedures belong in reviewed skills when the current tools can carry them out.
-JARVIS should propose an additional operation when evidence shows a missing capability. The goal document tracks
+The main agent should propose an additional operation when evidence shows a missing capability. The goal document tracks
 shipped behavior, unverified capabilities, and how to test each milestone.
 [Main Agent goal and acceptance checklist](docs/ollama-voice-assistant-uat.md) ·
 [Five-phase harness goal](docs/ollama-voice-assistant-uat.md#five-phase-harness-goal) ·
 [Local Ollama comparison](evals/README.md#local-ollama-harness-comparison)
+
+For manual verification, start with the [owner voice checks](docs/ollama-voice-assistant-uat.md#owner-session-in-assistant).
+The [next evaluation](docs/ollama-voice-assistant-uat.md#verify-answers-against-evidence) checks whether
+the assistant applies the right rule, preserves exact values and finishes within the reply budget.
+[Gemma and Qwen results](evals/guide-accuracy.md) include the remaining failures.
 
 The assistant opens in **Basic** mode with voice and typing. **Intermediate** adds
 quick links to Workflows, Activity, and Approvals. **Advanced** opens the full Open Agency workspace.
@@ -69,13 +74,13 @@ Main Agent the same starting capabilities, including workflow creation and editi
 Local inference and speech use the model and speech assets you configure. Live capture uses the device's
 microphone permission, and connected apps use the credentials and grants you provide.
 
-JARVIS can use a correction in the current task and recall a saved preference in a later session. The local
+The main agent can use a correction in the current task and recall a saved preference in a later session. The local
 daily review reads bounded conversation evidence and stages suggestions the owner can inspect. In Memory Ops, the owner can
 also grant that reviewer access to future runs of a workflow they own. A workspace can review its goal-monitor observations
-before anyone opens an Assistant conversation there. A reviewed skill can change how JARVIS handles
+before anyone opens an Assistant conversation there. A reviewed skill can change how the main agent handles
 a recurring request in a fresh session. The learning design tracks how to evaluate real tool use and retire task-specific
 code when the local model can handle the work.
-[JARVIS learning design](docs/jarvis-learning.md)
+[Main agent learning design](docs/jarvis-learning.md)
 
 ## Opening Hook
 
@@ -252,6 +257,10 @@ bash install/install-linux.sh
 
 For WSL, install Docker Desktop for Windows first and enable WSL integration for your Linux distro.
 
+The initial clone supplies the installer script. It checks out the pinned commits under
+`OpenAgency/open-agency` and `OpenAgency/open-agency-fe` in your home directory.
+Use `AGENCY_INSTALL_DIR` or `--install-dir` to choose another installation root.
+
 Installers require complete 40- or 64-character commit hashes from a trusted release source. They fetch and verify those
 exact commits, use detached checkouts, and refuse to overwrite local changes. Branches, tags and abbreviated hashes are
 not accepted. Backend-only installation does not require a frontend hash. On macOS, install Homebrew from its official
@@ -403,7 +412,7 @@ Tools have stable identities, schemas, permissions, labels, and approval policie
 runtime execution boundaries.
 
 Generated tool packages can be tested against explicit cases and inspected through
-`agency.tool.workspace.verify`. This read-only tool is equippable by JARVIS and workflow agents; it checks retained
+`agency.tool.workspace.verify`. This read-only tool is equippable by the main agent and workflow agents; it checks retained
 batch evidence against the current source and contract without running the package. Testing, registration, inspection
 and reviewed assignment are separate steps. New generated-tool grants in agent and workflow proposals require
 `tool_test_goal_id` with current owned passing batch evidence, rechecked at approval. See
@@ -413,7 +422,7 @@ for the verification limits and remaining automation work.
 ### Module Manager
 
 Use [Module Manager](http://localhost:8000/module-manager) to review a compatible public GitHub module or
-an operator-deployed local pack, grant tools to your own JARVIS conversations and manage dependencies.
+an operator-deployed local pack, grant tools to your own conversations with the main agent and manage dependencies.
 The [setup guide](docs/module-manager.md) covers keys, permissions and troubleshooting.
 Try the [Room Feed Demo](docs/module-manager.md#try-a-sensor) with a separate read-only JSON service.
 
@@ -534,7 +543,7 @@ visibility rules. The conversation loop can recover one recognized unattempted t
 including grouped review tools, while preserving approval and Stop controls. Codex CLI requests now budget the complete
 prompt and tool catalog, using explicit excerpts of completed assistant/tool history when needed. User requirements,
 system instructions and unresolved actions stay intact; stored conversation history is preserved.
-The existing long JARVIS conversation has now completed a reviewed evidence/readback journey and a separate four-step
+The existing long main agent conversation has now completed a reviewed evidence/readback journey and a separate four-step
 fresh-read request without corrective follow-up. Fresh receipt claims are checked against the current request's actual
 records; distinct successful read progress can renew a correction within the fixed round cap. Live Stop still cancels
 the pending model turn. These are bounded synthetic trials, not completion of the broader second-brain goal.

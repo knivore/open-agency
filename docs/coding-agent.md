@@ -1,11 +1,11 @@
 # Coding Agent
 
-Open Agency supports local coding through JARVIS and a separate workflow that delegates to the Codex CLI.
+Open Agency supports local coding through the main agent and a separate workflow that delegates to the Codex CLI.
 
-## Local coding with JARVIS
+## Local coding with the main agent
 
-Ask JARVIS to inspect a local Git repository, propose a plan, or implement and verify a focused change. Give it the
-backend-visible project path. With `agency.command.run` assigned, JARVIS can load the
+Ask your main agent to inspect a local Git repository, propose a plan, or implement and verify a focused change. Give it the
+backend-visible project path. With `agency.command.run` assigned, the main agent can load the
 [local coding workflow](../app/tools/skills/local-coding-workflow/SKILL.md), request review of its commands, and use its
 current model to interpret the results. Start your message with `/skill local-coding-workflow` to load it explicitly.
 The same terminal can inspect Git, apply a patch, and run tests. A planning request calls for read-only commands.
@@ -20,14 +20,14 @@ Reviews and command receipts show the session's actual working directory.
 
 ### Inspect other projects from any agent
 
-JARVIS can use `agency.repo.inspect` directly from chat. With `action: list` it discovers visible local
+The main agent can use `agency.repo.inspect` directly from chat. With `action: list` it discovers visible local
 repositories and read roots. Use the returned alias, an allowed absolute path, or an alias-relative subfolder
 under a read root. Set `REPO_INSPECT_ALLOWED_ROOTS` to comma-separated absolute directories visible to the backend
 or worker. In Docker, mount the selected directories for the runtimes that need them. The inspector handles plain
 folders as well as Git checkouts. For a Coding session's own worktree, use its reviewed terminal.
 
-Workflow agents can receive the same inspector through their assigned tool IDs. JARVIS can propose an agent update
-using `add_tool_ids`, and the normal approval confirms the assignment. For scoped public GitHub access, ask JARVIS
+Workflow agents can receive the same inspector through their assigned tool IDs. The main agent can propose an agent update
+using `add_tool_ids`, and the normal approval confirms the assignment. For scoped public GitHub access, ask your main agent
 to grant a named agent read access to an exact repository URL. Review the proposed agent update. It equips the
 shared `agency.github.read` and records the owner, agent, and GitHub repository identity. The same tool can read a
 README, text file, or directory at a selected Git ref. Each read checks the current grant and uses the anonymous
@@ -375,10 +375,10 @@ For coding workflows, the `Coder` agent should produce these artifacts through n
 
 | Gap                       | Current behavior                                                     | Required next step                                                                                          |
 |---------------------------|----------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------|
-| Codex pre-delete approval | Codex prompt-level instruction plus command approval and sandboxing  | Add stronger diff gates or isolated worktrees if needed.                                                    |
+| Codex pre-delete approval | Codex prompt-level instruction plus command approval, sandboxing and a per-conversation Git worktree | Add stronger diff gates before destructive edits. |
 | Durable coding-job UI     | Not implemented                                                      | Prefer extending the `Coder` agent workflow and frontend agent experience before adding a separate runtime. |
 | Commit flow               | Not wired                                                            | Add explicit approve-commit endpoint; keep push disabled by default.                                        |
-| Container isolation       | Available for workflow/tool executions depending on runtime settings | Add Docker/devcontainer or disposable worktree isolation for high-risk automation.                          |
+| Container isolation | Coding conversations edit a persistent per-conversation worktree; workflow/tool executions can run in containers depending on runtime settings | Add Docker/devcontainer isolation for high-risk automation. |
 
 ## Current Non-Goals
 

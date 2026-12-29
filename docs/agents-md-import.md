@@ -85,7 +85,7 @@ Both standard filenames are recognized inside uploaded paths or CLI paths, using
 The selected agent holds the imported instructions. For local project work in a Main Agent conversation,
 Agency can also load the current project files directly.
 To load an owner-approved procedure on matching Main Agent requests, use the
-[reviewed Persona procedure flow](persona-factory.md#using-a-reviewed-procedure-with-jarvis).
+[reviewed Persona procedure flow](persona-factory.md#using-a-reviewed-procedure-with-the-main-agent).
 
 ## Automatic project instructions
 
@@ -290,6 +290,8 @@ Batch commit:
 ```bash
 python -m app.cli agent import-batch path/to/agents --recursive --commit --conflict-strategy update_existing
 ```
+
+When the path is a folder, `--pattern` (default `*.md`) selects which files are scanned.
 
 Useful commit flags:
 

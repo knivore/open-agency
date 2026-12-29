@@ -68,6 +68,19 @@ Read an article without retaining a browser:
 }
 ```
 
+Other page tools (all take an optional `session_id`; omit it when only one managed page is open):
+
+- `agency.browser.screenshot` captures the viewport, or the whole scrollable page with `full_page_screenshot=true`,
+  and saves a timestamped PNG under `img_directory` (default: `IMAGE_ASSET_DIR`, then `output/images`).
+- `agency.browser.analyze-screenshot` takes `text` (your question about the current screenshot) and answers it from a
+  fresh capture. Set `full_page_screenshot=false` to limit it to the viewport.
+- `agency.browser.verify-content` takes `text` and compares it with the current page. It returns
+  `Verification Score` (0-100) with reasoning; the score comes from the browser runtime, and `Challenge Detected` is
+  always `false` in this tool's result.
+- `agency.browser.select-option` takes an `instruction` describing the dropdown and option, optionally
+  `sequence_number`. With the MCP provider you can instead pass a snapshot `target` and `value` (the option value;
+  without a target, `value` is matched as the option label). Selecting is classified as a mutation.
+
 Explore and refresh extraction:
 
 1. Call `agency.browser.open` with `keep_open=true`.

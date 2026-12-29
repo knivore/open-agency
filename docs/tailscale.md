@@ -69,8 +69,10 @@ AUTH_URL=
 NEXTAUTH_URL=
 ```
 
-`run-windows.sh start` removes `AUTH_URL` and `NEXTAUTH_URL` by default and keeps `AUTH_TRUST_HOST=true`. This lets
-Auth.js use the actual request host. Without this, the login page may load over Tailscale but the credentials callback
+The macOS and Linux launcher (`./agency start`) removes `AUTH_URL` and `NEXTAUTH_URL` and sets `AUTH_TRUST_HOST=true`.
+The Windows launcher (`./run-windows.sh start`) also removes `AUTH_URL` and `NEXTAUTH_URL`, but it additionally strips
+`AUTH_TRUST_HOST`, the dev-auth settings and the local auth secrets from the frontend env file it writes, so set
+`AUTH_TRUST_HOST=true` yourself if your frontend needs it. Trusting the host lets Auth.js use the actual request host. Without this, the login page may load over Tailscale but the credentials callback
 can redirect or set callback cookies for the Wi-Fi host, `0.0.0.0`, or another host the phone is not using.
 
 ## Tailscale Checklist
@@ -100,9 +102,10 @@ Expected response:
 {"ok": true}
 ```
 
-5. Log in with the local development credentials from `../open-agency-fe/.env.local`.
+5. Log in with the local development credentials from `../open-agency-fe/.env.local`. On Windows the launcher writes none,
+   so sign in with the local administrator created in [Setup](http://localhost:3000/setup).
 
-Default local credentials are:
+On macOS and Linux the launcher seeds default local credentials (the Windows launcher does not write them):
 
 ```text
 Email: dev@example.com
@@ -120,7 +123,9 @@ Check the generated frontend environment:
 ./run-windows.sh status
 ```
 
-Healthy local/Tailscale development should show:
+On macOS and Linux (`./agency status`), healthy local/Tailscale development should show the following. The Windows
+launcher's status lists only the proxy and origin settings (`NEXT_ALLOWED_DEV_ORIGINS`, `NEXT_PUBLIC_APP_ENV` and the
+rewrite and API-base variables below).
 
 ```env
 AUTH_TRUST_HOST=true
@@ -131,7 +136,8 @@ LOCAL_BACKEND=/backend
 AGENCY_INTERNAL_API_BASE_URL=http://127.0.0.1:8000
 ```
 
-It should not show `AUTH_URL` or `NEXTAUTH_URL` unless `AGENCY_PUBLIC_APP_URL` was intentionally set.
+It should not show `AUTH_URL` or `NEXTAUTH_URL`. The launcher removes both so the frontend derives its public URL
+from the incoming host.
 
 If the phone can see the login page but cannot sign in:
 

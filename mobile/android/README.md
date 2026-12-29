@@ -2,7 +2,7 @@
 
 The Android companion pairs with an existing Assistant conversation over private HTTPS. **Enable hands-free**
 starts Android's foreground microphone service and keeps its notification visible when the screen is off.
-The phone detects “Hey JARVIS” locally. After the wake phrase, the companion streams the request to the
+The phone detects “Hey JARVIS” locally. This Android wake phrase stays the same when you choose a different main agent name in Setup. After the wake phrase, the companion streams the request to the
 same Main Agent used by Assistant and plays its spoken reply. You can ask a follow-up for a short period
 after the reply without saying the wake phrase again. Saying “Hey JARVIS” during that window also works.
 The phone listens for the wake phrase locally before sending the start of a possible follow-up.

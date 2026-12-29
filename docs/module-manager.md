@@ -2,7 +2,7 @@
 
 [Backend guides](index.md) · [Documentation website](http://localhost:3000/docs)
 
-Module Manager controls which read tools JARVIS can discover in your conversations. Start the
+Module Manager controls which read tools the main agent can discover in your conversations. Start the
 [local stack](../README.md#existing-checkout) and complete administrator and model setup first.
 
 ## Choose an integration
@@ -24,7 +24,7 @@ Module Manager controls which read tools JARVIS can discover in your conversatio
 
 Use HTTPS outside localhost. Keep the key out of source files and conversations. Signing out clears
 the key from the tab. To revoke the key, return to **Automation keys** in Profile. Revoke a tool
-grant separately in Module Manager when JARVIS should lose access.
+grant separately in Module Manager when the main agent should lose access.
 
 ## Install from GitHub
 
@@ -39,7 +39,7 @@ grant separately in Module Manager when JARVIS should lose access.
 4. Select the tools to grant and choose **Install module**. Every permission starts unchecked. A module with
    zero grants exposes zero tools. To update or roll back, review a different revision of the same repository.
    Re-select the grants for that release. An unsuccessful install leaves the installed revision intact.
-5. Ask JARVIS to search for the module and use a tool. The main agent receives the current administrator's tools
+5. Ask your main agent to search for the module and use a tool. The main agent receives the current administrator's tools
    on each turn. Specialists, workflows and other accounts receive no grants. Expand an installed row to change
    permissions, disable, re-enable or remove it. Changed grants invalidate previously discovered handles.
 
@@ -56,11 +56,12 @@ Native packs run with backend privileges. Review their code before deployment. T
 | Adapter | Data flow | Setup in the modules checkout |
 | --- | --- | --- |
 | Device Gateway | A paired device sends readings over WebSocket. Grant inventory, current status or history separately. | `docker-compose.gateway.yml` and `agency-physical-devices-pack/docs/gateway.md` |
-| Home Assistant Sensors | JARVIS reads one mapped entity on demand. Map a count, presence or motion reading for each grant. | Apply `docker-compose.sensors.yml` after the gateway overlay. Follow `agency-smart-home-pack/docs/sensors.md`. |
+| Home Assistant Sensors | The main agent reads one mapped entity on demand. Map a count, presence or motion reading for each grant. | Apply `docker-compose.sensors.yml` after the gateway overlay. Follow `agency-smart-home-pack/docs/sensors.md`. |
 
 For Home Assistant Sensors, use **Backend User ID** from [Profile](http://localhost:3000/profile) for
 the owner. The operator configures `AGENCY_SENSOR_CONFIG` and a separate Home Assistant credential
-in `AGENCY_SENSOR_TOKEN`. Keep this credential on the backend. A reported count of zero is different
+in `AGENCY_SENSOR_TOKEN`. The optional sensors module reads both variables. The core
+backend does not. Keep this credential on the backend. A reported count of zero is different
 from an unknown or unavailable reading. Compare the value and update time with Home Assistant.
 
 The catalog exposes local contracts under `GET /modules` → `local`. Install with
@@ -109,7 +110,7 @@ responses. Keep a name bound to the same purpose. Revoke its grants before chang
 | Setup required | Expand the local pack, supply its backend settings and recreate the service with all overrides. Refresh the catalog. |
 | Source unavailable | Check the source alias in `AGENCY_MODULE_SOURCES` and verify the backend can reach the exact endpoint. |
 | Module ID belongs to a different repository | Choose a unique ID for a new package. Older copies of the feed example used `home_sensors`, now used by the native pack. Review and remove the old demo before reinstalling under `room_feed_demo`. |
-| JARVIS cannot find a tool | Confirm the same account is using the main agent, the pack is enabled and the tool is checked. Review any changed local mapping and start a new turn. |
+| The main agent cannot find a tool | Confirm the same account is using the main agent, the pack is enabled and the tool is checked. Review any changed local mapping and start a new turn. |
 
 ## Package contract
 

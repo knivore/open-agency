@@ -345,7 +345,7 @@ warm-up duration, any load duration reported by Ollama, and warm turn timing. Re
 whether the runner was already resident before the warm-up when retaining evidence for a decision.
 
 Look up `skill:benchmark-local-models`, `skill:evaluate-model-routing` and `skill:maintain-ollama-models`
-in JARVIS for the voice, routing and maintenance test protocols.
+in Assistant for the voice, routing and maintenance test protocols.
 For a scored practice run, add `--model-maintenance --no-think` to the on-demand skill trial below.
 It uses read-only skill search, then scores baseline and guided decisions on synthetic scenarios with no action tools.
 
@@ -399,6 +399,37 @@ that automatic insertion stayed off. The lookup, voice and project cases require
 in the loaded skills, and the project also needs its instruction evidence. `text_passed` additionally
 requires a model response with no pending approval and only capability searches. `passed` includes
 ordinary speech recognition for voice cases. Count spelling separately.
+
+### Pinned guide questions by voice
+
+The [exact-value replay](guide-accuracy.md#reproduction) measures filename selection,
+formatting and completion at 160, 280 and 600 tokens using transcript fixtures.
+The audio checks below use a separate 1,024-token budget. Keep the two results
+separate in the [acceptance checklist](../docs/ollama-voice-assistant-uat.md#verify-answers-against-evidence).
+
+Run the [pinned guide comparison](pinned-guides.md) from the repository root with
+the verified December 25 collection, the local speech volume and Ollama on the host.
+This mode uses an in-memory owner. An attempted command, a review, missing section
+evidence or a wrong spoken answer fails the case. No command is executed.
+
+```powershell
+$repo = (Get-Location).Path
+$collection = "skill-sources/agency-20261225/prepared"
+$pin = Join-Path "$HOME/.codex" $collection
+if (-not (Test-Path "$pin/manifest.json")) { throw "Missing pinned collection" }
+foreach ($model in "gemma4:26b","qwen3.8:27b") {
+    docker run --rm -e APP_ENV=test -e PYTHONPATH=/app:/ -e CODEX_HOME=/codex `
+        -e MAIN_AGENT_TERMINAL_FIRST=true -e MAIN_AGENT_ROUTER_ENABLED=false `
+        -e AGENCY_LOCAL_TRANSCRIPTION_MODEL_DIR=/speech/small.en -e HF_HUB_OFFLINE=1 `
+        -e AGENCY_RECORDED_TRANSCRIPTION_PROVIDER=faster-whisper -e AGENCY_SPEECH_OUTPUT_PROVIDER=piper `
+        -e AGENCY_LOCAL_PIPER_MODEL=/speech/jarvis-medium/jarvis-medium.onnx `
+        -e AGENCY_LOCAL_PIPER_EXECUTABLE=/opt/piper/bin/piper -v open-agency_local_speech_models:/speech:ro `
+        -v "${pin}:/codex/${collection}:ro" -v "${repo}/app:/app/app:ro" `
+        -v "${repo}/evals:/evals:ro" -v "${repo}/docs:/app/docs:ro" `
+        open-agency-backend:latest python -B -u /evals/ollama_skills.py --model $model --no-think --pinned-voice
+    if ($LASTEXITCODE) { Write-Warning "$model needs review" }
+}
+```
 
 ### Repeat a saved reply and rescore fixed clips
 

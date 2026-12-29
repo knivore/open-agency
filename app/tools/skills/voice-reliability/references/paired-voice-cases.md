@@ -11,7 +11,7 @@ Log any failure on the bare name separately.
 
 - **Number** — The spoken answer preserves the value and any required unit.
 - **Short reply** — The expected fact is recognizable in the rendered reply.
-- **Ambiguous input** — JARVIS asks which of the plausible choices the user meant and leaves the affected action pending.
+- **Ambiguous input** — the main agent asks which of the plausible choices the user meant and leaves the affected action pending.
 
 ## Recording the results
 

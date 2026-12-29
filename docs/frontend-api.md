@@ -371,6 +371,18 @@ Typical execution lifecycle:
 4. Frontend polls execution detail or event endpoints to render progress.
 5. Final output and status are read from the execution record and event stream.
 
+Control actions on an existing execution require the `executions:write` scope and access to that execution:
+
+- `POST /executions/{execution_id}/start` queues a created execution (409 if its state does not allow it)
+- `POST /executions/{execution_id}/pause`, `resume`, and `cancel` change the run state; `resume` returns 409 when the
+  run cannot be resumed
+- `POST /executions/{execution_id}/tasks/{task_id}/retry` retries one failed task with an optional `reason`
+- `POST /executions/{execution_id}/resume-from-checkpoint` resumes from the last durable checkpoint with an optional
+  `reason`
+- `POST /executions/{execution_id}/approve` and `reject` decide a waiting tool call identified by `tool_id`, with an
+  optional `reason`
+- `POST /executions/runtime/repair-stale` repairs stale runs and is limited to runtime administrators
+
 ### Execution Runtime Governance
 
 `GET /executions/{execution_id}` includes a governance snapshot at `state.runtime_governance` for native runtime
@@ -564,6 +576,12 @@ before sending the payload back to the validator.
 - `contextCompaction.oversizedMessageTokens`
 - `contextCompaction.minEstimatedTokensSaved`
 - `contextCompaction.maxSummaryChars`
+- `executionPolicy.maxRuntimeSeconds` and `executionPolicy.concurrencyLimit` (positive integers or `null`)
+- `executionPolicy.maxRetries` (non-negative integer or `null`)
+- `executionPolicy.approvalMode`: `task_policy` (default), `before_run`, or `all_tasks`
+
+Each control also accepts its snake_case name. The read payload reports `effective_concurrency_limit`, which is currently
+`1` regardless of the configured `concurrencyLimit`.
 
 Example patch:
 
@@ -729,6 +747,17 @@ payloads. The expected UI flow is:
 4. User approves or rejects.
 5. Runtime resolves the durable wait, starts a fresh worker, resumes the saved tool-call checkpoint, and records the
    decision in execution events and approval request state.
+
+Conversation approval requests are decided with these routes, each requiring `conversations:write`. They return 404 when
+the request is unknown, 403 when the caller may not resolve it, and 409 when it is no longer pending:
+
+- `POST /conversations/approval-requests/{approval_request_id}/approve`
+- `POST /conversations/approval-requests/{approval_request_id}/reject`
+- `POST /conversations/approval-requests/{approval_request_id}/request-changes` closes the pending request and records
+  the reviewer's `reason` as a revision request, and posts a revision-requested message in the conversation
+- `POST /conversations/approval-requests/{approval_request_id}/split` cancels a multi-part request and creates one
+  smaller pending request per part, so each part can be approved or rejected on its own; a request with fewer than two
+  parts cannot be split
 
 Workflow monitoring controls include `delegate_hitl_to_main_agent`. When enabled, the main-agent monitor can treat HITL
 review steering as delegated to the main agent instead of creating a human conversation approval. The run detail UI
@@ -1095,7 +1124,7 @@ To pair a device, the signed-in conversation owner posts `{"name":"My phone"}` t
 `expires_at` five minutes out. Transfer the code to the companion and exchange it with
 `POST /conversations/voice/pair` and `{"code":"…"}`. The reply contains the bound `conversation_id`, the same
 `device_id`, the device `token`, its 30-day expiry and the nullable `wake_name` at pairing time.
-Older pairings default to JARVIS. Keep the token in device credential storage. Both responses
+Older pairings use JARVIS as a fallback wake name. The agent display name comes from setup. Keep the token in device credential storage. Both responses
 use `Cache-Control: no-store`. An expired, used, or revoked code returns `404`.
 
 The device token works only for paired voice input, the event stream, speech playback, and Stop in the authorized

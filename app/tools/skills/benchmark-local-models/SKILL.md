@@ -1,6 +1,6 @@
 ---
 name: benchmark-local-models
-description: Compare installed models on the same hardware and repeatable JARVIS tasks before proposing a switch.
+description: Compare installed models on the same hardware and repeatable main agent tasks before proposing a switch.
 ---
 
 Use Find Agent Models to identify the current profile and exact candidate tags. Record the host, Ollama version, model digests and test settings. Run each model in a disposable Open Agency context with the same prompt, fixtures, context window, temperature, thinking mode and output limit. Run the models serially. Check for active inference before asking to reserve or restart a runner.

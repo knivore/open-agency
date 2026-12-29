@@ -1,6 +1,6 @@
 ---
 name: evaluate-model-routing
-description: Test a fast model, daily model and reasoning model for JARVIS before changing model routing.
+description: Test a fast model, daily model and reasoning model for the main agent before changing model routing.
 ---
 
 Identify the saved profiles for the fast model, daily model, reasoning candidate and fallback. Use the local model benchmark for matched comparisons. Test the fast model on greetings, simple arithmetic and short factual replies. Test the daily model on voice and reviewed tool tasks. Use longer multi-step tasks with reference answers for the reasoning candidate.

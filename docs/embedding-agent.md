@@ -37,7 +37,8 @@ Optional arguments:
   --model huihui_ai/nemotron-v1-abliterated:8b-llama-3.1-nano
 ```
 
-To activate durable-memory vector retrieval, set:
+Vector retrieval is on by default (`MEMORY_VECTOR_RETRIEVAL_ENABLED` defaults to `true`), but it only works once a profile is
+named. Point the backend at the embedding profile (`.env.example` already ships these values):
 
 ```bash
 MEMORY_VECTOR_RETRIEVAL_ENABLED=true

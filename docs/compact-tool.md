@@ -376,13 +376,13 @@ Recommended behavior:
 The agent should not manually decide between full and compact state. Prompt assembly should enforce the policy.
 
 Compact pack APIs are controlled by `MEMORY_CONTEXT_PACK_ENABLED` and default to enabled. Prompt injection is controlled
-by `MEMORY_CONTEXT_PACK_PROMPT_INJECTION_ENABLED` and defaults to disabled. The number of injected context packs is
+by `MEMORY_CONTEXT_PACK_PROMPT_INJECTION_ENABLED` and defaults to enabled. The number of injected context packs is
 controlled by `MEMORY_CONTEXT_PACK_PROMPT_LIMIT`. Automatic handoff-pack creation is controlled by
-`MEMORY_CONTEXT_PACK_AUTO_CREATE_ENABLED`, which defaults to disabled. When enabled, long conversations without an
+`MEMORY_CONTEXT_PACK_AUTO_CREATE_ENABLED`, which defaults to enabled. When enabled, long conversations without an
 active handoff pack can create an older-than-recent pack before the model request is assembled.
 
 Long-history prompt compaction is separately controlled by `MEMORY_CONTEXT_PACK_HISTORY_COMPACTION_ENABLED` and defaults
-to disabled. It only trims raw history when an active handoff context pack exists. The policy is bounded by
+to enabled. It only trims raw history when an active handoff context pack exists. The policy is bounded by
 `MEMORY_CONTEXT_PACK_HISTORY_MIN_MESSAGES` and keeps the latest `MEMORY_CONTEXT_PACK_HISTORY_RECENT_MESSAGES` raw
 messages in the model request. `MEMORY_CONTEXT_PACK_HISTORY_MAX_RAW_TOKENS` can also trigger compaction when a
 conversation is under the message-count threshold but over the estimated raw-token threshold.

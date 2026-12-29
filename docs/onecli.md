@@ -49,7 +49,9 @@ docker volume rm agency_onecli_app_data agency_onecli_postgres_data
 
 ## Local Configuration
 
-Copy `.env.example` to `.env` and review these values:
+Copy `.env.example` to `.env` and review these values. The example tracks `latest`.
+For Telegram, select a OneCLI image with URL-path injection support and verify the
+`/bot{value}` template before activating the connector.
 
 ```env
 ONECLI_VERSION=latest
@@ -64,12 +66,15 @@ ONECLI_POSTGRES_PASSWORD=change-me-onecli-postgres-password
 ONECLI_POSTGRES_DB=onecli
 ONECLI_NEXTAUTH_SECRET=
 ONECLI_SECRET_ENCRYPTION_KEY=
-ONECLI_ENABLED=false
+ONECLI_ENABLED=true
 ONECLI_API_URL=http://localhost:10254
 ONECLI_GATEWAY_URL=http://localhost:10255
 ONECLI_GATEWAY_CA_BUNDLE_PATH=
 ONECLI_GATEWAY_CA_BUNDLE_CONTAINER_PATH=/etc/agency/onecli/ca.pem
 ONECLI_AGENT_TOKEN_SECRET_REF=
+ONECLI_CONTROL_API_KEY=
+ONECLI_CONTROL_API_KEY_SECRET_REF=env://ONECLI_CONTROL_API_KEY
+ONECLI_SETUP_SESSION_TTL_SECONDS=1800
 ONECLI_FORCE_FOR_HTTP_TOOLS=false
 ONECLI_FORCE_FOR_ISOLATED_WORKERS=false
 ONECLI_ALLOW_GLOBAL_AGENT_TOKEN_FALLBACK=false
@@ -78,7 +83,7 @@ ONECLI_EXTERNAL_CALLS_DISABLED=false
 ONECLI_WORKER_EGRESS_MODE=proxy_env_only
 ONECLI_WORKER_EGRESS_NETWORK=agency_onecli_worker_egress
 ONECLI_NODE_PROXY_BOOTSTRAP_PATH=/app/app/runtime/node_onecli_proxy.cjs
-ONECLI_WORKER_NO_PROXY=localhost,127.0.0.1,::1,postgres,redis,backend,agency-backend,onecli,onecli-postgres,host.docker.internal
+ONECLI_WORKER_NO_PROXY=localhost,127.0.0.1,::1,postgres,redis,backend,open-agency-backend,onecli,onecli-postgres,host.docker.internal
 ```
 
 For local development, binding to `127.0.0.1` keeps the dashboard and gateway off the LAN. For team or remote access,
@@ -564,21 +569,20 @@ parameters instead of a provider-specific path. The setup URL includes `agency_u
 OneCLI can prefill or persist the custom connection under Agency's namespace instead of deriving storage from the
 signed-in OneCLI account. Agency rejects raw secret-shaped payload keys and non-owner-scoped OneCLI refs.
 
-Telegram still uses the same setup flow, but only for secret storage. The UI should surface that Telegram delivery and
-health checks remain direct because the bot token is embedded in the request path, not a header. Direct transport still
-uses an Agency runtime secret mirror for the same token so OneCLI stays the setup/storage layer for the direct path.
+Telegram uses the OneCLI gateway for delivery and health checks. Open Agency sends
+a placeholder in the request path. OneCLI replaces it with the bot token.
 When the launcher exports `AGENCY_PUBLIC_WEBHOOK_BASE_URL`, Telegram completion auto-registers the webhook against that
 public URL so operators do not have to run `setWebhook` manually during the normal launcher flow. If the setup payload
-does not include a Telegram webhook secret token, Agency generates one and stores it with the installation metadata.
+does not include a Telegram webhook secret token, Open Agency generates one and stores its hash in the installation metadata.
 Telegram metadata must include the numeric `bot_user_id` from the bot token's `getMe` response and the bot
 `bot_username` without the `@` prefix.
 
 Compatibility rule of thumb:
 
-- `direct-only`: Telegram, because the bot token is part of the URL path and OneCLI cannot inject it through the proxy.
 - `direct-capable`: Discord, because Agency can mirror the same secret into runtime storage and use the Discord Gateway
   path for server/channel chat and DMs.
-- `proxy-compatible`: WhatsApp, Slack, Microsoft Teams, Twilio, and other header-based or query-based HTTP integrations.
+- `proxy-compatible` includes Telegram through URL-path injection, plus WhatsApp, Slack, Microsoft Teams,
+  Twilio and other HTTP integrations that use headers or query parameters.
 
 Use OneCLI as the credential source and setup flow. Only the provider transport should differ between the two modes. For
 `direct` connectors, Agency mirrors the same secret into a runtime secret record at completion time so direct delivery
@@ -626,23 +630,19 @@ Current support:
 - `slack-app`: proxy-compatible for header-based webhook and API calls.
 - `microsoft-teams`: proxy-compatible for header-based webhook and API calls.
 - `twilio-sms`: proxy-compatible for header-based SMS and voice API calls.
-- `telegram-bot`: direct-only because the Telegram Bot API token is part of the URL path; Agency mirrors the token into
-  a runtime secret record during completion so OneCLI stays the setup/storage layer.
+- `telegram-bot`: proxy-compatible through OneCLI URL-path injection. Open Agency sends a fixed placeholder path segment and
+  OneCLI substitutes the bot token at request time, so Open Agency never holds the token.
 
-The Telegram setup guide intentionally includes a note for the frontend: store the bot token in OneCLI, but do not show
-OneCLI proxy routing as available for Telegram delivery or health checks. The direct path mirrors the same token into an
-Agency runtime secret record so Telegram can remain direct while OneCLI keeps the setup flow. The launcher-provided
-public webhook base URL lets Agency register the Telegram webhook automatically during completion. The credential
+The Telegram setup guide tells the user to store the bot token in OneCLI with the `/bot{value}` path template. The
+launcher-provided public webhook base URL lets Open Agency register the Telegram webhook automatically during completion. The credential
 metadata should use the numeric Telegram `bot_user_id` from `getMe`, not the bot display name.
 
 ## Connector Delivery Migration
 
 Channel outbound delivery now supports `onecli://...` credential references for eligible header-auth providers. Discord
 is direct-capable because Agency can mirror the same token into a runtime secret record and use the Discord Gateway path
-for server/channel chat and DMs. WhatsApp, Slack, Microsoft Teams, and Twilio are proxy-compatible because their
-credentials can be injected as headers or otherwise routed without putting the secret in the URL path. Telegram delivery
-stays direct, with Agency mirroring the same token into a runtime secret record instead of routing Telegram through
-OneCLI.
+for server/channel chat and DMs. Telegram, WhatsApp, Slack, Microsoft Teams, and Twilio are proxy-compatible because OneCLI
+can inject their credentials as headers or, for Telegram, into the URL path, so Open Agency never holds the secret.
 
 Keep provider-specific migration status next to the connector implementation and tests as providers are moved into
 OneCLI mode.

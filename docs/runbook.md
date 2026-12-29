@@ -24,7 +24,7 @@ Stop the stack:
 ```
 
 The launcher starts backend/runtime services, including the dedicated `browser-runtime`, and, when `../open-agency-fe`
-exists, starts the frontend and writes `../open-agency-fe/.env.local`. Set `AGENCY_BACKEND_ONLY=1` for backend-only
+exists, starts the frontend and writes `../open-agency-fe/.env.local`. Set `AGENCY_FRONTEND_ENABLED=false` for backend-only
 startup. On first launch it generates `BROWSER_RUNTIME_SIGNING_SECRET` in `.env`; this is an internal capability-signing
 key, not a credential an operator needs to obtain or rotate for routine local use.
 
@@ -251,7 +251,7 @@ For the next recorded request about a just-completed workflow, Faster Whisper ca
 result field labels as transcription hints. Agency takes them from the saved run in the same conversation.
 The pending Stop path uses the ordinary recognizer. [Faster Whisper transcription options](https://github.com/SYSTRAN/faster-whisper/blob/v1.2.1/faster_whisper/transcribe.py)
 
-If a model becomes unavailable after an approved tool returns, JARVIS tells you when the result is saved.
+If a model becomes unavailable after an approved tool returns, the main agent tells you when the result is saved.
 Say **Read the saved result** in the same conversation. The paired companion reads a short excerpt from the
 original receipt using local speech. This command works during a model outage and leaves the original action
 alone. Open the existing tool receipt in the conversation to inspect longer results or sensitive fields.
@@ -344,7 +344,7 @@ If you set `AGENCY_VOICE_WAKE_ASSETS_DIR`, use that directory as the output inst
 uses the name returned during pairing. Pair again after a rename. The model uses English pronunciation
 and may approximate uncommon names.
 
-For JARVIS and older pairings, run `python scripts/setup_local_wake.py` with Python 3.11 or later in Bash or
+For the legacy JARVIS wake detector and older pairings, run `python scripts/setup_local_wake.py` with Python 3.11 or later in Bash or
 PowerShell. It downloads and verifies about 15 MB of wake model and browser runtime files once. The backend
 serves them from `.agency/voice-wake` under its checkout, or from `AGENCY_VOICE_WAKE_ASSETS_DIR` if configured.
 For Docker, the directory must be visible inside the backend container. The pretrained wake model comes with a
@@ -353,8 +353,8 @@ Creative Commons Attribution-NonCommercial-ShareAlike 4.0 license. [openWakeWord
 Pair the companion from Assistant and open the companion page over HTTPS on the device. Select **Enable
 hands-free** and grant microphone access. Say “Hey” followed by the displayed name, wait for **Listening for your request**, then speak.
 After the reply finishes playing, ask a follow-up within ten seconds. During playback, a wake opens the microphone
-window while speech continues. Say “Stop” to stop the originating turn, or ask JARVIS to pause the explanation
-to quiet playback while work continues. If you switch requests before starting to speak, wake JARVIS again.
+window while speech continues. Say “Stop” to stop the originating turn, or ask your main agent to pause the explanation
+to quiet playback while work continues. If you switch requests before starting to speak, wake your main agent again.
 **Mute microphone** or leaving the page releases
 the microphone. The browser disarms when the page goes into the background, so return to the page and re-enable
 hands-free mode. [Companion voice API](frontend-api.md#companion-microphone-stream)
@@ -377,7 +377,7 @@ the local copy. A request that reached the server can still be running, so check
 
 If a short name sounds unclear, use **Spell reply** in Assistant's voice controls or on the companion.
 The same saved reply plays letter by letter with phonetic cues. **Play reply** returns to normal speech.
-For a longer answer, ask JARVIS to spell the specific name.
+For a longer answer, ask your main agent to spell the specific name.
 
 Launcher shortcuts:
 
@@ -402,6 +402,8 @@ Useful startup overrides:
 - `./agency start -ngrok` starts the same local stack plus an ngrok tunnel
 - `./agency start -cloudflare --domain agency.example.com` uses a reserved provider hostname for that launch
 - `AGENCY_PUBLIC_TUNNEL_PROVIDER=none|ngrok|cloudflare|auto` remains available for automation or shell aliases
+- `./agency tunnel-reload` restarts only the selected public tunnel and re-records its URL, so a provider or domain
+  change does not interrupt the running containers (`./run-windows.sh tunnel-reload` on Windows)
 
 Cloudflare is usually the better fit when the laptop or network already runs through Cloudflare Zero Trust. Ngrok is
 better when you want a quick public URL and outbound TLS interception is not in the way.

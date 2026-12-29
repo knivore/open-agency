@@ -97,6 +97,17 @@ Backend model profile records are managed through:
 Profiles hold the selected provider id, model id, endpoint override, credentials reference, temperature, max tokens, top
 p, and capability flags.
 
+### Provider types and context window
+
+A connection's `provider_type` must be one of: `openai`, `openrouter`, `anthropic`, `google`, `aws_bedrock`, `ollama`,
+`lm_studio`, `vllm`, `openai_compatible`, `deepseek`, `qwen`, `azure_openai`, `openai_codex` or `other`.
+
+Set `context_window` (tokens) on a preset so context-health tracking and compaction know the model's real limit. When
+it is empty, the backend uses the first positive integer it finds in the preset `parameters` under `context_window`,
+`context_length`, `context_tokens`, `max_context_tokens`, `model_context_window` or `num_ctx`. If none is set, the
+window is unknown. For Ollama presets, `num_ctx` in `parameters` takes precedence over `context_window` when the
+request is built.
+
 ### Model Fallbacks
 
 Model fallbacks are configured on each model preset. They let a run continue with a backup model when the primary model

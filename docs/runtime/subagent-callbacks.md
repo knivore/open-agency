@@ -9,7 +9,8 @@ Current scope:
 - supported: execution event persistence, checkpoint updates, dispatcher pause/resume hooks, idempotency, retry
   metadata, and optional outbound webhook notifications
 - supported: durable input and approval wait records linked to callback checkpoints
-- deferred: public third-party runtime webhook ingestion
+- not provided: public third-party webhook ingestion through this service (owner-managed workflow webhook triggers are a
+  separate feature, see [Outbound Runtime Webhooks](./outbound-webhooks.md#related-workflow-webhook-features))
 - forbidden: sub-agents directly calling supervisor/main-agent functions to mutate state
 
 ## Runtime Boundary
@@ -62,7 +63,7 @@ When wiring a sub-agent callback path:
 1. Inject the execution store so the service can write an execution event and checkpoint metadata.
 2. Inject the dispatcher when callbacks should pause or resume runtime work.
 3. Inject the workflow repository when completed sub-agent steps should calculate ready dependent steps.
-4. Inject the outbound webhook client only when pause states need external notification.
+4. Inject the outbound webhook client only when callback events need external notification.
 5. Pass an `idempotency_key` for callback sources that may retry delivery.
 
 The callback service is the state mutation boundary. Sub-agents should call this service rather than directly invoking
@@ -240,6 +241,11 @@ The service writes checkpoint metadata under `execution.metadata.runtime_callbac
 }
 ```
 
+Each checkpoint also carries a `supervisor_recovery` summary (the step, status, previous checkpoint, retry state, and
+structured status fields) so a supervisor can resume or re-plan without replaying the whole event stream; the same
+summary is attached to the callback event payload. When a completed step unblocks other tasks,
+`ready_dependent_step_ids` is stored on its checkpoint.
+
 Pause callbacks also write:
 
 - `execution.metadata.pending_subagent_input`
@@ -265,6 +271,7 @@ Completed:
 - checkpoint status: `completed`
 - dependency check: calculates `ready_dependent_step_ids` when a workflow repository is available
 - dispatcher action: `resume(run_id)`
+- optional outbound webhook notification
 
 Failed:
 
@@ -272,6 +279,7 @@ Failed:
 - checkpoint status: `failed` when no retry is available
 - checkpoint status: `retry_queued` when retry policy allows another attempt
 - dispatcher action: `resume(run_id)` only for retry-eligible failures
+- optional outbound webhook notification
 
 Needs input:
 
@@ -350,8 +358,9 @@ event, checkpoint update, dispatcher action, or outbound notification.
 
 ## Optional Outbound Notifications
 
-Input and approval pauses can notify an outbound webhook target when `SubAgentCallbackService` is constructed with a
-webhook client.
+Callback events can notify an outbound webhook target when `SubAgentCallbackService` is constructed with a webhook
+client. The notification applies to every callback event type, not only input and approval pauses; it is sent only when a
+target resolves. Its idempotency key is `{run_id}:{step_id}:{event_type}`.
 
 Payload-level target:
 
@@ -434,5 +443,6 @@ Internal sub-agent callbacks do not provide:
 - durable replay of arbitrary external callback traffic
 - frontend UI for callback injection
 
-Public inbound runtime triggers should be designed separately with authentication, replay protection, rate limiting,
-signature verification, and clear separation from conversation adapter webhooks.
+Public inbound triggers are not part of this service. The workflow webhook trigger (`POST /triggers/webhooks/{trigger_token}`)
+is a separate, owner-managed feature with its own authentication, replay protection, rate limiting, and signature
+verification, and it stays separate from conversation adapter webhooks.

@@ -53,6 +53,8 @@ The backend exposes a generated-tool workspace tool family:
 - `agency.tool.workspace.list`
 - `agency.tool.workspace.scaffold`
 - `agency.tool.workspace.publish`
+- `agency.tool.workspace.test`
+- `agency.tool.workspace.verify`
 
 The portal now exposes the same lifecycle through `/tools/generated` so an operator can scaffold a shared package or
 publish a generated callable without dropping to a lower-level tool execution surface.
@@ -83,17 +85,35 @@ The scaffold keeps the initial callable small and deterministic so coder-agent e
 
 ### `agency.tool.workspace.publish`
 
-Validates that the callable exists in the generated package module, then writes or updates a shared
+Validates that the callable exists in the generated package module using static source inspection (the authored module
+is not imported or executed during registration), then writes or updates a shared
 `ToolDefinition` in the tool repository. That published definition is what other agents and personas can grant and
 invoke.
 
 Published generated tools are tagged with:
 
 - `generated_tool`
+- `agent_assignable`
 - `generated_package:<package_id>`
 
 They also carry `framework_hints.metadata.generated_tool` so the workspace listing can map published tools back to the
 package they came from.
+
+### `agency.tool.workspace.test` and `agency.tool.workspace.verify`
+
+Static registration does not prove a tool works. `agency.tool.workspace.test` runs a registered generated Python tool
+against explicit `{input, expected_output}` cases under an owned test goal. It requires approval because it invokes
+real code. `agency.tool.workspace.verify` is the read-only counterpart: it reports the recorded test evidence for a
+tool's current source version. A passing batch proves only the supplied cases against that source version; it is not a
+publication or assignment authorization.
+
+## Source Provenance At Execution
+
+Publishing records the hashes of the package's Python sources and an `execution_source_policy` of
+`registered_package_snapshot`. Before a generated tool runs, the executor checks the package against that registered
+inventory and loads the verified bytes into a version-specific namespace. Changed or added source files require
+re-testing and republication, so a package edit on disk cannot silently change what an already-published tool executes.
+This is provenance, not process isolation; existing runtime permissions and approval gates still apply.
 
 ## Portal API Surface
 

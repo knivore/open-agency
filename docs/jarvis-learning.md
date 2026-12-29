@@ -1,6 +1,6 @@
-# JARVIS learning and context management
+# Main agent learning and context management
 
-This design is part of the [Main Agent goal and acceptance checklist](ollama-voice-assistant-uat.md). JARVIS should
+This design is part of the [Main Agent goal and acceptance checklist](ollama-voice-assistant-uat.md). The main agent should
 use an owner's correction immediately, retain useful information for future work, and investigate patterns in the
 background. A future request should benefit from a specific lesson or procedure without carrying a day of chat
 history into the prompt. The stages and targets below distinguish shipped behavior from planned work. Here, learning means changing what
@@ -8,7 +8,7 @@ Agency can recall or which reviewed behavior it uses. Model-weight training has 
 
 ## Existing pieces and gaps
 
-| Agency already has | What JARVIS needs |
+| Agency already has | What the main agent needs |
 | --- | --- |
 | Conversation history, scoped DB-backed memory, and context packs | Decide when an item belongs to the current task, deserves durable memory, or needs to go through review. Retain source references and scope across compaction. |
 | Ranked memory, layered retrieval, and prompt usage reporting from Ollama | Give the active turn an explicit retrieval budget. Measure what each layer adds and retrieve additional details when the task calls for them. |
@@ -21,7 +21,7 @@ prompt injection of packs, and history compaction. Capture the current behavior 
 
 ## What to retain
 
-| Where it belongs | What it holds | When JARVIS uses it |
+| Where it belongs | What it holds | When the main agent uses it |
 | --- | --- | --- |
 | Active turn and short-term context | Current intent, a correction for this request, intermediate findings, open questions, and source or receipt IDs. A context pack can preserve a long task across devices and restarts. | Start with the current request and recent relevant messages. Restore a compact pack when resuming work or approaching the context limit. Preserve unresolved constraints and open reviews by reference to their live records. |
 | Long-term memory | Stable owner preferences, verified project facts, decisions, active commitments, and validated lessons. Store scope, source, status, and applicable expiry or recheck date. | Recall when the request depends on a known person, project, preference, commitment, previous outcome, or lesson. Fresh receipts and the owner's current instruction take precedence over remembered context. |
@@ -220,7 +220,7 @@ leaves the choice to the turn without adding procedure text. Agency verifies the
 again before attaching that section to the active model request. The saved transcript keeps the original user
 message. Archived sources and changed sections stop loading. The procedure uses the session's existing tool grants
 and approval rules. A workflow or specialist uses its own configuration.
-[Preparing and reviewing a procedure](persona-factory.md#using-a-reviewed-procedure-with-jarvis) ·
+[Preparing and reviewing a procedure](persona-factory.md#using-a-reviewed-procedure-with-the-main-agent) ·
 [Voice adoption and rollback](main-agent-capability-trials.md#reviewing-and-rolling-back-a-persona-procedure-by-voice-2026-12-13)
 
 For a procedure learned from daily review, Agency checks that the source review is active and its cited evidence
@@ -288,19 +288,19 @@ model and permissions before changing defaults.
 
 ## Authority and dynamic behavior
 
-JARVIS is the owner's most capable delegate. It can inspect the workflows, run outcomes, approved tool and skill
+The main agent is the owner's most capable delegate. It can inspect the workflows, run outcomes, approved tool and skill
 definitions, goals, memories, and settings the owner has authorized for that session or standing job. It uses the
 same governed operations as the owner-facing product. Paired devices, background jobs, and delegated workflows
 carry distinct grants. A child workflow or worker receives a bounded task and explicit resources. An approval,
 sensitive disclosure, stronger grant, or active revision change still follows the human decision and runtime
 policy for that resource.
 
-| Acting context | What JARVIS can do |
+| Acting context | What the main agent can do |
 | --- | --- |
-| Owner's interactive session | Discover and inspect the workflows, run history, goals, memories, skills, tool contracts and effective settings the owner can use. Give JARVIS the broadest delegated scope through the existing catalog and discovery calls. It can maintain its task, write allowed memory, and prepare or perform actions under those grants. |
+| Owner's interactive session | Discover and inspect the workflows, run history, goals, memories, skills, tool contracts and effective settings the owner can use. Give your main agent the broadest delegated scope through the existing catalog and discovery calls. It can maintain its task, write allowed memory, and prepare or perform actions under those grants. |
 | Paired companion | Submit media and receive replies for its paired conversation. Revoke the device through its existing pairing controls. |
 | Scheduled learning review | Read from the standing grant's approved sources and time window, checkpoint progress, and stage supported candidates. It can launch bounded tests when the grant permits. |
-| Delegated workflow or sub-agent | Receive the task, relevant context, resource grants, and the expected result. Return a result with receipts or a request for missing authority. A workflow that calls JARVIS carries its scoped identity into the call. |
+| Delegated workflow or sub-agent | Receive the task, relevant context, resource grants, and the expected result. Return a result with receipts or a request for missing authority. A workflow that calls the main agent carries its scoped identity into the call. |
 | Human owner | Grant or revoke access, set retention and spending limits, inspect decisions, and approve protected changes and disclosures. The runtime keeps credentials behind the operations that use them. |
 
 Check this at the read and write boundaries. A primary session can find the owner's applicable workflow history.
@@ -326,7 +326,7 @@ speech. Include a similar request where the procedure should stay unloaded. Revi
 the prior version through the revision path when the candidate regresses. Add a runtime operation only when the
 existing terminal or discovered capability cannot reliably supply a needed primitive.
 
-The owner should be able to inspect what JARVIS learned, where it came from, why it was retrieved, and which version
+The owner should be able to inspect what the main agent learned, where it came from, why it was retrieved, and which version
 is active. Provide correction, expiry, archival, or forgetting through normal Agency controls. Apply those decisions
 to derived summaries, context packs, search indexes, and pending candidates. Keep the withdrawal decision on
 replay and revalidate an active skill's link to withdrawn evidence before loading it. Expose the decision
@@ -334,12 +334,12 @@ to the owner while preserving audit evidence under the applicable retention poli
 
 ### Choosing between an existing capability, a skill, and a tool
 
-JARVIS should begin with the outcome the owner wants and the evidence from the attempt. Discover relevant
+The main agent should begin with the outcome the owner wants and the evidence from the attempt. Discover relevant
 operations through the consolidated terminal and capability surfaces. Look for an approved skill or workflow
 that already covers the work. A routine task that succeeds can end with the result. Consider an improvement
 when a recurring need or repeated failure warrants one.
 
-| What the evidence shows | What JARVIS should propose |
+| What the evidence shows | What the main agent should propose |
 | --- | --- |
 | An existing shell command, managed operation, or workflow can do the job | Reuse it. If the current assignment lacks a grant or dependency, report the specific requirement and use the existing request or recovery path. |
 | The authorized operations work and a reviewed procedure already covers the task | Update the smallest relevant section of the existing skill when its steps or evidence checks are stale or incomplete. Preserve the previous version and identify what changed. |

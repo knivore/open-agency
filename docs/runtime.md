@@ -38,7 +38,9 @@ Runtime event and notification features:
 
 Outbound runtime webhooks are backend service-side notifications from Agency to registered external targets. Internal
 sub-agent callbacks are service calls that write `subagent.*` execution events and checkpoint metadata for supervisor or
-main-agent continuation. Neither feature exposes public third-party runtime webhook triggers.
+main-agent continuation. Neither feature exposes public third-party runtime webhook triggers; owner-managed workflow
+webhook triggers and completion-webhook subscriptions are separate workflow features, summarized in the outbound
+webhooks document.
 
 Workflow executions can also be linked to a durable goal. Launch callers should pass `goal_id` in the execution creation
 payload, trigger metadata, or runtime input when the run is an attempt under a long-running objective. The runtime keeps
@@ -699,6 +701,7 @@ Current exit-code contract:
 - `20`: worker bootstrap or config failure
 - `30`: infrastructure or runtime failure
 - `40`: cancelled or replaced
+- `50`: suspended on a durable wait (the worker exits cleanly and a later wake starts a fresh worker)
 
 ## Runtime Operations
 
@@ -782,8 +785,8 @@ Built-in server definitions seeded by the backend:
 
 Default commands:
 
-- macOS: `uvx macos-mcp`
-- Windows: `uvx windows-mcp`
+- macOS: `uvx macos-mcp==0.3.10` (pinned; override with `COMPUTER_USE_MACOS_MCP_COMMAND` and `COMPUTER_USE_MACOS_MCP_ARGS`)
+- Windows: `uvx windows-mcp` (disabled unless `COMPUTER_USE_WINDOWS_MCP_ENABLED` is true; override with `COMPUTER_USE_WINDOWS_MCP_COMMAND` and `COMPUTER_USE_WINDOWS_MCP_ARGS`)
 
 Runtime expectations:
 

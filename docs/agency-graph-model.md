@@ -153,7 +153,10 @@ Recommended policy:
 
 - Public preset ids are canonical snake case, for example `run`, `workflow`, `memory_provenance`,
   `failed_run_root_cause`,
-  `subagent_steering`, and `coding_agent_resume`.
+  `sub_agent_steering`, and `coding_agent_resume`.
+- The API currently accepts these neighborhood presets: `workflow`, `workflow_run`, `agent`, `tool`, `memory`, `entity`,
+  `task`, `persona`, `physical_device`, and `physical_audit` (`app/graph/service.py`, `GRAPH_NEIGHBORHOOD_PRESETS`). Ids
+  not in that set, such as `run` and `document_lineage`, are target names and are rejected with HTTP 400 today.
 - Existing preset ids such as `workflow_run` remain compatibility aliases until clients migrate.
 - Public mode names are canonical: `operational`, `knowledge`, `lineage`, `health`, `cost`, and `security`.
 - Internal Neo4j queries may include both legacy and canonical relationship names where migration overlap is expected.

@@ -1,26 +1,28 @@
 # Voice and Transcription
 
+The examples use a main agent named Atlas. Substitute the wake phrase shown by your paired device.
+
 ## Live camera companion on this laptop
 
-Pair a JARVIS conversation using the [companion pairing guide](runbook.md#enable-hands-free-voice-on-the-paired-companion).
+Pair a conversation with your main agent using the [companion pairing guide](runbook.md#enable-hands-free-voice-on-the-paired-companion).
 On the laptop use [Voice companion](http://localhost:8000/voice-companion). A remote device needs HTTPS.
 Choose a configured camera agent and select **Start live camera**.
 Allow camera and microphone access when the model is ready. Keep the tab visible. Hiding it stops capture.
 Use headphones to reduce feedback. Each start loads one checkpoint, which takes about three minutes here.
 
 1. Ask about something in view. The local agent receives one JPEG and one second of microphone audio at a time.
-2. Wait for the **Say “Hey JARVIS”** prompt. During a gap in playback, say **Hey JARVIS**, pause briefly,
+2. Wait for the wake prompt. During a gap in playback, say the phrase shown on screen, pause briefly,
    then speak a self-contained task. Start within six seconds. About one second of silence submits it once.
-   For example, say “Hey JARVIS”, wait for the listening prompt, say “What is twelve times seven?” and pause.
+   For an agent named Atlas, say “Hey Atlas”, wait for the listening prompt, say “What is twelve times seven?” and pause.
    If you say only the wake phrase, the listener times out. A spoken task that reaches 52 seconds is discarded.
 3. Resume talking to the camera agent. The same microphone feeds both the camera agent and local wake detector. The
    camera stream substitutes silence for directed task audio and keeps sending frames. The paired conversation
    receives only the task audio, with the usual transcription, history, approval and Stop
-   controls. Camera frames and camera chat history stay out of that request. The companion reads the JARVIS result
-   during a gap in speech. Wake detection continues during a JARVIS reply. The separate camera model
+   controls. Camera frames and camera chat history stay out of that request. The companion reads the result from the main agent
+   during a gap in speech. Wake detection continues during a reply from the main agent. The separate camera model
    suppresses its own speaker audio at the detector to reduce accidental self-triggering.
    The wake phrase does not identify the speaker. Nearby voices can trigger it.
-   **Record task for JARVIS** and **Send recording to JARVIS** remain available for manual handoff.
+   You can also record a task and send the recording to the main agent manually.
    **Discard task** cancels a manual recording. Use **Play reply** to replay a result.
 4. Select **End live camera** to release capture and the model. A submitted task continues independently.
 
@@ -33,16 +35,16 @@ It maps agent IDs to labels, checkpoint IDs and local directories. A camera agen
 `duplex_model` must match both the file and the worker response before any frames are sent. Only install
 reviewed local checkpoints implementing the worker's duplex interface. The worker loads checkpoint code.
 After changing the deployment file, restart both services between sessions. Camera agents use their own
-speech decoder. JARVIS retains its normal voice. The worker mounts verified snapshots from `%LOCALAPPDATA%\OpenAgency\live-omni` and its Python environment
+speech decoder. The main agent retains its normal voice. The worker mounts verified snapshots from `%LOCALAPPDATA%\OpenAgency\live-omni` and its Python environment
 from `agency-live-runtime` read-only. It has no published ports. After recreating the backend container, run
 `./docker/live-omni/start.ps1` from this repository to reconnect the private network. It also starts a stopped worker.
 
 During live mode the main local Ollama runner named by `shared_ollama_model` uses at most
 `shared_ollama_gpu_layers` GPU layers (12 for the 27B profile on this laptop). Other requests using the same
 runner share that limit. The saved profile is unchanged. Ollama can reuse the partial runner after the camera
-closes until its idle timeout (20 minutes on this laptop). To recover full speed sooner, wait for JARVIS to
-finish, end the camera session, then run `ollama stop qwen3.8:27b`. The next normal request reloads JARVIS.
-See the [local test results](live-camera-trial.md). If the camera reports dropped seconds, close other
+closes until its idle timeout (20 minutes on this laptop). To recover full speed sooner, wait for the main agent to
+finish, end the camera session, then run `ollama stop qwen3.8:27b`. The next normal request reloads the main agent.
+See the local test results in `docs/live-camera-trial.md` when present. If the camera reports dropped seconds, close other
 GPU-intensive applications. A second live session must wait until the first worker has finished unloading.
 
 ## Local Assistant and companions
@@ -67,7 +69,7 @@ the upload and dispatch requests. Paired devices use their existing submission p
 
 On the paired browser, choose **Enable hands-free** and use the name shown on screen.
 The name comes from the conversation's Main Agent profile at pairing time. If the page
-says “Hey Main”, saying “Hey JARVIS” will not activate it. Pair again after a rename.
+says “Hey Main”, use that exact phrase. Pair again after a rename.
 In hands-free mode, a short tone and **Listening for your request** confirm a wake.
 Wait for that cue before speaking. After the answer, **Listening for a follow-up**
 gives you ten seconds to continue with or without another wake phrase.
@@ -92,13 +94,13 @@ See the [paired voice trials](../evals/README.md) for repeatable backend checks.
 ## Listening while speaking
 
 In Assistant, enable live voice and **Allow voice interruptions**. The microphone stays active
-while JARVIS speaks. A voice or a wake phrase alone leaves the answer playing. During an active
+while the main agent speaks. A voice or a wake phrase alone leaves the answer playing. During an active
 exchange, a correction such as “No, I meant the train on Saturday” can interrupt the answer.
 “Pause the explanation” silences playback. “Stop” during active work still targets that work.
 Use the playback or Stop button for immediate control.
 
 If two people are talking, address the assistant by its configured name. For example,
-“Hey Jarvis, stop and read the schedule instead” cancels the current request and starts
+“Hey Atlas, stop and read the schedule instead” cancels the current request and starts
 the correction. The replacement goes through its usual approvals. “Stop, Sarah, that’s
 my chair” should leave the current request alone. If the assistant misses a correction,
 say the name and repeat it, or select **Stop** for the relevant request.
@@ -116,7 +118,7 @@ pass can subtract matching playback to check the listener. That filtered
 recording cannot supply a different selection. In case of disagreement Agency can leave
 the question playing and wait for a clearer answer. For example, “Sarah,
 Friday, please” could be directed at a person in the room. To make your own
-selection clear, say “Hey Jarvis, the Friday one.”
+selection clear, say “Hey Atlas, the Friday one.”
 
 For a short answer without a wake phrase, the local model identifies the
 listener, the choice and the intent together. Agency checks the words in
@@ -169,7 +171,7 @@ Agency also keeps the wording of a spoken workflow review or completion
 notice with that temporary reference. This lets it
 recognize its own announcement even when the device reports a wake phrase.
 The interruption model receives no workflow review text from this reference.
-To change the task, say “Hey Jarvis, stop and run the Lunch Check workflow
+To change the task, say “Hey Atlas, stop and run the Lunch Check workflow
 instead.” Check the workflow name and requested command in each new review.
 Pausing the announcement leaves the review pending. Saying “Stop” during
 the final result silences playback and keeps the completed run intact.
@@ -232,7 +234,7 @@ A timeout leaves playback running. A standalone
 interruption is missed or you need an immediate response.
 
 The hands-free browser and Android companions listen for the wake phrase
-on the device. During a reply, say “Hey Jarvis”, then ask a new question.
+on the device. During a reply, say “Hey Atlas”, then ask a new question.
 The device sends a cue with the following speech so Agency can distinguish
 a change of topic from a nearby conversation. It still checks who the
 question appears to address. A wake cue cannot identify the speaker.
@@ -244,13 +246,13 @@ different listener, Agency ignores the request even if it sounds like a
 command. The name is used for that decision only.
 If you say “Stop, Sarah, that is my chair,” Agency checks who the rest
 of the sentence addresses before interrupting. To pause a reply and keep the task
-running, say “Hey Jarvis, pause the explanation.” A standalone “Stop”
+running, say “Hey Atlas, pause the explanation.” A standalone “Stop”
 during active work can cancel it. During a completed answer it only
 silences playback.
 
 If no suitable local model is loaded, a device wake hint alone cannot
 authorize an interruption. Brief, explicitly addressed playback controls
-such as “Hey Jarvis, pause” still work when those words are in the
+such as “Hey Atlas, pause” still work when those words are in the
 recording. On devices that consume the wake phrase, repeat the name
 after the cue or use the playback control.
 
@@ -297,14 +299,14 @@ To use existing local weights, set `AGENCY_LOCAL_TRANSCRIPTION_RECHECK_DIR`
 to a different complete model directory visible to the backend. The recognizer
 reads local files only. A second listen can add several seconds to a decision.
 
-If JARVIS consistently misses corrections while generating long answers,
+If the main agent consistently misses corrections while generating long answers,
 see the [local Ollama concurrency check](runbook.md#check-ollama-concurrency-for-live-voice).
 
 ## Optional OpenAI transcription
 
 The following interfaces send audio to OpenAI when selected.
 
-- `agency.audio.transcribe` is a built-in agent tool for recorded audio files, voice-note chunks, or base64 audio
+- `agency.speech.listen` is a built-in agent tool for recorded audio files, voice-note chunks, or base64 audio
   payloads. It calls OpenAI speech-to-text and returns normalized text plus optional verbose metadata.
 - `POST /speech/realtime/transcription-session` creates an OpenAI Realtime transcription client secret for a
   transcription session. Clients using this provider submit completed transcript turns to the conversation API.

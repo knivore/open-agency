@@ -206,3 +206,13 @@ database_exports/*.json
 !/docs/local-access-and-improvement.md
 !/docs/module-manager.md
 !/docs/index.md
+!/docs/access.md
+!/docs/credentials.md
+!/docs/execution-results.md
+!/docs/goals.md
+!/docs/graph-projection.md
+!/docs/marketplace.md
+!/docs/operators.md
+!/docs/schedules.md
+!/docs/setup.md
+!/docs/workflow-governance.md

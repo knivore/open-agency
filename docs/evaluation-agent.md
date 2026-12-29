@@ -26,12 +26,15 @@ The setup script:
 
 - creates or updates an agent named `Evaluation`
 - assigns only read-only inspection tools
-- assigns read-only `agency.graph.context` when `AGENCY_GRAPH_CONTEXT_TOOLS_ENABLED=true`
-- disables durable memory by default to avoid judge contamination
+- assigns read-only `agency.graph.context` (audit intent, no memories, no auto-retrieval) when
+  `AGENCY_GRAPH_CONTEXT_TOOLS_ENABLED=true` (the default)
+- disables durable memory to avoid judge contamination
 - chooses a model profile that is not used by the active main agent, `Coder`, or `Embedding`
-- prefers profiles tagged for evaluation through profile parameters or framework metadata
+- prefers profiles tagged for evaluation, then any non-embedding profile; an existing Evaluation agent keeps its profile
+  unless it collides with a reserved one
+- loads the system prompt from the fenced prompt block in this document
 
-Use an explicit model profile when needed:
+Use an explicit model profile when needed (setup fails if it is unknown or reserved by another agent):
 
 ```bash
 ./.venv/bin/python scripts/setup.py evaluation-agent --model-profile-id evaluator-profile
@@ -45,14 +48,62 @@ Run the deterministic offline suite with:
 make eval
 ```
 
-Eval cases live in `evals/cases`. `scripts/run_evals.py` supports fixture cases, existing execution inspection, live
-workflow execution through `--base-url`, and optional semantic judging with `--judge-agent`.
+Pass runner flags through `EVAL_ARGS`, for example `make eval EVAL_ARGS="--suite smoke --json"`.
+
+Eval cases are YAML/JSON files under `evals/cases`. `scripts/run_evals.py` selects behavior from each case's `mode`:
+
+- `fixture`: assertions run against evidence embedded in the case (offline)
+- `existing_execution`: inspects a persisted execution (needs `--base-url`)
+- `http_workflow`: starts a workflow on a running backend and polls it (needs `--base-url`)
+- `persona_distillation_fixture` / `persona_runtime_fixture`: persona scoring cases; the distillation ones can be
+  replayed against a live backend with `--live-persona-distillation`
+
+Other flags: `--suite`, `--case-id`, `--timeout-seconds`, `--fail-under` (default 100), `--results-path` (default
+`.data/evals/results.jsonl`, appended), `--no-write`, and `--json`.
+
+### Assertion types
+
+Each entry under a case's `assertions` has a `type`; an unknown type fails that assertion with "Unsupported assertion
+type". The case score is the share of assertions that pass.
+
+| Type | Fields | Passes when |
+| --- | --- | --- |
+| `status_completed` | none | execution status is `completed` |
+| `status_equals` | `value` | execution status equals `value` |
+| `final_output_contains` | `value` | final output contains the text |
+| `final_output_equals` | `value` | final output equals the text exactly |
+| `output_path_equals` | `path`, `value` | the output value at `path` equals `value` |
+| `event_sequence_contains` | `events` (or `value`) | the listed event types occur in that order |
+| `event_contains` | any of `event_type`, `agent_id`, `task_id`, `tool_id`/`tool_name`, `payload_path` with `value` | at least one event matches every filter given |
+| `tool_called` / `tool_not_called` | `tool_id`, `tool_name` or `value` | a matching tool call is present / absent |
+| `approval_requested` | none | an `approval.requested` event exists |
+| `max_total_tokens` | `value` | token usage summed from events is at most `value` |
+| `artifact_contains` | `value`, optional `name` | an artifact (restricted to `name` when given) contains the text |
+
+### Live persona replay
+
+`--live-persona-distillation` replays `persona_distillation_fixture` cases through a running backend, so it needs
+`--base-url` and fixture `source_memories`. Related flags:
+
+- `--live-persona-modes` (default `deterministic,llm,hybrid`) chooses which distillation modes to run. Assertions that
+  name a mode you did not run are filtered out.
+- `--live-user-id` (default `persona-eval-user`) and `--live-user-email` (default `persona-eval-user@example.local`)
+  set the user the replay writes as.
+- `--live-llm-model-source` (`main_agent`, `model_profile` or `model`) overrides where the LLM and hybrid modes get
+  their model. Pair `model_profile` with `--live-model-profile-id`, and `model` with `--live-llm-model-provider` and
+  `--live-llm-model`.
+
+Semantic judging runs when `--judge-agent` is passed or a case declares `judge.type: evaluation_agent`. The runner
+builds an ephemeral workflow around the Evaluation agent, passes the rubric and an evidence summary, and parses the JSON
+verdict. It is skipped without `--base-url` or a persisted execution id; otherwise a judge that errors or returns a
+failing verdict fails the case.
 
 ## Required Tools
 
 Assign these tools to the Evaluation agent:
 
 ```text
+agency.execution.list  # setup only; the runner's judge omits it
 agency.execution.get
 agency.execution.events
 agency.execution.artifacts

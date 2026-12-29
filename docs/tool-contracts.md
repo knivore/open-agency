@@ -54,8 +54,8 @@ Current contract-backed tools:
   method, and URL metadata in `result`.
 - `agency.workflow.list`, `agency.workflow.get`, and `agency.tool.get` expose read-only workflow/tool discovery through
   signed contract responses. Workflow reads require an API context-backed runtime route.
-- `agency.execution.get`, `agency.execution.events`, and `agency.execution.artifacts` expose read-only execution
-  inspection for eval agents and contract clients.
+- `agency.execution.list`, `agency.execution.get`, `agency.execution.events`, and `agency.execution.artifacts` expose
+  read-only execution inspection for eval agents and contract clients.
 - `agency.graph.context` exposes read-only Agency Graph context when `AGENCY_GRAPH_CONTEXT_TOOLS_ENABLED=true`.
   Anchor-based calls use `anchor_type` plus `anchor_id`; query-based calls use `query` with optional scope labels.
   Responses are bounded, signed, provenance-carrying `ToolRunResponse.result` payloads.

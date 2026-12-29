@@ -1,5 +1,9 @@
 # Main Agent
 
+“Main Agent” describes a role. During [setup](setup.md#create-the-first-model-and-main-agent), the user enters
+a display name in **Agent name**. The browser sends it as `agent_name` when creating the agent. Use the saved
+display name in the interface and the agent ID to identify the agent.
+
 This document covers the backend-native `main agent` lifecycle: local onboarding, runtime resolution, and the canonical
 conversation surface, including the LLM-first conversation architecture and model-auth recovery contract.
 
@@ -859,9 +863,8 @@ workflow-level monitoring level is set. Workflows can override the profile inbox
 Discord, or WhatsApp adapters. To push monitor prompts into a linked chat service, use that external conversation as the
 approval conversation and set conversation metadata `monitor_delivery.provider` plus `monitor_delivery.credential_id`.
 The active main agent's own default workflow is not monitored unless its
-`main_agent_monitoring.allow_self_monitoring` flag is explicitly `true`. Keep
-`AGENT_PERSISTENT_RUN_SUMMARY_ENABLED=false` until durable workflow learning is intentionally enabled for the
-deployment; workflow metadata must still opt in before summaries are stored. Monitor finding events are retained for 60
+`main_agent_monitoring.allow_self_monitoring` flag is explicitly `true`. `AGENT_PERSISTENT_RUN_SUMMARY_ENABLED` defaults to true; set it to `false` to disable durable workflow learning for the
+deployment, and note that workflow metadata must still opt in before summaries are stored. Monitor finding events are retained for 60
 days by default; approval-linked proposals, evaluation records, and other monitor evidence are not purged automatically
 by this retention pass.
 
@@ -952,10 +955,10 @@ Automation boundaries:
 - The monitor records findings and proposals as execution events first, then routes human prompts through the configured
   inbox/channel when action is needed.
 
-JARVIS can approve calls to policy-classified read-only tools in local conversations and runs owned by an active
+The main agent can approve calls to policy-classified read-only tools in local conversations and runs owned by an active
 user. The decision explains what it approved and why in an approval receipt. Workflow receipts appear in the
 source conversation when the owner and workspace match. Standalone receipts appear in the owner's
-**JARVIS approvals** conversation and in the run's approval history.
+dedicated approvals conversation and in the run's approval history.
 
 `MAIN_AGENT_DELEGATED_APPROVALS_ENABLED` defaults to true. Set
 `main_agent_monitoring.delegate_hitl_to_main_agent=false` on a workflow to require an operator's decision for its
