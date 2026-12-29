@@ -8,6 +8,7 @@ to produce canonical ToolDefinition objects for the builtin registry.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from app.domain import MCPExposureSettings, SecuritySettings, ToolDefinition, ToolImplementationReference, ToolType
@@ -804,5 +805,14 @@ def get_tool_catalog_specs() -> dict[str, ToolCatalogSpec]:
     return build_tool_catalog_specs()
 
 
+@lru_cache(maxsize=1)
+def _builtin_templates() -> tuple[ToolDefinition, ...]:
+    # Only the process-static YAML and Python schema builders belong here.
+    # Visibility, installation overrides, bindings and grants remain per call.
+    return tuple(spec.tool_definition for spec in get_tool_catalog_specs().values())
+
+
 def get_tool_catalog_definitions() -> list[ToolDefinition]:
-    return [spec.tool_definition for spec in get_tool_catalog_specs().values()]
+    # Callers may modify nested schemas or security settings. Never hand out
+    # a mutable reference to a cached definition, even to the first caller.
+    return [tool.model_copy(deep=True) for tool in _builtin_templates()]

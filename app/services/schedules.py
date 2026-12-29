@@ -1,3 +1,5 @@
+"""Schedule ownership rules layered over the scheduler."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

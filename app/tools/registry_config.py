@@ -33,20 +33,22 @@ def load_agency_tool_registry_config() -> dict[str, Any]:
 
 def load_system_tool_family_config() -> list[dict[str, Any]]:
     """Return ordered system-family registry metadata from the YAML config."""
-    registry = load_agency_tool_registry_config()
+    # Copy only the requested section. Registry traversal on a voice turn
+    # otherwise clones all unrelated schemas for every system family.
+    registry = _load_registry_config()
     families = registry.get("system_families") or []
     return deepcopy(families)
 
 
 def load_system_tool_spec_config() -> dict[str, list[dict[str, Any]]]:
     """Return declarative system-tool spec families from the YAML registry."""
-    registry = load_agency_tool_registry_config()
+    registry = _load_registry_config()
     system_tools = registry.get("system_tools") or {}
     return deepcopy(system_tools if isinstance(system_tools, dict) else {})
 
 
 def load_system_runtime_tool_spec_config() -> dict[str, list[dict[str, Any]]]:
     """Return runtime-heavy system-tool spec families from the YAML registry."""
-    registry = load_agency_tool_registry_config()
+    registry = _load_registry_config()
     system_runtime_tools = registry.get("system_runtime_tools") or {}
     return deepcopy(system_runtime_tools if isinstance(system_runtime_tools, dict) else {})

@@ -124,6 +124,10 @@ class ExecutionRunSummaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summaries[0].metadata["execution_status"], "completed")
 
     async def test_run_summary_not_written_when_feature_flag_disabled(self) -> None:
+        # The deployment default can be on. Exercise this gate independently
+        # of the operator's environment and the preceding enabled-case test.
+        os.environ["AGENT_PERSISTENT_RUN_SUMMARY_ENABLED"] = "false"
+        reset_settings_cache()
         execution = await self.context.runtime_registry.create_execution(
             self.workflow.id,
             {"topic": "memory rollout"},

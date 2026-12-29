@@ -73,6 +73,9 @@ FRONTEND_OR_EXTERNAL_ENDPOINT_PREFIXES = (
 
 
 def _is_reviewed_doc(path: Path) -> bool:
+    # Coding sessions can contain other checkouts with their own sibling links.
+    if path.is_relative_to(REPO_ROOT / "var" / "coding-worktrees"):
+        return False
     return not any(part in EXCLUDED_DOC_PARTS for part in path.relative_to(REPO_ROOT).parts)
 
 

@@ -75,6 +75,16 @@ class A2AIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["name"], "A2A Agent")
 
+    def test_agent_card_never_exposes_private_prompt_material(self):
+        private = AgentDefinition(
+            id="agent-private", name="Private", description="Public blurb", role="researcher",
+            system_prompt="SECRET-SYSTEM-PROMPT", instructions="SECRET-INSTRUCTIONS", backstory="SECRET-BACKSTORY",
+        )
+        card = agent_definition_to_card(private, base_url="http://testserver")
+        self.assertEqual(card["description"], "Public blurb")
+        self.assertEqual(card["metadata"], {"role": "researcher"})
+        self.assertNotIn("SECRET", str(card))
+
     def test_task_creation_and_lookup(self):
         response = self.client.post(
             "/a2a/tasks",

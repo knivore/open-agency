@@ -392,6 +392,12 @@ class _FakePersonaGraphReadService:
 
 
 class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from tests.terminal_fixture import fixture_terminal_path
+        cls.enterClassContext(fixture_terminal_path())
+
     def test_tool_approval_is_replayed_with_its_result(self) -> None:
         from app.services.conversations.transcript import build_model_messages
 
@@ -1077,6 +1083,30 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(_unverified_tool_deferral_reason(
                     "This turn is stopped.", goal_system_tool_definitions(), request,
                     attempted_tool_ids=[], attempted_call_names=set(), current_tool_call_ids=set()))
+
+    async def test_spoken_target_uses_the_output_budget_and_preserves_a_shortened_answer(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="small-reply", name="Voice fixture", provider="ollama", model="fixture", max_tokens=120))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="small-reply"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        for reason, answer in (("length", "The first identifier is K-002. The next"), ("stop", "K-002")):
+            chat = await self.service.create_conversation({"created_by_user_id": "user-1"})
+            _FakeModelClient.seen_messages.clear()
+            _FakeModelClient.responses = [ModelResponse(
+                content=answer, provider="ollama", model="fixture", raw_response={"done_reason": reason})]
+            request = "My tag is K-002. Repeat it exactly."
+            result = await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": request, "content": {"text": request},
+                "metadata": {"input_modality": "voice", "transcription_provider": "fixture"}}})
+            reply = result["assistant_message"]
+            self.assertEqual(reply["plain_text"], answer)
+            self.assertEqual(bool(reply["metadata"].get("output_truncated")), reason == "length")
+            [prompt] = _FakeModelClient.seen_messages
+            [guidance] = [body for _, body, name in prompt if name == "spoken_reply"]
+            self.assertIn("30 words", guidance)
+            self.assertIn(("user", request, None), prompt)
 
     async def test_ollama_resumes_reviewed_terminal_read_with_current_request_after_receipt(self) -> None:
         self.context.llm_provider_registry.register("ollama", _FakeModelClient)

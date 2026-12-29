@@ -9,7 +9,7 @@ from collections.abc import Container
 from functools import lru_cache
 from pathlib import Path
 
-from app.tools.capability_guidance import BundledSkill
+from app.tools.capability_guidance import BUNDLED_SKILLS, BundledSkill
 
 # The Codex home is shared with the local dev container. Never scan arbitrary user
 # skills or promote changes in the writable mount to trusted instructions.
@@ -80,11 +80,13 @@ _INTENTS = (
 def _match_name(request: str, catalog: dict) -> str | None:
     """Rank pinned metadata only. Never open hundreds of skill bodies to decide what to load."""
     text = " ".join(re.findall(r"[a-z0-9]+", request.casefold()))
-    # In a conversion, the output is usually after 'into' or before 'from'.
-    if not re.search(r"\b(?:what is|what are|what a|define|meaning of)\b", text):
-        target = re.split(r"\b(?:from|based on|using)\b", text, maxsplit=1)[0]
+    # A definition alone needs no guide. Retain a format named before the question.
+    subject = re.split(r"\b(?:what is|what are|what a|define|meaning of)\b", text, maxsplit=1)[0]
+    if subject:
+        # In a conversion, the output is usually after 'into' or before 'from'.
+        target = re.split(r"\b(?:from|based on|using)\b", subject, maxsplit=1)[0]
         target = re.split(r"\b(?:to|into|as)\b", target)[-1]
-        for part in (target, text):
+        for part in (target, subject):
             files = [key for key, pattern in _FORMATS.items()
                      if key in catalog and re.search(rf"\b(?:{pattern})\b", part)]
             if files:
@@ -95,7 +97,9 @@ def _match_name(request: str, catalog: dict) -> str | None:
 
     # A shared word like "plan" is insufficient. Require independent terms in
     # the name or description, and abstain when two guides are similarly close.
-    words = set(text.split()) - set(
+    # Short fragments in compound names are poor evidence on their own.
+    # An explicit skill address still resolves regardless of name length.
+    words = {word for word in text.split() if len(word) >= 3} - set(
         "the this that for use using help from with have need and what can how when which please your you our "
         "want make new into are file check show write add create project build work task code skill".split()
     )
@@ -123,6 +127,9 @@ def automatic_skill(request: str, grants: Container[str]) -> BundledSkill | None
     text = re.sub(r"(?ms)~~~.*?(?:~~~|\Z)|`{3}.*?(?:`{3}|\Z)|`[^`]*`|https?://\S+|^\s*>[^\n]*", " ", request[:4096])
     text = re.sub(r"""(?<!\w)(['"‘“])[^\n]*?(?:\1|’|”)""", " ", text)
     if re.search(r"\bskill:|\b(?:without|no|skip|avoid|disable|do not use|don['’]t use)\s+(?:\w+\s+){0,3}skills?\b", text, re.I):
+        return None
+    # Leave a named built-in guide to its grant-checked catalog lookup.
+    if any(word in BUNDLED_SKILLS for word in re.findall(r"[\w-]+", text.casefold())):
         return None
     text = re.sub(r"\b(?:no|not|without|instead of|don['’]t use|do not use) (?:an? )?\w+\b", " ", text, flags=re.I)
     name = _match_name(text, _catalog())

@@ -37,10 +37,11 @@ class SecretPattern(NamedTuple):
 
 
 class SecretFinding(NamedTuple):
+    """Keep only location and rule so reports cannot copy a secret into CI logs."""
+
     path: Path
     line_number: int
     rule: str
-    snippet: str
 
 
 SECRET_PATTERNS: tuple[SecretPattern, ...] = (
@@ -138,7 +139,6 @@ def scan_text(path: Path, text: str) -> list[SecretFinding]:
                     path=path,
                     line_number=line_number,
                     rule=secret_pattern.name,
-                    snippet=line.strip(),
                 )
             )
             break
@@ -183,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"secret-scan: found {len(findings)} potential secret(s) in {repo_root}", file=sys.stderr)
     for finding in findings:
         print(
-            f"{finding.path}:{finding.line_number}: [{finding.rule}] {finding.snippet}",
+            f"{finding.path}:{finding.line_number}: [{finding.rule}]",
             file=sys.stderr,
         )
     return 1

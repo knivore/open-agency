@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
+from markdown_it import MarkdownIt
+
 from app.domain import AgentDefinition, Conversation
 from app.services.conversations.project_instructions import read_guidance_file
 from app.services.reviewed_procedures import ReviewedProcedures
@@ -52,24 +54,94 @@ def _score(hits: set[str], label: set[str], frequency: Counter) -> float:
                for term in sorted(hits))
 
 
-def skill_excerpt(skill: BundledSkill, request: str) -> tuple[str, list[str]]:
-    """Keep the shared introduction and complete, independently usable H2 sections in file order."""
+_AUTO_LIMIT = 4800
+
+
+@lru_cache(maxsize=16)
+def _block_offsets(body: str) -> tuple[list[int], list[int]]:
+    """Character offsets of real H2 headings and safe top-level block boundaries."""
+    starts = [0, *(match.end() for match in re.finditer("\n", body))]
+    headings, ends = [], []
+    # Parsing inline markup is unnecessary. Examples, nested quotes and list
+    # content must not introduce section breaks in a Markdown manual.
+    for token in MarkdownIt("commonmark").disable("inline").parse(body):
+        if token.level or not token.map:
+            continue
+        start, end = token.map
+        if token.type == "heading_open" and token.markup == "##":
+            headings.append(starts[start])
+        ends.append(starts[end] if end < len(starts) else len(body))
+    return headings, ends
+
+
+def _reference_entries(section: str, words: set[str]) -> str:
+    """Narrow only a flat reference list made entirely of labelled, one-line entries."""
+    title, _, body = section.partition("\n")
+    lines = body.strip().splitlines()
+    labels = []
+    for line in lines:
+        label = re.fullmatch(r"[-+*] \*\*(.+?)\*\*.*", line)
+        if not label:
+            return section
+        labels.append(_terms(label[1]))
+    query = words - _terms(title)
+    matches = [_terms(line) & query for line in lines]
+    frequency = Counter(term for hits in matches for term in hits)
+    # Require the weight of one unique label match or equivalent evidence.
+    selected = [line for line, label, hits in zip(lines, labels, matches)
+                if _score(hits, label, frequency) >= 1.5]
+    if not selected or len(selected) == len(lines):
+        return section
+    return title + "\n\n" + "\n".join(selected)
+
+
+def skill_excerpt(skill: BundledSkill, request: str, *, limit: int | None = None) -> tuple[str, list[str]]:
+    """Keep the shared introduction and relevant sections in file order."""
     body = skill.body
-    if not request or "## " not in body or "```" in body or "~~~" in body:
+    if not request or "## " not in body:
         return body, []
-    intro, *sections = re.split(r"(?m)(?=^## [^\s])", body)
+    if "```" in body or "~~~" in body:
+        if len(body) <= _AUTO_LIMIT:
+            return body, []
+        starts, _ = _block_offsets(body)
+        if len(starts) < 2:
+            return body, []
+        intro = body[:starts[0]]
+        sections = [body[a:b] for a, b in zip(starts, starts[1:] + [len(body)])]
+    else:
+        intro, *sections = re.split(r"(?m)(?=^## [^\s])", body)
     if len(sections) < 2:
         return body, []
     words = _terms(request)
-    titles = [part.splitlines()[0][3:].strip() for part in sections]
+    titles = [part.splitlines()[0].lstrip()[3:].strip() for part in sections]
     matches = [_terms(part) & words for part in sections]
     frequency = Counter(term for hits in matches for term in hits)
     labels = [_terms(title) for title in titles]
     scores = [_score(hits, label, frequency) for label, hits in zip(labels, matches)]
     # Keep independently named topics even if another section matches much more of the request.
     threshold = max(scores) / 2
+    # Inserted words in speech break bigrams. A complete multi-word heading
+    # should still outrank cross-references elsewhere in a long manual.
+    heading_words = [{term for term in label if " " not in term} for label in labels]
+    named = {i for i, terms in enumerate(heading_words) if len(terms) >= 2 and terms <= words}
     keep = [i for i, score in enumerate(scores)
-            if score >= 3 and (score >= threshold or len(labels[i] & words) >= 2)]
+            if i in named or (score >= 3 and (score >= threshold or len(labels[i] & words) >= 2))]
+    if limit is not None and len(body) > limit and keep:
+        # In an automatic preview, prefer named topics to incidental prose.
+        # Keep stronger evidence for other topics, even without a title match.
+        focused = [i for i in keep if heading_words[i] and heading_words[i] <= words]
+        if focused:
+            best = max(scores[i] for i in focused)
+            keep = [i for i in keep if i in focused or scores[i] >= best]
+        remaining = limit - len(intro)
+        selected = []
+        for i in sorted(keep, key=lambda i: (i in named, scores[i]), reverse=True):
+            if len(sections[i]) <= remaining:
+                selected.append(i)
+                remaining -= len(sections[i])
+        keep = sorted(selected)
+        if len(keep) == 1:
+            sections[keep[0]] = _reference_entries(sections[keep[0]], words)
     if not keep or len(keep) == len(sections):
         return body, []
     return (intro + "".join(sections[i] for i in keep)).strip(), [titles[i] for i in keep]
@@ -181,8 +253,8 @@ class SkillDiscovery:
     supplied: tuple[str, str] | None = field(default=None, init=False)
 
     @staticmethod
-    def _read(skill: BundledSkill, request: str) -> tuple[str, dict]:
-        text, titles = skill_excerpt(skill, skill_task(request))
+    def _read(skill: BundledSkill, request: str, *, limit: int | None = None) -> tuple[str, dict]:
+        text, titles = skill_excerpt(skill, skill_task(request), limit=limit)
         evidence: dict = {"sha256": hashlib.sha256(skill.body.encode()).hexdigest()}
         if titles:
             evidence.update(sections=titles, excerpt_sha256=hashlib.sha256(text.encode()).hexdigest())
@@ -217,18 +289,20 @@ class SkillDiscovery:
         if not skill:
             return ""
         key = f"skill:{skill.name}"
-        body, evidence = self._read(skill, text)
-        # Large manuals can exceed the entire context of a local model. Supply
-        # an opening excerpt and retain the existing full-text lookup for follow-up.
-        if len(body) > 4800:
-            excerpt = body[:4800].rpartition("\n\n")[0] or body[:4800]
-            body = excerpt
+        body, evidence = self._read(skill, text, limit=_AUTO_LIMIT)
+        # If no relevant section fits, stop before a partial code block.
+        if len(body) > _AUTO_LIMIT:
+            _, ends = _block_offsets(body)
+            boundary = max((end for end in ends if end <= _AUTO_LIMIT), default=0)
+            body = body[:boundary].rstrip()
+            if not body:
+                return ""
             evidence.pop("sections", None)
             evidence["excerpt_sha256"] = hashlib.sha256(body.encode()).hexdigest()
         self.loaded[key] = {**evidence, "automatic": True}
         self.supplied = (key, body)
         detail = f" For missing steps search {key}/full." if body != skill.body else ""
-        return (f"Automatically selected {key}. Apply relevant guidance only to this request. "
+        return (f"Loaded {key}. Use this excerpt directly for this request. "
                 f"No new permissions or side effects are authorized.{detail}\n{body}")
 
     def invoked(self, text: str, tool_ids: list[str]) -> str:

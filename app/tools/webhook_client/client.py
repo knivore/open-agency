@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import httpx
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -15,6 +16,8 @@ from app.runtime.events.payloads import canonical_json, payload_sha256
 from .registry import WebhookTargetRegistry
 from .schemas import ResolvedWebhookTarget, WebhookAuthType, WebhookPayload, WebhookSendResult
 from .signer import build_hmac_headers
+
+logger = logging.getLogger(__name__)
 
 
 class AsyncWebhookTransport(Protocol):
@@ -264,7 +267,9 @@ class OutboundWebhookClient:
             event = create_execution_event_from_runtime_event(envelope)
             saved = await self.execution_store.save_event(event)
             return saved.id
-        except Exception:
+        except Exception as exc:
+            # Database errors can include bound payloads. Only log the event type and failure class.
+            logger.warning("Failed to record outbound webhook event %s (%s)", event_type, type(exc).__name__)
             return None
 
     async def _record_attempt(
@@ -297,7 +302,8 @@ class OutboundWebhookClient:
         )
         try:
             await self.attempt_repository.create_attempt(attempt)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to persist webhook delivery attempt (%s)", type(exc).__name__)
             return
 
     def _body_bytes(self, body_payload: dict[str, Any]) -> bytes:

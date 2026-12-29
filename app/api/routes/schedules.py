@@ -1,3 +1,5 @@
+"""Schedule routes: create, edit, enable, trigger and event dispatch, scoped to the owner."""
+
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, status

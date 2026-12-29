@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import unittest
 from fastapi.testclient import TestClient
 from unittest.mock import patch
@@ -33,6 +34,30 @@ class ApiMainTests(unittest.TestCase):
             Settings(_env_file=None, AGENCY_ALLOWED_HOSTS=" Example.TEST, localhost, ").parsed_agency_allowed_hosts,
             ["example.test", "localhost"])
         self.assertEqual(Settings(_env_file=None, AGENCY_ALLOWED_HOSTS="").parsed_agency_allowed_hosts, [])
+
+    def test_public_defaults_restrict_hosts_and_leave_workspace_grants_empty(self):
+        from app.core.config import Settings
+
+        with patch.dict(os.environ, {}, clear=True):
+            settings = Settings(_env_file=None)
+        self.assertEqual(settings.parsed_agency_allowed_hosts, ["localhost", "127.0.0.1"])
+        self.assertEqual(settings.parsed_sandbox_edit_allowed_repos, [])
+        self.assertEqual(settings.parsed_tool_file_write_allowed_dirs, [])
+
+    def test_user_credentials_only_accept_explicitly_allowed_environment_refs(self):
+        from app.core.config import Settings
+        from app.services.credentials import CredentialService
+
+        service = CredentialService(self.context)
+        with patch.dict(os.environ, {}, clear=True):
+            defaults = Settings(_env_file=None)
+            configured = Settings(_env_file=None, AGENCY_CREDENTIAL_ENV_ALLOWLIST=" DEMO_TOKEN, SECOND_TOKEN ")
+        with patch("app.services.credentials.get_settings", return_value=defaults):
+            self.assertTrue(service.env_secret_ref_errors("env://DEMO_TOKEN"))
+        with patch("app.services.credentials.get_settings", return_value=configured):
+            self.assertEqual(service.env_secret_ref_errors("env://DEMO_TOKEN"), [])
+            self.assertEqual(service.env_secret_ref_errors("env:SECOND_TOKEN"), [])
+            self.assertTrue(service.env_secret_ref_errors("env://OTHER_TOKEN"))
 
     def test_app_starts_and_openapi_generates(self):
         response = self.client.get("/openapi.json")

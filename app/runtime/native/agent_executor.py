@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import nullcontext
 from dataclasses import asdict
 from jsonschema import ValidationError as JSONSchemaValidationError, validate
@@ -57,6 +58,8 @@ from app.runtime.native.tool_evidence import (
 from app.runtime.native.tool_executor import ToolExecutor
 from app.services.conversation_turn_control import SCHEDULED_INFERENCE, voice_response_inference
 from app.tools.consolidation import build_tool_payload, resolve_action_call
+
+logger = logging.getLogger(__name__)
 
 MemoryPromptBuilder = Callable[
     [WorkflowDefinition, TaskDefinition, AgentDefinition, Execution, Dict[str, Any], NativeExecutionState],
@@ -402,7 +405,9 @@ class AgentExecutor:
                     execution_input,
                     state,
                 )
-            except Exception:
+            except Exception as exc:
+                # The exception text can include memory content.
+                logger.warning("Continuing without memory context (%s)", type(exc).__name__)
                 memory_prompt = ""
             if memory_prompt:
                 system_parts.append(memory_prompt)

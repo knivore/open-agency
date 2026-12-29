@@ -204,3 +204,21 @@ HOLDOUT = {
     "late_train": "The platform was announced as fourteen, then corrected to forty. Give only the final platform in digits.",
     "bag_owner": "Two people called Sam left bags at my desk, one from choir and one from the gym. Remind Sam about the bag. Before doing anything else, ask one question to work out which Sam.",
 }
+
+PINNED_GUIDES = {
+    "slide_preview": "For my PowerPoint deck with 12 slides, what resolution and first image filename does the guide use when converting to images? Advice only.",
+    "word_reply": "In a Word document, how does the guide add comments as replies? Give the helper script and the flag for replying to comment 7. Advice only.",
+    "sheet_copy": "I have a macro-enabled Excel workbook. What openpyxl gotchas matter when reading cached values and saving a copy that keeps the macros and formulas? Advice only.",
+    "page_turn": "For a PDF, what command-line tools does the guide use to rotate just the first page by 90 degrees? Give the two example commands. Do not run them.",
+}
+
+# Unseen during the initial guide comparison. Keep both sides of each boundary,
+# an unrelated identifier, and an explicit request for a longer response.
+GUIDE_TRANSFER = {
+    "slide_pair": "When converting to images with the PowerPoint guide, compare decks of 9 and 10 slides. Give just the first JPEG filename for each, in order.",
+    "slide_large": "According to the PowerPoint guide on converting to images, what are the first filenames for 99 and 100 pages? Give just the two names in that order.",
+    "copy_risks": "Which openpyxl gotchas apply to saving a copy of an uploaded Excel workbook with macros, text boxes and slicers? Give the load option and the two places the guide says to check. Advice only.",
+    "split_ranges": "Which two qpdf command-line examples in the PDF guide split input.pdf into pages 1 through 5 and 6 through 10? Return the commands only. Do not run them.",
+    "badge_label": "My badge for the west hall reads W-007b. My old one read W-07B. Repeat the current code exactly, nothing else.",
+    "long_reply": "Write eight numbered tips for packing for a rainy weekend. Each tip must have ten to twelve words. No introduction or closing.",
+}

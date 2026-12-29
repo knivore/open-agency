@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import Future, ThreadPoolExecutor
 import os
 import psutil
 import subprocess
+from threading import Lock
+import time
 from typing import Any
 
 from app.core.time import utc_now
@@ -232,11 +236,7 @@ def _summarize_compaction(events: list[ExecutionEvent]) -> dict[str, Any]:
     }
 
 
-def collect_system_metrics() -> dict[str, Any]:
-    metrics = {
-        "memory_usage_bytes": psutil.Process(os.getpid()).memory_info().rss,
-        "gpu": None,
-    }
+def _read_gpu() -> dict[str, float] | None:
     try:
         completed = subprocess.run(  # noqa: S603
             [
@@ -251,13 +251,101 @@ def collect_system_metrics() -> dict[str, Any]:
         )
         if completed.returncode == 0 and completed.stdout.strip():
             util, used, total = [part.strip() for part in completed.stdout.strip().splitlines()[0].split(",")]
-            metrics["gpu"] = {
+            return {
                 "utilization_pct": float(util),
                 "memory_used_mb": float(used),
                 "memory_total_mb": float(total),
             }
     except Exception:
-        metrics["gpu"] = None
+        return None
+    return None
+
+
+def process_metrics() -> dict[str, Any]:
+    try:
+        rss = psutil.Process(os.getpid()).memory_info().rss
+    except (psutil.Error, OSError):
+        rss = None
+    return {"memory_usage_bytes": rss, "gpu": None}
+
+
+def collect_system_metrics() -> dict[str, Any]:
+    """Synchronous callers outside an event loop retain their existing API."""
+    return {**process_metrics(), "gpu": _read_gpu()}
+
+
+# A single worker and a single outstanding query bound subprocess count and
+# queue depth across loops. Only machine-level numeric readings are retained.
+_gpu_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agency-telemetry")
+_gpu_lock = Lock()
+_gpu_pending: Future | None = None
+_gpu_snapshot: tuple[float, dict[str, float]] | None = None
+_GPU_MAX_AGE_SECONDS = 1.0
+
+
+def _refresh_gpu() -> dict[str, float] | None:
+    global _gpu_snapshot
+    # Bound age from query start so a slow subprocess cannot make an old
+    # reading look new. On failure, discard the previous sample as well.
+    started = time.monotonic()
+    gpu = None
+    try:
+        gpu = _read_gpu()
+        return gpu
+    finally:
+        with _gpu_lock:
+            _gpu_snapshot = (started, dict(gpu)) if gpu is not None else None
+
+
+def _release_gpu_query(future: Future) -> None:
+    global _gpu_pending
+    # A completed future retains callbacks referencing its callers' loops.
+    # A late callback must never clear the next query.
+    with _gpu_lock:
+        if _gpu_pending is future:
+            _gpu_pending = None
+
+
+def _request_gpu() -> Future:
+    global _gpu_pending
+    with _gpu_lock:
+        pending = _gpu_pending
+        if pending is not None and not pending.done():
+            return pending
+        pending = _gpu_pending = _gpu_pool.submit(_refresh_gpu)
+    # A fast query may already be done and execute this callback inline.
+    pending.add_done_callback(_release_gpu_query)
+    return pending
+
+
+def event_system_metrics() -> dict[str, Any]:
+    """Publish terminal events immediately, even during a cold or stalled GPU probe."""
+    metrics = process_metrics()
+    try:
+        _request_gpu()
+    except RuntimeError:
+        # Executor shutdown must not turn a completed execution into a failure.
+        return metrics
+    with _gpu_lock:
+        sample = _gpu_snapshot
+    if sample is not None and 0 <= time.monotonic() - sample[0] <= _GPU_MAX_AGE_SECONDS:
+        metrics["gpu"] = dict(sample[1])
+    return metrics
+
+
+async def collect_system_metrics_async() -> dict[str, Any]:
+    """Explicit monitoring requests still wait for a fresh GPU query."""
+    metrics = process_metrics()
+    try:
+        pending = _request_gpu()
+        # A cancelled execution cannot cancel another execution's telemetry.
+        # Do not pass a request context or execution object into the worker.
+        gpu = await asyncio.shield(asyncio.wrap_future(pending))
+        if gpu is not None:
+            metrics["gpu"] = dict(gpu)
+    except Exception:
+        # A missing GPU or unavailable executor cannot fail completed work.
+        pass
     return metrics
 
 
@@ -352,6 +440,7 @@ def aggregate_workflow_metrics(executions: list[Execution], events: list[Executi
 def aggregate_model_usage(
         events: list[ExecutionEvent],
         *,
+        system_metrics: dict[str, Any] | None = None,
         executions: list[Execution] | None = None,
         workflow_id: str | None = None,
         agent_id: str | None = None,
@@ -467,5 +556,5 @@ def aggregate_model_usage(
             "provider": provider,
             "model": model,
         },
-        "system": collect_system_metrics(),
+        "system": system_metrics if system_metrics is not None else collect_system_metrics(),
     }

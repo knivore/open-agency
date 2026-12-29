@@ -1,3 +1,5 @@
+"""Connector health checks, audit executions and health-history retention."""
+
 from __future__ import annotations
 
 import httpx

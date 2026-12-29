@@ -9,7 +9,8 @@ from app.domain import ConnectorHealthHistoryPayload, ConnectorHealthRetentionSt
 from app.runtime.native.errors import ExecutionNotFoundError
 from app.services.connector_retention import ConnectorRetentionService
 from app.services.connectors import ConnectorService
-from .metrics import aggregate_agent_metrics, aggregate_model_usage, aggregate_workflow_metrics, build_timeline
+from .metrics import (aggregate_agent_metrics, aggregate_model_usage, aggregate_workflow_metrics,
+                      build_timeline, collect_system_metrics_async)
 
 
 @dataclass(slots=True)
@@ -74,6 +75,7 @@ class ObservabilityService:
         return aggregate_model_usage(
             await self.list_all_events(),
             executions=await self.list_all_executions(),
+            system_metrics=await collect_system_metrics_async(),
             workflow_id=workflow_id,
             agent_id=agent_id,
             execution_id=execution_id,

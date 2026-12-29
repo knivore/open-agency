@@ -47,6 +47,45 @@ def normalize(text):
     return text.strip().lower().rstrip(".!")
 
 
+async def pinned_voice(context, new_chat, model, events):
+    """Verify the selected section and the decoded answer on both voice paths."""
+    from paired_speech import paired_turn
+
+    async def deny_execution(*args, **kwargs):
+        raise RuntimeError("No execution in the advice fixture")
+
+    context.tool_service.tool_registry.execute = deny_execution
+    cases = (
+        ("pptx", "Converting to Images", "When converting PowerPoint slides to images, what resolution "
+         "does the guide use in dots per inch?", {"150", "one hundred fifty", "one hundred and fifty"}),
+        ("docx", "Comments", "For comments in a Word document, how many cross linked files does the guide require?",
+         {"six", "6"}),
+        (None, None, "My train was moved from platform three to platform eight. What is the final platform?",
+         {"eight", "8"}),
+    )
+    results = []
+    for live in (False, True):
+        for name, section, question, expected in cases:
+            events.clear()
+            result, audio = await asyncio.to_thread(
+                paired_turn, context, await new_chat(), question + " Answer with just the number.",
+                live=live, record_effects=True,
+            )
+            reply = result.get("assistant_message") or {}
+            loaded = reply.get("metadata", {}).get("loaded_skills", {})
+            entry = loaded.get(f"skill:{name}", {})
+            source = (entry.get("automatic") and section in entry.get("sections", [])) if name else not loaded
+            answer = reply.get("plain_text") or ""
+            passed = bool(source and normalize(answer) in expected and normalize(audio.get("spoken", "")) in expected
+                          and events and not audio["effects"] and not result.get("approval_request")
+                          and not any(e["calls"] for e in events))
+            print(json.dumps(dict(model=model, case=name or "control", question=question,
+                                  transcript=result["message"]["plain_text"], answer=answer, loaded=loaded,
+                                  events=events, passed=passed, **audio)), flush=True)
+            results.append(passed)
+    return all(results)
+
+
 async def run(args):
     events = []
     steps = "For damaged crates return only the two words Amber Lantern. For undamaged crates return Green Meadow."
@@ -81,6 +120,9 @@ async def run(args):
 
     async def new_chat():
         return await service.create_conversation({"created_by_user_id": "owner"})
+
+    if args.pinned_voice:
+        return await pinned_voice(context, new_chat, args.model, events)
 
     async def post(chat, text, *, content=None):
         return await service.post_message(chat.id, {"message": {
@@ -216,6 +258,7 @@ if __name__ == "__main__":
     parser.add_argument("--retry-cuda", action="store_true", help="Allow one local retry with unchanged model settings.")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--voice", action="store_true")
+    modes.add_argument("--pinned-voice", action="store_true", help="Check pinned guides via recordings and paired PCM.")
     modes.add_argument("--model-maintenance", action="store_true", help="Check the three bundled model skills.")
     modes.add_argument("--main-agent-reliability", action="store_true", help="Check the five Main Agent skills.")
     raise SystemExit(0 if asyncio.run(run(parser.parse_args())) else 1)

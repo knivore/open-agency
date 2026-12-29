@@ -19,17 +19,14 @@ class A2AAdapter:
         self.execution_store = execution_store
 
     async def append_message(self, execution_id: str, message: dict[str, Any]) -> ExecutionEvent:
-        existing = await self.execution_store.list_events(execution_id)
-        sequence = max((event.sequence for event in existing), default=0) + 1
+        # The event store assigns `sequence` atomically on append; computing it here from a prior read would race.
         event = ExecutionEvent(
             execution_id=execution_id,
             event_type=ExecutionEventType.AGENT_MESSAGE_CREATED,
             actor=message.get("role", "user"),
             payload={"content": message.get("content"), "metadata": message.get("metadata", {})},
-            sequence=sequence,
         )
-        await self.execution_store.save_event(event)
-        return event
+        return await self.execution_store.save_event(event)
 
     async def append_artifact(self, execution_id: str, artifact: dict[str, Any]) -> ExecutionArtifact:
         execution_artifact = ExecutionArtifact(

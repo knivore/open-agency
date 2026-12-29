@@ -35,7 +35,7 @@ from app.domain import (
     WorkflowNodeDefinition,
 )
 from app.llm.registry import ModelProviderRegistry
-from app.observability.metrics import collect_system_metrics
+from app.observability.metrics import event_system_metrics
 from app.runtime.execution_lifecycle import (
     PersistentCyclePolicy,
     build_execution_lifecycle_metadata,
@@ -589,6 +589,13 @@ class ExecutionEngine:
         await self.prepare_execution(execution)
         return execution
 
+    async def _emit_with_system_metrics(self, state, event_type, *, payload, metrics=None):
+        # No suspension between the terminal state transition and emission
+        # for optional GPU diagnostics. Never backfill an already saved event.
+        system = event_system_metrics()
+        return await self.emitter.emit(state, event_type, payload=payload,
+                                       metrics={**(metrics or {}), **system})
+
     async def start_execution(self, execution_id: str) -> Execution:
         execution = await self.execution_store.get_execution(execution_id)
         if execution is None:
@@ -924,7 +931,7 @@ class ExecutionEngine:
                 execution.error = error_message
                 execution.completed_at = utc_now()
                 await self.execution_store.update_execution(execution)
-                failure_event = await self.emitter.emit(
+                failure_event = await self._emit_with_system_metrics(
                     state,
                     ExecutionEventType.EXECUTION_FAILED,
                     payload={
@@ -932,7 +939,6 @@ class ExecutionEngine:
                         "node_errors": dict(state.node_errors),
                         "output": execution.output_payload,
                     },
-                    metrics=collect_system_metrics(),
                 )
                 await self._maybe_retrieve_graph_context_after_execution_failure(
                     workflow=workflow,
@@ -956,14 +962,13 @@ class ExecutionEngine:
                     raise ExecutionNotFoundError(f"Execution '{execution.id}' was not found")
                 return current
             execution = completed
-            await self.emitter.emit(
+            await self._emit_with_system_metrics(
                 state,
                 ExecutionEventType.EXECUTION_COMPLETED,
                 payload={"output": execution.output_payload},
                 metrics={
                     "execution_duration_ms": ((execution.completed_at - (
                             execution.started_at or execution.created_at)).total_seconds() * 1000),
-                    **collect_system_metrics(),
                 },
             )
             await self._maybe_handle_execution_completion(execution, workflow)
@@ -1026,11 +1031,10 @@ class ExecutionEngine:
             execution.output_payload = _execution_checkpoint_payload(state)
             execution.completed_at = utc_now()
             await self.execution_store.update_execution(execution)
-            failure_event = await self.emitter.emit(
+            failure_event = await self._emit_with_system_metrics(
                 state,
                 ExecutionEventType.EXECUTION_FAILED,
                 payload={"error": str(exc)},
-                metrics=collect_system_metrics(),
             )
             await self._maybe_retrieve_graph_context_after_execution_failure(
                 workflow=workflow,
@@ -1303,7 +1307,7 @@ class ExecutionEngine:
                 "error": str(error),
             },
         )
-        failure_event = await self.emitter.emit(
+        failure_event = await self._emit_with_system_metrics(
             state,
             ExecutionEventType.EXECUTION_CYCLE_FAILED,
             payload={
@@ -1311,7 +1315,6 @@ class ExecutionEngine:
                 "error": str(error),
                 "consecutive_failures": consecutive_failures,
             },
-            metrics=collect_system_metrics(),
         )
         await self._maybe_retrieve_graph_context_after_execution_failure(
             workflow=workflow,

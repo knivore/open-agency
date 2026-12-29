@@ -223,7 +223,8 @@ def create_models_router(context: Optional[ApiContext] = None) -> APIRouter:
                 parsed = urllib.parse.urlparse(handler.redirect_uri)
                 if parsed.port:
                     port = parsed.port
-            except:
+            except ValueError:
+                # Malformed redirect URI (e.g. non-numeric port): keep the default callback port.
                 pass
             handler.start_callback_server(port=port)
 

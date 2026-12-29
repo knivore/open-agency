@@ -102,7 +102,10 @@ class InMemoryConversationMessageRepository(InMemoryCatalogRepository[Conversati
 
     async def list(self, *, include_deleted: bool = False) -> list[ConversationMessage]:
         items = await super().list(include_deleted=include_deleted)
-        return sorted(items, key=lambda item: (item.created_at, item.id))
+        # The in-memory store preserves insertion order. A coarse Windows
+        # clock can give a tool call and its result the same timestamp. Keep
+        # that order on ties instead of sorting correlated messages by UUID.
+        return sorted(items, key=lambda item: item.created_at)
 
     async def list_by_conversation(self, conversation_id: str) -> list[ConversationMessage]:
         items = await self.list()

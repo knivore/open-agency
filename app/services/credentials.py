@@ -1,3 +1,5 @@
+"""Credential records: secret-reference validation, rotation, revocation and connector lookup."""
+
 from __future__ import annotations
 
 import re

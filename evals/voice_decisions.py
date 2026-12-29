@@ -361,7 +361,10 @@ async def run(arms, selected):
                 [self._to_ollama_messages(altered), kwargs.get("tools")], ensure_ascii=False
             ).encode()).hexdigest()
             response = await super().agenerate_text(altered, **kwargs)
+            raw = response.raw_response
             event = dict(input=response.usage.get("prompt_tokens"), output=response.usage.get("completion_tokens"),
+                         done_reason=raw.get("done_reason") if isinstance(raw, dict) else None,
+                         output_limit=kwargs.get("max_tokens"),
                          shortlist=shortlist, decision=kwargs.get("schema_name"),
                          draft=json.loads(altered[-1].content).get("draft") if checking else None,
                          scope=response.content if kwargs.get("schema_name") == "catalog_scope" else None,
@@ -412,7 +415,7 @@ async def run(arms, selected):
                   | everyday.GATEWAY_TRIAL | everyday.GATEWAY_FOLLOWUP | everyday.VERIFICATION_TRIAL
                   | everyday.DISCOVERY_TRANSFER | everyday.TERMINAL_TRANSFER | everyday.PAGE_HOLDOUT
                   | everyday.SKILL_BOUNDARY | everyday.EVIDENCE_CHECK | everyday.EVIDENCE_HOLDOUT
-                  | everyday.INDEPENDENT_REVIEW)
+                  | everyday.INDEPENDENT_REVIEW | everyday.PINNED_GUIDES | everyday.GUIDE_TRANSFER)
     guide = os.getenv("TRIAL_GUIDE")
     if guide and guide not in guidance.BUNDLED_SKILLS:
         raise ValueError("Unknown trial skill")
@@ -477,6 +480,7 @@ async def run(arms, selected):
                                   tool_receipts=[r["metadata"].get("execution_receipt") for r in rows
                                                  if r["message_type"] == "tool_result"],
                                   tokens=sum(e["input"]+e["output"] for e in events), events=events,
+                                  output_truncated=reply.get("metadata", {}).get("output_truncated", False),
                                   answer=reply.get("plain_text"), usage=reply.get("metadata", {}).get("turn_usage"),
                                   reviews=reviews, receipts=[r["content"] for r in rows if r["message_type"]=="tool_result"],
                                   error=error, blocked=blocked, seconds=round(time.monotonic()-start, 3))), flush=True)

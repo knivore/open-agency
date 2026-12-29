@@ -638,6 +638,9 @@ def piper_reply_text(text: str, *, pace_english: bool) -> str:
     """Keep streamed and saved replies on the same pronunciation and pacing."""
     spoken = speakable_reply(text, code_words_first=True, whole_dollars=pace_english, pace_asides=pace_english)
     if pace_english:
+        # Give an isolated number sentence-final intonation on both speech paths.
+        if re.fullmatch(r"0|[1-9][0-9]*", spoken):
+            return spoken + "."
         # Separate a short final name from the lead-in. Reuse the bounded
         # spelling excerpt so commands, links and lists stay intact.
         name = reply_spelling_target(text)

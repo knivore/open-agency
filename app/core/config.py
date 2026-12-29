@@ -491,6 +491,7 @@ class Settings(BaseSettings):
         alias="TOOL_FILE_WRITE_ALLOWED_DIRS",
     )
     tool_http_allowed_hosts: str = Field(default="*", alias="TOOL_HTTP_ALLOWED_HOSTS")
+    agency_credential_env_allowlist: str = Field(default="", alias="AGENCY_CREDENTIAL_ENV_ALLOWLIST")
     tool_run_store_path: str = Field(default=".data/executions/tool_runs.jsonl", alias="TOOL_RUN_STORE_PATH")
     mcp_server_allowed_commands: str = Field(default="", alias="MCP_SERVER_ALLOWED_COMMANDS")
     mcp_server_allowed_env_vars: str = Field(default="", alias="MCP_SERVER_ALLOWED_ENV_VARS")
@@ -631,6 +632,10 @@ class Settings(BaseSettings):
     @property
     def parsed_tool_http_allowed_hosts(self) -> list[str]:
         return [item.strip().lower() for item in self.tool_http_allowed_hosts.split(",") if item.strip()]
+
+    @property
+    def parsed_agency_credential_env_allowlist(self) -> set[str]:
+        return {item.strip() for item in self.agency_credential_env_allowlist.split(",") if item.strip()}
 
     @property
     def parsed_model_provider_allowed_hosts(self) -> list[str]:

@@ -1,3 +1,5 @@
+"""Workflow scheduler: fires due and event-matched schedules and links runs to goals."""
+
 from __future__ import annotations
 
 import logging

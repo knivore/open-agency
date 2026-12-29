@@ -175,8 +175,9 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
             for server_id in runtime_context.builtin_mcp_server_ids_for_startup_discovery():
                 try:
                     await runtime_context.sync_mcp_catalog(server_id=server_id)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # Third-party exception messages may contain credentials or endpoint URLs.
+                    logger.warning("Startup MCP catalog sync failed for %s (%s)", server_id, type(exc).__name__)
             try:
                 await MainAgentSetupService(runtime_context).sync_main_agent_tool_access()
             except Exception:
@@ -355,8 +356,8 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                 while True:
                     try:
                         await connector_retention_service.run_once(settings)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Connector retention run failed (%s)", type(exc).__name__)
                     await asyncio.sleep(settings.connector_health_history_retention_interval_seconds)
 
             connector_retention_task = asyncio.create_task(connector_retention_loop())

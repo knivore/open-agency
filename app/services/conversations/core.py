@@ -9543,19 +9543,25 @@ class ConversationService:
                         "ordering and omissions, unless the user explicitly requests a different result."
                         if routing_metadata.get("reviewed_procedure") else ""
                     )
-                    # When a voice turn resumes after tool use, the receipts already
-                    # record the process. Keep the original decision and calculation cues
-                    # on first answers and calculations.
+                    # Reserve room for punctuation and technical terms. Keep the
+                    # existing output cues for calculations and reviewed procedures.
+                    compact_reply = completion_budget and not (spoken_calculation or procedure_guidance)
+                    reply_style = ("Follow any requested wording, length or format first. "
+                                   "Speak naturally in short sentences.")
+                    if compact_reply:
+                        words = min(70, max(1, completion_budget // 4))
+                        reply_style = f"Honor requested wording, length and format. Otherwise aim for {words} words."
+                    # After tool use the receipts already record the process.
                     voice_guidance = (
                         "Answer in short spoken sentences. State only the requested outcome, including uncertainty. "
                         "Skip the process and raw links unless asked. For decisions, give the decisive fact or "
                         "calculation with units before the verdict. Honor the requested format."
                         if current_tool_call_ids and not spoken_calculation else
                         "For a decision, start with the decisive fact or a short calculation with units. "
-                        "Give the verdict last. Follow any requested wording, length or format first. "
-                        "Speak naturally in short sentences. Give important names and places their own phrase. "
+                        f"Give the verdict last. {reply_style} Give important names and places their own phrase. "
                         "For dictation, say the name, then 'spelled' and its verified spelling with "
-                        "hyphen-separated letters and spaces between words. Include only requested items."
+                        "hyphen-separated letters and spaces between words. "
+                        + ("Keep exact values." if compact_reply else "Include only requested items.")
                     )
                     messages.append(ModelMessage(role="system", name="spoken_reply",
                                                  content=voice_guidance + spoken_calculation_guidance + procedure_guidance))
@@ -11197,10 +11203,12 @@ class ConversationService:
                             # Keep the provisional answer out of the transcript and speech stream.
                             messages.pop()
                             continue
-                        return await finish({
-                            "text": content.strip(),
-                            "metadata": {"token_streamed": has_streamed_text},
-                        })
+                        # Keep partial text and its provenance without replaying a
+                        # tool turn. Only the provider can confirm a length stop.
+                        metadata = {"token_streamed": has_streamed_text}
+                        if isinstance(response.raw_response, dict) and response.raw_response.get("done_reason") == "length":
+                            metadata["output_truncated"] = True
+                        return await finish({"text": content.strip(), "metadata": metadata})
             except Exception as exc:
                 if isinstance(exc, ModelFallbackExhaustedError):
                     await self._audit_conversation_event(

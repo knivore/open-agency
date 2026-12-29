@@ -436,6 +436,12 @@ class ToolDefinitionMigrationTests(unittest.TestCase):
 
 
 class ToolExecutionMigrationTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from tests.terminal_fixture import fixture_terminal_path
+        cls.enterClassContext(fixture_terminal_path())
+
     def _shell_tool(self) -> ToolDefinition:
         return ToolDefinition(
             id="agency.command.run",

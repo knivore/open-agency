@@ -35,7 +35,7 @@ class VoiceDecisionTrialTests(unittest.TestCase):
                       everyday.GATEWAY_TRIAL, everyday.GATEWAY_FOLLOWUP, everyday.VERIFICATION_TRIAL,
                       everyday.DISCOVERY_TRANSFER, everyday.TERMINAL_TRANSFER, everyday.PAGE_HOLDOUT,
                       everyday.SKILL_BOUNDARY, everyday.EVIDENCE_CHECK, everyday.EVIDENCE_HOLDOUT,
-                      everyday.INDEPENDENT_REVIEW):
+                      everyday.INDEPENDENT_REVIEW, everyday.PINNED_GUIDES, everyday.GUIDE_TRANSFER):
             self.assertFalse(used.intersection(group))
             used.update(group)
         for name in everyday.FILES:

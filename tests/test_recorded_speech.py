@@ -667,6 +667,16 @@ class RecordedSpeechTests(unittest.TestCase):
                 Path(f"{model}.json").write_text(json.dumps(config), encoding="utf-8")
                 self.assertEqual(configured_piper_voice(), PiperReplyVoice(("/custom/piper", "--model", str(model)), 22050))
 
+    def test_english_piper_finishes_an_isolated_integer_without_changing_other_replies(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        for text in ("8", "42", "150"):
+            self.assertEqual(piper_reply_text(text, pace_english=True), text + ".")
+            self.assertEqual(piper_reply_text(text, pace_english=False), text)
+            self.assertEqual(speakable_reply(text), text)
+        for text in ("8.", "2.5", "0042", "Gate 42", "14:20", "Run `echo 42`."):
+            self.assertEqual(piper_reply_text(text, pace_english=True), speakable_reply(text))
+
     def test_english_reply_pacing_separates_a_single_final_name_without_changing_its_words(self):
         from app.services.recorded_speech import piper_reply_text
 

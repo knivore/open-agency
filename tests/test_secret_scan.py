@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 
@@ -17,6 +19,18 @@ SPEC.loader.exec_module(scan_secrets)
 
 
 class SecretScanTests(unittest.TestCase):
+    def test_cli_identifies_the_finding_without_printing_its_value(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            (root / ".env.local").write_text("SERVICE_TOKEN=synthetic-private-value\n", encoding="utf-8")
+            errors = io.StringIO()
+            with redirect_stderr(errors):
+                status = scan_secrets.main(["--repo", tmp_dir])
+
+        self.assertEqual(status, 1)
+        self.assertIn(".env.local:1: [suspicious-env-assignment]", errors.getvalue())
+        self.assertNotIn("synthetic-private-value", errors.getvalue())
+
     def test_placeholder_env_value_is_ignored(self) -> None:
         findings = scan_secrets.scan_text(Path(".env.example"), "NEXTAUTH_SECRET=replace-me-in-local-dev\n")
         self.assertEqual(findings, [])

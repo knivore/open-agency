@@ -1,3 +1,11 @@
+"""Ollama client for local generation, voice model preloading and embeddings.
+
+OllamaModelClient handles chat, structured output, streaming and health checks.
+It detects local runners for vision and System One routing, recovers the voice
+runner and shares its GPU layer limit across local clients. Background inference
+yields to foreground turns through conversation_turn_control.
+"""
+
 from __future__ import annotations
 
 import asyncio

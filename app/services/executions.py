@@ -8,6 +8,7 @@ and operational metrics.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from dataclasses import asdict
 from dataclasses import dataclass
@@ -33,6 +34,8 @@ from app.services.execution_classification import classify_execution_staleness
 from app.services.execution_waits import ExecutionWaitService
 from app.services.goals import GoalService
 from app.services.memory import MemoryService
+
+logger = logging.getLogger(__name__)
 
 AGENT_EVENT_TYPES = {
     ExecutionEventType.AGENT_MESSAGE_CREATED,
@@ -1247,7 +1250,8 @@ class ExecutionService:
                     yield image_data
                     yield f"\r\n--{boundary}\r\n".encode()
                     last_image_time = time.time()
-                except Exception:
+                except Exception as exc:
+                    logger.debug("Skipping unreadable stream frame (%s)", type(exc).__name__)
                     continue
 
             await asyncio.sleep(poll_interval)
