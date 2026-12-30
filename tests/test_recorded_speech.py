@@ -51,6 +51,25 @@ class PiperStandbyTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.005)
         return self.standby._slot[1]
 
+    async def test_early_render_is_one_shot_and_bound_to_the_committed_turn(self):
+        task = asyncio.create_task(self.standby.maintain())
+        try:
+            await self.ready()
+            self.standby.prepare_opening("chat", "first", "East")
+            self.assertIsNone(await self.standby.take_opening("other", "first", "East"))
+            self.assertIsNone(await self.standby.take_opening("chat", "next", "East"))
+            self.assertIsNone(await self.standby.take_opening("chat", "first", "West"))
+            clip = await self.standby.take_opening("chat", "first", "East")
+            self.assertEqual(b"".join([chunk async for chunk in clip.chunks()]), b"East")
+            self.assertIsNone(await self.standby.take_opening("chat", "first", "East"))
+            await self.ready()
+            self.standby.prepare_opening("chat", "next", "West")
+            self.config.return_value = PiperReplyVoice(self.voice.command, 22050, bundled_revision=(2,))
+            self.assertIsNone(await self.standby.take_opening("chat", "next", "West"))
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def test_each_process_handles_only_one_reply_and_shutdown_reaps_the_spare(self):
         task = asyncio.create_task(self.standby.maintain())
         try:

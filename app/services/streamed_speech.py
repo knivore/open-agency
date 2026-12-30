@@ -61,16 +61,9 @@ async def _prepare_cue(voice: PiperReplyVoice, text: str) -> None:
         stream = await _start_pcm_process((*voice.command, "--output-raw"), text, voice.sample_rate)
         if stream is None:
             return
-        try:
-            samples = bytearray()
-            async for chunk in stream.chunks():
-                samples.extend(chunk)
-                if len(samples) > 10 * voice.sample_rate * 2:
-                    return
-            if samples and len(samples) % 2 == 0:
-                _prepared_cues[text] = PreparedCue(voice, bytes(samples))
-        finally:
-            await stream.close()
+        cue = await _collect_cue(voice, stream)
+        if cue is not None:
+            _prepared_cues[text] = cue
     except (OSError, TimeoutError, RuntimeError):
         logger.warning("Could not prepare a voice cue. Normal speech rendering remains available.")
 
@@ -111,12 +104,65 @@ async def _spawn_renderer(command: tuple[str, ...]) -> asyncio.subprocess.Proces
     )
 
 
+async def _collect_cue(voice: PiperReplyVoice, stream: PcmReply) -> PreparedCue | None:
+    try:
+        samples = bytearray()
+        async for chunk in stream.chunks():
+            samples.extend(chunk)
+            if len(samples) > 10 * voice.sample_rate * 2:
+                return None
+        return PreparedCue(voice, bytes(samples)) if samples and len(samples) % 2 == 0 else None
+    finally:
+        await stream.close()
+
+
 class PiperStandby:
     """One unused renderer per app lifespan. A claimed child belongs only to its response."""
+
+    _OPENING_TTL_SECONDS = 2
 
     def __init__(self) -> None:
         self._slot: tuple[PiperReplyVoice, asyncio.subprocess.Process] | None = None
         self._refill = asyncio.Event()
+        self._opening: tuple[tuple[str, str, str], asyncio.Task[PreparedCue | None]] | None = None
+
+    def prepare_opening(self, conversation_id: str, message_id: str, text: str) -> None:
+        """Overlap local rendering with the round trip for a committed page answer."""
+        if self._slot is None or self._opening is not None:
+            return
+        voice, _ = self._slot
+
+        async def render():
+            try:
+                async with asyncio.timeout(self._OPENING_TTL_SECONDS):
+                    spoken = await asyncio.to_thread(piper_reply_text, text, pace_english=False)
+                    stream = await self.start(voice, spoken)
+                    if stream is not None:
+                        return await _collect_cue(voice, stream)
+            except (OSError, RuntimeError, TimeoutError, ValueError):
+                logger.debug("Opening will render on demand.")
+            return None
+
+        # A muted or disconnected browser may never request playback. Bound
+        # this one-use handoff and keep private content out of the public cache.
+        task = asyncio.create_task(render())
+        self._opening = ((conversation_id, message_id, text), task)
+
+        def expire():
+            if self._opening and self._opening[1] is task:
+                self._opening = None
+
+        asyncio.get_running_loop().call_later(self._OPENING_TTL_SECONDS, expire)
+
+    async def take_opening(self, conversation_id: str, message_id: str, text: str) -> PreparedCue | None:
+        if self._opening is None or self._opening[0] != (conversation_id, message_id, text):
+            return None
+        _, task = self._opening
+        self._opening = None
+        cue = await task
+        if cue and cue.voice == await asyncio.to_thread(configured_piper_voice):
+            return cue
+        return None
 
     async def start(self, voice: PiperReplyVoice, spoken: str) -> PcmReply | None:
         if self._slot is None:

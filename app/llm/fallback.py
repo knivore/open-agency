@@ -370,6 +370,7 @@ class FallbackModelClient:
         preferred = kwargs.pop("preferred_voice_fallback", None)
         start_index = 0
         selection_reason = None
+        grace = 0.0
         voice = primary_voice_timeout is not None and self.local_voice_timeout() is not None
         if voice:
             selection_started = time.perf_counter()
@@ -377,7 +378,7 @@ class FallbackModelClient:
             if start_index:
                 selection_reason = "same_voice_execution" if preferred.get("scope") == "execution" else "same_voice_turn"
             else:
-                start_index, selection_reason = await self._resident_voice_backup()
+                start_index, selection_reason, grace = await self._voice_placement(primary_voice_timeout)
             selection_ms = (time.perf_counter() - selection_started) * 1000
             failed_ms = 0.0
         async for index, (profile, client) in self._async_inference_clients(start_index):
@@ -388,11 +389,17 @@ class FallbackModelClient:
                 if async_method is not None:
                     attempt_options = kwargs
                     if index == 0 and primary_voice_timeout is not None:
-                        attempt_options = {**kwargs, "primary_voice_timeout": primary_voice_timeout}
-                    elif index and voice and "service_unavailable" in self.profile.fallback_policy.retry_on:
+                        attempt_options = {**kwargs, "primary_voice_timeout": primary_voice_timeout + grace}
+                    elif index and voice:
                         from app.llm.ollama import OllamaModelClient
                         if isinstance(client, OllamaModelClient):
-                            attempt_options = {**kwargs, "voice_backup": True}
+                            attempt_options = dict(kwargs)
+                            if "service_unavailable" in self.profile.fallback_policy.retry_on:
+                                attempt_options["voice_backup"] = True
+                            if index == 1 and grace:
+                                # Charge only time actually used beyond the fast-switch deadline.
+                                spent = max(0.0, failed_ms / 1000 - primary_voice_timeout)
+                                attempt_options["voice_backup_timeout"] = client.timeout_seconds - spent
                     response = await async_method(*args, **attempt_options)
                 else:
                     sync_method = getattr(client, sync_method_name)
@@ -402,6 +409,8 @@ class FallbackModelClient:
                     response.usage["model_fallback"]["selection_reason"] = selection_reason
                 if voice and isinstance(response, ModelResponse):
                     response.provider_timing_ms["voice_selection_ms"] = selection_ms
+                    if grace:
+                        response.provider_timing_ms["voice_primary_grace_ms"] = grace * 1000
                     if attempts:
                         response.provider_timing_ms["voice_failed_attempts_ms"] = failed_ms
                 return response
@@ -430,22 +439,29 @@ class FallbackModelClient:
             return index
         return 0
 
-    async def _resident_voice_backup(self) -> tuple[int, str | None]:
+    async def _voice_placement(self, timeout: float) -> tuple[int, str | None, float]:
         from app.llm.ollama import OllamaModelClient
 
         primary = self.primary_client
         if not isinstance(primary, OllamaModelClient):
-            return 0, None
+            return 0, None, 0.0
         reason = primary.voice_preload_status()
         if reason is None:
-            return 0, None
+            return 0, None, 0.0
         # A primary observed during capture can be replaced before recognition finishes.
         # The preload cooldown suppresses repeat loads, not a fresh placement check.
         backups = tuple(self._fallback_client(target) for target in self.fallback_profiles)
-        selected = await primary.resident_voice_runner(tuple(c for c in backups if isinstance(c, OllamaModelClient)))
-        if selected is not None and selected is not primary:
-            return backups.index(selected) + 1, reason
-        return 0, None
+        ready = await primary.resident_voice_gpus(tuple(c for c in backups if isinstance(c, OllamaModelClient)))
+        if ready and ready[0] is not primary:
+            return backups.index(ready[0]) + 1, reason, 0.0
+        # Switching away from the only warm GPU model can queue an eviction behind
+        # other active requests. Share the first two attempts' existing budget, leaving
+        # at least half of the backup's time for loading if the primary really stalls.
+        if (ready == (primary,) and not primary.voice_preload_pending()
+                and isinstance(backups[0], OllamaModelClient) and timeout == self.local_voice_timeout()):
+            grace = min(max(0.0, primary.timeout_seconds - timeout), backups[0].timeout_seconds / 2)
+            return 0, None, grace
+        return 0, None, 0.0
 
     def _installed_backups(self) -> list[tuple[ModelProfileDefinition, BaseModelClient]]:
         models = self.primary_client.installed_chat_backups()

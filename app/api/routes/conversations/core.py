@@ -25,6 +25,7 @@ from app.api.routes.conversations.live_voice import (
     BROWSER_VOICE_PROTOCOL, MAX_AUDIO_BYTES, SAMPLE_WIDTH, CommitVoiceRecording,
     accept_browser_voice, pcm_recording, stream_voice_input,
 )
+from app.api.routes.conversations.prepared_speech import PreparedSpeech
 from app.api.routes.conversations.speech_response import PcmSpeechResponse
 from app.api.routes.conversations.voice_pairing import create_voice_pairing_router
 from app.core.config import get_settings
@@ -54,9 +55,11 @@ from app.services.conversations.playback_echo import PlaybackReferences
 from app.services.conversations.voice_photo import (
     VOICE_PHOTO_EVIDENCE, InvalidVoicePhoto, VoicePhotoUnavailable, observe_voice_photo,
 )
+from app.services.conversations.voice_opening import page_opening, verified_opening
 from app.services.conversations.voice_submission import (
     VOICE_STOP_FOLLOWUP, VoiceSubmission, VoiceSubmissionConflict, split_spoken_stop,
 )
+from app.services.conversations.voice_review import current_review, review_intent, review_prompt
 from app.services.conversations.voice_workflow_reviews import (
     is_voice_origin, pending_voice_workflow_reviews, spoken_workflow_result,
 )
@@ -173,6 +176,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
     router = APIRouter(prefix="/conversations", tags=["Conversations"])
     service = ConversationService(context)
     playback = PlaybackReferences()
+    prepared = PreparedSpeech()
     # A desktop preview and its multipart upload are separate requests. Keep only
     # accepted dictation briefly in this worker, never audio or ignored speech.
     screened: dict[UUID, _ScreenedDictation] = {}
@@ -365,8 +369,9 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             recording_id: UUID | None = Form(None),
             page_context: str | None = Form(None, max_length=65536),
             client_routing: bool = Form(False),
+            review_id: UUID | None = Form(None),
     ):
-        await require_conversation_access(request, conversation_id, scopes=["conversations:write"])
+        conversation = await require_conversation_access(request, conversation_id, scopes=["conversations:write"])
         try:
             recording = await audio.read(MAX_RECORDING_BYTES + 1)
         finally:
@@ -387,6 +392,8 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                 raise HTTPException(status_code=422, detail="Expected workspace page context.")
         accepted = None
         token = getattr(request.state, "authenticated_api_token", None)
+        if review_id and (is_voice_device_token(token) or not recording_id or not stop_target or not allow_followup):
+            raise HTTPException(status_code=403, detail="Live decisions require a signed-in browser and a voice turn.")
         if client_routing and (not recording_id or is_voice_device_token(token)):
             raise HTTPException(status_code=422, detail="Client routing requires a browser recording ID.")
         if recording_id and not language and not is_voice_device_token(token):
@@ -396,11 +403,22 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                 if entry.stop_target and entry.stop_target != stop_target:
                     raise HTTPException(status_code=409, detail="The spoken correction belongs to another turn.")
                 accepted = screened.pop(recording_id)
-        return await submit_audio_recording(
+        result = await submit_audio_recording(
             conversation_id, recording, response_mode=response_mode, page_context=page, language=language, stop_target=stop_target,
             allow_followup=allow_followup, recording_id=recording_id, accepted=accepted,
-            client_routing=client_routing,
+            client_routing=client_routing, review_id=str(review_id) if review_id else None,
+            prepared_owner=conversation.created_by_user_id if (
+                recording_id and not language and not stop_target and not accepted and not is_voice_device_token(token)
+            ) else None,
         )
+
+        if isinstance(result, dict) and result.get("stream_url") and not result.get("assistant_message"):
+            origin = result.get("message") or {}
+            opening = (origin.get("metadata") or {}).get("voice_opening")
+            standby = getattr(request.app.state, "piper_standby", None)
+            if standby and opening:
+                standby.prepare_opening(conversation_id, origin["id"], opening)
+        return result
 
     @router.post("/{conversation_id}/messages/audio/{routing_id}/dispatch")
     async def dispatch_audio(conversation_id: str, routing_id: UUID, decision: ClientDecision, request: Request):
@@ -442,7 +460,8 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
 
     @router.post("/voice/preview", summary="Preview Live Speech")
     async def preview_live_speech(request: Request, conversation_id: str | None = None,
-                                  overlap_message_id: str | None = None, wake_detected: bool = False):
+                                  overlap_message_id: str | None = None, wake_detected: bool = False,
+                                  prepare: bool = False):
         # Browser previews can begin before the owner has opened a conversation.
         # They use the local recognizer directly and never enter turn submission.
         user = await resolve_current_user(request, context, required_scopes=["conversations:write"])
@@ -464,6 +483,11 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             pcm.extend(chunk)
         if not pcm or len(pcm) % SAMPLE_WIDTH:
             raise HTTPException(status_code=422, detail="The speech preview contains incomplete PCM audio.")
+        if prepare:
+            if overlap_message_id or wake_detected or is_voice_device_token(getattr(request.state, "authenticated_api_token", None)):
+                raise HTTPException(status_code=422, detail="Only ordinary browser speech can be prepared.")
+            await prepared.prepare(user.id, pcm_recording(pcm), transcribe_recording)
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
         profile = await voice_profile(conversation) if overlap_message_id is not None else None
         if overlap_message_id is not None:
             name = profile.name if profile else ""
@@ -548,6 +572,8 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             wake_detected: bool = False,
             accepted: _ScreenedDictation | None = None,
             client_routing: bool = False,
+            review_id: str | None = None,
+            prepared_owner: str | None = None,
     ):
         submission = None
         if recording_id is not None:
@@ -606,8 +632,12 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                         language=language, hotwords=hotwords,
                     )
                 else:
-                    transcript = await run_in_threadpool(transcribe_recording, recording, language=language,
-                                                         **({"hotwords": hotwords} if hotwords else {}))
+                    # A pause prediction has no conversational vocabulary. Any change to the
+                    # recognition inputs requires a fresh full-quality pass on the actual audio.
+                    transcript = await prepared.take(prepared_owner, recording) if prepared_owner and not hotwords else None
+                    if transcript is None:
+                        transcript = await run_in_threadpool(transcribe_recording, recording, language=language,
+                                                             **({"hotwords": hotwords} if hotwords else {}))
             except InvalidRecording as exc:
                 # An open microphone can trigger on noise during playback. Only
                 # confirmed speech should interrupt the companion or show an error.
@@ -663,6 +693,9 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             }
             if page_context:
                 message["metadata"]["page_context"] = page_context
+                if not (stop_target or review_id or overlap_message_id or accepted or photo or client_routing):
+                    if opening := page_opening(text, page_context):
+                        message["metadata"]["voice_opening"] = opening
             if stop_target and command:
                 # Stop always targets the supplied turn, even in a live session that accepts other requests.
                 stop_text, followup = command
@@ -702,6 +735,14 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                     raise HTTPException(status_code=503, detail=str(exc)) from exc
                 if authorize is not None:
                     await authorize()
+            if review_id and stop_target:
+                # Return intent only. The live client checks playback/session freshness before using
+                # the same authenticated approve/reject API as the card. Never ask a model to decide.
+                review = await current_review(context, conversation_id, stop_target, review_id)
+                if not review:
+                    raise HTTPException(status_code=409, detail="The pending voice review changed. Check the request.")
+                return JSONResponse({"review_intent": review_intent(review, transcript), "approval_request_id": review.id},
+                                    headers={"Cache-Control": "no-store"})
             if client_routing and submission:
                 # Only completed transcripts may drive the UI. Hold no audio and start
                 # no model work until the client has had a chance to consume the turn.
@@ -721,17 +762,23 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
     @router.get("/{conversation_id}/messages/{message_id}/speech", summary="Play Conversation Speech")
     async def get_message_speech(
             conversation_id: str, message_id: str, request: Request,
-            progress: Literal["received", "waiting", "tool"] | None = None,
+            progress: Literal["received", "waiting", "tool", "opening"] | None = None,
+            continuation: bool = False,
             format: Literal["file", "pcm"] = "file",
             verify_completion: bool = False,
             spell: bool = False,
             pending_approval: bool = False,
+            voice_review: Literal["prompt", "details", "clarify"] | None = None,
             workflow_approval_id: UUID | None = None,
     ):
         conversation = await require_conversation_access(request, conversation_id, scopes=["conversations:read"])
         message = await context.conversation_message_repo.get(message_id)
         if message is None or message.conversation_id != conversation_id:
             raise HTTPException(status_code=404, detail="Speakable assistant message not found.")
+        if continuation and (progress or pending_approval or workflow_approval_id or spell or voice_review
+                             or message.role != ConversationRole.ASSISTANT
+                             or message.message_type != ConversationMessageType.ASSISTANT_TEXT):
+            raise HTTPException(status_code=404, detail="No spoken continuation.")
         if spell and (progress or pending_approval or workflow_approval_id
                       or message.role != ConversationRole.ASSISTANT
                       or message.message_type != ConversationMessageType.ASSISTANT_TEXT):
@@ -742,6 +789,9 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             ConversationMessageType.WORKFLOW_PROPOSAL,
             ConversationMessageType.WORKFLOW_UPDATE_PROPOSAL,
         }
+        if voice_review and (not pending_approval or is_voice_device_token(
+                getattr(request.state, "authenticated_api_token", None))):
+            raise HTTPException(status_code=403, detail="Interactive review requires a signed-in browser.")
         if pending_approval and (progress is not None or not review_message or not approval_id):
             raise HTTPException(status_code=404, detail="Approval message not found.")
         if workflow_approval_id and (pending_approval or progress is not None or not is_voice_origin(message, conversation_id)):
@@ -777,6 +827,10 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
         cue = await ensure_speech_allowed() if pending_approval or workflow_approval_id else None
         if cue is not None:
             text = cue
+        elif progress == "opening":
+            cue = text = verified_opening(message)
+            if not text:
+                raise HTTPException(status_code=404, detail="No spoken opening.")
         elif progress is not None:
             if not is_voice_origin(message, conversation_id):
                 raise HTTPException(status_code=404, detail="Recorded voice request not found.")
@@ -794,6 +848,10 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             if not speakable or not message.plain_text or not message.plain_text.strip():
                 raise HTTPException(status_code=404, detail="Speakable assistant message not found.")
             text = message.plain_text
+            if continuation:
+                opening = message.metadata.get("voice_opening")
+                if isinstance(opening, str) and text.startswith(opening + " "):
+                    text = text[len(opening) + 1:]
             if execution and message.message_type == ConversationMessageType.EXECUTION_COMPLETED:
                 cue = text = spoken_workflow_result(execution, text)
             if spell:
@@ -801,7 +859,13 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                 if not text:
                     raise HTTPException(status_code=422, detail="This reply has no short spelling available.")
             target = message.content.get("target")
-            if (pending_approval and message.message_type == ConversationMessageType.APPROVAL_REQUEST
+            if voice_review:
+                review = await context.conversation_approval_repo.get(approval_id)
+                if not review or review.conversation_id != conversation_id or review.status != ApprovalStatus.PENDING:
+                    raise HTTPException(status_code=409, detail="The approval is no longer pending.")
+                current = await current_review(context, conversation_id, review.origin_message_id, review.id)
+                cue = text = review_prompt(review, voice_review, current is not None)
+            elif (pending_approval and message.message_type == ConversationMessageType.APPROVAL_REQUEST
                     and isinstance(target, dict) and target.get("id") == SYSTEM_COMMAND_RUN_TOOL_ID):
                 # Give the listener a way to correct the request without speaking command arguments.
                 text = TERMINAL_APPROVAL_CUE
@@ -813,7 +877,11 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
         audio_bytes = None
         media_type = "audio/wav"
         if format == "pcm":
-            stream = await start_pcm_reply(text, pace_reply=pace_reply, standby=standby)
+            stream = None
+            if progress == "opening" and standby is not None:
+                stream = await standby.take_opening(conversation_id, message_id, text)
+            if stream is None:
+                stream = await start_pcm_reply(text, pace_reply=pace_reply, standby=standby)
             if stream is not None:
                 try:
                     await ensure_speech_allowed()

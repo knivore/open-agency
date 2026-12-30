@@ -1,5 +1,6 @@
 import asyncio
 import json
+import ssl
 import unittest
 from unittest.mock import patch
 
@@ -515,6 +516,100 @@ class OllamaRunnerRecoveryTests(unittest.IsolatedAsyncioTestCase):
             disabled = profile.model_copy(update={"parameters": {**profile.parameters, "voice_preload": False}})
             await registry.resolve(disabled).agenerate_text(PROMPT, primary_voice_timeout=2)
             self.assertEqual(calls, [profile.model])
+
+    async def test_busy_resident_primary_can_finish_without_loading_a_cold_backup(self):
+        profile = ModelProfileDefinition(
+            name="Queue", model="queue:primary", provider="ollama", base_url="http://localhost:11434",
+            parameters={"voice_primary_timeout_seconds": 0.05, "request_timeout_seconds": 1, "num_ctx": 4096},
+            fallback_strategy="manual", fallback_models=[
+                {"model": "queue:backup", "parameters": {"request_timeout_seconds": 0.6}},
+            ],
+        )
+        primary = {"name": profile.model, "context_length": 4096, "size_vram": 8000}
+        backup = {**primary, "name": "queue:backup"}
+        runners = [primary]
+        requests = []
+
+        async def respond(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": runners})
+            model = json.loads(request.content)["model"]
+            requests.append((model, request.extensions["timeout"]["read"]))
+            if model == profile.model:
+                await asyncio.sleep(0.12)
+            return httpx.Response(200, json={"message": {"content": model}})
+
+        client = ModelProviderRegistry.create_default().resolve(profile)
+        with serve(respond):
+            voice = {"primary_voice_timeout": client.local_voice_timeout()}
+            answer = await client.agenerate_text(PROMPT, **voice)
+            self.assertEqual(answer.content, profile.model)
+            self.assertEqual(requests, [(profile.model, 0.35)])
+            self.assertGreater(answer.provider_timing_ms["voice_primary_grace_ms"], 0)
+            # If a backup is ready, switching does not require a cold load.
+            runners.append(backup)
+            requests.clear()
+            answer = await client.agenerate_text(PROMPT, **voice)
+            self.assertEqual(answer.content, backup["name"])
+            self.assertEqual(requests, [(profile.model, 0.05), (backup["name"], 0.6)])
+            requests.clear()
+            await client.agenerate_text(PROMPT)
+            self.assertEqual(requests, [(profile.model, 1)])
+
+    async def test_stalled_resident_runner_shares_deadline_with_first_backup(self):
+        profile = ModelProfileDefinition(
+            name="Stall", model="stall:primary", provider="ollama", base_url="http://localhost:11434",
+            parameters={"voice_primary_timeout_seconds": 0.05, "request_timeout_seconds": 0.25},
+            fallback_strategy="manual", fallback_models=[{"model": "stall:backup"}],
+        )
+        attempts = []
+
+        async def respond(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [{"name": profile.model, "size_vram": 8000}]})
+            budget = request.extensions["timeout"]["read"]
+            attempts.append((json.loads(request.content)["model"], budget))
+            # Exercise real asyncio cancellation, but charge the exact requested
+            # interval. Event loop timers can wake a clock tick early on Windows.
+            clock.perf_counter.return_value += budget
+            await asyncio.Event().wait()
+
+        client = ModelProviderRegistry.create_default().resolve(profile)
+        with serve(respond), patch("app.llm.fallback.time") as clock, self.assertRaises(ModelFallbackExhaustedError) as caught:
+            clock.perf_counter.return_value = 0.0
+            await asyncio.wait_for(client.agenerate_text(PROMPT, primary_voice_timeout=0.05), 1)
+        self.assertEqual([model for model, _ in attempts], [profile.model, "stall:backup"])
+        self.assertAlmostEqual(attempts[0][1], 0.175)
+        self.assertAlmostEqual(attempts[1][1], 0.125)
+        self.assertEqual([a["category"] for a in caught.exception.attempts], ["timeout", "timeout"])
+
+    async def test_plain_local_voice_does_not_load_a_ca_bundle_inside_the_placement_deadline(self):
+        def respond(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": []})
+            return httpx.Response(200, json={"message": {"content": "OK"}})
+
+        for url in ("http://localhost:11434", "https://localhost:11434", "http://ollama.example.org"):
+            profile = local_profile(base_url=url, parameters={"system_one_router": True})
+            client = OllamaModelClient(profile, LLMEnvironmentConfig())
+            tags = httpx.Response(200, request=httpx.Request("GET", url + "/api/tags"),
+                                  json={"models": [{"name": profile.model, "size": 1, "details": {"format": "gguf"}}]})
+            with serve(respond) as factory, patch("app.llm.ollama.httpx.get", return_value=tags) as get:
+                if client.local_inference_configured:
+                    client.require_installed_model()
+                    await client.local_model_capabilities()
+                    await client.ascore_system_one(state={}, questions={})
+                    await client.resident_voice_gpus(())
+                await client.agenerate_text(PROMPT)
+                for call in [*get.call_args_list, *factory.call_args_list]:
+                    verification = call.kwargs.get("verify", True)
+                    if url == "http://localhost:11434":
+                        self.assertIsInstance(verification, ssl.SSLContext)
+                        self.assertEqual(verification.verify_mode, ssl.CERT_REQUIRED)
+                        self.assertTrue(verification.check_hostname)
+                        self.assertEqual(verification.cert_store_stats()["x509_ca"], 0)
+                    else:
+                        self.assertIs(verification, True)
 
     async def test_voice_placement_probe_is_bounded_and_stop_prevents_inference(self):
         profile = ModelProfileDefinition(

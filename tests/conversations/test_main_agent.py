@@ -1981,10 +1981,10 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                                 "content": {"text": text}, "metadata": {"input_modality": "voice"}}}
 
         async def resident(primary, backups):
-            return primary if models else backups[0]
+            return (primary,) if models else (backups[0],)
 
         with (patch.object(OllamaModelClient, "agenerate_text", new=generate),
-              patch.object(OllamaModelClient, "resident_voice_runner", new=resident)):
+              patch.object(OllamaModelClient, "resident_voice_gpus", new=resident)):
             submitted = await self.service.post_message(chat.id, message("Read answer.txt and tell me the room name."))
             self.assertIn("approval_request", submitted, (models, submitted))
             continuation = BackgroundTasks()

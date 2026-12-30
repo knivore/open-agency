@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import re
+import ssl
 import time
 from copy import copy
 from contextlib import contextmanager
@@ -108,7 +109,7 @@ class OllamaModelClient:
         if not self.local_inference_configured:
             return None
         try:
-            async with httpx.AsyncClient(timeout=1.5, trust_env=False) as client:
+            async with self._inference_client(timeout=1.5) as client:
                 result = await client.post(self.base_url.rstrip("/") + "/api/show", json={"model": self.profile.model})
                 if result.status_code == 404:
                     # Older installations may lack the show API. Only an explicit
@@ -145,7 +146,7 @@ class OllamaModelClient:
     async def ascore_system_one(self, *, state: dict[str, Any], questions: dict[str, Any]) -> dict[str, Any]:
         if not self.system_one_routing_enabled or not self.local_inference_configured:
             raise ValueError("System One routing requires a configured local Ollama decision model.")
-        async with httpx.AsyncClient(timeout=self.timeout_seconds, trust_env=False) as client:
+        async with self._inference_client(timeout=self.timeout_seconds) as client:
             response = await client.post(
                 f"{self.base_url.rstrip('/')}/v1/systemone",
                 json={"model": self.profile.model, "state": state, "questions": questions},
@@ -164,7 +165,8 @@ class OllamaModelClient:
     def require_installed_model(self) -> None:
         if not self.local_inference_configured:
             raise ValueError("An installed local Ollama model is required.")
-        response = httpx.get(self.base_url.rstrip("/") + "/api/tags", timeout=min(self.timeout_seconds, 10), trust_env=False)
+        response = httpx.get(self.base_url.rstrip("/") + "/api/tags", timeout=min(self.timeout_seconds, 10),
+                             trust_env=False, verify=self._http_verification())
         response.raise_for_status()
         model_name = self.profile.model if ":" in self.profile.model.rsplit("/", 1)[-1] else self.profile.model + ":latest"
         if not any(item.get("name") == model_name and item.get("size", 0) > 0
@@ -465,6 +467,34 @@ class OllamaModelClient:
         })
         return judge
 
+    def _http_verification(self) -> bool | ssl.SSLContext:
+        if self.local_inference_configured and urlparse(self.base_url).scheme == "http":
+            # Loading a CA bundle for each plain HTTP request on Windows can take
+            # longer than the voice probe itself. Include the installation check
+            # and router in this fast path. Unexpected TLS must still fail closed.
+            return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        return True
+
+    def _inference_client(self, **options: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(trust_env=False, verify=self._http_verification(), **options)
+
+    async def _voice_listing(self) -> httpx.Response:
+        async with asyncio.timeout(0.5), self._inference_client() as client:
+            return await client.get(self.base_url.rstrip("/") + "/api/ps", timeout=0.5)
+
+    async def resident_voice_gpus(
+            self, backups: tuple[OllamaModelClient, ...],
+    ) -> tuple[OllamaModelClient, ...]:
+        """Use one placement snapshot for both dispatch order and the cold-start decision."""
+        if not self.local_inference_configured:
+            return ()
+        try:
+            listing = await self._voice_listing()
+            return tuple(model for model in (self, *backups)
+                         if model.base_url == self.base_url and model._gpu_runner_in(listing))
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            return ()
+
     async def resident_voice_runner(
             self, backups: tuple[OllamaModelClient, ...], *, allow_cpu: bool = False,
     ) -> OllamaModelClient | None:
@@ -472,8 +502,7 @@ class OllamaModelClient:
         if not self.local_inference_configured:
             return None
         try:
-            async with asyncio.timeout(0.5), httpx.AsyncClient(trust_env=False) as client:
-                response = await client.get(self.base_url.rstrip("/") + "/api/ps", timeout=0.5)
+            response = await self._voice_listing()
             local = [model for model in (self, *backups)
                      if model.base_url == self.base_url and model.local_inference_configured]
             if allow_cpu:
@@ -530,7 +559,7 @@ class OllamaModelClient:
         started_at = time.perf_counter()
         timeout = max(self.timeout_seconds, _VOICE_STANDBY_PRELOAD_SECONDS) if standby else self.timeout_seconds
         try:
-            async with asyncio.timeout(timeout), httpx.AsyncClient(trust_env=False) as client:
+            async with asyncio.timeout(timeout), self._inference_client() as client:
                 base_url = self.base_url.rstrip("/")
                 if not standby:
                     try:
@@ -757,6 +786,11 @@ class OllamaModelClient:
             if type(voice_timeout) in {int, float} and voice_timeout > 0 else None
         )
         voice_backup = kwargs.get("voice_backup") is True and voice_budget is None
+        request_budget = self.timeout_seconds if voice_backup else voice_budget
+        if (remaining := kwargs.get("voice_backup_timeout")) is not None:
+            request_budget = min(self.timeout_seconds, remaining)
+            if request_budget <= 0:
+                raise TimeoutError("Local voice inference budget exhausted")
         payload = self._payload(messages, temperature=temperature, max_tokens=max_tokens,
                                 stream=False, format_schema=kwargs.get("format"), tools=kwargs.get("tools"))
         # Use the existing empty-answer retry for the visible reply within the same output limit.
@@ -775,7 +809,7 @@ class OllamaModelClient:
         joined_preload = False
         preload_ms = None
         try:
-            async with asyncio.timeout(self.timeout_seconds if voice_backup else voice_budget):
+            async with asyncio.timeout(request_budget):
                 if has_images:
                     await asyncio.to_thread(self.require_installed_vision_model)
                 elif (preload is not None and preload.get_loop() is asyncio.get_running_loop()
@@ -788,10 +822,10 @@ class OllamaModelClient:
                     finally:
                         state.waiters -= 1
                         preload_ms = (time.perf_counter() - waiting) * 1000
-                async with httpx.AsyncClient(trust_env=False) as client:
+                async with self._inference_client() as client:
                     started_at = time.perf_counter()
                     response, failed_attempt = await self._apost_chat(
-                        client, payload, started_at, timeout=voice_budget, allow_same_device=voice_budget is None,
+                        client, payload, started_at, timeout=request_budget, allow_same_device=voice_budget is None,
                         voice_backup=voice_backup,
                     )
         except TimeoutError:

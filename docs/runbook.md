@@ -127,6 +127,21 @@ placement with `ollama ps` and repeat under the actual camera or workflow
 load before keeping the change. To undo this temporary test, stop the
 test server, close its terminal and restart the usual Ollama application.
 
+#### Keep a tested Windows setting
+
+Check the current user value with
+`[Environment]::GetEnvironmentVariable('OLLAMA_NUM_PARALLEL', 'User')` and record it before making
+a change. Once the comparison passes, use PowerShell to persist the setting for that user.
+
+```powershell
+[Environment]::SetEnvironmentVariable('OLLAMA_NUM_PARALLEL', '2', 'User')
+```
+
+The setting takes effect when the desktop app next starts with the new environment. Wait for active
+requests to finish before quitting and reopening it. After a model loads, check the Ollama server log
+for `n_slots = 2` and the expected `n_ctx_slot`. To revert, restore the previous value using the same
+command. If it was unset, use `$null` in place of `'2'` and restart when idle.
+
 #### Test two slots without changing Windows Ollama
 
 For a comparison using the installed Windows build, use a separate

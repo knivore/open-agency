@@ -2,6 +2,63 @@
 
 The examples use a main agent named Atlas. Substitute the wake phrase shown by your paired device.
 
+## Approvals during live voice
+
+In the signed-in Workspace, let the assistant finish describing the action. While the microphone is
+listening, say **I approve**, **Yes, go ahead**, or **I decline**. You can also say **Read that again**
+or **Why do you need that?** before deciding. Say **Stop, then …** to replace the request.
+The approval card remains available. Either choice resolves the same pending request.
+
+A spoken decision must arrive within 20 seconds of playback ending and match the only pending review
+of the latest voice turn. A bare “yes”, an unclear phrase or a question leaves the action pending.
+Speech does not identify who spoke. Use the card when other people can answer near the microphone.
+
+Simple terminal reads and folder listings, fully described read-only tools and named workflow launches
+without custom inputs can offer spoken approval. Complex commands, changes requiring a diff,
+and delegated workflow steps still need their full review screen. Voice-only pairing does not grant
+decision rights. The signed-in Android Workspace uses the same review path as the browser.
+
+## When the browser starts speaking
+
+For a question such as “What’s on this page?”, the browser can play a short observation from
+the current view while the main agent finishes its answer. The opening can describe a visible
+count, a selected tab, a dialog or a live board. Replay includes the whole answer. Tool results,
+calculations and approval decisions still wait for the normal checks.
+
+The browser keeps listening through a natural pause. On a quiet microphone the local recognizer
+can start work during that pause. It reuses the result only if the entire recording and recognition
+settings match. More speech, background noise or a different server worker can require a fresh
+pass. A preview cannot submit a request, run a tool or approve anything.
+
+## Faster speech during another local request
+
+For a shared Ollama server, [test two parallel slots](runbook.md#check-ollama-concurrency-for-live-voice)
+if one long generation delays voice. Two slots let the same model answer while the other job
+continues. Keep the model, context per slot, reasoning settings, output limits and review rules
+the same. This is a server setting, so both clients of that server share its capacity.
+
+Check a cold launch separately. With the model warm, replay the same spoken question under the same
+load. Measure from the end of speech to the first audible word of the answer, excluding progress
+cues. Verify the facts in the answer, the actual model used, full GPU placement and that the original
+job finished once. Two busy slots can still queue a third request.
+
+## Local voice timeouts
+
+With a configured local Ollama voice fallback, the short voice timeout normally triggers a switch.
+When the primary is the only matching GPU model already loaded, switching can wait for eviction
+behind other work. In that case the primary may use up to half of the first backup's time, capped
+by its ordinary request timeout. The backup loses only the extra time actually spent. The timing
+field `voice_primary_grace_ms` records the allowance. A ready backup, unknown placement or pending
+preload keeps the short deadline. Typed replies keep their normal request timeout.
+
+## Asking about the page
+
+Ask “What's happening on this page?” from the floating assistant or with a workspace window in focus.
+The assistant receives a small snapshot at submission time. It can include headings, selected tabs,
+status labels, visible controls and information published by that screen. The live office reports the
+current floor, roster, work, pending reviews and feed health. The snapshot does not open a camera or
+grant control of another app. To ask about another window, focus it first.
+
 ## Live camera companion on this laptop
 
 Pair a conversation with your main agent using the [companion pairing guide](runbook.md#enable-hands-free-voice-on-the-paired-companion).
