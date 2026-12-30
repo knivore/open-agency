@@ -8,8 +8,32 @@ from collections import Counter
 from typing import Any
 
 
+def _browser_error_excerpt(result: dict) -> dict:
+    # Chromium includes its launch arguments and repeated process logs. Keep
+    # the failure in the prompt while the full diagnostic stays on the event.
+    message = result.get("message")
+    if not isinstance(message, str) or len(message) <= 1500 or "\nBrowser logs:" not in message:
+        return result
+    headline, _, logs = message.partition("\nBrowser logs:")
+    errors = [line.strip() for line in logs.splitlines() if "[err]" in line]
+    cause = next((line for line in errors if "FATAL:" in line), errors[0] if errors else "")
+    if "FATAL:" in cause:
+        cause = cause[cause.index("FATAL:"):]
+    if len(cause) > 500:
+        # Long file paths often precede the actual reason.
+        cause = cause[:245] + " … " + cause[-250:]
+    diagnostics = result.get("diagnostics")
+    return {
+        **result,
+        "message": f"{headline[:400]}\n{cause}\n[Browser logs excerpted]",
+        "diagnostics": {"error_type": diagnostics.get("error_type")} if isinstance(diagnostics, dict) else {},
+        "context_excerpt": True,
+    }
+
+
 def browser_result_for_model(result: Any, *, history=(), tool_name=None) -> Any:
     if isinstance(result, dict) and result.get("version") == "agency.browser.v1" and result.get("status") == "error":
+        result = _browser_error_excerpt(result)
         # Keep the first diagnostic in the transcript. Only repeated identical
         # errors can refer back to it, and each attempt keeps its own timing.
         def comparable(payload):
@@ -24,8 +48,20 @@ def browser_result_for_model(result: Any, *, history=(), tool_name=None) -> Any:
                 previous = json.loads(message.content)
             except ValueError:
                 continue
-            if isinstance(previous, dict) and comparable(previous) == signature:
-                return {**{k: result[k] for k in ("status", "requested_url", "message", "timings") if k in result},
+            if not isinstance(previous, dict) or previous.get("version") != result["version"]:
+                continue
+            # A fatal startup error predates navigation. Keep each attempted
+            # URL even when the same launch failure affected several pages.
+            same_launch = (
+                result.get("context_excerpt") and previous.get("context_excerpt")
+                and "FATAL:" in str(result.get("message"))
+                and all(previous.get(key) == result.get(key)
+                        for key in ("message", "status", "diagnostics", "engine"))
+            )
+            if same_launch or comparable(previous) == signature:
+                keep = ("status", "requested_url", "timings") if same_launch else (
+                    "status", "requested_url", "message", "timings")
+                return {**{k: result[k] for k in keep if k in result},
                         "same_result_as_tool_call_id": message.tool_call_id}
     if not isinstance(result, dict) or result.get("version") != "agency.browser.v1" or result.get("status") != "ok":
         return result

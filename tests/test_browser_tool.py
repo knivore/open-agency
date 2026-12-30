@@ -247,6 +247,44 @@ class BrowserOpenToolTests(unittest.TestCase):
         self.assertLess(len(short["links"]), len(links))
         self.assertTrue(short["truncated"])
 
+    def test_browser_crash_keeps_cause_and_url_without_replaying_launch_arguments(self):
+        cause = "FATAL: posix_spawn failed: Resource temporarily unavailable (11)"
+        failure = {"version": "agency.browser.v1", "status": "error", "requested_url": "https://test.invalid/",
+                   "message": "Target closed\nBrowser logs:\n<launching> " + "--flag " * 1000 + "\n[err] " + cause,
+                   "diagnostics": {"error_type": "TargetClosedError", "attempts": ["launch"] * 500}}
+        view = browser_result_for_model(failure)
+        self.assertLess(len(json.dumps(view)), 1500)
+        self.assertIn(cause, view["message"])
+        self.assertIn("Target closed", view["message"])
+        self.assertEqual(view["diagnostics"]["error_type"], "TargetClosedError")
+        self.assertEqual(view["requested_url"], failure["requested_url"])
+        self.assertEqual(view["status"], "error")
+        self.assertGreater(len(failure["message"]), 7000)
+
+    def test_repeated_chromium_crash_keeps_each_url_without_repeating_process_logs(self):
+        def crash(pid, url, reason):
+            return {"version": "agency.browser.v1", "status": "error", "requested_url": url,
+                    "message": "Target closed\nBrowser logs:\n<launching> " + "--flag " * 1000
+                               + f"\n[pid={pid}][err] [{pid}:1234:FATAL:crash.cc] {reason}",
+                    "diagnostics": {"error_type": "TargetClosedError"}}
+
+        first = browser_result_for_model(crash(112, "https://a.test", "Resource unavailable"))
+        history = [ModelMessage(role="tool", name="browser", tool_call_id="first", content=json.dumps(first))]
+        following = browser_result_for_model(crash(113, "https://b.test", "Resource unavailable"),
+                                             history=history, tool_name="browser")
+        self.assertEqual(following.get("same_result_as_tool_call_id"), "first")
+        self.assertEqual(following["requested_url"], "https://b.test")
+        self.assertEqual(following["status"], "error")
+        changed = browser_result_for_model(crash(114, "https://c.test", "Disk unavailable"),
+                                            history=history, tool_name="browser")
+        self.assertIn("Disk unavailable", changed["message"])
+        self.assertNotIn("same_result_as_tool_call_id", changed)
+
+        # Different failures can have the same long launch prefix.
+        long_reason = "path segment " * 55
+        error = browser_result_for_model(crash(115, "https://d.test", long_reason + "Disk unavailable"))
+        self.assertIn("Disk unavailable", error["message"])
+
     def test_model_browser_result_keeps_links_and_receipt_remains_complete(self):
         receipt = {
             "version": "agency.browser.v1",

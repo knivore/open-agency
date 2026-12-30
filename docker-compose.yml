@@ -229,6 +229,8 @@ services:
       retries: 3
 
   browser-runtime:
+    # Reap orphaned Chromium children before repeated scans exhaust the PID limit.
+    init: true
     image: ${BROWSER_RUNTIME_IMAGE:-open-agency-browser-runtime:latest}
     build:
       context: .
