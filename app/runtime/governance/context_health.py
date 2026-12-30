@@ -43,11 +43,21 @@ def estimate_model_messages_tokens(messages: list[ModelMessage]) -> int:
     return sum(prompt_token_breakdown(messages).values())
 
 
+def runner_context_window(profile: ModelProfileDefinition) -> int | None:
+    # Match the positive integer that the Ollama adapter actually sends.
+    value = (profile.parameters or {}).get("num_ctx")
+    return value if type(value) is int and value > 0 else None
+
+
 def resolve_model_context_window(model_profile: ModelProfileDefinition | None) -> int | None:
     if model_profile is None:
         return None
     candidates: list[Any] = [model_profile.context_window]
     parameters = model_profile.parameters or {}
+    # Ollama sends num_ctx on the wire even when the catalog advertises a larger window.
+    runner = runner_context_window(model_profile)
+    if runner is not None:
+        return min(runner, model_profile.context_window or runner)
     for key in (
             "context_window",
             "context_length",
@@ -97,8 +107,11 @@ def estimate_context_health(
         breakdown.update(parts)
     prompt_tokens = sum(parts.values())
     reserved = max(int(reserved_completion_tokens or model_profile.max_tokens or 0), 0) if model_profile else 0
+    return health_for_token_counts(prompt_tokens, reserved, resolve_model_context_window(model_profile))
+
+
+def health_for_token_counts(prompt_tokens: int, reserved: int, context_window: int | None) -> ContextHealth:
     total = prompt_tokens + reserved
-    context_window = resolve_model_context_window(model_profile)
     usage_ratio = total / context_window if context_window and context_window > 0 else None
     remaining = max(context_window - total, 0) if context_window is not None else None
     return ContextHealth(

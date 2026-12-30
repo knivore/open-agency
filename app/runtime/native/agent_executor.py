@@ -36,7 +36,8 @@ from app.llm.base import BaseModelClient, ModelMessage, ModelToolCall
 from app.llm.fallback import FallbackModelClient, ModelFallbackExhaustedError
 from app.runtime.governance.budgets import resolve_token_budget_policy
 from app.runtime.governance.compaction import ContextCompactionResult
-from app.runtime.governance.context_health import estimate_context_health
+from app.runtime.governance.context_health import estimate_context_health, runner_context_window
+from app.runtime.governance.local_context import limit_local_completion, prepare_local_request
 from app.runtime.governance.recorder import (
     record_context_compaction_snapshot,
     record_context_health_snapshot,
@@ -1125,6 +1126,7 @@ class AgentExecutor:
             retry_after_compaction: bool = False,
     ):
         counted_input_tokens = model_client.count_tokens(messages) or context_health.estimated_prompt_tokens
+        max_tokens = context_health.reserved_completion_tokens or profile.max_tokens
         model_tools = tool_payload if tool_payload else ([] if force_empty_tools else None)
         await emitter.emit(
             state,
@@ -1174,7 +1176,7 @@ class AgentExecutor:
                     return await model_client.agenerate_text(
                         messages,
                         temperature=profile.temperature,
-                        max_tokens=profile.max_tokens,
+                        max_tokens=max_tokens,
                         tools=model_tools,
                         **voice_options,
                     )
@@ -1184,7 +1186,7 @@ class AgentExecutor:
             model_client.generate_text,
             messages,
             temperature=profile.temperature,
-            max_tokens=profile.max_tokens,
+            max_tokens=max_tokens,
             tools=model_tools,
         )
 
@@ -1459,6 +1461,10 @@ class AgentExecutor:
             execution=execution,
         )
 
+        # Ollama's template overhead and token density vary by task. Calibrate
+        # against this task's provider counts only, never against estimates.
+        local_window = runner_context_window(profile)
+        observed_ratio = 1.0
         first_iteration = 1
         evidence_repair = False
         structured_output_repair = False
@@ -1536,11 +1542,9 @@ class AgentExecutor:
                                  content="The tool budget is exhausted. Write the final structured output now; do not call any tools.")
                 )
                 finalization_prompt_added = True
-            context_health = estimate_context_health(
-                messages,
-                model_profile=profile,
-                reserved_completion_tokens=profile.max_tokens,
-                tools=active_tools,
+            request_messages, context_health = prepare_local_request(
+                messages, profile=profile, tools=active_tools, query=task.description or "",
+                observed_ratio=observed_ratio,
             )
             await self._record_context_health(
                 agent=agent,
@@ -1554,7 +1558,7 @@ class AgentExecutor:
                 model_request_id=model_request_id,
             )
             if context_health.status in {"critical", "overflow"} and self.context_compactor is not None:
-                messages, context_health, _ = await self._compact_context(
+                request_messages, context_health, _ = await self._compact_context(
                     workflow=workflow,
                     task=task,
                     agent=agent,
@@ -1563,7 +1567,7 @@ class AgentExecutor:
                     execution_input=execution_input,
                     state=state,
                     emitter=emitter,
-                    messages=messages,
+                    messages=request_messages,
                     context_health=context_health,
                     iteration=iteration,
                     model_request_id=model_request_id,
@@ -1571,84 +1575,80 @@ class AgentExecutor:
                     tool_payload=active_tools,
                     failure_reason="compaction_failed",
                 )
-            try:
-                response = await self._request_model_response(
-                    agent=agent,
-                    task=task,
-                    profile=profile,
-                    model_client=model_client,
-                    execution=execution,
-                    state=state,
-                    emitter=emitter,
-                    messages=messages,
-                    tool_payload=active_tools,
-                    context_health=context_health,
-                    iteration=iteration,
-                    model_request_id=model_request_id,
-                    log_prompts=log_prompts,
-                    force_empty_tools=finalization_grace,
-                )
-            except Exception as exc:
-                if isinstance(exc, ModelFallbackExhaustedError):
-                    await emitter.emit(
-                        state,
-                        ExecutionEventType.MODEL_FALLBACK_FAILED,
-                        actor=agent.name,
-                        payload={
-                            "iteration": iteration,
-                            "model_profile_id": profile.id,
-                            "model_request_id": model_request_id,
-                            "primary_provider": profile.provider,
-                            "primary_model": profile.model,
-                            "attempts": exc.attempts,
-                            "error": str(exc.last_error),
-                        },
-                        metrics={"fallback_attempt_count": len(exc.attempts)},
-                        agent_id=agent.id,
-                        task_id=task.id,
+            # Both the first attempt and the one allowed retry use the current
+            # request view and its budget, including any compaction overhead.
+            for attempt in (1, 2):
+                if local_window:
+                    context_health = limit_local_completion(context_health, final=True, observed_ratio=observed_ratio)
+                try:
+                    response = await self._request_model_response(
+                        agent=agent,
+                        task=task,
+                        profile=profile,
+                        model_client=model_client,
+                        execution=execution,
+                        state=state,
+                        emitter=emitter,
+                        messages=request_messages,
+                        tool_payload=active_tools,
+                        context_health=context_health,
+                        iteration=iteration,
                         model_request_id=model_request_id,
+                        log_prompts=log_prompts,
+                        force_empty_tools=finalization_grace,
+                        attempt=attempt,
+                        retry_after_compaction=attempt == 2,
                     )
-                if not self._is_context_length_error(exc) or self.context_compactor is None:
-                    raise
-                messages, context_health, compaction_record = await self._compact_context(
-                    workflow=workflow,
-                    task=task,
-                    agent=agent,
-                    profile=profile,
-                    execution=execution,
-                    execution_input=execution_input,
-                    state=state,
-                    emitter=emitter,
-                    messages=messages,
-                    context_health=context_health,
-                    iteration=iteration,
-                    model_request_id=model_request_id,
-                    reason="context_length_error",
-                    tool_payload=active_tools,
-                    extra_payload={"model_error": str(exc)},
-                    extra_metadata={"model_error": str(exc)},
-                    failure_reason="context_length_compaction_failed",
-                )
-                if not compaction_record.compacted:
-                    raise
-                response = await self._request_model_response(
-                    agent=agent,
-                    task=task,
-                    profile=profile,
-                    model_client=model_client,
-                    execution=execution,
-                    state=state,
-                    emitter=emitter,
-                    messages=messages,
-                    tool_payload=active_tools,
-                    context_health=context_health,
-                    iteration=iteration,
-                    model_request_id=model_request_id,
-                    force_empty_tools=finalization_grace,
-                    log_prompts=log_prompts,
-                    attempt=2,
-                    retry_after_compaction=True,
-                )
+                    break
+                except Exception as exc:
+                    if attempt == 2:
+                        raise
+                    if isinstance(exc, ModelFallbackExhaustedError):
+                        await emitter.emit(
+                            state,
+                            ExecutionEventType.MODEL_FALLBACK_FAILED,
+                            actor=agent.name,
+                            payload={
+                                "iteration": iteration,
+                                "model_profile_id": profile.id,
+                                "model_request_id": model_request_id,
+                                "primary_provider": profile.provider,
+                                "primary_model": profile.model,
+                                "attempts": exc.attempts,
+                                "error": str(exc.last_error),
+                            },
+                            metrics={"fallback_attempt_count": len(exc.attempts)},
+                            agent_id=agent.id,
+                            task_id=task.id,
+                            model_request_id=model_request_id,
+                        )
+                    if not self._is_context_length_error(exc) or self.context_compactor is None:
+                        raise
+                    request_messages, context_health, compaction_record = await self._compact_context(
+                        workflow=workflow,
+                        task=task,
+                        agent=agent,
+                        profile=profile,
+                        execution=execution,
+                        execution_input=execution_input,
+                        state=state,
+                        emitter=emitter,
+                        messages=request_messages,
+                        context_health=context_health,
+                        iteration=iteration,
+                        model_request_id=model_request_id,
+                        reason="context_length_error",
+                        tool_payload=active_tools,
+                        extra_payload={"model_error": str(exc)},
+                        extra_metadata={"model_error": str(exc)},
+                        failure_reason="context_length_compaction_failed",
+                    )
+                    if not compaction_record.compacted:
+                        raise
+            # Local views and generated summaries expire with this request. Keep
+            # the original transcript for the next turn and approval resumption.
+            if not local_window:
+                messages = request_messages
             usage = normalize_token_usage(
                 response.usage,
                 provider=response.provider or profile.provider,
@@ -1657,6 +1657,9 @@ class AgentExecutor:
                 estimated_prompt_tokens=context_health.estimated_prompt_tokens,
                 response_content=response.content,
             )
+            if (local_window and not usage.estimated and usage.model == profile.model
+                    and context_health.estimated_prompt_tokens):
+                observed_ratio = max(observed_ratio, usage.prompt_tokens / context_health.estimated_prompt_tokens)
             fallback = usage.provider_usage.get("model_fallback")
             fallback_used = isinstance(fallback, dict) and fallback.get("used") is True
             remember_voice_selection = (
