@@ -41,8 +41,8 @@ class SetupScriptTests(unittest.TestCase):
             patch("scripts.setup.input", side_effect=[
                 "Local Admin",
                 "admin@example.com",
-                "",
-                "",
+                "",  # Default provider
+                "fixture-chat-model",
                 "",
                 "",
                 "",
@@ -62,13 +62,13 @@ class SetupScriptTests(unittest.TestCase):
             self.assertEqual(len(users), 1)
             self.assertIn("admin", users[0].roles)
 
-            profiles = await context.model_profile_repo.list()
-            self.assertGreaterEqual(len(profiles), 1)
-            self.assertEqual(profiles[0].id, "setup-profile-openai")
+            profile = await context.model_profile_repo.get("setup-profile-openai")
+            self.assertIsNotNone(profile)
+            self.assertEqual(profile.model, "fixture-chat-model")
 
             main_agent = await context.main_agent_profile_repo.get("main-agent-profile")
             self.assertIsNotNone(main_agent)
-            self.assertEqual(main_agent.default_model_profile_id, "setup-profile-openai")
+            self.assertEqual(main_agent.default_model_profile_id, profile.id)
 
             coder = await context.agent_repo.get("coder")
             embedding = await context.agent_repo.get("embedding")
