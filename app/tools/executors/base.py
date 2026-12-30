@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -33,6 +33,9 @@ class ToolExecutionContext:
     deadline_at: datetime | None = None
     task_attempt: int = 1
     workspace_fingerprint: str | None = None
+
+    # Server-only reference. Never include this in tool arguments or event metadata.
+    discord_identity: dict[str, Any] | None = field(default=None, repr=False)
 
     def safe_metadata(self) -> dict[str, str | None]:
         return {

@@ -51,6 +51,7 @@ from app.runtime.native.agent_executor import (
 )
 from app.runtime.native.approvals import ApprovalManager
 from app.runtime.native.errors import (
+    DeliveryError,
     ApprovalRequiredError,
     ExecutionCancelledError,
     ExecutionNotFoundError,
@@ -2126,7 +2127,8 @@ class ExecutionEngine:
                     if task_timed_out and not str(exc)
                     else str(exc)
                 )
-                should_retry = attempt < attempts and not workflow_timed_out
+                should_retry = (attempt < attempts and not workflow_timed_out
+                                and not isinstance(exc, DeliveryError))
                 if (
                         not should_retry
                         and not workflow_timed_out

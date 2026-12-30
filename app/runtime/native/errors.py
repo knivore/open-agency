@@ -41,5 +41,13 @@ class ToolExecutionError(NativeRuntimeError):
     """Raised when tool execution fails."""
 
 
+class DeliveryError(ToolExecutionError):
+    """A partial or ambiguous Discord post must not trigger a task replay."""
+
+
+class DeliveryAuthorizationError(DeliveryError):
+    """Retrying the same bound credential cannot resolve an HTTP 401."""
+
+
 class MaxIterationsReachedError(NativeRuntimeError):
     """Raised when the agent loop reaches its maximum iteration count."""

@@ -194,6 +194,11 @@ class ToolRegistry:
             task_attempt=task_attempt,
             workspace_fingerprint=workspace_fingerprint,
         )
+        if (tool.id == "agency.http.request" and connector_binding
+                and connector_binding.get("provider") == "discord-bot"
+                and connector_binding.get("purpose") == "workflow_delivery"):
+            from app.tools.implementations.discord_delivery import resolve_delivery_identity
+            context.discord_identity = await resolve_delivery_identity(context, arguments)
         if getattr(executor, "async_execution", False):
             return await executor.aexecute(tool, arguments, context)
         return executor.execute(tool, arguments, context)

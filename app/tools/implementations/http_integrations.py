@@ -13,6 +13,7 @@ from app.core.outbound_http import validate_outbound_http_url
 from app.core.tls import onecli_tls_verify
 from app.core.onecli_http import ONECLI_BLOCKED_HEADER_NAMES, ONECLI_BLOCKED_QUERY_PARAM_NAMES
 from app.integrations.onecli import build_onecli_proxy_url
+from app.tools.implementations.discord_delivery import delivery_parts, send_parts, split_content
 from app.tools.input_mapping import convert_str_to_dict
 
 ONECLI_CORRELATION_HEADER_NAMES = {
@@ -110,7 +111,11 @@ def execute_custom_api(
         {**(query_params or {}), **(kwargs.get("query_params") or {})},
         interpolation_context,
     )
-    resolved_body = _interpolate_http_value(_coerce_json_body(body), interpolation_context)
+    identity = getattr(tool_context, "discord_identity", None)
+    # A lesson may itself contain literal connector placeholders or source code.
+    resolved_body = _coerce_json_body(body)
+    if not identity:
+        resolved_body = _interpolate_http_value(resolved_body, interpolation_context)
 
     settings = get_settings()
     resolved_credential_mode = str(credential_mode or "").strip().lower()
@@ -124,6 +129,8 @@ def execute_custom_api(
             if settings.onecli_allow_global_agent_token_fallback
             else None
         )
+        if identity:
+            fallback_secret_ref = identity["agent_token_secret_ref"]
         onecli_metadata = _onecli_http_metadata(
             url=resolved_url,
             gateway_url=settings.onecli_gateway_url,
@@ -131,7 +138,7 @@ def execute_custom_api(
             tool_context=tool_context,
             correlation_id=f"onecli-http:{uuid4()}",
             agent_identity={
-                "mapping": "development_global_fallback" if fallback_secret_ref else "none",
+                "mapping": identity["source"] if identity else ("development_global_fallback" if fallback_secret_ref else "none"),
                 "agent_token_secret_ref_configured": bool(fallback_secret_ref),
             },
         )
@@ -173,16 +180,10 @@ def execute_custom_api(
     # the most actionable denial, but validate the destination before any I/O.
     validate_outbound_http_url(resolved_url, allowed_hosts=settings.parsed_tool_http_allowed_hosts)
 
-    # Discord rejects message content over 2,000 characters. Models can
-    # occasionally miscount escaped JSON content, so split the exact content
-    # at the transport boundary for the channel-message endpoint. This keeps
-    # delivery lossless while preserving the normal one-call behavior for all
-    # other HTTP APIs.
-    discord_chunks = _discord_message_chunks(resolved_url, resolved_method, resolved_body)
-    responses = []
+    delivery_receipt = {}
     try:
-        for request_body in discord_chunks or [resolved_body]:
-            response = requests.request(
+        def send(request_body):
+            return requests.request(
                 method=resolved_method,
                 url=resolved_url,
                 headers=resolved_headers,
@@ -194,9 +195,16 @@ def execute_custom_api(
                 allow_redirects=False,
                 timeout=30,
             )
-            responses.append(response)
-            if response.status_code >= 400:
-                break
+        if identity:
+            response, delivery_receipt = send_parts(delivery_parts(resolved_body, tool_context), send)
+        else:
+            discord_chunks = _discord_message_chunks(resolved_url, resolved_method, resolved_body)
+            for request_body in discord_chunks or [resolved_body]:
+                response = send(request_body)
+                if response.status_code >= 400:
+                    break
+            if discord_chunks and response.status_code < 400:
+                delivery_receipt["discord_chunks_sent"] = len(discord_chunks)
     except Exception as exc:
         if onecli_metadata is not None and emit_onecli_events:
             fail_closed = resolved_credential_mode == "onecli" and settings.app_env == "production"
@@ -208,22 +216,36 @@ def execute_custom_api(
             )
         raise
 
-    response = responses[-1]
+    if identity and response is None:
+        if emit_onecli_events:
+            _publish_onecli_http_event(
+                lifecycle_type="onecli.http.request.failed",
+                verdict="deny" if settings.app_env == "production" else "warn",
+                onecli_metadata=onecli_metadata,
+                extra={"error_type": "DiscordReceiptUnavailable", "fail_closed": settings.app_env == "production"},
+            )
+        return {"status_code": None, "response": {"message": "Discord delivery unconfirmed"},
+                "credential_mode": "onecli", "onecli": onecli_metadata, **delivery_receipt}
+
     content_type = response.headers.get("Content-Type", "")
-    payload = response.json() if "application/json" in content_type else response.text
-    result = {"status_code": response.status_code, "response": payload}
-    if discord_chunks and response.status_code < 400:
-        result["discord_chunks_sent"] = len(responses)
+    try:
+        payload = response.json() if "application/json" in content_type else response.text
+    except ValueError:
+        if not identity:
+            raise
+        # An invalid gateway error body must not discard earlier Discord receipts.
+        payload = {"message": "Unreadable Discord response"}
+    result = {"status_code": response.status_code, "response": payload, **delivery_receipt}
     if onecli_metadata is not None:
         if emit_onecli_events:
-            lifecycle_type = (
-                "onecli.http.request.rate_limited"
-                if response.status_code == 429
-                else "onecli.http.request.completed"
-            )
+            lifecycle_type = "onecli.http.request.completed"
+            if response.status_code == 429:
+                lifecycle_type = "onecli.http.request.rate_limited"
+            elif identity and not 200 <= response.status_code < 300:
+                lifecycle_type = "onecli.http.request.failed"
             _publish_onecli_http_event(
                 lifecycle_type=lifecycle_type,
-                verdict="warn" if response.status_code == 429 else "ok",
+                verdict="ok" if lifecycle_type == "onecli.http.request.completed" else "warn",
                 onecli_metadata=onecli_metadata,
                 extra={"status_code": response.status_code},
             )
@@ -242,11 +264,10 @@ def _discord_message_chunks(url: str, method: str, body: Any) -> list[dict[str, 
         or not isinstance(body, dict)
         or set(body) != {"content"}
         or not isinstance(body.get("content"), str)
-        or len(body["content"]) <= 2000
+        or len(body["content"].encode("utf-16-le")) <= 2 * 2000
     ):
         return None
-    content = body["content"]
-    return [{"content": content[index:index + 1900]} for index in range(0, len(content), 1900)]
+    return [{"content": part} for part in split_content(body["content"], 1900)]
 
 
 def _reject_onecli_direct_credentials(

@@ -1061,6 +1061,38 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.output_payload["final_output"]["status"], "sent")
         self.assertIn("voice media is missing", result.error)
 
+    async def test_required_discord_delivery_stops_batch_and_retries_on_unauthorized_receipt(self):
+        await self._assert_discord_failure({"status_code": 401, "credential_mode": "onecli"})
+
+    async def test_partial_discord_delivery_is_not_reported_as_success_or_replayed(self):
+        await self._assert_discord_failure({"status_code": 503, "discord_chunks_sent": 1, "discord_chunks_total": 3})
+
+    async def _assert_discord_failure(self, receipt):
+        calls = [ModelToolCall(str(i), "send_http_request", {
+            "method": "POST", "url": "https://discord.com/api/v10/channels/123/messages",
+            "credential_mode": "onecli", "body": '{"content":"example"}',
+        }) for i in range(2)]
+        client = ScriptedModelClient(self.profile, None, [ModelResponse(content="", tool_calls=calls), "sent"])
+        self.model_registry.register("fake", lambda profile, env: client)
+        http = self.engine.agent_executor.tool_executor
+        from app.tools.cli_discovery import list_builtin_tool_definitions
+
+        tool = next(t for t in list_builtin_tool_definitions() if t.id == "agency.http.request")
+        workflow = self._workflow(tool=tool)
+        task = workflow.task_definitions[0]
+        task.metadata["required_tool_ids"] = [tool.id]
+        task.max_retries = 1
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+        with patch.object(http, "execute", new=AsyncMock(return_value=receipt)) as deliver:
+            result = await self.runtime_registry.start_execution(execution.id)
+        self.assertEqual(deliver.await_count, 1)
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(result.status.value, "failed")
+        self.assertIn(str(receipt["status_code"]), str(result.error))
+        if "discord_chunks_sent" in receipt:
+            self.assertIn("1/3", str(result.error))
+
     async def test_required_delivery_tool_cannot_be_replaced_by_model_claim(self):
         client = ScriptedModelClient(
             self.profile,

@@ -29,6 +29,10 @@ services:
     command: [ "sh", "/workspace/open-agency/docker/backend/entrypoint.sh" ]
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Optional host-only OneCLI proxy tokens for workflow-specific env:// mappings.
+    env_file:
+      - path: ${AGENCY_ONECLI_WORKFLOW_ENV_FILE:-/run/secrets/agency-onecli-workflows.env}
+        required: false
     environment:
       APP_ENV: development
       AGENCY_MODULE_DB: /app/data/modules/packages.sqlite3

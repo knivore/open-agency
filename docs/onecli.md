@@ -313,6 +313,24 @@ back to Agency records:
 These headers contain only IDs. They do not include OneCLI tokens, secret refs, upstream credentials, prompts, or
 payload content.
 
+## Discord workflow delivery
+
+For a saved `discord-bot` binding with purpose `workflow_delivery`, choose a OneCLI agent limited to
+the bound bot and map it to the workflow owner and workflow ID. Keep the Discord bot token in OneCLI.
+The agent's proxy token is a separate credential. For local Compose, set
+`AGENCY_ONECLI_WORKFLOW_ENV_FILE` to an absolute path outside the checkout that only the operator can read.
+In that file, give each workflow its own variable holding the corresponding OneCLI proxy token.
+For example, a variable named `ONECLI_WORKFLOW_NEWS_PROXY` uses the mapping reference
+`env://ONECLI_WORKFLOW_NEWS_PROXY`. Recreate the backend after changing that file.
+Keep global fallback disabled. Include `discord.com` in `TOOL_HTTP_ALLOWED_HOSTS`.
+
+Use `agency.http.request` with OneCLI, POST, and the saved HTTPS channel messages endpoint.
+Pass the complete text in `body.content`. The native tool splits long messages at up to 1,600 UTF-16
+units per post and disables mentions. Compare `discord_chunks_sent` with `discord_chunks_total` and
+check `discord_message_ids` in order. For a 401, check the workflow mapping, server variable and
+OneCLI credential assignment. If a response was lost or only part of a message arrived, check
+the channel before retrying to avoid resending earlier parts.
+
 ## Operator Investigation Runbook
 
 Use the Agency runtime events and OneCLI gateway logs together. Start from the Agency `correlation_id` when available;

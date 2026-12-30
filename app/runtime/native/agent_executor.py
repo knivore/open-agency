@@ -31,6 +31,7 @@ from app.domain import (
     TokenBudgetStatus,
     WorkflowDefinition,
 )
+from app.integrations.discord import is_discord_post
 from app.llm.base import BaseModelClient, ModelMessage, ModelToolCall
 from app.llm.fallback import FallbackModelClient, ModelFallbackExhaustedError
 from app.runtime.governance.budgets import resolve_token_budget_policy
@@ -44,6 +45,8 @@ from app.runtime.governance.recorder import (
 from app.runtime.governance.token_usage import normalize_token_usage
 from app.runtime.native.dependency_evidence import dependency_output_schema
 from app.runtime.native.errors import (
+    DeliveryAuthorizationError,
+    DeliveryError,
     ExecutionCancelledError,
     ExecutionPausedError,
     MaxIterationsReachedError,
@@ -225,6 +228,23 @@ def _model_message_from_payload(payload: dict[str, Any]) -> ModelMessage:
         ],
         metadata=dict(payload.get("metadata") or {}),
     )
+
+
+def _check_delivery_receipt(arguments: dict, result: Any) -> None:
+    """Stop the batch before a retry can replay confirmed or ambiguous posts."""
+    if not isinstance(result, dict):
+        return
+    status = result.get("status_code")
+    total = result.get("discord_chunks_total")
+    sent = result.get("discord_chunks_sent", 0)
+    progress = f" {sent}/{total} messages confirmed." if total else ""
+    if status == 401 and (total or is_discord_post(arguments)):
+        raise DeliveryAuthorizationError(
+            f"Discord delivery failed (HTTP 401).{progress} Check the bound OneCLI bot credential before retrying."
+        )
+    if total and sent != total:
+        reason = f"HTTP {status}" if status else "unconfirmed response"
+        raise DeliveryError(f"Discord delivery failed ({reason}).{progress} Check the channel before retrying.")
 
 
 def _tool_requirement_prompt(task: TaskDefinition, *, satisfied: bool = False) -> str:
@@ -1368,6 +1388,8 @@ class AgentExecutor:
             )
             tool_id = resolved_tool.id if resolved_tool is not None else tool_call.name
             state.task_tool_results.setdefault(task.id, []).append({"tool_id": tool_id, "result": tool_result})
+            if tool_id == "agency.http.request" and tool_id in required_tool_ids(task):
+                _check_delivery_receipt(execution_arguments, tool_result)
             read_result = terminal_read_for_model(task, tool_id, tool_result, execution.input_payload)
             model_result = read_result if read_result is not None else browser_result_for_model(
                 tool_result, history=messages, tool_name=tool_call.name)
