@@ -123,6 +123,11 @@ def create_models_router(context: Optional[ApiContext] = None) -> APIRouter:
                                 detail=f"Model Provider '{provider_id}' not found")
         return result
 
+    @router.get("/model-providers/codex/cli-models", summary="List Codex CLI models before connection setup")
+    async def list_codex_cli_models(request: Request):
+        await resolve_current_user_if_present(request, context, required_scopes=["models:read"])
+        return await service.list_codex_cli_models()
+
     @router.get("/model-providers/{provider_id}/models", summary="List Model Provider Models")
     async def list_model_provider_models(provider_id: str, request: Request):
         await resolve_current_user_if_present(request, context, required_scopes=["models:read"])

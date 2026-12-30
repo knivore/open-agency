@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.core.outbound_http import validate_model_provider_url
 from app.domain import MainAgentProfile, ModelProfileDefinition, ModelProviderDefinition, ModelProviderType
 from app.llm.ollama import resolve_ollama_base_url
+from app.llm.model_availability import check_model, codex_catalog
 
 CURATED_MODEL_OPTIONS: dict[str, list[dict[str, str]]] = {
     "openai": [
@@ -445,7 +446,29 @@ class ModelCatalogService:
         return {
             "target_type": "model_profile",
             "target_id": profile.id,
-            **await self._health_payload(profile),
+            **await self._profile_health(profile),
+        }
+
+    async def _profile_health(self, profile: ModelProfileDefinition) -> dict[str, Any]:
+        # A healthy CLI installation doesn't imply access to the selected model.
+        health = await self._health_payload(profile)
+        if health["ok"]:
+            primary = profile.model_copy(update={"fallback_strategy": "disabled"})
+            result = await check_model(self.context.llm_provider_registry.resolve(primary))
+            health["model_availability"] = result.status
+            if result.reason:
+                health.update(ok=False, error=result.reason)
+                health["health"].update(ok=False, error=result.reason)
+        return health
+
+    async def list_codex_cli_models(self) -> dict[str, Any]:
+        # A new connection has no provider ID yet. Both pickers should offer
+        # exactly the same account-visible IDs as the desk probe.
+        catalog = await codex_catalog()
+        return {
+            "source": "live" if catalog.models is not None else "unverified",
+            "models": [{"id": slug, "name": slug} for slug in catalog.models or ()],
+            "error": catalog.error or ("Could not verify the Codex catalog." if catalog.models is None else None),
         }
 
     async def list_model_provider_models(self, provider_id: str) -> dict[str, Any] | None:
@@ -455,6 +478,13 @@ class ModelCatalogService:
         provider_type = self._provider_type(provider)
         family = self._provider_family(provider)
         try:
+            if provider_type == ModelProviderType.OPENAI_CODEX.value:
+                # The CLI's account and the public API can have different model lists.
+                config = self._provider_auth_profile(provider)
+                if config.get("auth_mode") != "api" and not (
+                    config.get("api_key") or config.get("apiKey") or os.getenv("OPENAI_API_KEY")
+                ):
+                    return self._model_response(provider, **await self.list_codex_cli_models())
             if provider_type == ModelProviderType.OLLAMA.value:
                 return await self._list_ollama_models(provider)
             if provider_type == ModelProviderType.GOOGLE.value:

@@ -103,6 +103,29 @@ class OllamaModelClient:
         self.base_url = resolve_ollama_base_url(profile.base_url or env_config.ollama_base_url)
         self.timeout_seconds = self._timeout_seconds()
 
+    async def local_model_capabilities(self) -> set[str] | None:
+        """Ask the configured local server for metadata only, without loading the model."""
+        if not self.local_inference_configured:
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=1.5, trust_env=False) as client:
+                result = await client.post(self.base_url.rstrip("/") + "/api/show", json={"model": self.profile.model})
+                if result.status_code == 404:
+                    # Older installations may lack the show API. Only an explicit
+                    # missing model response is evidence of an unavailable tag.
+                    body = result.json()
+                    if isinstance(body, dict) and "not found" in str(body.get("error", "")).lower():
+                        return set()
+                body = result.raise_for_status().json()
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            raise
+        except (httpx.HTTPError, ValueError):
+            return None
+        flags = body.get("capabilities") if isinstance(body, dict) else None
+        if not isinstance(flags, list) or not flags or not all(isinstance(flag, str) for flag in flags):
+            return None
+        return set(flags)
+
     @property
     def local_vision_configured(self) -> bool:
         return self.profile.supports_vision and self.local_inference_configured

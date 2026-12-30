@@ -77,6 +77,15 @@ class ModelHealthApiTests(unittest.TestCase):
 
         return asyncio.run(awaitable)
 
+    def test_codex_picker_before_connection(self):
+        from unittest.mock import patch
+        from app.llm.model_availability import CodexCatalog
+
+        with patch("app.services.models.codex_catalog", return_value=CodexCatalog(("current",))):
+            response = self.client.get("/model-providers/codex/cli-models", headers=self.owner_headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["models"], [{"id": "current", "name": "current"}])
+
     def test_model_provider_health_endpoint(self) -> None:
         self._run(
             self.context.model_provider_repo.create(

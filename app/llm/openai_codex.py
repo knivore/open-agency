@@ -567,6 +567,9 @@ class OpenAICodexModelClient(OpenAIChatRequests):
                 # CLI diagnostics may echo the entire prompt. Never persist that
                 # content as a chat error or repeat it in the next model request.
                 diagnostics = (completed.stderr or completed.stdout or "")[-4096:]
+                if "model_not_in_accessible_catalog" in diagnostics:
+                    raise RuntimeError("Codex rejected this model for the signed-in account. "
+                                       "Choose a model from the current Codex catalog.")
                 if "input_too_large" in diagnostics or "Input exceeds the maximum length" in diagnostics:
                     raise RuntimeError(
                         "Codex request input is too large. Start a new conversation or compact this one before retrying.")
