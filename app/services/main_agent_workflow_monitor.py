@@ -108,6 +108,8 @@ GOVERNANCE_EVENT_TYPES = {
     ExecutionEventType.TOOL_CALL_FAILED,
 }
 
+CONTEXT_REPLAN_CATEGORIES = {"context_critical", "context_overflow"}
+
 STEERING_ACTION_BY_FINDING_CATEGORY = {
     "stale_execution": "repair_stale_execution",
     "token_budget_exceeded": "request_replan",
@@ -3191,6 +3193,16 @@ class MainAgentWorkflowMonitorService:
             return None
         requires_human_approval = self._steering_action_requires_human_approval(action, controls)
         delegated_hitl = controls["delegate_hitl_to_main_agent"] and action == "request_human_review"
+        if (finding.category in CONTEXT_REPLAN_CATEGORIES and action == "request_replan"
+                and self._workflow_allows_steering_approval_requests(workflow)):
+            # Keep each finding, but suppress repeat interventions before creating
+            # a pending intervention, an inbox message or an external notification.
+            inbox = await self._monitor_approval_conversation_id(workflow)
+            if inbox:
+                key = self._context_replan_key(workflow, finding.evidence, finding.execution_id)
+                if await self.context.conversation_approval_repo.has_pending_monitor_request(inbox, key):
+                    self.context.runtime_operations.increment("main_agent_monitor.context_replans_coalesced")
+                    return None
         decision = SupervisorSteeringDecision(
             execution_id=finding.execution_id,
             workflow_id=finding.workflow_id,
@@ -4997,8 +5009,17 @@ class MainAgentWorkflowMonitorService:
         conversation = await self.context.conversation_repo.get(conversation_id)
         if conversation is None:
             return None
-        steering_noise_key = self._steering_noise_key(workflow.id, steering_request)
-        existing_approval = await self._pending_monitor_approval_for_noise_key(
+        context_replan = (
+            steering_request.get("category") in CONTEXT_REPLAN_CATEGORIES
+            and steering_request.get("recommended_action") == "request_replan"
+        )
+        if context_replan:
+            steering_noise_key = self._context_replan_key(
+                workflow, steering_request.get("evidence") or {}, steering_request["execution_id"],
+            )
+        else:
+            steering_noise_key = self._steering_noise_key(workflow.id, steering_request)
+        existing_approval = None if context_replan else await self._pending_monitor_approval_for_noise_key(
             workflow.id,
             steering_noise_key,
             proposal_kind="supervisor_steering",
@@ -5081,7 +5102,13 @@ class MainAgentWorkflowMonitorService:
                 "operator_parameter_schema": operator_parameter_schema,
             },
         )
-        created = await self.context.conversation_approval_repo.create(approval)
+        repo = self.context.conversation_approval_repo
+        if context_replan:
+            created = await repo.create_monitor_request_once(approval)
+            if created is None:
+                return None
+        else:
+            created = await repo.create(approval)
         approval_message = await self._create_monitor_conversation_message(
             ConversationMessage(
                 conversation_id=conversation_id,
@@ -5133,6 +5160,28 @@ class MainAgentWorkflowMonitorService:
             recommended_action=action,
         )
         return created
+
+    def _context_replan_key(
+            self, workflow: WorkflowDefinition, evidence: dict[str, Any], execution_id: str,
+    ) -> str:
+        # Critical and overflow samples propose the same replan. Their exact token
+        # counts and event IDs belong to the findings, not the review identity.
+        payload = evidence.get("payload")
+        payload = payload if isinstance(payload, dict) else {}
+        metrics = evidence.get("metrics")
+        metrics = metrics if isinstance(metrics, dict) else {}
+        mutable = MainAgentPolicyService(self.context, settings=self._settings()).workflow_is_mutable(workflow)
+        scope = (
+            workflow.id, workflow.versioning.revision,
+            # Read-only workflows can only record guidance on the originating run.
+            None if mutable else execution_id,
+            evidence.get("task_id") or payload.get("task_id") or payload.get("step_id"),
+            evidence.get("agent_id") or payload.get("agent_id") or payload.get("subagent_id") or payload.get("sub_agent_id"),
+            payload.get("model_profile_id") or metrics.get("model_profile_id"),
+            payload.get("context_window") or metrics.get("context_window"),
+            payload.get("call_kind"),
+        )
+        return "context-replan:" + json.dumps(scope, separators=(",", ":"))
 
     def _steering_noise_key(self, workflow_id: str, steering_request: dict[str, Any]) -> str:
         return ":".join(

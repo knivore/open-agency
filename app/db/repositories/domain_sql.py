@@ -1127,6 +1127,35 @@ class SQLConversationApprovalRequestRepository(SQLDomainRepositoryBase):
         merged.update(patch)
         return await self.save(ApprovalRequest.model_validate(merged))
 
+    @staticmethod
+    def _pending_monitor_request(conversation_id: str, key: str):
+        row = ConversationApprovalRequestORM
+        return select(row.id).where(
+            row.conversation_id == conversation_id,
+            row.status == "pending",
+            row.metadata_json["source"].as_string() == "main_agent_monitor",
+            row.metadata_json["proposal_noise_key"].as_string() == key,
+        ).limit(1)
+
+    async def has_pending_monitor_request(self, conversation_id: str, key: str) -> bool:
+        async with self.session_factory() as session:
+            return await session.scalar(self._pending_monitor_request(conversation_id, key)) is not None
+
+    async def create_monitor_request_once(self, item: ApprovalRequest) -> ApprovalRequest | None:
+        # Two workers may observe the same warning before either saves a review.
+        # Serialize only the final check and insert for this inbox, never delivery.
+        async with self.session_factory() as session:
+            inbox = await session.scalar(select(ConversationORM.id).where(
+                ConversationORM.id == item.conversation_id,
+            ).with_for_update())
+            if inbox is None or await session.scalar(self._pending_monitor_request(
+                    inbox, item.metadata["proposal_noise_key"],
+            )) is not None:
+                return None
+            entity = self._to_orm(item)
+            session.add(entity)
+            return self._to_domain(await self._commit_and_refresh(session, entity))
+
     async def resolve_pending(
             self, approval_id: str, patch: dict[str, Any], *, stop_marker_id: str | None = None,
     ) -> ApprovalRequest | None:

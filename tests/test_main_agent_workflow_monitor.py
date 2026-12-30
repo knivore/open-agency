@@ -1602,6 +1602,136 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pending[0]["status"], "pending_approval")
         self.assertEqual(pending[0]["approval_request_id"], approval["id"])
 
+    async def _context_monitor_fixture(self) -> WorkflowDefinition:
+        await self._save_monitor_approval_context()
+        workflow = self._workflow("context-review", {
+            "visible_to_main_agent": True,
+            "mutable_by_main_agent": True,
+            "main_agent_monitoring": {
+                "allowed_steering_actions": ["request_replan"],
+                "approval_conversation_id": "conversation-monitor-approval",
+            },
+        })
+        await self.context.workflow_repo.create(workflow)
+        for run in ("first", "second"):
+            await self._save_execution(
+                execution_id=run, workflow_id=workflow.id, status=ExecutionStatus.RUNNING, age_seconds=20,
+            )
+        return workflow
+
+    async def _context_sample(self, run: str, tokens: int, **extra) -> None:
+        await self.context.execution_store.save_event(ExecutionEvent(
+            execution_id=run, workflow_id="context-review",
+            event_type=ExecutionEventType.CONTEXT_HEALTH_RECORDED,
+            payload_json={
+                "status": "critical" if tokens < 12000 else "overflow",
+                "estimated_total_context_tokens": tokens, "context_window": 12000,
+                "model_profile_id": "news", **extra,
+            },
+        ))
+
+    async def test_context_replan_coalesces_samples_and_recurring_runs_without_losing_findings(self) -> None:
+        await self._context_monitor_fixture()
+        await self._context_sample("first", 11000)
+        await self._context_sample("first", 12810)
+        await self._context_sample("first", 14123)
+        result = await MainAgentWorkflowMonitorService(self.context, settings=self.settings).run_once()
+        self.assertEqual(result["approval_request_count"], 1)
+        self.assertEqual(result["steering_request_count"], 1)
+        events = await self.context.execution_store.list_events("first")
+        self.assertEqual(sum(e.event_type == ExecutionEventType.MONITOR_FINDING_CREATED for e in events), 3)
+        # The second run and a fresh monitor instance must see the same open decision.
+        await self._context_sample("second", 16234)
+        again = await MainAgentWorkflowMonitorService(self.context, settings=self.settings).run_once()
+        self.assertEqual(again["approval_request_count"], 0)
+        self.assertEqual(again["steering_request_count"], 0)
+        messages = await self.context.conversation_message_repo.list_by_conversation("conversation-monitor-approval")
+        self.assertEqual(sum(m.message_type == ConversationMessageType.APPROVAL_REQUEST for m in messages), 1)
+        first = await self.context.execution_store.get_execution("first")
+        self.assertEqual(len(first.metadata["runtime_governance"]["supervision"]["pending_requests"]), 1)
+
+    async def test_context_replan_keeps_different_models_targets_and_revisions_separate(self) -> None:
+        workflow = await self._context_monitor_fixture()
+        monitor = MainAgentWorkflowMonitorService(self.context, settings=self.settings)
+        await self._context_sample("first", 13000)
+        await self._context_sample("first", 13000, model_profile_id="other")
+        await self._context_sample("first", 13000, task_id="specific")
+        result = await monitor.run_once()
+        self.assertEqual(result["approval_request_count"], 3)
+        workflow.versioning.revision += 1
+        await self.context.workflow_repo.save(workflow)
+        await self._context_sample("second", 13000)
+        self.assertEqual((await monitor.run_once())["approval_request_count"], 1)
+
+    async def test_context_replan_can_be_requested_after_a_decision(self) -> None:
+        await self._context_monitor_fixture()
+        monitor = MainAgentWorkflowMonitorService(self.context, settings=self.settings)
+        await self._context_sample("first", 13000)
+        request = (await monitor.run_once())["approval_requests"][0]
+        await ConversationService(self.context).reject_request(request["id"], actor_user_id="user-1", reason="Later")
+        await self._context_sample("second", 13000)
+        fresh = (await monitor.run_once())["approval_requests"]
+        self.assertEqual(len(fresh), 1)
+        self.assertNotEqual(fresh[0]["id"], request["id"])
+
+    async def test_monitor_retires_only_obsolete_system_workflow_updates(self) -> None:
+        template = await self._system_monitor_request()
+        repo = self.context.conversation_approval_repo
+        workflow = await self.context.workflow_repo.get(template.target_id)
+        workflow.versioning.revision = 2
+        await self.context.workflow_repo.save(workflow)
+        for name, revision, inbox, source in (
+            ("obsolete", 1, template.conversation_id, "main_agent_monitor"),
+            ("current", 2, template.conversation_id, "main_agent_monitor"),
+            ("unknown", None, template.conversation_id, "main_agent_monitor"),
+            ("other-source", 1, template.conversation_id, "workflow_service"),
+            ("private", 1, "conversation-monitor-approval", "main_agent_monitor"),
+        ):
+            await repo.create(template.model_copy(update={
+                "id": name, "conversation_id": inbox, "approval_type": ApprovalType.WORKFLOW_UPDATE,
+                "metadata": {"source": source, "action": "workflow_update"},
+                "proposed_payload": {"workflow_id": workflow.id, "current_revision": revision},
+            }))
+        monitor = MainAgentWorkflowMonitorService(self.context, settings=self.settings)
+        await monitor.run_once()
+        obsolete = await repo.get("obsolete")
+        self.assertEqual(obsolete.status.value, "cancelled")
+        self.assertIsNone(obsolete.approved_by_user_id)
+        self.assertIn("revision 2", obsolete.decision_reason)
+        await monitor.run_once()
+        self.assertEqual((await repo.get("obsolete")).updated_at, obsolete.updated_at)
+        for key in ("current", "unknown", "other-source", "private", template.id):
+            self.assertEqual((await repo.get(key)).status.value, "pending")
+
+    async def test_context_replan_sql_guard_is_inbox_scoped_and_releases_after_decision(self) -> None:
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+        from app.db.models import ConversationApprovalRequestORM, ConversationORM
+        from app.db.repositories.domain_sql import SQLConversationApprovalRequestRepository, SQLConversationRepository
+
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            for table in (ConversationORM.__table__, ConversationApprovalRequestORM.__table__):
+                await conn.run_sync(table.create)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        self.context.conversation_repo = SQLConversationRepository(factory)
+        repo = SQLConversationApprovalRequestRepository(factory)
+        self.context.conversation_approval_repo = repo
+        await self._context_monitor_fixture()
+        await self._context_sample("first", 13000)
+        await self._context_sample("first", 14000)
+        result = await MainAgentWorkflowMonitorService(self.context, settings=self.settings).run_once()
+        self.assertEqual(result["approval_request_count"], 1)
+        item = await repo.get(result["approval_requests"][0]["id"])
+        duplicate = item.model_copy(update={"id": "another-worker"})
+        other_worker = SQLConversationApprovalRequestRepository(factory)
+        self.assertIsNone(await other_worker.create_monitor_request_once(duplicate))
+        await self.context.conversation_repo.create(Conversation(id="other-inbox"))
+        other = item.model_copy(update={"id": "separate", "conversation_id": "other-inbox"})
+        self.assertIsNotNone(await other_worker.create_monitor_request_once(other))
+        await repo.resolve_pending(item.id, {"status": "rejected"})
+        self.assertIsNotNone(await other_worker.create_monitor_request_once(duplicate))
+
     async def _system_monitor_request(self) -> ApprovalRequest:
         await self._save_monitor_approval_context()
         inbox = await MainAgentSetupService(self.context)._ensure_monitor_conversation(

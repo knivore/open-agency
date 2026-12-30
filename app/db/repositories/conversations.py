@@ -147,6 +147,19 @@ class InMemoryConversationApprovalRequestRepository(InMemoryCatalogRepository[Ap
         super().__init__(ApprovalRequest)
         self.messages = messages
 
+    async def has_pending_monitor_request(self, conversation_id: str, key: str) -> bool:
+        return any(
+            row["conversation_id"] == conversation_id and row["status"] == "pending"
+            and row["metadata"].get("source") == "main_agent_monitor"
+            and row["metadata"].get("proposal_noise_key") == key
+            for row in self._items.values()
+        )
+
+    async def create_monitor_request_once(self, item: ApprovalRequest) -> ApprovalRequest | None:
+        if await self.has_pending_monitor_request(item.conversation_id, item.metadata["proposal_noise_key"]):
+            return None
+        return await self.create(item)
+
     async def resolve_pending(
             self, approval_id: str, patch: dict, *, stop_marker_id: str | None = None,
     ) -> ApprovalRequest | None:
