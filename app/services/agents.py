@@ -13,6 +13,9 @@ class AgentService:
 
     context: ApiContext
 
-    async def list_agent_executions(self, agent_id: str) -> dict[str, list[dict]]:
+    async def list_agent_executions(self, agent_id: str, *, user=None) -> dict[str, list[dict]]:
         items = await self.context.execution_store.list_executions_by_agent(agent_id)
-        return {"items": [item.model_dump(mode="json") for item in items]}
+        # Match /executions visibility. A shared catalog agent does not make
+        # someone else's assignment or its result readable.
+        return {"items": [item.model_dump(mode="json") for item in items
+                          if user is None or "admin" in user.roles or item.created_by == user.id]}

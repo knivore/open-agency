@@ -687,7 +687,11 @@ class ExecutionService:
         if execution is None:
             return {"workflow_logs": [], "agent_logs": []}
 
-        workflow = await self.context.workflow_repo.get(execution.workflow_id)
+        if execution.workflow_id is None and execution.trigger_type == "desk_task":
+            from app.runtime.workflow_snapshot import resolve_execution_workflow
+            workflow = await resolve_execution_workflow(self.context.workflow_repo, execution)
+        else:
+            workflow = await self.context.workflow_repo.get(execution.workflow_id)
         agent_name_by_id = {
             agent.id: agent.name
             for agent in (workflow.agent_definitions if workflow else [])

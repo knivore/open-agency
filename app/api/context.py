@@ -19,6 +19,7 @@ from typing import Any
 
 from app.conversation_streaming import ConversationEventBroker
 from app.core.config import get_settings
+from app.db.repositories.agent_chat import InMemoryAgentChatRepository, SQLAgentChatRepository
 from app.db.repositories.goal_observations import InMemoryGoalRepository
 from app.db.repositories import (
     InMemoryAgentCatalogRepository,
@@ -191,6 +192,7 @@ class ApiContext:
     database_health_checks_enabled: bool = True
     workflow_webhook_repo: object | None = None
     workflow_review_repo: object | None = None
+    agent_chat_repo: object | None = None
 
     async def ensure_runtime_adapter_seed_data(self) -> None:
         """Ensure built-in runtime adapter records are present in the configured repository."""
@@ -600,6 +602,7 @@ def get_default_api_context() -> ApiContext:
         runtime_operations=runtime_operations,
     )
     context = ApiContext(
+        agent_chat_repo=SQLAgentChatRepository(session_factory),
         workflow_review_repo=(SQLWorkflowReviewRepository(workflow_repo.session_factory) if hasattr(workflow_repo,
                                                                                                     "session_factory") else InMemoryWorkflowReviewRepository()),
         agent_repo=agent_repo,
@@ -803,6 +806,7 @@ def create_test_api_context() -> ApiContext:
         runtime_operations=runtime_operations,
     )
     context = ApiContext(
+        agent_chat_repo=InMemoryAgentChatRepository(execution_store),
         workflow_review_repo=(SQLWorkflowReviewRepository(workflow_repo.session_factory) if hasattr(workflow_repo,
                                                                                                     "session_factory") else InMemoryWorkflowReviewRepository()),
         agent_repo=agent_repo,
@@ -983,6 +987,7 @@ def create_database_test_api_context() -> ApiContext:
         runtime_operations=runtime_operations,
     )
     context = ApiContext(
+        agent_chat_repo=SQLAgentChatRepository(session_factory),
         workflow_review_repo=(SQLWorkflowReviewRepository(workflow_repo.session_factory) if hasattr(workflow_repo,
                                                                                                     "session_factory") else InMemoryWorkflowReviewRepository()),
         agent_repo=agent_repo,

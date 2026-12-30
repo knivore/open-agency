@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import ValidationError
 from typing import Optional
 
@@ -10,6 +10,8 @@ from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import resolve_current_user, resolve_current_user_if_present
 from app.core.config import get_settings
 from app.domain import AgentDefinition
+from app.services.agent_chat import AgentChatRequest, ChatUnavailable, agent_history, agent_reply
+from app.services.agent_tasks import AssignmentConflict, DeskTaskRequest, assign_desk_task
 from app.services.agent_markdown_import import (
     AgentImportBatchCommitRequest,
     AgentImportBatchPreviewRequest,
@@ -140,10 +142,69 @@ def create_agents_router(context: Optional[ApiContext] = None) -> APIRouter:
     )
     router.include_router(crud_router)
 
+    async def chat_user(request: Request, workflow_id: str | None, *, write: bool = False):
+        # A follow-up prompt can reference earlier replies, so sending also requires read access.
+        scopes = ["agents:read", "conversations:read"]
+        if write:
+            scopes.append("conversations:write")
+        if workflow_id:
+            scopes.append("workflows:read")
+        return await resolve_current_user(request, context, required_scopes=scopes)
+
+    def has_chat_scopes(request: Request, *scopes: str) -> bool:
+        token = getattr(request.state, "authenticated_api_token", None)
+        return token is None or set(scopes).issubset(token.scopes)
+
+    @router.get("/agents/{agent_id}/chat", summary="Read your history with one office agent")
+    async def chat_history(agent_id: str, request: Request, response: Response,
+                           workflow_id: str | None = Query(None, min_length=1, max_length=512),
+                           availability_only: bool = False,
+                           before: int | None = Query(None, gt=0, le=2147483647)):
+        user = await chat_user(request, workflow_id)
+        history = await agent_history(
+            context, user, agent_id, workflow_id, before, availability_only=availability_only,
+            include_results=has_chat_scopes(request, "executions:read"),
+        )
+        if history is None:
+            raise HTTPException(status_code=404, detail="This agent is unavailable for chat.")
+        if not has_chat_scopes(request, "workflows:run", "executions:read", "conversations:write"):
+            history["task_unavailable_reason"] = "You don’t have access to assign tasks."
+            history["task_tools"] = []
+        response.headers["Cache-Control"] = "private, no-store"
+        return history
+
+    @router.post("/agents/{agent_id}/chat", summary="Chat with one office agent")
+    async def chat(agent_id: str, payload: AgentChatRequest, request: Request):
+        user = await chat_user(request, payload.workflow_id, write=True)
+        try:
+            turn = await agent_reply(
+                context, user, agent_id, payload, include_results=has_chat_scopes(request, "executions:read"),
+            )
+        except ChatUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if turn is None:
+            raise HTTPException(status_code=404, detail="This agent is unavailable for chat.")
+        return {"agent_id": agent_id, "id": turn.id, "reply": turn.reply}
+
+    @router.post("/agents/{agent_id}/tasks", summary="Assign a desk task", status_code=202)
+    async def assign_task(agent_id: str, payload: DeskTaskRequest, request: Request):
+        user = await resolve_current_user(request, context, required_scopes=[
+            "agents:read", "conversations:read", "conversations:write", "workflows:run", "executions:read",
+        ])
+        try:
+            result = await assign_desk_task(context, user, agent_id, payload)
+        except ChatUnavailable as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except AssignmentConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail="This agent is unavailable for assignment.")
+        return result
+
     @router.get("/agents/{agent_id}/executions", summary="List Executions For Agent")
     async def list_agent_executions(agent_id: str, request: Request):
-        await resolve_current_user(request, context, required_scopes=["executions:read"])
-        return await service.list_agent_executions(agent_id)
+        user = await resolve_current_user(request, context, required_scopes=["executions:read"])
+        return await service.list_agent_executions(agent_id, user=user)
 
     return router
 

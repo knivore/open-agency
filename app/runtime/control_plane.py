@@ -244,11 +244,15 @@ class ExecutionControlPlane:
         self.emitter = ExecutionEventEmitter(execution_store)
         self.lifecycle_emitter = RuntimeLifecycleEventEmitter(self.emitter)
 
-    async def queue_start(self, execution_id: str):
+    async def queue_start(self, execution_id: str, *, created_only: bool = False):
         for _ in range(5):
             execution = await self.execution_store.get_execution(execution_id)
             if execution is None:
                 raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
+            # A duplicate desk submission must never resume a paused task or
+            # queue a running/finished task again, even after a competing claim.
+            if created_only and execution.status != ExecutionStatus.CREATED:
+                return execution
             _reject_terminal_execution_replay(execution)
             if execution.status == ExecutionStatus.CANCELLING:
                 raise ValueError(f"Execution '{execution_id}' is being cancelled")
@@ -996,9 +1000,11 @@ class ExecutionControlPlane:
                     worker_codex_cwd = settings.execution_container_workdir
                 else:
                     worker_codex_cwd = os.getenv("CODEX_CLI_CWD", settings.execution_container_workdir)
+            # Isolated workers need a runtime identity even for standalone tasks.
+            worker_workflow_id = execution.workflow_id or workflow.id
             container_env = {
                 "AGENCY_EXECUTION_ID": execution.id,
-                "AGENCY_WORKFLOW_ID": execution.workflow_id,
+                "AGENCY_WORKFLOW_ID": worker_workflow_id,
                 "AGENCY_RUNTIME_REVISION_ID": revision.id,
                 "AGENCY_RUNTIME_ADAPTER_ID": execution.runtime_adapter_id,
                 "AGENCY_WORKER_ID": f"container-worker-{execution.id}",
@@ -1040,7 +1046,7 @@ class ExecutionControlPlane:
                 **(execution.metadata if isinstance(execution.metadata, dict) else {}),
                 "worker_context": {
                     "execution_id": execution.id,
-                    "workflow_id": execution.workflow_id,
+                    "workflow_id": worker_workflow_id,
                     "goal_id": execution.goal_id,
                     "runtime_revision_id": revision.id,
                     "runtime_adapter_id": execution.runtime_adapter_id,
@@ -1056,7 +1062,7 @@ class ExecutionControlPlane:
             )
             container_spec = RuntimeContainerSpec(
                 execution_id=execution.id,
-                workflow_id=execution.workflow_id,
+                workflow_id=worker_workflow_id,
                 runtime_revision_id=revision.id,
                 image=image,
                 goal_id=execution.goal_id,
@@ -1187,7 +1193,8 @@ class ExecutionControlPlane:
         return execution
 
     async def _handle_outdated_executions(self, execution, runtime_revision_id: str):
-        if execution.replacement_of_execution_id:
+        # Unrelated standalone tasks must never replace each other.
+        if execution.replacement_of_execution_id or not execution.workflow_id:
             return execution
         active = await self.execution_store.list_active_executions()
         outdated = [

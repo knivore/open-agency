@@ -6,7 +6,7 @@ from .ambient_actions import AmbientActionAuditORM, AmbientPendingActionORM
 from .api_tokens import ApiTokenORM
 from .connector_installations import ConnectorInstallationORM
 from .conversation_approvals import ConversationApprovalRequestORM
-from .conversations import ChannelIdentityMappingORM, ConversationMessageORM, ConversationORM
+from .conversations import AgentChatTurnORM, ChannelIdentityMappingORM, ConversationMessageORM, ConversationORM
 from .credentials import CredentialORM
 from .documents import UploadedDocumentORM
 from .executions import (
@@ -47,6 +47,7 @@ from .workflows import WorkflowORM, WorkflowVersionORM
 
 __all__ = [
     "A2AAgentORM",
+    "AgentChatTurnORM",
     "AgentORM",
     "AmbientActionAuditORM",
     "AmbientPendingActionORM",

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -74,3 +74,22 @@ class ConversationMessageORM(Base):
     )
 
     conversation = relationship("ConversationORM", back_populates="messages")
+
+
+class AgentChatTurnORM(Base):
+    """One completed exchange. Embedded agent IDs are local to their workflow."""
+
+    __tablename__ = "agent_chat_turns"
+    __table_args__ = (
+        Index("ix_agent_chat_thread", "owner_id", "agent_id", "workflow_id", "id"),
+        Index("ix_agent_chat_execution", "execution_id", unique=True),
+    )
+    execution_id: Mapped[str | None] = mapped_column(String(64))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id", ondelete="CASCADE"))
+    agent_id: Mapped[str] = mapped_column(String(512))
+    workflow_id: Mapped[str | None] = mapped_column(String(512))
+    message: Mapped[str] = mapped_column(Text)
+    reply: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
