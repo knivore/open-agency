@@ -238,6 +238,14 @@ async function connectClip(clip) {
     if (ready.type !== 'ready' || ready.sample_rate_hz !== 16000 || ready.encoding !== 'pcm_s16le') {
       throw new Error('This server does not support the companion audio format.');
     }
+    if (clip.photo) {
+      if (!(ready.max_photo_bytes >= clip.photo.byteLength)) {
+        throw new RequestError('This server cannot accept the photo. Record a new task.', 413);
+      }
+      if (pendingClip !== clip || document.hidden || !device) throw new RequestError('Photo upload cancelled.', 409);
+      socket.send(JSON.stringify({type: 'photo', size: clip.photo.byteLength}));
+      socket.send(clip.photo);
+    }
     clip.ready = true;
     clip.supportsWakeHint = ready.supports_wake_hint === true;
     if (ready.transcript_preview && !clip.overlap && capture === clip) {
@@ -984,9 +992,9 @@ byId('camera').addEventListener('click', () => {
     camera = null;
     notice = message;
     render();
-  }, (chunks, spokenHandoff = false, overlap = null) => {
+  }, (chunks, spokenHandoff = false, overlap = null, photo = undefined) => {
     if (!device || busy || pendingClip) return;
-    pendingClip = {id: crypto.randomUUID(), chunks, spokenHandoff, woke: spokenHandoff, ...overlap,
+    pendingClip = {id: crypto.randomUUID(), chunks, photo, spokenHandoff, woke: spokenHandoff, ...overlap,
       bytes: chunks.reduce((n, chunk) => n + chunk.byteLength, 0)};
     void commit();
   });

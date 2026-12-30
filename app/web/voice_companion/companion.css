@@ -19,6 +19,8 @@ h1 { margin: 21px 0 14px; letter-spacing: -.045em; font-size: clamp(1.9rem, 8vw,
 h2 { margin: 0 0 8px; font-size: 1rem; }
 p { margin: 0; }
 label { display: block; font-weight: 650; margin: 25px 0 8px; }
+.frame-choice { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.frame-choice input { width: 20px; height: 20px; min-height: 0; flex-shrink: 0; }
 input, select, button { font: inherit; min-height: 48px; border: 1px solid var(--border); border-radius: 9px; }
 input, select { display: block; width: 100%; padding: 10px 12px; background: #fff; color: #18181b; }
 button { width: 100%; padding: 10px 14px; background: #fff; color: #18181b; font-weight: 650; cursor: pointer; }

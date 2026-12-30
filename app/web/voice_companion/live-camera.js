@@ -10,6 +10,8 @@ export class LiveCamera {
     this.status = element('camera-status');
     this.reply = element('camera-reply');
     this.task = element('handoff');
+    this.shareFrame = element('share-frame');
+    this.shareFrame.checked = false;
     this.cancel = element('cancel-task');
     this.cancel.hidden = true;
     this.cancel.onclick = () => this.toggleTask(true);
@@ -104,6 +106,7 @@ export class LiveCamera {
         this.voiceChunks.push(chunk);
         if (this.voiceChunks.length >= 650) {
           this.voiceChunks = null;
+          this.shareFrame.checked = false;
           listener.rearm();
           label.textContent = 'Task too long. Say “Hey JARVIS” and try a shorter request.';
         }
@@ -112,7 +115,8 @@ export class LiveCamera {
         const chunks = this.voiceChunks;
         this.voiceChunks = null;
         this.ignoreUntil = performance.now() + 1000;
-        if (chunks?.length && available()) this.onTask(chunks, true, this.overlap);
+        if (chunks?.length && available()) this.sendTask(chunks, true, this.overlap);
+        else this.shareFrame.checked = false;
       },
       error: failed,
     });
@@ -157,7 +161,37 @@ export class LiveCamera {
     this.ignoreUntil = performance.now() + 1000;
     this.cancel.hidden = true;
     this.task.textContent = 'Record task for JARVIS';
-    if (!discard && chunks.length) this.onTask(chunks);
+    if (!discard && chunks.length) this.sendTask(chunks);
+    else this.shareFrame.checked = false;
+  }
+
+  frameJpeg(width, height, quality) {
+    this.canvas.width = width;
+    this.canvas.height = height;
+    this.canvas.getContext('2d').drawImage(this.video, 0, 0, width, height);
+    const jpeg = atob(this.canvas.toDataURL('image/jpeg', quality).split(',')[1]);
+    return Uint8Array.from(jpeg, char => char.charCodeAt(0));
+  }
+
+  sendTask(chunks, spoken = false, overlap = null) {
+    if (!this.shareFrame.checked) return this.onTask(chunks, spoken, overlap);
+    this.shareFrame.checked = false;
+    // Freeze this exact view with the utterance. A connection retry must never recapture a later scene.
+    const {videoWidth: width, videoHeight: height, readyState} = this.video;
+    let photo;
+    try {
+      // A video element can retain its last frame after the source goes away.
+      const track = this.stream?.getVideoTracks()[0];
+      if (document.hidden || this.closed || readyState < 2 || !width || !height ||
+          track?.readyState !== 'live' || !track.enabled || track.muted) throw Error();
+      const scale = Math.min(1, 1280 / Math.max(width, height));
+      photo = this.frameJpeg(Math.round(width * scale), Math.round(height * scale), 0.86);
+      if (!photo.length) throw Error();
+    } catch {
+      this.status.textContent = 'Photo unavailable. Task not sent. Check the camera and try again.';
+      return;
+    }
+    this.onTask(chunks, spoken, overlap, photo);
   }
 
   pushAudio(buffer) {
@@ -189,13 +223,11 @@ export class LiveCamera {
     if (this.used < this.samples.length) return;
     // Bound delay under GPU contention. Never queue a backlog of old camera frames.
     if (this.pending.length < 2 && this.video.videoWidth) {
-      this.canvas.width = 448;
-      this.canvas.height = Math.min(800, Math.round(448 * this.video.videoHeight / this.video.videoWidth));
-      this.canvas.getContext('2d').drawImage(this.video, 0, 0, this.canvas.width, this.canvas.height);
-      const jpeg = atob(this.canvas.toDataURL('image/jpeg', 0.76).split(',')[1]);
-      const packet = new Uint8Array(32000 + jpeg.length);
+      const height = Math.min(800, Math.round(448 * this.video.videoHeight / this.video.videoWidth));
+      const jpeg = this.frameJpeg(448, height, 0.76);
+      const packet = new Uint8Array(this.samples.length + jpeg.length);
       packet.set(this.samples);
-      packet.set(Uint8Array.from(jpeg, char => char.charCodeAt(0)), 32000);
+      packet.set(jpeg, this.samples.length);
       this.socket.send(packet);
       this.pending.push(this.taskInPacket);
     } else {
@@ -234,6 +266,7 @@ export class LiveCamera {
   stop(message = '') {
     if (this.closed) return;
     this.closed = true;
+    this.shareFrame.checked = false;
     this.listener?.stop();
     this.voiceChunks = null;
     this.announcement = null;

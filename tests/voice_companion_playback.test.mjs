@@ -3,6 +3,7 @@ import test from 'node:test';
 import {setImmediate as settle} from 'node:timers/promises';
 import {HandsFree} from '../app/web/voice_companion/hands-free.js';
 import {PcmPlayback} from '../app/web/voice_companion/pcm-playback.js';
+import {LiveCamera} from '../app/web/voice_companion/live-camera.js';
 
 test('a short interjection ends promptly and a pause between two phrases keeps one turn', () => {
   const turns = [];
@@ -48,6 +49,7 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
   const requests = [];
   const preparations = [];
   const commits = [];
+  const frames = [];
   const resume = Promise.withResolvers();
   let stream, speaker, context, listener;
   class PlaybackContext {
@@ -79,8 +81,15 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
       readyState = 1;
       constructor() { super(); queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
       send(data) {
-        if (typeof data !== 'string') return;
+        if (typeof data !== 'string') {
+          frames.push([...new Uint8Array(data)]);
+          return;
+        }
         const command = JSON.parse(data);
+        if (command.type === 'photo') {
+          frames.push(command);
+          return;
+        }
         if (command.type === 'commit') commits.push(command);
         if (command.type === 'commit' && commits.length <= lostReceipts) {
           navigator.onLine = false;
@@ -89,7 +98,7 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
           return;
         }
         const frame = command.type === 'authenticate'
-          ? {type: 'ready', sample_rate_hz: 16000, encoding: 'pcm_s16le', supports_wake_hint: supportsWakeHint}
+          ? {type: 'ready', sample_rate_hz: 16000, encoding: 'pcm_s16le', supports_wake_hint: supportsWakeHint, max_photo_bytes: 1000}
           : command.overlap_message_id ? {type: 'accepted', result: {overlap_decision: decision}}
           : {type: 'accepted', result: {message: {id: 'one', plain_text: 'A question'}}};
         const send = value => this.dispatchEvent(new MessageEvent('message', {data: JSON.stringify(value)}));
@@ -100,7 +109,7 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
       close() {}
     },
     window: Object.assign(new EventTarget(), {isSecureContext: true, AudioContext: PlaybackContext}),
-    document: Object.assign(new EventTarget(), {getElementById: element}),
+    document: Object.assign(new EventTarget(), {getElementById: element, createElement: () => ({})}),
     sessionStorage: {getItem: () => JSON.stringify(saved), setItem() {}, removeItem() {}},
     Option: class { constructor(_, value) { this.value = value; } },
     Audio: Player, AudioContext: PlaybackContext,
@@ -150,8 +159,26 @@ async function companion(t, {enable = true, block = false, delayResume = false, 
     stream.enqueue(new TextEncoder().encode('data: ' + event + '\n\n'));
     await settle();
   }
-  return {send, element, click, requests, speaker, resume, get listener() { return listener; }, commits, preparations};
+  return {send, element, click, requests, speaker, resume, get listener() { return listener; }, commits, preparations, frames};
 }
+
+test('a lost receipt retries the same opted-in photo and recording together', async t => {
+  let camera;
+  t.mock.method(LiveCamera.prototype, 'start', async function () { camera = this; });
+  const c = await companion(t, {enable: false, fresh: true, lostReceipts: 1});
+  await c.click('camera');
+  camera.onTask([Uint8Array.of(1, 2).buffer], true, null, Uint8Array.of(255, 216, 255, 217));
+  await settle();
+  const packet = [{type: 'photo', size: 4}, [255, 216, 255, 217], [1, 2]];
+  assert.deepEqual(c.frames, packet);
+  assert.equal(c.commits.length, 1);
+  navigator.onLine = true;
+  window.dispatchEvent(new Event('online'));
+  await settle();
+  assert.deepEqual(c.frames, [...packet, ...packet]);
+  assert.equal(c.commits.length, 2);
+  assert.deepEqual(c.commits[1], c.commits[0]);
+});
 
 for (const action of ['recover', 'discard', 'mute', 'hide', 'forget']) {
   test(`offline recording keeps one retry for reconnection (${action})`, async t => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LiveCamera } from '../app/web/voice_companion/live-camera.js';
 
-test('live packets carry the image, a handoff carries only selected PCM, and discarding sends nothing', () => {
+function installCameraDocument() {
   const elements = new Map();
   globalThis.document = {
     getElementById(id) {
@@ -14,6 +14,53 @@ test('live packets carry the image, a handoff carries only selected PCM, and dis
       toDataURL: () => 'data:image/jpeg;base64,/9j/2Q==',
     }),
   };
+}
+
+test('the next handoff can include one fresh frame, never a discarded or subsequent request', () => {
+  installCameraDocument();
+  const tasks = [];
+  const camera = new LiveCamera(() => {}, (...args) => tasks.push(args));
+  camera.video.videoWidth = 640;
+  camera.video.videoHeight = 480;
+  camera.video.readyState = 4;
+  const track = {readyState: 'live', enabled: true, muted: false};
+  camera.stream = {getVideoTracks: () => [track]};
+  const share = document.getElementById('share-frame');
+  const record = discard => {
+    camera.task.onclick();
+    camera.recording.push(new ArrayBuffer(64));
+    if (discard) camera.cancel.onclick();
+    else camera.task.onclick();
+  };
+  record(false);
+  assert.equal(tasks[0][3], undefined);
+  share.checked = true;
+  record(true);
+  assert.equal(tasks.length, 1);
+  assert.equal(share.checked, false);
+  share.checked = true;
+  record(false);
+  assert.deepEqual([...tasks[1][3]], [255, 216, 255, 217]);
+  assert.equal(share.checked, false);
+  record(false);
+  assert.equal(tasks[2][3], undefined);
+  share.checked = true;
+  camera.video.readyState = 0;
+  record(false);
+  assert.equal(tasks.length, 3);
+  assert.match(camera.status.textContent, /not sent/i);
+
+  // The last decoded frame can remain visible after the camera stops supplying video.
+  camera.video.readyState = 4;
+  track.muted = true;
+  share.checked = true;
+  record(false);
+  assert.equal(tasks.length, 3);
+  assert.equal(share.checked, false);
+});
+
+test('live packets carry the image, a handoff carries only selected PCM, and discarding sends nothing', () => {
+  installCameraDocument();
   const packets = [], tasks = [];
   let stopped = 0;
   const camera = new LiveCamera(() => stopped++, chunks => tasks.push(chunks));

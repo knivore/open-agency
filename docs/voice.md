@@ -74,8 +74,11 @@ Use headphones to reduce feedback. Each start loads one checkpoint, which takes 
    If you say only the wake phrase, the listener times out. A spoken task that reaches 52 seconds is discarded.
 3. Resume talking to the camera agent. The same microphone feeds both the camera agent and local wake detector. The
    camera stream substitutes silence for directed task audio and keeps sending frames. The paired conversation
-   receives only the task audio, with the usual transcription, history, approval and Stop
-   controls. Camera frames and camera chat history stay out of that request. The companion reads the result from the main agent
+   receives task audio by default. To include the current view, check **Share one photo with my next task**
+   before speaking or recording. The companion captures one JPEG when the task ends and clears the choice.
+   The main agent needs a local Ollama vision profile and saves a description in the conversation.
+   A retry uses the original frame. The camera history and continuous stream stay with the camera agent.
+   The companion reads the result from the main agent
    during a gap in speech. Wake detection continues during a reply from the main agent. The separate camera model
    suppresses its own speaker audio at the detector to reduce accidental self-triggering.
    The wake phrase does not identify the speaker. Nearby voices can trigger it.

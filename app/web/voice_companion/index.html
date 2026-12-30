@@ -41,9 +41,11 @@
           <p id="camera-reply" class="message" hidden></p>
           <p id="camera-wake" role="status"></p>
           <p id="camera-silence" role="alert" hidden>No microphone signal. Check your microphone mute key, privacy settings and selected input.</p>
+          <label class="frame-choice"><input id="share-frame" type="checkbox" autocomplete="off">Share one photo with my next task</label>
+          <p class="quiet">The main agent will save a description in this conversation. Requires local vision.</p>
           <button id="handoff" type="button" disabled>Record task for JARVIS</button>
           <button id="cancel-task" type="button" hidden>Discard task</button>
-          <p class="quiet">Say “Hey JARVIS”, pause briefly, then ask your question. A second of silence sends the task audio. The camera stays with the live agent. You can also record manually.</p>
+          <p class="quiet">Say “Hey JARVIS”, pause briefly, then ask your question. A second of silence sends the task. Only the live agent sees the stream. You can also record manually.</p>
         </div>
         <button id="discard" type="button" hidden>Discard recording</button>
         <button id="retry" type="button" hidden>Retry recording</button>
