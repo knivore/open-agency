@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from app.core.time import utc_now
 from app.domain import Execution, ExecutionStatus, ExecutionWaitStatus
@@ -113,8 +114,15 @@ class ApprovalManagerTests(unittest.IsolatedAsyncioTestCase):
         worker_manager = ApprovalManager(self.store, poll_interval_seconds=0.01)
         api_manager = ApprovalManager(self.store, poll_interval_seconds=0.01)
 
+        # A coarse clock can give successive requests the same timestamp.
+        # Force the later ID to sort first to expose accidental UUID ordering.
+        instant = utc_now()
         for cycle in range(2):
-            with self.assertRaises(ExecutionApprovalSuspendedError):
+            with (
+                patch("app.runtime.native.state.utc_now", return_value=instant),
+                patch("app.runtime.native.state.uuid4", return_value=f"approval-{2 - cycle}"),
+                self.assertRaises(ExecutionApprovalSuspendedError),
+            ):
                 await worker_manager.request_approval(
                     execution_id=self.execution.id,
                     tool_id="agency.voice.generate",

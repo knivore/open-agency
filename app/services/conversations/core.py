@@ -29,6 +29,7 @@ from app.domain import (
     AgentDefinition,
     ContextScope,
     Conversation,
+    ConversationChannelType,
     ConversationMessage,
     ConversationMessageType,
     ConversationRole,
@@ -50,6 +51,7 @@ from app.domain import (
     TaskDefinition,
     ToolDefinition,
     ToolType,
+    UserStatus,
     UserDefinition,
     WorkflowDefinition,
     WorkflowEdgeDefinition,
@@ -1501,6 +1503,7 @@ class ConversationService:
             approval_request_id: str,
             *,
             actor_user_id: str,
+            authenticated_user: UserDefinition | None = None,
             reason: str | None,
             steering_parameters: dict[str, Any] | None = None,
             background_tasks: Any = None,
@@ -1510,7 +1513,9 @@ class ConversationService:
             raise ConversationApprovalNotFoundError(f"Approval request '{approval_request_id}' not found")
         if approval.status != ApprovalStatus.PENDING:
             raise ConversationApprovalStateError(f"Approval request '{approval_request_id}' is not pending")
-        await self._assert_may_resolve_approval(approval, actor_user_id=actor_user_id)
+        await self._assert_may_resolve_approval(
+            approval, actor_user_id=actor_user_id, authenticated_user=authenticated_user,
+        )
         turn_id = await approval_turn_id(self.context, approval)
         if await turn_stopped(self.context, approval.conversation_id, turn_id):
             raise ConversationApprovalStateError("This assistant turn was stopped; request a new reviewed action")
@@ -1673,6 +1678,7 @@ class ConversationService:
             approval_request_id: str,
             *,
             actor_user_id: str,
+            authenticated_user: UserDefinition | None = None,
             reason: str | None,
             store_reason_as_memory: bool = False,
     ) -> dict[str, Any]:
@@ -1681,7 +1687,9 @@ class ConversationService:
             raise ConversationApprovalNotFoundError(f"Approval request '{approval_request_id}' not found")
         if approval.status != ApprovalStatus.PENDING:
             raise ConversationApprovalStateError(f"Approval request '{approval_request_id}' is not pending")
-        await self._assert_may_resolve_approval(approval, actor_user_id=actor_user_id)
+        await self._assert_may_resolve_approval(
+            approval, actor_user_id=actor_user_id, authenticated_user=authenticated_user,
+        )
         resolved = await self.context.conversation_approval_repo.resolve_pending(
             approval.id,
             {
@@ -1720,6 +1728,7 @@ class ConversationService:
             approval_request_id: str,
             *,
             actor_user_id: str,
+            authenticated_user: UserDefinition | None = None,
             reason: str | None,
     ) -> dict[str, Any]:
         approval = await self.context.conversation_approval_repo.get(approval_request_id)
@@ -1727,7 +1736,9 @@ class ConversationService:
             raise ConversationApprovalNotFoundError(f"Approval request '{approval_request_id}' not found")
         if approval.status != ApprovalStatus.PENDING:
             raise ConversationApprovalStateError(f"Approval request '{approval_request_id}' is not pending")
-        await self._assert_may_resolve_approval(approval, actor_user_id=actor_user_id)
+        await self._assert_may_resolve_approval(
+            approval, actor_user_id=actor_user_id, authenticated_user=authenticated_user,
+        )
         requested_at = utcnow().isoformat()
         revision_request = {
             "requested_by_user_id": actor_user_id,
@@ -1767,6 +1778,7 @@ class ConversationService:
             approval_request_id: str,
             *,
             actor_user_id: str,
+            authenticated_user: UserDefinition | None = None,
             reason: str | None = None,
     ) -> dict[str, Any]:
         approval = await self.context.conversation_approval_repo.get(approval_request_id)
@@ -1774,7 +1786,9 @@ class ConversationService:
             raise ConversationApprovalNotFoundError(f"Approval request '{approval_request_id}' not found")
         if approval.status != ApprovalStatus.PENDING:
             raise ConversationApprovalStateError(f"Approval request '{approval_request_id}' is not pending")
-        await self._assert_may_resolve_approval(approval, actor_user_id=actor_user_id)
+        await self._assert_may_resolve_approval(
+            approval, actor_user_id=actor_user_id, authenticated_user=authenticated_user,
+        )
         parts = self._split_approval_parts(approval)
         if len(parts) < 2:
             raise ConversationApprovalStateError(f"Approval request '{approval_request_id}' cannot be split")
@@ -12954,22 +12968,55 @@ class ConversationService:
         )
         return f"{base or ''}{contract}".strip()
 
-    async def _assert_may_resolve_approval(self, approval: ApprovalRequest, *, actor_user_id: str) -> None:
+    async def _may_review_monitor_workflow(
+            self, conversation: Conversation, approval: ApprovalRequest,
+    ) -> bool:
+        # Setup creates one shared API inbox per profile. Monitor delivery can also
+        # target personal or linked channels, which retain their own ownership rules.
+        profile_id = conversation.main_agent_profile_id
+        if (
+                not profile_id
+                or conversation.id != f"{profile_id}-monitor"
+                or conversation.channel_type != ConversationChannelType.API
+                or conversation.channel_thread_id is not None
+                or conversation.metadata.get("source") != "main_agent_setup"
+                or conversation.metadata.get("purpose") != "main_agent_monitor_notifications"
+                or conversation.metadata.get("monitor_inbox") is not True
+                or approval.requested_by_profile_id != profile_id
+                or approval.metadata.get("source") != "main_agent_monitor"
+                or approval.target_type != ApprovalTargetType.WORKFLOW
+                or not approval.target_id
+                or (approval.proposed_payload or {}).get("workflow_id") != approval.target_id
+                or (approval.metadata.get("action"), approval.approval_type) not in (
+                    ("supervisor_steering", ApprovalType.OTHER),
+                    ("workflow_update", ApprovalType.WORKFLOW_UPDATE),
+                )
+        ):
+            return False
+        profile = await self.context.main_agent_profile_repo.get(profile_id)
+        return profile is not None and profile.enabled and profile.agent_id == approval.requested_by_agent_id
+
+    async def _assert_may_resolve_approval(
+            self, approval: ApprovalRequest, *, actor_user_id: str, authenticated_user: UserDefinition | None = None,
+    ) -> None:
         conversation = await self.context.conversation_repo.get(approval.conversation_id)
         if conversation is None:
             raise ConversationNotFoundError(f"Conversation '{approval.conversation_id}' not found")
-        owner = conversation.created_by_user_id
-        if owner is None:
-            expected_external_actor = f"external:{conversation.channel_user_id or ''}"
-            # Anonymous channel conversations should only be resolved by the same
-            # external identity that owns the conversation thread. That keeps the
-            # transport bridge from widening approval authority beyond the channel user.
-            if actor_user_id != expected_external_actor:
-                raise ConversationApprovalPermissionError(
-                    f"User '{actor_user_id}' may not resolve approval request '{approval.id}'"
-                )
-            return
-        if owner != actor_user_id:
+        if conversation.created_by_user_id is not None:
+            allowed = conversation.created_by_user_id == actor_user_id
+        elif conversation.channel_user_id:
+            allowed = actor_user_id == f"external:{conversation.channel_user_id}"
+        else:
+            # Only the authenticated API principal can review a system inbox. A channel
+            # payload with an internal user ID or a bare "external:" is not proof of identity.
+            allowed = (
+                authenticated_user is not None
+                and authenticated_user.id == actor_user_id
+                and authenticated_user.status == UserStatus.ACTIVE
+                and "admin" in authenticated_user.roles
+                and await self._may_review_monitor_workflow(conversation, approval)
+            )
+        if not allowed:
             raise ConversationApprovalPermissionError(
                 f"User '{actor_user_id}' may not resolve approval request '{approval.id}'"
             )

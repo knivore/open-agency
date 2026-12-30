@@ -37,13 +37,18 @@ from app.domain import (
     MemorySettings,
     ScheduleDefinition,
     ScheduleType,
+    UserDefinition,
+    UserStatus,
     TaskDefinition,
     WorkflowEdgeDefinition,
     WorkflowDefinition,
     WorkflowNodeDefinition,
 )
 from app.graph.neo4j_read import GraphReadDocument, GraphReadNode
-from app.services.conversations.core import ConversationApprovalStateError, ConversationService
+from app.services.conversations.core import (
+    ConversationApprovalPermissionError, ConversationApprovalStateError, ConversationService,
+)
+from app.services.main_agent_setup.service import MainAgentSetupService
 from app.services.conversations.policy import MainAgentPolicyService
 from app.services.main_agent_workflow_monitor import (
     EVALUATION_AGENT_READ_ONLY_TOOL_IDS,
@@ -1596,6 +1601,83 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         pending = persisted.metadata["runtime_governance"]["supervision"]["pending_requests"]
         self.assertEqual(pending[0]["status"], "pending_approval")
         self.assertEqual(pending[0]["approval_request_id"], approval["id"])
+
+    async def _system_monitor_request(self) -> ApprovalRequest:
+        await self._save_monitor_approval_context()
+        inbox = await MainAgentSetupService(self.context)._ensure_monitor_conversation(
+            profile_id="main-agent-profile",
+        )
+        await self.context.user_repo.create(UserDefinition(id="operator", email="admin@example.test", roles=["admin"]))
+        workflow = self._workflow("system-review", {
+            "visible_to_main_agent": True,
+            "main_agent_monitoring": {
+                "route_steering_requests_to_approval": True,
+                "approval_conversation_id": inbox.id,
+            },
+        })
+        await self.context.workflow_repo.create(workflow)
+        await self._save_execution(execution_id="review-run", workflow_id=workflow.id, status=ExecutionStatus.COMPLETED)
+        approval = await MainAgentWorkflowMonitorService(
+            self.context, settings=self.settings,
+        )._maybe_create_steering_approval_request(
+            workflow=workflow,
+            steering_request={
+                "execution_id": "review-run", "event_id": "review-event",
+                "policy": {"requires_human_approval": True}, "recommended_action": "request_replan",
+            },
+        )
+        assert approval is not None
+        return approval
+
+    async def test_system_monitor_admin_resolves_pending_request_once(self) -> None:
+        approval = await self._system_monitor_request()
+        service = ConversationService(self.context)
+        admin = await self.context.user_repo.get("operator")
+        with self.assertRaises(ConversationApprovalPermissionError):
+            await service.approve_request(approval.id, actor_user_id="operator", reason="ID alone")
+        result = await service.approve_request(
+            approval.id, actor_user_id="operator", authenticated_user=admin, reason="Reviewed",
+        )
+        self.assertEqual(result["approval_request"]["approved_by_user_id"], "operator")
+        self.assertEqual(result["steering"]["status"], "applied")
+        with self.assertRaises(ConversationApprovalStateError):
+            await service.approve_request(approval.id, actor_user_id="operator", reason="Duplicate")
+
+    async def test_system_monitor_limits_decisions_to_matching_inbox_and_active_admin(self) -> None:
+        approval = await self._system_monitor_request()
+        service = ConversationService(self.context)
+        await self.context.user_repo.create(UserDefinition(id="member", email="member@example.test"))
+        await self.context.user_repo.create(UserDefinition(
+            id="disabled", email="disabled@example.test", roles=["admin"], status=UserStatus.DISABLED,
+        ))
+        admin = await self.context.user_repo.get("operator")
+        for actor in ("member", "missing", "disabled", "external:"):
+            with self.subTest(actor=actor), self.assertRaises(ConversationApprovalPermissionError):
+                await service.approve_request(
+                    approval.id, actor_user_id=actor, authenticated_user=await self.context.user_repo.get(actor),
+                    reason="Denied",
+                )
+        await self.context.conversation_repo.create(Conversation(id="external", channel_user_id="outside"))
+        for change in (
+            {"conversation_id": "conversation-monitor-approval"},
+            {"conversation_id": "external"},
+            {"requested_by_profile_id": "other"},
+            {"requested_by_agent_id": "other"},
+            {"target_id": "another-workflow"},
+            {"metadata": {**approval.metadata, "source": "conversation"}},
+            {"metadata": {**approval.metadata, "action": "tool_create"}},
+        ):
+            with self.subTest(change=change), self.assertRaises(ConversationApprovalPermissionError):
+                await service._assert_may_resolve_approval(
+                    approval.model_copy(update=change), actor_user_id="operator", authenticated_user=admin,
+                )
+        await service._assert_may_resolve_approval(
+            approval.model_copy(update={"conversation_id": "external"}), actor_user_id="external:outside",
+        )
+        rejected = await service.reject_request(
+            approval.id, actor_user_id="operator", authenticated_user=admin, reason="Declined",
+        )
+        self.assertEqual(rejected["approval_request"]["status"], "rejected")
 
     async def test_approved_steering_request_emits_applied_event(self) -> None:
         await self._save_monitor_approval_context("conversation-steering-apply")

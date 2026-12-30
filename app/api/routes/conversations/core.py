@@ -1050,6 +1050,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             return await service.approve_request(
                 approval_request_id,
                 actor_user_id=current_user.id if current_user is not None else payload.user_id,
+                authenticated_user=current_user,
                 reason=payload.reason,
                 steering_parameters=payload.steering_parameters,
                 background_tasks=background_tasks,
@@ -1068,6 +1069,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             return await service.reject_request(
                 approval_request_id,
                 actor_user_id=current_user.id if current_user is not None else payload.user_id,
+                authenticated_user=current_user,
                 reason=payload.reason,
                 store_reason_as_memory=payload.store_reason_as_memory,
             )
@@ -1090,6 +1092,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             return await service.request_changes_to_approval(
                 approval_request_id,
                 actor_user_id=current_user.id if current_user is not None else payload.user_id,
+                authenticated_user=current_user,
                 reason=payload.reason,
             )
         except ConversationApprovalNotFoundError as exc:
@@ -1109,6 +1112,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             return await service.split_approval_request(
                 approval_request_id,
                 actor_user_id=current_user.id if current_user is not None else payload.user_id,
+                authenticated_user=current_user,
                 reason=payload.reason,
             )
         except ConversationApprovalNotFoundError as exc:

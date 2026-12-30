@@ -1238,14 +1238,14 @@ class InMemoryExecutionStore:
             response_payload: dict[str, Any],
             responded_by: str | None = None,
     ) -> dict[str, Any] | None:
-        matches = [
-            item
-            for item in self._approval_requests.values()
+        # Dict updates preserve insertion order. Two requests can share a clock
+        # tick, and sorting random IDs can resolve the previous decision again.
+        current = next((
+            item for item in reversed(self._approval_requests.values())
             if item.get("execution_id") == execution_id and item.get("tool_id") == tool_id
-        ]
-        if not matches:
+        ), None)
+        if current is None:
             return None
-        current = max(matches, key=lambda item: (item.get("requested_at") or "", item.get("id") or ""))
         if current.get("status") == status:
             return dict(current)
         if current.get("status") != "pending":
@@ -1259,12 +1259,11 @@ class InMemoryExecutionStore:
         return await self.get_approval_request(str(current["id"]))
 
     async def list_approval_requests(self, execution_id: str) -> list[dict[str, Any]]:
-        items = [
+        return [
             dict(item)
             for item in self._approval_requests.values()
             if item.get("execution_id") == execution_id
         ]
-        return sorted(items, key=lambda item: (item.get("requested_at") or "", item.get("id") or ""))
 
     async def create_execution_wait(self, wait: ExecutionWait) -> ExecutionWait:
         existing = next(
