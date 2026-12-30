@@ -202,6 +202,11 @@ class MainAgentWorkflowMonitorService:
     async def _run_once(self, *, goal_ids: set[str] | None) -> dict[str, Any]:
         settings = self._settings()
         workflows = {workflow.id: workflow for workflow in await self.context.workflow_repo.list()}
+        if goal_ids is None:
+            from app.services.conversations.core import ConversationService
+            retired = await ConversationService(self.context).cancel_superseded_monitor_updates(workflows)
+            if retired:
+                self.context.runtime_operations.record_action("main_agent_monitor.superseded_updates", count=retired)
         scheduled_workflow_ids = await self._scheduled_workflow_ids()
         self_monitor_workflow_id = await self._self_monitor_workflow_id()
         all_executions = await self.context.execution_store.list_executions()
@@ -3195,8 +3200,7 @@ class MainAgentWorkflowMonitorService:
         delegated_hitl = controls["delegate_hitl_to_main_agent"] and action == "request_human_review"
         if (finding.category in CONTEXT_REPLAN_CATEGORIES and action == "request_replan"
                 and self._workflow_allows_steering_approval_requests(workflow)):
-            # Keep each finding, but suppress repeat interventions before creating
-            # a pending intervention, an inbox message or an external notification.
+            # Retain the finding without queuing another intervention or notification.
             inbox = await self._monitor_approval_conversation_id(workflow)
             if inbox:
                 key = self._context_replan_key(workflow, finding.evidence, finding.execution_id)
@@ -5019,20 +5023,20 @@ class MainAgentWorkflowMonitorService:
             )
         else:
             steering_noise_key = self._steering_noise_key(workflow.id, steering_request)
-        existing_approval = None if context_replan else await self._pending_monitor_approval_for_noise_key(
-            workflow.id,
-            steering_noise_key,
-            proposal_kind="supervisor_steering",
-        )
-        if existing_approval is not None:
-            self.context.runtime_operations.record_action(
-                "main_agent_monitor.steering_approval_request_deduped",
-                workflow_id=workflow.id,
-                steering_request_event_id=steering_request.get("event_id"),
-                existing_approval_request_id=existing_approval.id,
-                proposal_noise_key=steering_noise_key,
+            existing_approval = await self._pending_monitor_approval_for_noise_key(
+                workflow.id,
+                steering_noise_key,
+                proposal_kind="supervisor_steering",
             )
-            return None
+            if existing_approval is not None:
+                self.context.runtime_operations.record_action(
+                    "main_agent_monitor.steering_approval_request_deduped",
+                    workflow_id=workflow.id,
+                    steering_request_event_id=steering_request.get("event_id"),
+                    existing_approval_request_id=existing_approval.id,
+                    proposal_noise_key=steering_noise_key,
+                )
+                return None
 
         profile = await self._active_main_agent_profile()
         action = str(steering_request.get("recommended_action") or "review")

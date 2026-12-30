@@ -1127,6 +1127,16 @@ class SQLConversationApprovalRequestRepository(SQLDomainRepositoryBase):
         merged.update(patch)
         return await self.save(ApprovalRequest.model_validate(merged))
 
+    async def list_pending_monitor_updates(self) -> list[ApprovalRequest]:
+        row = ConversationApprovalRequestORM
+        async with self.session_factory() as session:
+            items = await session.scalars(select(row).where(
+                row.status == "pending", row.approval_type == "workflow_update",
+                row.metadata_json["source"].as_string() == "main_agent_monitor",
+                row.metadata_json["action"].as_string() == "workflow_update",
+            ))
+            return [self._to_domain(item) for item in items]
+
     @staticmethod
     def _pending_monitor_request(conversation_id: str, key: str):
         row = ConversationApprovalRequestORM

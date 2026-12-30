@@ -1484,6 +1484,32 @@ class ConversationService:
         items = await self.context.conversation_approval_repo.list_by_conversation(conversation_id)
         return {"items": [item.model_dump(mode="json") for item in items]}
 
+    async def cancel_superseded_monitor_updates(self, workflows: dict[str, WorkflowDefinition]) -> int:
+        """Retire system proposals that can no longer pass the workflow revision check."""
+        repo = self.context.conversation_approval_repo
+        count = 0
+        for approval in await repo.list_pending_monitor_updates():
+            baseline = (approval.proposed_payload or {}).get("current_revision")
+            workflow = workflows.get(approval.target_id or "")
+            # Age, a missing baseline and a finished run do not invalidate a proposal.
+            if workflow is None or type(baseline) is not int or not 0 < baseline < workflow.versioning.revision:
+                continue
+            inbox = await self.context.conversation_repo.get(approval.conversation_id)
+            if inbox is None or not await self._is_system_monitor_workflow_request(inbox, approval):
+                continue
+            revision = workflow.versioning.revision
+            resolved = await repo.resolve_pending(approval.id, {
+                "status": ApprovalStatus.CANCELLED.value,
+                "decision_reason": f"Workflow revision {revision} superseded the reviewed revision {baseline}.",
+                "metadata": {**approval.metadata, "superseded_by_workflow_revision": revision},
+            })
+            if resolved is not None:
+                # Only the winner of the pending-state check notifies subscribers
+                # without recording this automatic retirement as a human rejection.
+                await self._broadcast_approval_resolution(inbox.id, resolved.model_dump(mode="json"))
+                count += 1
+        return count
+
     async def cancel_pending_approvals_for_turn(self, conversation_id: str, turn_id: str) -> None:
         approvals = await self.context.conversation_approval_repo.list_by_conversation(conversation_id)
         for approval in approvals:
@@ -2071,7 +2097,7 @@ class ConversationService:
             agent_id=approval.get("requested_by_agent_id"),
         )
 
-    async def publish_approval_resolved(self, conversation_id: str, approval: dict[str, Any]) -> None:
+    async def _broadcast_approval_resolution(self, conversation_id: str, approval: dict[str, Any]) -> None:
         await self.context.conversation_event_broker.publish(
             conversation_id,
             self.serialize_approval_event(
@@ -2080,6 +2106,9 @@ class ConversationService:
                 approval=approval,
             ),
         )
+
+    async def publish_approval_resolved(self, conversation_id: str, approval: dict[str, Any]) -> None:
+        await self._broadcast_approval_resolution(conversation_id, approval)
         status_value = approval.get("status")
         event_type = (
             ExecutionEventType.APPROVAL_GRANTED
@@ -12968,7 +12997,7 @@ class ConversationService:
         )
         return f"{base or ''}{contract}".strip()
 
-    async def _may_review_monitor_workflow(
+    async def _is_system_monitor_workflow_request(
             self, conversation: Conversation, approval: ApprovalRequest,
     ) -> bool:
         # Setup creates one shared API inbox per profile. Monitor delivery can also
@@ -12976,6 +13005,8 @@ class ConversationService:
         profile_id = conversation.main_agent_profile_id
         if (
                 not profile_id
+                or conversation.created_by_user_id is not None
+                or conversation.channel_user_id is not None
                 or conversation.id != f"{profile_id}-monitor"
                 or conversation.channel_type != ConversationChannelType.API
                 or conversation.channel_thread_id is not None
@@ -13014,7 +13045,7 @@ class ConversationService:
                 and authenticated_user.id == actor_user_id
                 and authenticated_user.status == UserStatus.ACTIVE
                 and "admin" in authenticated_user.roles
-                and await self._may_review_monitor_workflow(conversation, approval)
+                and await self._is_system_monitor_workflow_request(conversation, approval)
             )
         if not allowed:
             raise ConversationApprovalPermissionError(

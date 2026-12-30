@@ -147,6 +147,14 @@ class InMemoryConversationApprovalRequestRepository(InMemoryCatalogRepository[Ap
         super().__init__(ApprovalRequest)
         self.messages = messages
 
+    async def list_pending_monitor_updates(self) -> list[ApprovalRequest]:
+        return [
+            item for item in await self.list()
+            if item.status.value == "pending" and item.approval_type.value == "workflow_update"
+            and item.metadata.get("source") == "main_agent_monitor"
+            and item.metadata.get("action") == "workflow_update"
+        ]
+
     async def has_pending_monitor_request(self, conversation_id: str, key: str) -> bool:
         return any(
             row["conversation_id"] == conversation_id and row["status"] == "pending"
