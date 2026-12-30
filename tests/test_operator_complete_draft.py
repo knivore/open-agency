@@ -128,11 +128,15 @@ class CompleteOperatorDraftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.context.operator_repo.list(), [])
 
     async def test_conversation_stop_before_review_prevents_draft_creation(self):
+        from app.domain import ApprovalStatus
         from app.services.conversation_turn_control import stop_turn
         from app.services.conversations.core import ConversationApprovalStateError
         service, approval, origin = await self.review()
         await stop_turn(self.context, conversation_id="chat", origin_message_id=origin.id)
-        with self.assertRaisesRegex(ConversationApprovalStateError, "stopped"):
+        cancelled = await self.context.conversation_approval_repo.get(approval["id"])
+        self.assertEqual(cancelled.status, ApprovalStatus.CANCELLED)
+        self.assertIn("stopped", cancelled.decision_reason)
+        with self.assertRaisesRegex(ConversationApprovalStateError, "not pending"):
             await service.approve_request(approval["id"], actor_user_id="owner", reason="No late setup")
         self.assertEqual(await self.context.operator_repo.list(), [])
 
