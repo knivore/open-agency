@@ -1,18 +1,36 @@
 ---
 name: execution-evidence
-description: Diagnose a failed workflow run from events and the captured revision, or check execution access and ownership.
+description: Inspect workflow run history, event payload fields and events for each run. Compare execution records, diagnose failed runs, duplicate launches and check ownership or the captured revision.
+metadata:
+  read-hint: >-
+    agency.workflow.list(name) -> id. agency.execution.list(workflow_id) -> items[].id.
+    agency.execution.events(execution_id) -> items[].payload.
+  page-surfaces: [runs.detail]
+  page-tools: [agency.execution.get, agency.execution.events, agency.execution.list]
+  page-hint: >-
+    For run diagnosis call agency.execution.get and agency.execution.events with execution_id from runId.
+    Check failed attempts. Compare agency.execution.list (workflow_id from workflowId) by schedule_id, scheduled_fire_at and replacement_of_execution_id.
+    Briefly report recorded facts and what remains unknown.
 ---
 
-Treat workflow and agent definitions as supporting context and use the saved run as execution evidence. Compare events with the captured workflow revision. If that revision is missing, request operator review before attributing failure to today's definition. Apply changes only after approval.
+Use the saved run and captured workflow revision as evidence. Definitions give context. If the revision is missing, request operator review before attributing a failure to the current definition. Changes require approval.
 
 ## Diagnose a failed workflow run from execution events
 
-For recent runs or failures without a known execution ID, use agency.execution.list to identify the run. For a known failure, use agency.execution.get for the recorded error and checkpoint and agency.execution.events for the earliest supporting failure event. Report the first actionable failure and its recorded source.
+Find recent runs with agency.execution.list. For a known run, read the error and checkpoint with agency.execution.get and the earliest supporting failure event with agency.execution.events. Cite the first actionable failure and its source.
+
+## Compare workflow runs
+
+Resolve the workflow name to its ID. Use that ID to list runs. Read each run's events by run ID. Across runs, events can have different payload fields. Verify units and missing values before comparing results.
+
+## Compare launches
+
+Compare each run's trigger and replacement link. Different schedule IDs can explain simultaneous launches. A timestamp alone cannot prove a retry. Count only recorded attempts. An attempt number gives position. Distinguish timeouts from their causes.
 
 ## Run access and ownership
 
-Read access follows execution ownership, workflow ownership or active admin access, including scheduled runs. Run mutations and live browser viewing have separate, narrower checks.
+Execution owners, workflow owners and active admins can read runs, including scheduled runs. Mutations and live browser viewing have separate, narrower checks.
 
 ## Validate improvements and repairs
 
-For improvements, prepare a scoped diff, validation plan and rollback for review. Apply only an approved change, then compare a subsequent real run with the baseline. Treat a lesson as unvalidated until rechecked. Report memory consent separately from investigation results. Check review queue evidence before promising follow-up. The review worker wakes on completions, issues and feedback and reconciles at its configured interval.
+Prepare a scoped diff, tests and rollback for review. Apply approved changes only. Compare a later run with the baseline before trusting a lesson. Report memory consent separately. Verify review queue evidence before promising follow-up. The review worker wakes on completions, issues and feedback and reconciles at its configured interval.

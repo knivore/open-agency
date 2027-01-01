@@ -2,18 +2,83 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
+from pydantic import BaseModel, ConfigDict, StrictBool
 from typing import Any, Optional
 
 from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import resolve_current_user, resolve_current_user_if_present
+from app.core.config import get_settings
+from app.services.agent_health import health_controls
+from app.services.execution_access import can_read_workflow
+from app.services.main_agent_capabilities import capability_inventory
 from app.services.workflows import WorkflowService
+
+
+class AgentMonitoringPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workflow_id: str
+    monitor_agents: StrictBool | None = None
+    monitor_self: StrictBool | None = None
+
+
+_MONITOR_SCOPES = ["workflows:read", "agents:read", "executions:read", "conversations:read", "tools:read"]
 
 
 def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> APIRouter:
     context = context or get_default_api_context()
     router = APIRouter(prefix="/main-agent/monitor", tags=["Main Agent Monitor"])
     service = WorkflowService(context)
+
+    async def agent_overview(user, response: Response, patch: AgentMonitoringPatch | None = None):
+        response.headers["Cache-Control"] = "private, no-store"
+        profile = await service._active_main_agent_profile()
+        if not profile or not can_read_workflow(await context.workflow_repo.get(profile.default_workflow_id), user):
+            raise HTTPException(status_code=404, detail="Main Workflow unavailable.")
+        admin = "admin" in user.roles
+        settings = get_settings()
+        if patch:
+            if not admin:
+                raise HTTPException(status_code=403, detail="Only administrators can change monitoring across agents.")
+            if profile.default_workflow_id != patch.workflow_id:
+                raise HTTPException(status_code=409, detail="The active Main Workflow changed. Refresh and try again.")
+            changes = patch.model_dump(exclude_none=True, exclude={"workflow_id"})
+            if not changes:
+                raise HTTPException(status_code=422, detail="Choose a monitoring setting to change.")
+            # Keep this separate from editable graph metadata and the model's
+            # proposal tools. A workflow import cannot grant itself new access.
+            metadata = dict(profile.metadata)
+            metadata["main_agent_monitoring"] = {**(metadata.get("main_agent_monitoring") or {}), **changes}
+            profile = await context.main_agent_profile_repo.update(profile.id, {"metadata": metadata})
+            if not profile:
+                raise HTTPException(status_code=409, detail="Main Agent unavailable.")
+            context.agent_health.configure(profile, settings)
+
+        agents = await context.agent_repo.list()
+        main = next((a for a in agents if a.id == profile.agent_id), None)
+        inventory = await capability_inventory(context, profile, main, user.id,
+                                               terminal_first=settings.main_agent_terminal_first)
+        health = context.agent_health
+        return {
+            "workflow_id": profile.default_workflow_id, "agent_id": profile.agent_id,
+            "can_edit": admin, "enabled": settings.main_agent_workflow_monitor_enabled,
+            **health_controls(profile),
+            "checked_at": health.checked_at.isoformat() if health.checked_at else None,
+            "lookback_seconds": settings.main_agent_workflow_monitor_terminal_lookback_seconds,
+            "agents": health.rows(agents, profile, owner_id=user.id, admin=admin,
+                                  enabled=settings.main_agent_workflow_monitor_enabled),
+            **inventory,
+        }
+
+    @router.get("/agents", summary="Show the Main Agent's coverage and visible capabilities")
+    async def get_agents(request: Request, response: Response):
+        user = await resolve_current_user(request, context, required_scopes=_MONITOR_SCOPES)
+        return await agent_overview(user, response)
+
+    @router.patch("/agents", summary="Change Main Agent health monitoring")
+    async def update_agents(patch: AgentMonitoringPatch, request: Request, response: Response):
+        user = await resolve_current_user(request, context, required_scopes=[*_MONITOR_SCOPES, "workflows:write"])
+        return await agent_overview(user, response, patch)
 
     @router.get("", summary="Get Main-Agent Monitor Command Center")
     async def get_main_agent_monitor(request: Request):

@@ -3050,6 +3050,11 @@ class SQLWorkflowRepository(SQLDomainRepositoryBase):
             workflow = await session.get(WorkflowORM, item_id)
             if workflow is None:
                 return False
+            # Repeat the assignment check at the write boundary for non-HTTP callers.
+            assigned = await session.scalar(select(MainAgentProfileORM.id).where(
+                MainAgentProfileORM.default_workflow_id == item_id).limit(1))
+            if assigned is not None:
+                return False
             domain_workflow = await self._load_domain(session, item_id)
             workflow.enabled = False
             await session.commit()

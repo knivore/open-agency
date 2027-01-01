@@ -56,6 +56,7 @@ from app.runtime.native.errors import (
     ExecutionCancelledError,
     ExecutionNotFoundError,
     ExecutionPausedError,
+    IncompleteModelResponseError,
     WorkflowNotFoundError,
     reports_failure,
 )
@@ -2127,11 +2128,14 @@ class ExecutionEngine:
                     if task_timed_out and not str(exc)
                     else str(exc)
                 )
-                should_retry = (attempt < attempts and not workflow_timed_out
+                # A new attempt, even via on-failure approval, could repeat a
+                # tool already executed before the model ran out of output.
+                can_repeat = not workflow_timed_out and not isinstance(exc, IncompleteModelResponseError)
+                should_retry = (attempt < attempts and can_repeat
                                 and not isinstance(exc, DeliveryError))
                 if (
                         not should_retry
-                        and not workflow_timed_out
+                        and can_repeat
                         and approval_policy == "on_failure"
                         and not failure_approval_used
                 ):

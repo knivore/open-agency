@@ -136,7 +136,10 @@ def prepare_local_request(
         return projected < health.context_window * CRITICAL_CONTEXT_RATIO
 
     health = measure(messages)
-    if runner_context_window(profile) is None or fits(health):
+    # Some Ollama chat profiles declare only the model window. A smaller explicit
+    # num_ctx still wins through resolve_model_context_window.
+    local = profile.provider == "ollama" or runner_context_window(profile) is not None
+    if not local or not health.context_window or fits(health):
         return messages, health
     # Always regenerate from the full transcript, so partial evidence is never
     # nested and the next tool-free turn can reclaim the schema budget.

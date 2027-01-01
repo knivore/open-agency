@@ -700,6 +700,18 @@ class DailySummaryScheduleCoordinator:
     target_hour: int = 0
     target_minute: int = 15
 
+    def next_check_seconds(self, interval: int, *, now: datetime | None = None) -> float:
+        """Wake at the configured local time even when hourly polling started later."""
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        local = current.astimezone(ZoneInfo(self.timezone_name))
+        target = local.replace(hour=self.target_hour, minute=self.target_minute, second=0, microsecond=0)
+        if target <= local:
+            target += timedelta(days=1)
+        # Use elapsed time across UTC offset changes and preserve shorter busy retries.
+        return min(interval, max(1, target.timestamp() - current.timestamp()))
+
     def due_target_date(
             self,
             *,

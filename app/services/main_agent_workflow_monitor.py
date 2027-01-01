@@ -22,6 +22,7 @@ from app.domain import (
     Execution,
     ExecutionEvent,
     ExecutionEventType,
+    MainAgentProfile,
     ExecutionStatus,
     GoalDefinition,
     GoalStatus,
@@ -38,6 +39,7 @@ from app.services.agent_tools import (
     SYSTEM_WORKFLOW_GET_TOOL_ID,
     SYSTEM_WORKFLOW_LIST_TOOL_ID,
 )
+from app.services.agent_health import AgentScan
 from app.services.conversations.channel_registry import chat_channel_types
 from app.services.conversations.policy import MainAgentPolicyService
 from app.services.execution_classification import STALE_EXECUTION_STATUSES, classify_execution_staleness
@@ -208,7 +210,8 @@ class MainAgentWorkflowMonitorService:
             if retired:
                 self.context.runtime_operations.record_action("main_agent_monitor.superseded_updates", count=retired)
         scheduled_workflow_ids = await self._scheduled_workflow_ids()
-        self_monitor_workflow_id = await self._self_monitor_workflow_id()
+        profile = await self._active_main_agent_profile()
+        self_monitor_workflow_id = profile.default_workflow_id if profile else None
         all_executions = await self.context.execution_store.list_executions()
         retention_result = await self._purge_expired_unlinked_findings(settings, all_executions, workflows)
         active_executions = await self.context.execution_store.list_active_executions()
@@ -262,7 +265,22 @@ class MainAgentWorkflowMonitorService:
             execution_findings=findings,
         )
 
-        self._seen_finding_keys.update(await self._persisted_finding_keys(all_executions))
+        # Reuse the event scan already required for deduplication. Targeted
+        # goal checks must not replace the latest full catalog snapshot.
+        scan = AgentScan(await self.context.agent_repo.list(), profile, settings) if goal_ids is None else None
+        supervised = {}
+        if scan:
+            for workflow in workflows.values():
+                if self._effective_monitoring_level(workflow, scheduled_workflow_ids=scheduled_workflow_ids,
+                                                    self_monitor_workflow_id=self_monitor_workflow_id) == "off":
+                    continue
+                controls = self._supervision_controls(workflow)
+                if controls["supervise_subagents"]:
+                    supervised[workflow.id] = controls
+        self._seen_finding_keys.update(await self._persisted_finding_keys(
+            all_executions, scan=scan, main_workflow=workflows.get(self_monitor_workflow_id), supervised=supervised,
+        ))
+        agent_health = scan.publish(self.context.agent_health) if scan else None
         self._seen_finding_keys.update(self._persisted_goal_finding_keys(active_goals))
         emitted_findings = [finding for finding in findings if self._mark_seen(finding)]
         emitted_goal_findings = []
@@ -412,6 +430,7 @@ class MainAgentWorkflowMonitorService:
         return {
             "status": "ok",
             "scope": {"goal_ids": sorted(goal_ids) if goal_ids else []},
+            "agent_health": agent_health,
             "active_scanned": len(active_executions),
             "terminal_scanned": len(terminal_executions),
             "active_goals_scanned": len(active_goals),
@@ -2518,10 +2537,20 @@ class MainAgentWorkflowMonitorService:
         self._seen_finding_keys.add(key)
         return True
 
-    async def _persisted_finding_keys(self, executions: list[Execution]) -> set[str]:
+    async def _persisted_finding_keys(self, executions: list[Execution], *, scan=None,
+                                      main_workflow=None, supervised=None) -> set[str]:
         keys: set[str] = set()
         for execution in executions:
-            for event in await self.context.execution_store.list_events(execution.id):
+            events = await self.context.execution_store.list_events(execution.id)
+            if scan is not None:
+                scan.observe(execution, events, main_workflow=main_workflow,
+                             stale=lambda run: self._stale_execution_finding(
+                                 run, workflow=None, settings=scan.settings) is not None)
+            controls = (supervised or {}).get(execution.workflow_id)
+            for event in events:
+                if (scan and controls and execution.metadata.get("mode") != "conversation_audit"
+                        and not self._subagent_supervision_excluded(event, controls)):
+                    scan.workflow_step(execution, event)
                 if event.event_type != ExecutionEventType.MONITOR_FINDING_CREATED:
                     continue
                 payload = event.payload if isinstance(event.payload, dict) else {}
@@ -5332,9 +5361,7 @@ class MainAgentWorkflowMonitorService:
         await self.context.execution_store.update_execution(execution)
 
     async def _active_main_agent_profile(self) -> Any | None:
-        profiles = await self.context.main_agent_profile_repo.list()
-        enabled = [profile for profile in profiles if getattr(profile, "enabled", True)]
-        return enabled[0] if enabled else (profiles[0] if profiles else None)
+        return MainAgentProfile.select_active(await self.context.main_agent_profile_repo.list())
 
     def _proposed_workflow_for_approval(
             self,

@@ -1267,6 +1267,43 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         del task.metadata["required_tool_evidence"]
         self.assertIsNone(tool_evidence_error(task, state, {}))
 
+    async def test_length_stop_preserves_evidence_without_replaying_or_finishing_a_task(self):
+        from app.tools.cli_discovery import list_builtin_tool_definitions
+
+        tool = next(t for t in list_builtin_tool_definitions() if t.id == "agency.browser.open")
+        workflow = self._workflow(tool=tool)
+        task = workflow.task_definitions[0]
+        task.max_retries = 1
+        task.approval_policy = "on_failure"
+        await self.runtime_registry.register_workflow(workflow)
+        call = ModelToolCall(id="read", name=tool.name, arguments={"url": "https://example.org/"})
+        action = ModelResponse(content=None, tool_calls=[call])
+        # A parseable answer may still be incomplete. A cut-off tool proposal must never run.
+        for responses, reads in (
+            ([action, ModelResponse(content='{"answer":"North"}', raw_response={"done_reason": "length"})], 1),
+            ([ModelResponse(content=None, tool_calls=[call], raw_response={"done_reason": "length"})], 0),
+        ):
+            with self.subTest(reads=reads):
+                client = ScriptedModelClient(self.profile, None, [*responses, "unexpected retry"])
+                self.model_registry.register("fake", lambda profile, env: client)
+                execute = AsyncMock(return_value={"status": "ok", "title": "North"})
+                self.engine.agent_executor.tool_executor.execute = execute
+                execution = await self.runtime_registry.create_execution(workflow.id, {}, {"source": "test"})
+                result = await asyncio.wait_for(self.runtime_registry.start_execution(execution.id), timeout=10)
+                events = await self.execution_store.list_events(execution.id)
+                self.assertEqual(result.status, ExecutionStatus.FAILED)
+                self.assertEqual(client.calls, len(responses))
+                self.assertEqual(execute.await_count, reads)
+                failed = [e for e in events if e.event_type == ExecutionEventType.AGENT_STEP_FAILED]
+                self.assertEqual(len(failed), 1)
+                self.assertEqual(failed[0].payload["error_type"], "IncompleteModelResponseError")
+                self.assertFalse(failed[0].payload["will_retry"])
+                replies = [e.payload for e in events if e.event_type == ExecutionEventType.LLM_RESPONSE_CREATED]
+                self.assertTrue(replies[-1]["output_truncated"])
+                self.assertEqual(replies[-1]["content"], responses[-1].content)
+                self.assertIsNone(result.output_payload["final_output"])
+                self.assertEqual(result.output_payload["node_outputs"], {})
+
     async def test_mismatched_result_gets_only_one_tool_free_correction_before_handoff(self):
         from app.tools.cli_discovery import list_builtin_tool_definitions
 
@@ -1536,6 +1573,24 @@ class NativeExecutionEngineTests(unittest.IsolatedAsyncioTestCase):
         task.input_schema = {}
         task.depends_on_task_ids = []
         self.assertEqual(_task_prompt_input(task, original), original)
+
+    async def test_memory_failure_keeps_private_content_out_of_logs_and_workflow(self):
+        async def unavailable_memory(*args):
+            raise RuntimeError("private-memory-marker")
+
+        self.engine.set_memory_prompt_builder(unavailable_memory)
+        self.model_registry.register("fake", lambda profile, env: FakeModelClient(profile, env, scenario="no_tool"))
+        workflow = self._agent_node_workflow()
+        await self.runtime_registry.register_workflow(workflow)
+        execution = await self.runtime_registry.create_execution(workflow.id, {"prompt": "hi"}, {"source": "test"})
+
+        with self.assertLogs("app.runtime.native.agent_executor", level="WARNING") as logs:
+            result = await self.runtime_registry.start_execution(execution.id)
+
+        self.assertEqual(result.status, ExecutionStatus.COMPLETED)
+        self.assertEqual(result.output_payload["final_output"], "Final answer")
+        self.assertNotIn("private-memory-marker", str(FakeModelClient.last_messages))
+        self.assertNotIn("private-memory-marker", "\n".join(logs.output))
 
     async def test_memory_search_uses_only_declared_dependency_results(self):
         from app.runtime.native.memory import SharedMemoryPromptBuilder

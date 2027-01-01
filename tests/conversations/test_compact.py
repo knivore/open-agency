@@ -465,6 +465,11 @@ class ConversationCompactApiTests(unittest.TestCase):
                 message_type=ConversationMessageType.ASSISTANT_TEXT,
                 plain_text="The decision is a provisional draft. We must use the west gate.",
             ))
+            # A short spoken correction need not include a keyword such as "decision".
+            await self.context.conversation_message_repo.create(ConversationMessage(
+                conversation_id="conversation-compact", role=ConversationRole.USER,
+                message_type=ConversationMessageType.USER_TEXT, plain_text="Actually, Osaka instead.",
+            ))
             for index in range(4):
                 await self.context.conversation_message_repo.create(ConversationMessage(
                     id=f"large-receipt-{index}", conversation_id="conversation-compact", role=ConversationRole.TOOL,
@@ -488,6 +493,7 @@ class ConversationCompactApiTests(unittest.TestCase):
         pack = self._run(self.context.memory_repo.get(payload["memory_id"]))
         self.assertIsNotNone(pack)
         prompt = MemoryService.format_context_packs_for_prompt([pack])
+        self.assertIn("Actually, Osaka instead.", prompt)
         self.assertIn("Cedar Atlas", prompt)
         self.assertIn("east gate", prompt)
         self.assertIn("use an authorized tool to check it in this turn", prompt)

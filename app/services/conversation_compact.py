@@ -603,7 +603,12 @@ class ConversationCompactService:
             )
         if source_range == "older_than_recent":
             recent_count = max(recent_message_limit, 0)
-            return messages[:-recent_count] if recent_count else list(messages)
+            older = messages[:-recent_count] if recent_count else list(messages)
+            # A second device may have posted since the caller measured the
+            # active turn. Never absorb newer messages into the earlier handoff.
+            if source_message_end_id:
+                return self._select_message_range(older, start_id=None, end_id=source_message_end_id)
+            return older
         return self._select_message_range(
             messages,
             start_id=source_message_start_id,
@@ -868,8 +873,14 @@ class ConversationCompactService:
                 if key not in dropped
             ]
             return ConversationCompactService._render_sections(sections)
+        # The injected excerpt has a smaller budget than the saved pack. Keep
+        # recent requests (including unmarked spoken corrections) ahead of old
+        # goals and bulky receipts, without presenting old tasks as new commands.
+        recent = structured["next_actions"]
+        earlier = [goal for goal in structured["goals"][:2] if goal not in recent]
         sections = [
-            ("Current state", structured["goals"][:2] or structured["next_actions"][:1]),
+            ("Current state (recent user messages, oldest first)", recent),
+            ("Earlier requests", earlier),
             ("Decisions", structured["decisions"]),
             ("Constraints", structured["constraints"]),
             # Put bounded evidence after owner context so a large receipt cannot
@@ -880,7 +891,6 @@ class ConversationCompactService:
                                       if entry["message_type"] == ConversationMessageType.TOOL_RESULT.value][-4:])
             ]),
             ("Open questions", structured["open_questions"]),
-            ("Next actions", structured["next_actions"]),
             ("Artifacts", structured["artifacts"]),
         ]
         return ConversationCompactService._render_sections(sections)

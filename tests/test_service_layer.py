@@ -194,6 +194,38 @@ class ToolServiceLayerTests(unittest.TestCase):
         self.assertIn("agency.file.write-text", tool_ids)
         self.assertIn("agency.command.run", tool_ids)
 
+    def test_seed_adds_missing_workflow_name_description_without_overwriting_a_custom_one(self):
+        context = create_test_api_context()
+        tools = asyncio.run(context.ensure_builtin_tool_seed_data())
+        tool = next(item for item in tools if item.id == "agency.workflow.list")
+        legacy = deepcopy(tool.input_schema)
+        legacy["properties"]["name"].pop("description")
+        for custom in (None, "Owner's name lookup notes."):
+            if custom:
+                legacy["properties"]["name"]["description"] = custom
+            asyncio.run(context.tool_repo.save(tool.model_copy(update={"input_schema": legacy})))
+            asyncio.run(context.ensure_builtin_tool_seed_data())
+            saved = asyncio.run(context.tool_repo.get(tool.id))
+            self.assertEqual(saved.input_schema, legacy if custom else tool.input_schema)
+
+    def test_seeding_upgrades_only_original_workflow_list_input(self):
+        context = create_test_api_context()
+        tools = asyncio.run(context.ensure_builtin_tool_seed_data())
+        tool = next(item for item in tools if item.id == "agency.workflow.list")
+        old_input = {"type": "object", "properties": {}, "additionalProperties": False}
+        previous = tool.model_copy(update={"input_schema": old_input, "description": "Custom purpose"})
+        asyncio.run(context.tool_repo.save(previous))
+        asyncio.run(context.ensure_builtin_tool_seed_data())
+        saved = asyncio.run(context.tool_repo.get(tool.id))
+        self.assertEqual(saved.input_schema, tool.input_schema)
+        self.assertEqual(saved.description, previous.description)
+        self.assertEqual(saved.security, previous.security)
+        custom = deepcopy(old_input)
+        custom["properties"]["label"] = {"type": "string"}
+        asyncio.run(context.tool_repo.save(previous.model_copy(update={"input_schema": custom})))
+        asyncio.run(context.ensure_builtin_tool_seed_data())
+        self.assertEqual(asyncio.run(context.tool_repo.get(tool.id)).input_schema, custom)
+
     def test_builtin_seeding_upgrades_legacy_project_inspector_and_preserves_customization(self):
         context = create_test_api_context()
         tools = asyncio.run(context.ensure_builtin_tool_seed_data())

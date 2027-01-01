@@ -17,6 +17,7 @@ from app.db.session import get_async_engine, get_session_maker, reset_session_st
 from app.domain import (
     AgentDefinition,
     FrameworkHints,
+    MainAgentProfile,
     MemorySettings,
     ModelProfileDefinition,
     ScheduleDefinition,
@@ -166,6 +167,31 @@ class StorageMigrationIntegrationTests(unittest.IsolatedAsyncioTestCase):
             default_runtime_adapter_id="native",
             versioning=VersionDefinition(revision=1, is_published=True),
         )
+
+    async def test_assigned_workflow_cannot_be_deleted_through_sql_repository(self) -> None:
+        workflow = self._workflow_definition(self._tool_definition())
+        await self.context.workflow_repo.create(workflow)
+        await self.context.main_agent_profile_repo.create(MainAgentProfile(
+            id="main", name="Main", agent_id=workflow.agent_definitions[0].id,
+            default_workflow_id=workflow.id, enabled=False,
+        ))
+        self.assertFalse(await self.context.workflow_repo.soft_delete(workflow.id))
+        self.assertIsNotNone(await self.context.workflow_repo.get(workflow.id))
+        copy = workflow.model_copy(update={"id": "other"})
+        await self.context.workflow_repo.create(copy)
+        self.assertTrue(await self.context.workflow_repo.soft_delete(copy.id))
+
+    async def test_monitor_and_workflow_use_same_primary_profile_as_chat(self) -> None:
+        from app.services.workflows import WorkflowService
+        from app.services.main_agent_workflow_monitor import MainAgentWorkflowMonitorService
+
+        # SQL returns alphabetical order, whereas setup selects the oldest enabled profile.
+        for key in ("Z", "A"):
+            await self.context.main_agent_profile_repo.create(MainAgentProfile(
+                id=key, name=key, agent_id="agent", default_workflow_id=key,
+            ))
+        self.assertEqual(await WorkflowService(self.context).main_agent_workflow_assignments(), ("Z", {"Z", "A"}))
+        self.assertEqual(await MainAgentWorkflowMonitorService(self.context)._self_monitor_workflow_id(), "Z")
 
     async def test_api_creates_and_reads_records_from_database_backed_repositories(self) -> None:
         workflow = WorkflowDefinition(

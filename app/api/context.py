@@ -12,7 +12,7 @@ import importlib
 import os
 import shlex
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -111,6 +111,7 @@ from app.runtime.native.graph_context import RuntimeGraphContextAutoRetriever
 from app.runtime.native.memory import SharedMemoryPromptBuilder
 from app.runtime.native.state import InMemoryExecutionStore, SQLExecutionStore
 from app.runtime.operations import RuntimeOperationsRecorder
+from app.services.agent_health import AgentHealth
 from app.runtime.reconcile import RuntimeReconciler
 from app.runtime.registry import RuntimeAdapterRegistry
 from app.runtime.revisions import RuntimeRevisionService
@@ -193,6 +194,7 @@ class ApiContext:
     workflow_webhook_repo: object | None = None
     workflow_review_repo: object | None = None
     agent_chat_repo: object | None = None
+    agent_health: AgentHealth = field(default_factory=AgentHealth)
 
     async def ensure_runtime_adapter_seed_data(self) -> None:
         """Ensure built-in runtime adapter records are present in the configured repository."""

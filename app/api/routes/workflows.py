@@ -287,12 +287,15 @@ def _workflow_response_payload(
         context: ApiContext,
         *,
         main_agent_default_workflow_id: str | None = None,
+        protected_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     payload = workflow.model_dump(mode="json")
     payload["monitoring"] = WorkflowService(context).monitoring_operator_payload(
         workflow,
         main_agent_default_workflow_id=main_agent_default_workflow_id,
     )
+    if protected_ids and workflow.id in protected_ids:
+        payload["monitoring"]["deletion_protected"] = True
     payload["runtime_governance"] = WorkflowService(context).runtime_governance_operator_payload(workflow)
     return payload
 
@@ -537,13 +540,14 @@ def create_workflows_router(context: Optional[ApiContext] = None) -> APIRouter:
         items = await context.workflow_repo.list()
         if current_user is not None and "admin" not in current_user.roles:
             items = [item for item in items if _is_owner_or_admin(item, current_user)]
-        default_workflow_id = await service.main_agent_default_workflow_id()
+        default_workflow_id, protected_ids = await service.main_agent_workflow_assignments()
         return {
             "items": [
                 _workflow_response_payload(
                     item,
                     context,
                     main_agent_default_workflow_id=default_workflow_id,
+                    protected_ids=protected_ids,
                 )
                 for item in items
             ]
@@ -739,10 +743,9 @@ def create_workflows_router(context: Optional[ApiContext] = None) -> APIRouter:
     @router.get("/{workflow_id}", summary="Get Workflow By Id")
     async def get_workflow(workflow_id: str, request: Request):
         item, _ = await load_visible_workflow(workflow_id, request, scopes=["workflows:read"])
+        default_id, protected_ids = await service.main_agent_workflow_assignments()
         return _workflow_response_payload(
-            item,
-            context,
-            main_agent_default_workflow_id=await service.main_agent_default_workflow_id(),
+            item, context, main_agent_default_workflow_id=default_id, protected_ids=protected_ids,
         )
 
     @router.get("/{workflow_id}/persona-version-notices", summary="List Workflow Persona Version Notices")
@@ -848,6 +851,11 @@ def create_workflows_router(context: Optional[ApiContext] = None) -> APIRouter:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        default_id, protected_ids = await service.main_agent_workflow_assignments()
+        if item.id in protected_ids:
+            return _workflow_response_payload(
+                item, context, main_agent_default_workflow_id=default_id, protected_ids=protected_ids,
+            )
         return item.model_dump(mode="json")
 
     @router.delete("/{workflow_id}", summary="Soft Delete Workflow")
@@ -857,6 +865,10 @@ def create_workflows_router(context: Optional[ApiContext] = None) -> APIRouter:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Workflow '{workflow_id}' not found")
         current_user = await resolve_current_user(request, context, required_scopes=["workflows:write"])
         await _ensure_owner_or_admin(workflow_id, existing, current_user, context)
+        _, protected_ids = await service.main_agent_workflow_assignments()
+        if workflow_id in protected_ids:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail="This workflow is assigned to a Main Agent and cannot be deleted.")
         deleted = await context.workflow_repo.soft_delete(workflow_id)
         if not deleted:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Workflow '{workflow_id}' not found")

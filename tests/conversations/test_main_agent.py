@@ -805,6 +805,170 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
             execution.error,
         )
 
+    async def test_run_page_evidence_hint_follows_visible_tools_and_current_surface(self):
+        self.enterContext(patch("app.services.conversations.core.uses_local_project_model", return_value=True))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main", agent_instructions="Help with work.", model_profile_id="profile-fake"))
+        await self.context.user_repo.save(UserDefinition(id="owner", email="owner@example.test"))
+
+        async def ask(surface, question="Can you explain what happened here?"):
+            chat = await self.service.create_conversation({"created_by_user_id": "owner"})
+            before = len(_FakeModelClient.seen_messages)
+            await self.service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": question, "content": {"text": question},
+                "metadata": {"page_context": {"surface": surface, "selection": {"runId": "r1", "workflowId": "w1"}}},
+            }})
+            return next(text for _, text, _ in _FakeModelClient.seen_messages[before]
+                        if "Current App Page Context:" in str(text))
+
+        unrelated = await ask("workspace")
+        self.assertNotIn("agency.execution.events", unrelated)
+        with patch("app.services.conversations.core.AgentToolResolver.resolve_main_agent_tools", return_value=[]):
+            denied = await ask("runs.detail")
+        self.assertNotIn("agency.execution.events", denied)
+        self.assertNotIn("agency.execution.events", await ask("runs.detail", "/lookup available procedures"))
+        allowed = await ask("runs.detail")
+        self.assertIn("agency.execution.events", allowed)
+        self.assertIn("agency.execution.list", allowed)
+        self.assertIn("agency.execution.get", allowed)
+        self.assertLess(len(allowed) - len(unrelated), 340)
+        self.assertFalse(any(role == "tool" for batch in _FakeModelClient.seen_messages for role, _, _ in batch))
+
+    async def test_compose_reuses_authorized_reads_and_keeps_raw_events_out_of_the_prompt(self):
+        self.enterContext(patch("app.services.conversations.core.uses_local_project_model", return_value=True))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main", agent_instructions="Check records.", model_profile_id="profile-fake"))
+        await self.context.user_repo.save(UserDefinition(id="reader", email="reader@example.test"))
+        chat = await self.service.create_conversation({"id": "program", "created_by_user_id": "reader"})
+        for key, owner in (("alpha", "reader"), ("beta", "reader"), ("private", "other")):
+            await self.context.execution_store.save_execution(Execution(
+                id=key, workflow_id="desk", runtime_adapter_id="native", created_by=owner,
+                status=ExecutionStatus.FAILED,
+            ))
+            await self.context.execution_store.save_event(ExecutionEvent(
+                execution_id=key, workflow_id="desk", sequence=1,
+                event_type=ExecutionEventType.EXECUTION_FAILED,
+                payload={"file": key + ".csv", "detail": "only in saved receipt"}))
+
+        def step(key, **arguments):
+            return ModelResponse(provider="fake", model="fixture", content=None, tool_calls=[
+                ModelToolCall(id=key, name="agency_capability", arguments=arguments)])
+
+        _FakeModelClient.responses = [
+            step("runs", action="call", tool_id="agency.execution.list", arguments={"workflow_id": "desk"}),
+            step("compare", action="compose", code=(
+                'runs = list_executions(workflow_id="desk")["items"]\n'
+                'return sorted(list_execution_events(execution_id=r["id"])["items"][0]["payload"]["file"] '
+                'for r in runs)')),
+            step("revise", action="compose", code='print(get_execution(execution_id="private"))'),
+            ModelResponse(provider="fake", model="fixture", content="I found two readable files."),
+        ]
+        await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": "Compare the recent failures.",
+            "content": {"text": "Compare the recent failures."},
+        }})
+
+        def gateway(turn):
+            return next(t["function"] for t in _FakeModelClient.seen_tools[turn]
+                        if t["function"]["name"] == "agency_capability")
+
+        self.assertNotIn("compose", gateway(0)["parameters"]["properties"]["action"]["enum"])
+        self.assertIn("compose", gateway(1)["parameters"]["properties"]["action"]["enum"])
+        self.assertIn("list_execution_events", gateway(1)["description"])
+        self.assertEqual({t["function"]["name"] for t in _FakeModelClient.seen_tools[1]},
+                         {"agency_capability", "run_command"})
+        replies = [text for role, text, _ in _FakeModelClient.seen_messages[2] if role == "tool"]
+        self.assertEqual(len(replies), 2)
+        report = json.loads(replies[-1])
+        self.assertEqual(report["value"], ["alpha.csv", "beta.csv"])
+        self.assertNotIn("only in saved receipt", str(replies))
+        self.assertNotIn("private.csv", str(_FakeModelClient.seen_messages))
+        saved = [r for r in (await self.service.list_messages(chat.id))["items"]
+                 if r["message_type"] == "tool_result"]
+        self.assertEqual(sum(r["content"]["tool_id"] == "agency.execution.list" for r in saved), 1)
+        events = [r for r in saved if r["content"]["tool_id"] == "agency.execution.events"]
+        self.assertEqual(len(events), 2)
+        self.assertIn("only in saved receipt", str(events))
+        self.assertEqual(set(report["sources"]), {"runs", *(r["tool_call_id"] for r in events)})
+        last = json.loads([t for role, t, _ in _FakeModelClient.seen_messages[3] if role == "tool"][-1])
+        self.assertEqual(last["status"], "error")
+        self.assertNotIn("private.csv", str(saved))
+        from app.services.conversations.transcript import build_model_messages
+        replay = build_model_messages(
+            instructions=None, history=await self.context.conversation_message_repo.list_by_conversation(chat.id))
+        self.assertNotIn("only in saved receipt", str(replay))
+        self.assertTrue(any("alpha.csv" in str(row.content) and "beta.csv" in str(row.content)
+                            for row in replay))
+
+    async def test_large_run_diagnostics_preserve_late_failures_and_allow_a_trigger_comparison(self):
+        self.enterContext(patch("app.services.conversations.core.uses_local_project_model", return_value=True))
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="local", name="Local", provider="fake", model="fixture", context_window=12288, max_tokens=2048))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Main", agent_instructions="Investigate runs.", model_profile_id="local"))
+        await self.context.user_repo.save(UserDefinition(id="owner", email="owner@example.test"))
+        chat = await self.service.create_conversation({"id": "run-comparison", "created_by_user_id": "owner"})
+        snapshot = "x" * 640_000
+        for run_id, schedule, owner in (("first", "morning-evening", "owner"), ("second", "evening", "owner"),
+                                        ("private", "foreign", "someone-else")):
+            await self.context.execution_store.save_execution(Execution(
+                id=run_id, workflow_id="news", runtime_adapter_id="native", created_by=owner,
+                status=ExecutionStatus.FAILED if run_id == "first" else ExecutionStatus.COMPLETED,
+                error="Fallback exhausted" if run_id == "first" else None,
+                metadata={"workflow_snapshot": {"notes": snapshot}, "trigger": {
+                    "type": "schedule", "source": "scheduler", "schedule_id": schedule,
+                    "scheduled_fire_at": "2026-12-30T12:00:00+00:00"}},
+            ))
+        for seq in range(1, 94):
+            kind, payload = ExecutionEventType.LLM_REQUEST_CREATED, {"messages": ["x" * 10_000]}
+            if seq == 87:
+                kind, payload = ExecutionEventType.MODEL_FALLBACK_FAILED, {"iteration": 9, "attempts": [
+                    {"model": "primary-27b", "error_type": "ReadTimeout", "error": ""},
+                    {"model": "backup-9b", "error_type": "ReadTimeout", "error": ""}]}
+            elif seq == 89:
+                kind, payload = ExecutionEventType.EXECUTION_FAILED, {"error": "Fallback exhausted"}
+            await self.context.execution_store.save_event(ExecutionEvent(
+                execution_id="first", workflow_id="news", sequence=seq, task_id="research",
+                event_type=kind, payload=payload))
+
+        def read(operation, **arguments):
+            return ModelToolCall(id=operation, name="agency_capability", arguments={
+                "action": "call", "tool_id": "agency.execution." + operation, "arguments": arguments})
+
+        _FakeModelClient.responses = [
+            ModelResponse(provider="fake", model="fixture", content=None, tool_calls=[
+                read("get", execution_id="first"), read("events", execution_id="first", limit=100)]),
+            ModelResponse(provider="fake", model="fixture", content=None, tool_calls=[read("list", workflow_id="news")]),
+            ModelResponse(provider="fake", model="fixture", content="Inspection complete."),
+        ]
+        question = "Why did this run fail and why did this workflow run twice at the same time?"
+        await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": question, "content": {"text": question},
+            "metadata": {"page_context": {"surface": "runs.detail",
+                                          "selection": {"runId": "first", "workflowId": "news"}}},
+        }})
+        # Inspect the actual model boundary, not the canned answer. An overflow ends tool use here.
+        tools = [text for role, text, _ in _FakeModelClient.seen_messages[1] if role == "tool"]
+        self.assertEqual(len(tools), 2)
+        self.assertLess(sum(map(len, tools)), 10_000)
+        self.assertTrue(_FakeModelClient.seen_tools[1])
+        for field in ("Fallback exhausted", "morning-evening", "2026-12-30T12:00:00"):
+            self.assertIn(field, tools[0])
+        for field in ("research", "model.fallback.failed", "primary-27b", "backup-9b", "ReadTimeout"):
+            self.assertIn(field, tools[1])
+        self.assertTrue(json.loads(tools[1])["evidence_truncated"])
+        comparison = [text for role, text, _ in _FakeModelClient.seen_messages[2] if role == "tool"][-1]
+        self.assertLess(len(comparison), 6_000)
+        for field in ('"first"', '"second"', '"morning-evening"', '"evening"', '"completed"'):
+            self.assertIn(field, comparison)
+        self.assertNotIn("foreign", comparison)
+        stored = [row["content"]["result"] for row in (await self.service.list_messages(chat.id))["items"]
+                  if row["message_type"] == "tool_result"]
+        self.assertEqual(len(stored[0]["execution"]["metadata"]["workflow_snapshot"]["notes"]), 640_000)
+        self.assertEqual(len(stored[1]["items"]), 93)
+        self.assertEqual(len(stored[1]["items"][0]["payload"]["messages"][0]), 10_000)
+        self.assertEqual(stored[2]["count"], 2)
+
     async def test_missing_main_agent_setup_raises_clear_error(self) -> None:
         with self.assertRaises(MainAgentSetupRequiredError):
             await self.service.create_conversation(
@@ -1106,7 +1270,32 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
             [prompt] = _FakeModelClient.seen_messages
             [guidance] = [body for _, body, name in prompt if name == "spoken_reply"]
             self.assertIn("30 words", guidance)
-            self.assertIn(("user", request, None), prompt)
+            self.assertIn("verified spelling", guidance)
+            # Formatting instructions should leave the actual request last.
+            self.assertEqual(prompt[-1], ("user", request, None))
+            self.assertEqual(sum(role == "user" for role, _, _ in prompt), 1)
+            self.assertTrue(any(name == "current_assistant_turn" for _, _, name in prompt[:-1]))
+
+    async def test_cut_off_tool_proposal_is_never_submitted_or_retried(self) -> None:
+        self.context.llm_provider_registry.register("ollama", _FakeModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="cut-off", name="Cutoff", provider="ollama", model="fixture"))
+        await self.setup_service.create_main_agent(MainAgentSetupConfig(
+            agent_name="Assistant", agent_instructions="Use available tools", model_profile_id="cut-off"))
+        await self.context.user_repo.save(UserDefinition(id="user-1", email="fixture@example.test"))
+        chat = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        _FakeModelClient.seen_messages.clear()
+        _FakeModelClient.responses = [ModelResponse(
+            content=None, provider="ollama", model="fixture", raw_response={"done_reason": "length"},
+            tool_calls=[ModelToolCall(id="read", name="run_command", arguments={"command": "cat scores.csv"})])]
+        result = await self.service.post_message(chat.id, {"message": {
+            "role": "user", "message_type": "user_text", "plain_text": "Read scores.csv.",
+            "content": {"text": "Read scores.csv."}}})
+        self.assertFalse(result.get("approval_request"))
+        self.assertTrue(result["assistant_message"]["metadata"]["output_truncated"])
+        self.assertEqual(len(_FakeModelClient.seen_messages), 1)
+        items = (await self.service.list_messages(chat.id))["items"]
+        self.assertFalse(any(m["message_type"] in {"tool_call", "tool_result", "approval_request"} for m in items))
 
     async def test_ollama_resumes_reviewed_terminal_read_with_current_request_after_receipt(self) -> None:
         self.context.llm_provider_registry.register("ollama", _FakeModelClient)
@@ -4593,6 +4782,12 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
                     },
                 },
             )
+            # Opening the meter should use the verified pack without writing
+            # another one or losing the transcript count.
+            usage = await self.service.get_context_usage(conversation.id)
+            self.assertEqual(usage["summarized_message_count"], 10)
+            self.assertEqual(usage["message_count"], 14)
+            self.assertLess(usage["prompt_message_count"], usage["message_count"])
             reset_settings_cache()
 
         packs = await self.context.memory_repo.query(

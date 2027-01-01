@@ -1874,6 +1874,12 @@ class ToolContractRuntimeTests(unittest.TestCase):
                 )
 
                 list_response = await executor.run_async("agency.workflow.list", {}, actor="user-runtime")
+                by_name = await executor.run_async(
+                    "agency.workflow.list", {"name": workflow.name.swapcase()}, actor="user-runtime")
+                self.assertEqual(by_name.result["workflows"], [{"id": workflow.id, "name": workflow.name}])
+                absent = await executor.run_async(
+                    "agency.workflow.list", {"name": "unrelated"}, actor="user-runtime")
+                self.assertEqual(absent.result["workflows"], [])
                 get_response = await executor.run_async(
                     "agency.workflow.get",
                     {"workflow_id": workflow.id},

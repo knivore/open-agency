@@ -539,13 +539,14 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             identity_scope["headers"] = [(b"authorization", f"Bearer {token}".encode("ascii"))]
         identity_request = Request(identity_scope)
 
-        async def authorize() -> None:
+        async def authorize() -> str:
             if not bearer_token(identity_request):
                 raise HTTPException(status_code=401)
             user = await resolve_current_user(identity_request, context, required_scopes=["conversations:write"])
             conversation = await service.get_conversation(conversation_id)
             if conversation is None or conversation.created_by_user_id != user.id:
                 raise HTTPException(status_code=404)
+            return user.id
 
         async def submit(recording: bytes, commit: CommitVoiceRecording, photo: bytes | None):
             return await submit_audio_recording(

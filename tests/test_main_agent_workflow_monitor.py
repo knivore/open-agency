@@ -4170,6 +4170,30 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(monitoring["explicit_controls"]["allow_evaluation_agent_review"], False)
         self.assertEqual(monitoring["control_sources"]["allow_evaluation_agent_review"], "explicit")
 
+    async def test_protect_all_assigned_workflows_and_allow_owner_edits(self) -> None:
+        headers = {"x-agency-user-id": "user-owner", "x-agency-user-email": "owner@example.com"}
+        await self.context.user_repo.save(UserDefinition(id="user-owner", email="owner@example.com"))
+        for key in ("primary", "secondary", "ordinary"):
+            workflow = self._workflow(key, {"created_by": "user-owner", "owner_ids": ["user-owner"]})
+            await self.context.workflow_repo.create(workflow.model_copy(update={"name": "Main Workflow"}))
+            if key != "ordinary":
+                await self.context.main_agent_profile_repo.save(MainAgentProfile(
+                    id=f"profile-{key}", name=key, agent_id="main-agent", default_workflow_id=key,
+                    enabled=key == "primary",
+                ))
+        with TestClient(create_app(self.context)) as client:
+            edit = client.put("/workflows/primary", headers=headers, json={"name": "Renamed", "metadata": {
+                "created_by": "user-owner", "owner_ids": ["user-owner"], "deletion_protected": False}})
+            self.assertEqual(edit.status_code, 200, edit.text)
+            for key in ("primary", "secondary"):
+                blocked = client.delete(f"/workflows/{key}", headers=headers)
+                self.assertEqual(blocked.status_code, 409, blocked.text)
+                self.assertIn("Main Agent", blocked.json()["detail"])
+                saved = client.get(f"/workflows/{key}", headers=headers).json()
+                self.assertTrue(saved["monitoring"]["deletion_protected"])
+            self.assertEqual(client.delete("/workflows/ordinary", headers=headers).status_code, 200)
+            self.assertEqual(client.get("/workflows/primary", headers=headers).json()["name"], "Renamed")
+
     async def test_workflow_api_identifies_active_main_agent_default_workflow(self) -> None:
         workflow = self._workflow(
             "workflow-api-main-agent-default",
@@ -4189,12 +4213,22 @@ class MainAgentWorkflowMonitorTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with TestClient(create_app(self.context)) as client:
+            self.context.runtime_operations.record_action("main_agent_monitor.tick_failed",
+                                                          occurred_at="2026-12-31T21:04:00Z", error="internal detail")
             response = client.get(f"/workflows/{workflow.id}")
 
         self.assertEqual(response.status_code, 200)
         monitoring = response.json()["monitoring"]
         self.assertEqual(monitoring["is_main_agent_default_workflow"], True)
+        self.assertTrue(monitoring["monitor_eligible"])
         self.assertEqual(monitoring["controls"]["allow_self_monitoring"], True)
+        runtime = monitoring["main_agent_runtime"]
+        self.assertEqual(runtime["last_monitor_check"], {"at": "2026-12-31T21:04:00Z", "ok": False})
+        self.assertNotIn("internal detail", str(runtime))
+        self.assertEqual(runtime["review_time"], "00:15")
+        self.assertTrue(runtime["daily_learning_enabled"])
+        self.assertTrue(runtime["automatic_context"])
+        self.assertTrue(runtime["monitor_enabled"])
 
     async def test_workflow_monitoring_operator_controls_can_exempt_workflow(self) -> None:
         workflow = self._workflow(

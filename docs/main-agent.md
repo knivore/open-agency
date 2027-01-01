@@ -311,6 +311,36 @@ When Ollama identifies the requested model as missing, Agency treats that candid
 The configured fallback policy decides whether to try the next model. If inference fails, the direct
 reply gives a short failure message and the backend log retains the provider diagnostic.
 
+The default workflow is protected by its saved Main Agent profile assignment, including when the profile is
+disabled. Owners and admins can edit the workflow. Deleting an assigned workflow returns HTTP 409. The active
+profile is the oldest enabled profile, with ID as the tie breaker. The workflow list and detail responses
+include `monitoring.deletion_protected` for assigned workflows and `monitoring.main_agent_runtime` for the active
+one. The latter reports settings and the time and outcome of the latest check in the in-process activity log.
+`monitoring.monitor_eligible` accounts for workflow visibility, monitoring policy and self-monitoring. The
+global monitor must also be enabled. Supervision applies to participating tasks and subagents under their
+workflow's exclusions. Running the graph does not start a second monitor or daily reviewer.
+
+### Agent health and capability inventory
+
+`GET /main-agent/monitor/agents` returns the active Main Workflow's agent roster, recent status counts,
+default model, configured handoffs, visible tools, skills and eligible Code Mode operations. Access requires
+a readable Main Workflow and the relevant read scopes. The response omits chat bodies, instructions, tool
+arguments and credentials. Users see their own signals. Admins see aggregate activity including embedding
+requests. Per-turn routing, role checks and approvals still apply. Local skills are catalog entries whose
+contents must pass verification when used. Reviewed procedures are rechecked in the user's personal scope.
+
+A full monitor scan uses existing run and audit records. It respects workflow visibility, supervision and
+exclusions when attributing steps. Independent tasks, desk chats, camera connections and embeddings can
+report status without a workflow. The active Main Agent has a separate health check for its own chat, tool and
+Main Workflow outcomes. This check grants no steering rights and cannot cause a recursive run. The full
+workflow supervisor still uses `allow_self_monitoring`. An idle entry means there is no recent visible signal.
+The in-process view holds up to 8,192 run and audit signals and 2,048 direct signals. Direct signals reset on
+restart. The next full scan rebuilds the view of persisted evidence.
+
+Admins with workflow write access can send `PATCH /main-agent/monitor/agents` with the active `workflow_id`
+and either or both of `monitor_self` and `monitor_agents`. Both default to true and live on the Main Agent
+profile. They control health reporting independently of the workflow supervisor and daily learning.
+
 The main-agent workflow monitor is enabled by default in local development. It starts with the backend, writes monitor
 tick health and findings into runtime events, and routes human-attention items to the default monitor inbox created
 during main-agent setup. Use `GET /main-agent/monitor` or the frontend Monitor workspace to review pending workflow

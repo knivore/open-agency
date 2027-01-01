@@ -41,6 +41,11 @@ class ModelResponse:
     latency_ms: float = 0.0
     provider_timing_ms: Dict[str, float] = field(default_factory=dict)
 
+    @property
+    def output_truncated(self) -> bool:
+        """Only an explicit provider length stop establishes that generation was cut off."""
+        return isinstance(self.raw_response, dict) and self.raw_response.get("done_reason") == "length"
+
 
 @dataclass(slots=True)
 class ModelStreamEvent:

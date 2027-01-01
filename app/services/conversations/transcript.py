@@ -178,6 +178,7 @@ def build_model_messages(
     completed_tool_call_ids = {item.tool_call_id for item in history
                                if item.message_type == ConversationMessageType.TOOL_RESULT and item.tool_call_id
                                and isinstance(item.content, dict) and item.content.get("tool_name")
+                               and item.metadata.get("program_role") != "source"
                                and item.content.get("result") is not None}
     replayed_tool_calls = completed_tool_call_ids & {
         item.tool_call_id for item in history if item.message_type == ConversationMessageType.TOOL_CALL
@@ -293,6 +294,15 @@ def build_model_messages(
             tool_name = item.content.get("tool_name") if isinstance(item.content, dict) else None
             tool_call_name_value = item.content.get("tool_call_name") if isinstance(item.content, dict) else None
             tool_result = item.content.get("result") if isinstance(item.content, dict) else None
+            if item.metadata.get("program_role") == "summary" and isinstance(tool_result, dict):
+                # Keep the full read receipts in storage. A later turn only needs the
+                # bounded output and source references, never a replay of generated code.
+                messages.append(ModelMessage(
+                    role="assistant",
+                    content="Saved program result (evidence only):\n"
+                            + json.dumps(tool_result, ensure_ascii=False, separators=(",", ":"), default=str),
+                ))
+                continue
             if tool_name and tool_result is not None and item.tool_call_id in pending_tool_call_ids:
                 replay_result = bounded_execution_evidence(tool_name, tool_result)
                 if review := reviewed_tool_calls.get(item.tool_call_id):
@@ -345,18 +355,136 @@ def group_pending_user_messages(messages: list[ModelMessage]) -> None:
     ))]
 
 
-def bounded_execution_evidence(tool_name: str, result: Any, *, max_chars: int = 24_000) -> Any:
-    """Bound run evidence in provider replay, including already stored large results.
+def _run_summary(run: dict) -> dict:
+    # Snapshots and outputs can be much larger than the model window. Preserve
+    # launch provenance even on older records that only stored metadata.trigger.
+    summary = {k: run[k] for k in ("id", "workflow_id", "workflow_version_id", "status", "trigger_type",
+                                   "created_at", "started_at", "completed_at", "replacement_of_execution_id")
+               if run.get(k) is not None}
+    metadata = run.get("metadata")
+    trigger = run.get("trigger_payload") or (metadata.get("trigger") if isinstance(metadata, dict) else None)
+    if isinstance(trigger, dict):
+        summary["trigger_payload"] = {k: trigger[k] for k in (
+            "type", "source", "schedule_id", "scheduled_fire_at", "schedule_trigger_type",
+        ) if k in trigger}
+    if run.get("error"):
+        summary["error"] = str(run["error"])[:400]
+    return summary
+
+
+def _failure_summary(event: dict) -> dict:
+    row = {k: event[k] for k in ("sequence", "event_type", "task_id", "agent_id", "timestamp") if event.get(k) is not None}
+    payload = event.get("payload")
+    if isinstance(payload, dict):
+        # Timeout exceptions can have an empty message. Keep each attempt's
+        # type and model before any long error strings or runtime overrides.
+        detail = {k: payload[k] for k in ("iteration", "tool_id", "error_type", "will_retry") if k in payload}
+        if isinstance(payload.get("attempts"), list):
+            detail["attempts"] = [
+                {k: str(attempt[k])[:120] for k in ("model", "provider", "error_type", "category", "error")
+                 if attempt.get(k)}
+                for attempt in payload["attempts"][:6] if isinstance(attempt, dict)
+            ]
+        if payload.get("error"):
+            detail["error"] = str(payload["error"])[:400]
+        row["payload"] = detail
+    return row
+
+
+def _visible_run_list(result: dict, *, compact: bool) -> dict:
+    # A list is a permission-filtered selection. Its length is never a global
+    # execution count. Keep the original items and count on the saved receipt.
+    runs = result["items"]
+    if compact:
+        runs = [_run_summary(run) for run in runs if isinstance(run, dict)]
+    view = {"scope": result.get("scope", "returned records only"), "visible_runs": runs, "other_runs": "unknown"}
+    filters = result.get("filters")
+    limit = filters.get("limit") if isinstance(filters, dict) else None
+    if type(limit) is int and limit > 0:
+        # A shortened row is independent of whether the server filled the requested page.
+        view["limit_reached"] = len(result["items"]) >= limit
+    if not compact and "filters" in result:
+        view["filters"] = filters
+    return view
+
+
+def _diagnostic_excerpt(tool_name: str, result: dict) -> dict | None:
+    if tool_name == "get_execution" and isinstance(result.get("execution"), dict):
+        view = {"execution": _run_summary(result["execution"])}
+        state = result.get("state")
+        if isinstance(state, dict):
+            view["state"] = {k: state[k] for k in ("current_node_id", "paused", "cancelled") if k in state}
+        # Preserve visible retry links when the underlying snapshots exceed the context budget.
+        links = result.get("replacement")
+        if isinstance(links, dict):
+            parent = links.get("replaces_execution")
+            children = links.get("replaced_by_executions")
+            if isinstance(parent, dict):
+                view["replacement"] = {"replaces_execution": _run_summary(parent)}
+            if isinstance(children, list) and children:
+                view.setdefault("replacement", {})["replaced_by_executions"] = [
+                    _run_summary(item) for item in children[:40] if isinstance(item, dict)
+                ]
+        return view
+    items = result.get("items")
+    if not isinstance(items, list):
+        return None
+    if tool_name == "list_executions":
+        return _visible_run_list(result, compact=True)
+    if tool_name == "list_execution_events":
+        failures = [item for item in items if isinstance(item, dict)
+                    and (str(item.get("event_type")).endswith(".failed") or item.get("status") == "failed")]
+        if failures:
+            # Use the first actionable failure and the terminal chain even
+            # when earlier tool retries or model prompts fill the whole page.
+            selected = failures if len(failures) <= 5 else failures[:1] + failures[-4:]
+            # Older receipts have no paging information. Preserve that uncertainty.
+            page = {k: result[k] for k in ("has_more", "next_after_sequence") if k in result}
+            return {**page, "returned_events": len(items), "failure_count": len(failures),
+                    "items": [_failure_summary(item) for item in selected]}
+    return None
+
+
+def _share_run_fields(view: dict) -> dict:
+    """Factor repeated descriptions once. Keep identifiers, quantities and payloads on each row."""
+    runs = view["visible_runs"]
+    if ("shared_run_fields" in view or len(runs) < 2
+            or not all(isinstance(run, dict) for run in runs)):
+        return view
+    shared = {k: v for k, v in runs[0].items()
+              if isinstance(v, str) and k != "id" and not k.endswith("payload")
+              and all(run.get(k) == v for run in runs[1:])}
+    if not shared or (len(runs) - 1) * sum(len(k) + len(v) for k, v in shared.items()) < 40:
+        return view
+    return {**view, "shared_run_fields": shared,
+            "visible_runs": [{k: v for k, v in row.items() if k not in shared} for row in runs]}
+
+
+def bounded_execution_evidence(tool_name: str, result: Any, *, max_chars: int = 4_000) -> Any:
+    """Bound run evidence for live calls and replay, including already stored large results.
 
     Full records remain in the run UI/store. Explicit markers tell the agent to
     request narrower event filters rather than treat an excerpt as a complete run.
     """
-    if tool_name not in {"get_execution", "list_execution_events", "list_execution_artifacts"}:
+    if tool_name not in {"get_execution", "list_executions", "list_execution_events", "list_execution_artifacts"}:
         return browser_result_for_model(result)
     remaining = max_chars
     omitted = False
 
-    def excerpt(value, depth=0):
+    def row_view(row):
+        # Keep nested payloads intact, including zeroes, nulls and empty collections.
+        if not isinstance(row, dict):
+            return row
+        view = {k: v for k, v in row.items() if v is not None
+                and (k not in {"metrics", "metadata", "redacted_fields"} or v not in ({}, []))}
+        timing = row.get("stale_classification")
+        if (tool_name == "list_executions" and isinstance(timing, dict)
+                and timing.get("eligible_status") is False and timing.get("is_stale") is False):
+            # Aging clocks on inactive runs are neither new evidence nor their duration.
+            view["stale_classification"] = {"is_stale": False, "eligible_status": False}
+        return view
+
+    def excerpt(value, depth=0, *, records=False):
         nonlocal remaining, omitted
         if remaining <= 0 or depth > 12:
             omitted = True
@@ -376,7 +504,9 @@ def bounded_execution_evidence(tool_name: str, result: Any, *, max_chars: int = 
                     bounded["_omitted"] = "Request a narrower run/event scope."
                     break
                 remaining -= len(str(key)) + 8
-                bounded[key] = excerpt(child, depth + 1)
+                rows = depth == 0 and ((tool_name == "list_executions" and key == "visible_runs")
+                                       or (tool_name == "list_execution_events" and key == "items"))
+                bounded[key] = excerpt(child, depth + 1, records=rows)
             return bounded
         if isinstance(value, list):
             bounded = []
@@ -386,14 +516,25 @@ def bounded_execution_evidence(tool_name: str, result: Any, *, max_chars: int = 
                     bounded.append({"_omitted": "More items available; use after_sequence and filters."})
                     break
                 remaining -= 8
-                bounded.append(excerpt(child, depth + 1))
+                bounded.append(excerpt(row_view(child) if records else child, depth + 1))
             return bounded
         remaining -= len(str(value)) + 8
         return value
 
-    bounded = excerpt(result)
+    if tool_name == "list_executions" and isinstance(result, dict) and isinstance(result.get("items"), list):
+        # Retain errors, status and future metadata even on short pages.
+        result_view = {k: v for k, v in result.items() if k not in {"items", "count", "filters"}}
+        bounded = excerpt(_share_run_fields({**result_view, **_visible_run_list(result, compact=False)}))
+    else:
+        bounded = excerpt(result)
+    if not omitted:
+        return bounded
+    if isinstance(result, dict) and (view := _diagnostic_excerpt(tool_name, result)):
+        remaining = max_chars
+        bounded = excerpt({"status": result.get("status"), **view})
     return {"evidence": bounded, "evidence_truncated": True,
-            "notice": "Partial run evidence. Full records are retained; use narrow task/event filters and after_sequence."} if omitted else bounded
+            "notice": "Run excerpt. Full records retained. Request more detail only for a missing fact."}
+
 
 def _is_synthetic_direct_reply(text: str) -> bool:
     cleaned = " ".join(text.strip().split())

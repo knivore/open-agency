@@ -19,6 +19,28 @@ Agency can recall or which reviewed behavior it uses. Model-weight training has 
 Fresh installations enable layered retrieval, daily summaries and review, automatic context packs,
 prompt injection of packs, and history compaction. Capture the current behavior before changing retrieval budgets. [Memory reference](memory.md) · [Workflow review and improvement](local-access-and-improvement.md#improvement-cycle-and-human-approval) · [Markdown importer](agents-md-import.md)
 
+## Continuing a chat across devices
+
+Use the same authorized conversation ID when switching between voice and text or moving to another device.
+For full-thread requests the default history threshold is 40 messages. An earlier handoff can be triggered
+by estimated history size. With a known model window, the trigger is the smaller of one third of that window
+and the configured raw history token threshold. The recent window starts at 12 messages by default and
+adjusts for size and whole turns. The active request, unresolved calls and recent browser or terminal
+evidence keep their existing protections. The service only removes a prefix from model input when the
+injected handoff covers it. A concurrent message cannot extend that handoff beyond its measured endpoint.
+
+The context meter estimates the prompt from readable saved handoffs and remaining messages. It reports
+`summarized_message_count` without creating a summary. A daily learning receipt records review progress and
+cannot replace a chat handoff. Summaries are selective and the source transcript remains available.
+
+## Reviewing the Main Agent's own work
+
+The Main Workflow's Self-review node reports failed turns and tool calls. A successful tool call can still
+give the wrong answer. Daily review can compare a user's correction with the earlier request and verified
+outcomes. A server-recorded failed reply contributes a failure status only. It cannot establish the cause
+or a user preference. A lesson based on that status needs a new check and stays pending human review.
+Health monitoring and daily review have separate controls. Neither changes model weights.
+
 ## What to retain
 
 | Where it belongs | What it holds | When the main agent uses it |
@@ -77,7 +99,9 @@ authoritative source and gets tested before future turns use it.
 The daily reviewer is enabled by default. It uses the summary scheduler and the conversation's saved local
 Ollama profile. The local runtime controls are `MEMORY_DAILY_SUMMARY_ENABLED` and
 `MEMORY_DAILY_LEARNING_ENABLED`. The reviewer requires local Ollama and keeps review data on that host.
-The scheduler uses the configured local time. `MEMORY_DAILY_LEARNING_LOOKBACK_DAYS` sets its default three-day lookback. A dated
+The scheduler wakes at the configured local time even when the regular poll would fall later. Deferred
+reviews and unfinished pages retry within 30 seconds while the service is running.
+`MEMORY_DAILY_LEARNING_LOOKBACK_DAYS` sets its default three-day lookback. A dated
 conversation record checkpoints completed work. Partial days can retry. The existing
 `POST /memories/daily-summaries/run` endpoint supports an admin-triggered run and dry run.
 

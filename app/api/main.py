@@ -397,6 +397,7 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                                         "workspace_pages_queued",
                                 )):
                                     interval = min(interval, 30)
+                        interval = coordinator.next_check_seconds(interval)
                     except Exception:
                         logger.exception("Daily summary scheduling failed")
                     await asyncio.sleep(interval)

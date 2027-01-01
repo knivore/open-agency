@@ -90,6 +90,7 @@ class OfficeAgentChatTest(IsolatedAsyncioTestCase):
         result = await self.client.post(self.url, json={"message": "Hi"})
         self.assertEqual(result.status_code, 503)
         self.assertNotIn("private details", result.text)
+        self.context.agent_health.record.assert_called_once_with("a", "owner", "desk", "failed")
         self.assertEqual((await self.client.get(self.url)).json()["turns"], [])
 
     async def test_saved_turns_are_scoped_and_restore_after_reopening_database(self):

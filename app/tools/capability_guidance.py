@@ -21,9 +21,19 @@ class BundledSkill:
     references: tuple[str, ...]
     voice_reports: tuple[str, ...] = ()
     table_columns: tuple[str, ...] = ()
+    read_hint: str = ""
 
 
 BUNDLED_SKILLS: dict[str, BundledSkill] = {}
+_PAGE_HINTS: dict[str, tuple[frozenset[str], str]] = {}
+
+
+def page_hint_for(surface: object, tool_ids: Iterable[str]) -> str:
+    """A page selects a bundled hint. Only resolved grants can make it visible."""
+    entry = _PAGE_HINTS.get(surface) if isinstance(surface, str) else None
+    if entry and entry[0].issubset(tool_ids):
+        return entry[1]
+    return ""
 
 
 def _bundled_skill(name: str) -> BundledSkill:
@@ -43,10 +53,40 @@ def _bundled_skill(name: str) -> BundledSkill:
             raise ValueError(f"Bundled skill {name!r} needs a list of names for {field}.")
         return tuple(value.strip().casefold() for value in values)
 
+    for surface in names("page-surfaces"):
+        required = frozenset(names("page-tools"))
+        hint = info["metadata"].get("page-hint")
+        if (surface in _PAGE_HINTS or not required or not isinstance(hint, str)
+                or not hint.strip() or len(hint.strip()) > 320):
+            raise ValueError(f"Invalid or duplicate page hint in {name!r} for {surface!r}")
+        _PAGE_HINTS[surface] = (required, hint.strip())
+
+    read_hint = info.get("metadata", {}).get("read-hint", "")
+    if not isinstance(read_hint, str) or len(read_hint) > 240:
+        raise ValueError(f"Invalid read hint in {name!r}")
     BUNDLED_SKILLS[name] = BundledSkill(name, info["description"], body.strip(), references,
-                                       names("voice-reports"), names("table-columns"))
+                                       names("voice-reports"), names("table-columns"), read_hint.strip())
     return BUNDLED_SKILLS[name]
 
+
+CLARIFY_REQUEST = (
+    "Answer only the user's request. Ignore unrelated app details. Use relevant conversation, saved defaults "
+    "and verified facts first. If clear, proceed. If essential information is missing, ask one short question "
+    "and wait. When one interpretation is likely, name it in a yes/no question. Otherwise ask only for the "
+    "missing detail. Never invent a default."
+)
+
+CLARIFICATION_REPLY = (
+    " If the latest message answers your question, continue the original request with that answer. "
+    "Keep earlier constraints. Yes confirms one specific suggestion only. Use corrections instead of rejected "
+    "details. If still unclear, ask only what's missing. A new topic replaces the task. Tool approvals still apply."
+)
+
+LIVE_LOOKUP = (
+    " Before looking up weather, use the user's location or saved default. If neither is known, ask 'Which city "
+    "should I check?' Verify live facts with tools. Search capabilities for a web reader. When relevant results "
+    "are available, answer directly using them."
+)
 
 SOLVE_REQUEST = (
     "Work toward the user's requested outcome. Use your own reasoning and supplied information when sufficient. "

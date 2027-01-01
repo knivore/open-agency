@@ -59,6 +59,7 @@ from app.scheduler.scheduler import ScheduleConcurrencyError
 from app.services.agency_graph_context import AgencyGraphContextService
 from app.services.agent_tools import (
     SYSTEM_AGENT_GET_TOOL_ID,
+    workflow_name_matches,
     SYSTEM_AGENT_LIST_TOOL_ID,
     SYSTEM_AGENT_MODEL_LIST_TOOL_ID,
     SYSTEM_AGENT_PROPOSE_UPDATE_TOOL_ID,
@@ -485,7 +486,7 @@ class ToolRuntimeExecutor:
             metadata=risk_metadata,
         )
         if tool_name == "agency.workflow.list":
-            response = await self._run_workflow_list(actor=actor)
+            response = await self._run_workflow_list(payload, actor=actor)
         elif tool_name == "agency.workflow.get":
             response = await self._run_workflow_get(payload, actor=actor)
         elif tool_name == SYSTEM_GOAL_LIST_TOOL_ID:
@@ -1521,8 +1522,8 @@ class ToolRuntimeExecutor:
             actor=actor,
         )
 
-    async def _run_workflow_list(self, *, actor: str | None) -> ToolRunResponse:
-        policy_verdict = self.policy_engine.evaluate("agency.workflow.list", {}, actor=actor)
+    async def _run_workflow_list(self, payload: dict[str, Any], *, actor: str | None) -> ToolRunResponse:
+        policy_verdict = self.policy_engine.evaluate("agency.workflow.list", payload, actor=actor)
         publish_tool_runtime_event(
             lifecycle_type="tool.policy.completed",
             tool_name="agency.workflow.list",
@@ -1538,7 +1539,8 @@ class ToolRuntimeExecutor:
             policy_verdict=policy_verdict,
             result={
                 "status": "ok",
-                "workflows": [_workflow_summary(workflow.model_dump(mode="json")) for workflow in workflows],
+                "workflows": (workflow_name_matches(workflows, payload["name"]) if "name" in payload else
+                              [_workflow_summary(workflow.model_dump(mode="json")) for workflow in workflows]),
             },
             patch=None,
             dry_run=True,

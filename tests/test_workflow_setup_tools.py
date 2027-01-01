@@ -30,6 +30,47 @@ class WorkflowSetupToolTests(unittest.IsolatedAsyncioTestCase):
         self.execution_context.runtime_registry = runtime
         self.context.control_plane.queue_start = AsyncMock(side_effect=runtime.start_execution)
 
+    async def test_workflow_list_exact_name_preserves_visibility_duplicates_and_stop(self):
+        from jsonschema import ValidationError, validate
+        from unittest.mock import patch
+        from app.domain import WorkflowDefinition
+        from app.services.agent_tools import workflow_system_tool_definitions
+        from app.services.conversations.core import ConversationService
+
+        for key, name, visible in (("a", "Field Notes", True), ("b", "Field Notes", True),
+                                   ("c", "Field Notes West", True), ("d", "Personal", False)):
+            await self.context.workflow_repo.save(WorkflowDefinition(
+                id=key, name=name, entrypoint="manual", description="Unneeded detail",
+                metadata={"visible_to_main_agent": visible}))
+        tool = next(t for t in workflow_system_tool_definitions() if t.id == "agency.workflow.list")
+        args = {"name": " Field NOTES "}
+        service = ConversationService(self.context)
+
+        async def lookup(arguments):
+            reply = await service._execute_conversation_workflow_tool(
+                profile=None, conversation_id="chat", tool=tool, arguments=arguments, origin_message_id="question")
+            return reply["result"]["workflows"]
+
+        expected = [{"id": key, "name": "Field Notes"} for key in ("a", "b")]
+        self.assertCountEqual(await lookup(args), expected)
+        self.assertEqual(await lookup({"name": "personal"}), [])
+        self.assertEqual(await lookup({"name": "Field"}), [])
+        self.assertEqual(await lookup({"name": "*"}), [])
+        self.assertEqual({w["id"] for w in await lookup({})}, {"a", "b", "c"})
+        validate(args, tool.input_schema)
+        for invalid in ("", "  ", None, [], 1):
+            with self.assertRaises(ValidationError):
+                validate({"name": invalid}, tool.input_schema)
+
+        self.execution_context.runtime_registry = self.context.runtime_registry
+        result = await self.executor.aexecute(tool, args, self.execution_context)
+        self.assertEqual(result["count"], 2)
+        self.assertCountEqual(result["workflows"], expected)
+        with patch("app.services.workflow_proposals.execution_can_propose", side_effect=[True, False]):
+            blocked = await self.executor.aexecute(tool, args, self.execution_context)
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertNotIn("workflows", blocked)
+
     async def test_runtime_routes_each_family_with_execution_owner(self):
         persona = next(tool for tool in persona_system_tool_definitions() if tool.id == "agency.persona.prepare")
         result = await self.executor.aexecute(persona, {"action": "create", "name": "Review assistant"},
