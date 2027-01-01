@@ -23,7 +23,7 @@ summary omits local filesystem paths on purpose; the authenticated OpenVoice end
 ## Create the first model and Main Agent
 
 The user chooses the display name in **Agent name** during [setup](http://localhost:3000/setup). For a scripted
-install, pass the same choice as `agent_name` when creating the main agent. Omitting it uses `Main Agent`.
+install, pass the same choice as `agent_name` when creating the main agent. The suggested name is `Atlas`.
 Once an active main agent exists, repeating this call preserves its name even if you change the model.
 
 Both calls need the `models:write` scope and are safe to repeat: they write fixed record ids, so a repeat updates the
@@ -33,13 +33,33 @@ existing profile or Main Agent instead of creating a second one.
    two providers are supported here: `openai` (requires an API key; base URL defaults to the OpenAI API) and `ollama`
    (base URL defaults to `http://localhost:11434`). Any other value returns 422. Use the
    [model profiles](model-profiles.md) pages for other providers.
-2. `POST /setup/main-agent` with the returned `model_profile_id` and an optional `agent_name` (default `Main Agent`). If an
+2. `POST /setup/main-agent` with the returned `model_profile_id` and an optional `agent_name` (default `Atlas`). If an
    active Main Agent exists, its default model profile is switched to the one you pass; otherwise a new one is created.
 
 Optionally, `POST /setup/recommended-agents` (scope `agents:write`) creates the supporting agents. The flags
 `include_coder`, `include_embedding` and `include_evaluation` all default to `true`. The response returns the created
-agent ids, plus the embedding model profile id. It reuses the same provisioning as `make sync-recommended-agents`, so
-the two stay aligned (see [Main Agent](main-agent.md)).
+agent IDs and the embedding model profile ID. Repeating onboarding preserves existing agent edits.
+
+### Start with supervised reviews
+
+Choose an installed local Ollama chat model and keep the supporting agents selected. For terminal onboarding use
+`python scripts/setup.py local-onboarding`. For an unattended first launch set `MAIN_AGENT_BOOTSTRAP_ENABLED=true`,
+`MAIN_AGENT_BOOTSTRAP_PROVIDER_FAMILY=ollama`, `MAIN_AGENT_BOOTSTRAP_MODEL_NAME` to an installed tag and
+`MAIN_AGENT_BOOTSTRAP_AGENT_NAME` to your preferred name. Run `python scripts/setup.py main-agent --non-interactive`
+after migrating the database, or start the backend with the same settings. Set `AGENCY_AUTO_SETUP_AGENTS=false`
+to skip the supporting team during automatic setup.
+
+The protected Main Agent workflow monitors itself, other agents and workflows. Daily learning follows the server
+schedule. In **Design → Model management**, new installations compare eligible local models across all agents and
+workflows once per idle night between 1 and 5 am in the configured time zone. The model size limit starts at 16 GiB
+and adapts down to available hardware. No model is downloaded or switched automatically.
+
+For a local setup, Coder initially shares the main model. Evaluation uses a separate local profile when available
+or the local Gemma reviewer preset. Install `gemma4:12b` separately to use that preset. An unavailable reviewer
+cannot approve a change. Check the Embedding model separately before enabling vector retrieval.
+Use **Design → Autonomy and approvals → Model access** to grant a specific remote Coder profile in Hybrid mode,
+or select Cloud and grant a hosted main profile before chatting with it. Public discovery and endpoint tests each
+need explicit consent in [model management](main-agent-reviewers.md). Existing installations retain their choices.
 
 ## Choose a public tunnel
 

@@ -143,6 +143,13 @@ async def overview(context, profile, agents, admin):
     choices = [{"id": a.id, "name": a.display_name or a.name, "model": models[a.model_profile_id].model,
                 "grant": grants.get(a.model_profile_id)}
                for a in agents if a.id != profile.agent_id and _valid(a) and a.model_profile_id in models]
+    # Evaluation can run the dedicated local preset before an operator assigns
+    # a separate everyday chat model. Keep that role visible in the editor.
+    if policy.review_model == "gemma":
+        reviewer = next((a for a in agents if a.id == policy.reviewer), None)
+        if _valid(reviewer) and not reviewer.model_profile_id:
+            choices.append({"id": reviewer.id, "name": reviewer.display_name or reviewer.name,
+                            "model": review_models.GEMMA, "grant": None})
     return {"profile_id": profile.id, "version": data.get("version", 0), "policy": policy.model_dump(),
             "choices": choices, "level": policy.level, "access": access, "benchmark": data.get("benchmark"),
             "targets": [{"id": k, "title": t.title, "area": t.area, "advanced": t.advanced}

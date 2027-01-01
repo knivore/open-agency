@@ -51,6 +51,7 @@ from app.services.agent_tools import (
 )
 from app.services.local_auth import LocalAuthBootstrapUnavailableError, LocalAuthService
 from app.services.main_agent_setup import (
+    DEFAULT_MAIN_AGENT_NAME,
     MainAgentModelProfileRequiredError,
     MainAgentSetupInvalidError,
     MainAgentSetupRequiredError,
@@ -123,9 +124,9 @@ class AgentSetupResult:
     """Summary for the aggregate setup command used by launch scripts."""
 
     main_agent_profile_id: str | None
-    coder_agent: AgentDefinition | None
-    embedding: EmbeddingAgentSetupResult
-    evaluation: EvaluationAgentSetupResult
+    coder_agent: AgentDefinition | None = None
+    embedding: EmbeddingAgentSetupResult | None = None
+    evaluation: EvaluationAgentSetupResult | None = None
 
 
 @dataclass(slots=True)
@@ -157,8 +158,11 @@ def extract_prompt_from_doc(path: Path) -> str:
 
 
 async def _find_agent_by_name(context: ApiContext, name: str) -> AgentDefinition | None:
+    # A user is free to name the orchestrator "Coder" or "Evaluation".
+    # Supporting-agent sync may never take over a main profile's agent.
+    primary_ids = {p.agent_id for p in await context.main_agent_profile_repo.list(include_deleted=True)}
     for agent in await context.agent_repo.list(include_deleted=True):
-        if agent.name.strip().lower() == name.strip().lower():
+        if agent.id not in primary_ids and agent.name.strip().lower() == name.strip().lower():
             return agent
     return None
 
@@ -339,7 +343,7 @@ async def _prompt_for_model_profile(context: ApiContext) -> str:
             ("openai", "OpenAI"),
             ("ollama", "Ollama"),
         ],
-        default_value="openai",
+        default_value="ollama",
     )
     model = _prompt_text_required("Model name")
     api_key: str | None = None
@@ -384,7 +388,7 @@ async def setup_local_onboarding(*, context: ApiContext | None = None) -> int:
 
     if not status.main_agent_configured:
         print("\nStep 3: Finish main-agent setup.")
-        agent_name = _prompt_text_required("Main agent name", default="Main Agent")
+        agent_name = _prompt_text_required("Main agent name", default=DEFAULT_MAIN_AGENT_NAME)
         profile = await SetupOnboardingService(context).ensure_main_agent(
             model_profile_id=selected_profile_id,
             agent_name=agent_name,
@@ -395,7 +399,6 @@ async def setup_local_onboarding(*, context: ApiContext | None = None) -> int:
         if selected_profile_id is not None:
             profile = await SetupOnboardingService(context).ensure_main_agent(
                 model_profile_id=selected_profile_id,
-                agent_name="Main Agent",
             )
             print(f"Verified main-agent profile: {profile.id}")
 
@@ -723,11 +726,15 @@ async def _select_evaluation_model_profile_id(
         *,
         reserved_model_profile_ids: set[str],
         existing: AgentDefinition | None,
+        local_only: bool = False,
 ) -> str | None:
     if existing is not None and existing.model_profile_id and existing.model_profile_id not in reserved_model_profile_ids:
         return existing.model_profile_id
     profiles = await context.model_profile_repo.list()
     available = [profile for profile in profiles if profile.id not in reserved_model_profile_ids]
+    if local_only:
+        from app.llm.model_access import local
+        available = [p for p in available if local(context.llm_provider_registry, p) and not _is_embedding_profile(p)]
     preferred = [profile for profile in available if _is_evaluation_profile(profile)]
     if preferred:
         return preferred[0].id
@@ -768,6 +775,7 @@ async def setup_evaluation_agent(
         name: str = EVALUATION_DEFAULT_NAME,
         role: str = EVALUATION_DEFAULT_ROLE,
         model_profile_id: str | None = None,
+        local_only: bool = False,
         context: ApiContext | None = None,
 ) -> EvaluationAgentSetupResult:
     context = context or get_default_api_context()
@@ -784,6 +792,7 @@ async def setup_evaluation_agent(
             context,
             reserved_model_profile_ids=reserved_ids,
             existing=existing,
+            local_only=local_only,
         )
     )
     model_profile = (
@@ -842,15 +851,27 @@ async def setup_all_agents(*, interactive: bool, context: ApiContext | None = No
 
     context = context or get_default_api_context()
     main_profile_id = await setup_main_agent(interactive=interactive, context=context)
-    coder = await setup_coder_agent(context=context)
-    embedding = await setup_embedding_agent(context=context)
-    evaluation = await setup_evaluation_agent(context=context)
-    return AgentSetupResult(
-        main_agent_profile_id=main_profile_id,
-        coder_agent=coder,
-        embedding=embedding,
-        evaluation=evaluation,
-    )
+    result = AgentSetupResult(main_agent_profile_id=main_profile_id)
+    if not main_profile_id or os.getenv("AGENCY_AUTO_SETUP_AGENTS", "true").strip().lower() != "true":
+        return result
+
+    # Preserve the aggregate command's return type without running the explicit
+    # prompt sync a second time or overwriting changes made in the graph.
+    team = await SetupOnboardingService(context).ensure_recommended_agents()
+    result.coder_agent = await context.agent_repo.get(team.coder_agent_id)
+    embedding = await context.agent_repo.get(team.embedding_agent_id)
+    if embedding and embedding.model_profile_id:
+        model = await context.model_profile_repo.get(embedding.model_profile_id)
+        provider = await context.model_provider_repo.get(model.provider) if model else None
+        if provider:
+            result.embedding = EmbeddingAgentSetupResult(provider=provider, model_profile=model, agent=embedding)
+    evaluation = await context.agent_repo.get(team.evaluation_agent_id)
+    if evaluation:
+        model_id = evaluation.model_profile_id
+        result.evaluation = EvaluationAgentSetupResult(
+            agent=evaluation, model_profile=await context.model_profile_repo.get(model_id) if model_id else None,
+            reserved_model_profile_ids=await _reserved_model_profile_ids(context))
+    return result
 
 
 async def sync_recommended_agents(*, context: ApiContext | None = None) -> RecommendedAgentsSyncResult:
@@ -978,13 +999,13 @@ async def run_from_args(args: argparse.Namespace) -> int:
     non_interactive = bool(getattr(args, "non_interactive", False))
     if command == "all":
         result = await setup_all_agents(interactive=not non_interactive)
+        if result.main_agent_profile_id is None:
+            return 1
         print("Agent setup complete.")
         print(f"  main_agent_profile_id: {result.main_agent_profile_id or '(not configured)'}")
         print(f"  coder_agent_id: {result.coder_agent.id if result.coder_agent else '(not configured)'}")
-        print(f"  embedding_agent_id: {result.embedding.agent.id}")
-        print(f"  evaluation_agent_id: {result.evaluation.agent.id}")
-        if result.main_agent_profile_id is None:
-            return 1
+        print(f"  embedding_agent_id: {result.embedding.agent.id if result.embedding else '(not configured)'}")
+        print(f"  evaluation_agent_id: {result.evaluation.agent.id if result.evaluation else '(not configured)'}")
         return 0
     if command == "recommended-agents":
         result = await sync_recommended_agents()

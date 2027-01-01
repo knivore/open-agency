@@ -427,14 +427,11 @@ run_startup_onboarding_sync() {
   set +e
   "$@" main-agent --non-interactive
   local main_status=$?
-  local recommended_status=0
-  if [ "${main_status}" -eq 0 ]; then
-    "$@" recommended-agents
-    recommended_status=$?
-  fi
+  # Main-agent setup provisions the team on first launch. Replaying a forced
+  # sync here would reset custom prompts and resurrect disabled agents.
   set -e
 
-  if [ "${main_status}" -eq 0 ] && [ "${recommended_status}" -eq 0 ]; then
+  if [ "${main_status}" -eq 0 ]; then
     echo "Startup onboarding sync checks complete."
     return 0
   fi
@@ -444,10 +441,7 @@ run_startup_onboarding_sync() {
   echo "For backend-only runs, use: ${backend_only_hint}" >&2
   echo "For the operator path, ${operator_hint}" >&2
   if [ "${AGENCY_AUTO_SETUP_AGENTS_STRICT:-false}" = "true" ]; then
-    if [ "${main_status}" -ne 0 ]; then
-      return "${main_status}"
-    fi
-    return "${recommended_status}"
+    return "${main_status}"
   fi
   echo "Continuing startup because AGENCY_AUTO_SETUP_AGENTS_STRICT is not true." >&2
   return 0

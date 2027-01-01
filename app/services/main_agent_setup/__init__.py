@@ -6,6 +6,7 @@ grouped without leaking the file layout to callers.
 """
 
 from .service import (
+    DEFAULT_MAIN_AGENT_NAME,
     MainAgentModelProfileRequiredError,
     MainAgentSetupConfig,
     MainAgentSetupError,
@@ -15,6 +16,7 @@ from .service import (
 )
 
 __all__ = [
+    "DEFAULT_MAIN_AGENT_NAME",
     "MainAgentModelProfileRequiredError",
     "MainAgentSetupConfig",
     "MainAgentSetupError",

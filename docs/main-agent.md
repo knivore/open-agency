@@ -393,8 +393,10 @@ When the default database-backed app starts:
 - if startup is interactive and no configured main agent exists, it can run the operator setup flow
 - if startup is non-interactive and `MAIN_AGENT_BOOTSTRAP_ENABLED=true`, it can bootstrap the first model profile and
   main agent from `MAIN_AGENT_BOOTSTRAP_*`
-- if startup is non-interactive and required setup is missing, startup fails clearly and points the operator at the
-  browser or terminal onboarding path first
+- on a blank non-interactive installation with bootstrap disabled, the API stays available for browser onboarding
+- an invalid explicit bootstrap or broken profile reference stops startup with configuration guidance
+- [supervised first-run settings](setup.md#start-with-supervised-reviews) apply when creating the main agent.
+  Restarts preserve the chosen name, supporting agents and graph policy.
 
 ```bash
 python scripts/setup.py main-agent

@@ -31,6 +31,8 @@ from app.domain import (
 )
 from app.services.agent_tools import AgentToolResolver, LEGACY_MAIN_AGENT_INTERNAL_TOOL_PREFIX
 
+DEFAULT_MAIN_AGENT_NAME = "Atlas"
+
 if TYPE_CHECKING:
     from app.api.context import ApiContext
 
@@ -111,7 +113,7 @@ class MainAgentBootstrapConfig:
     model_name: str | None = None
     temperature: float | None = None
     max_tokens: int | None = None
-    agent_name: str = "Main Agent"
+    agent_name: str = DEFAULT_MAIN_AGENT_NAME
     agent_description: str = "Default conversational orchestrator for this deployment."
     agent_instructions: str = ""
     workflow_name: str = "Main Workflow"
@@ -172,7 +174,9 @@ class MainAgentSetupService:
         ]
 
     async def list_usable_model_profiles(self) -> list[ModelProfileDefinition]:
-        return await self.context.model_profile_repo.list()
+        # Provisioning Embedding must never make its vector profile a chat choice.
+        return [m for m in await self.context.model_profile_repo.list()
+                if m.framework_hints.metadata.get("purpose") != "memory_embedding"]
 
     async def has_usable_model_profiles(self) -> bool:
         profiles = await self.list_usable_model_profiles()
@@ -238,10 +242,10 @@ class MainAgentSetupService:
                 profile = await self._prompt_and_create_model_profile()
                 profiles = [profile]
         try:
-            return await self.require_active_main_agent_profile()
+            existing = await self.require_active_main_agent_profile()
         except MainAgentSetupRequiredError:
             if bootstrap is not None:
-                created = await self.create_main_agent(
+                created = await self._create_startup_bundle(
                     self._build_main_agent_config_from_bootstrap(bootstrap, profiles))
                 print(
                     "\nMain-agent env bootstrap complete.\n"
@@ -252,11 +256,15 @@ class MainAgentSetupService:
                 return created
             if not interactive:
                 raise
+        else:
+            # Resume a partial first run only. An ordinary restart must never reapply
+            # supporting prompts, role assignments or the original model policy.
+            return await self._finish_startup_bundle(existing)
         config = self._prompt_for_main_agent_config(
             profiles,
             default_agent_instructions=default_agent_instructions,
         )
-        created = await self.create_main_agent(config)
+        created = await self._create_startup_bundle(config)
         print(
             "\nMain-agent setup complete.\n"
             f"  profile_id: {created.id}\n"
@@ -264,6 +272,19 @@ class MainAgentSetupService:
             f"  workflow_id: {created.default_workflow_id}\n"
         )
         return created
+
+    async def _create_startup_bundle(self, config: MainAgentSetupConfig) -> MainAgentProfile:
+        if os.getenv("AGENCY_AUTO_SETUP_AGENTS", "true").strip().lower() == "true":
+            config.profile_metadata["pending_supporting_agents"] = True
+        return await self._finish_startup_bundle(await self.create_main_agent(config))
+
+    async def _finish_startup_bundle(self, profile: MainAgentProfile) -> MainAgentProfile:
+        if (not profile.metadata.get("pending_supporting_agents")
+                or os.getenv("AGENCY_AUTO_SETUP_AGENTS", "true").strip().lower() != "true"):
+            return profile
+        from app.services.setup_onboarding import SetupOnboardingService
+        await SetupOnboardingService(self.context).ensure_recommended_agents()
+        return await self.require_active_main_agent_profile()
 
     @staticmethod
     def startup_guidance(exc: Exception) -> str:
@@ -364,7 +385,7 @@ class MainAgentSetupService:
             model_name=optional_text(settings.main_agent_bootstrap_model_name),
             temperature=settings.main_agent_bootstrap_temperature,
             max_tokens=settings.main_agent_bootstrap_max_tokens,
-            agent_name=settings.main_agent_bootstrap_agent_name or "Main Agent",
+            agent_name=optional_text(settings.main_agent_bootstrap_agent_name) or DEFAULT_MAIN_AGENT_NAME,
             agent_description=(
                     settings.main_agent_bootstrap_agent_description
                     or "Default conversational orchestrator for this deployment."
@@ -504,6 +525,9 @@ class MainAgentSetupService:
             config.profile_metadata,
             approval_conversation_id=monitor_conversation.id,
         )
+        # Browser installs reuse a stable profile ID. Bind first-run preferences
+        # to this installation so an old inventory cannot confer network consent.
+        profile_metadata["supervised_setup_id"] = str(uuid4())
         profile = MainAgentProfile(
             id=profile_id,
             name=config.profile_name,
@@ -945,7 +969,7 @@ class MainAgentSetupService:
         for index, profile in enumerate(profiles, start=1):
             print(f"  {index}. {profile.name} ({profile.model}) [{profile.provider}]")
 
-        agent_name = self._prompt_text("Main agent display name", default="Main Agent")
+        agent_name = self._prompt_text("Main agent display name", default=DEFAULT_MAIN_AGENT_NAME)
         agent_description = self._prompt_text(
             "Main agent description",
             default="Default conversational orchestrator for this deployment.",
@@ -1078,9 +1102,9 @@ class MainAgentSetupService:
         for index, (_, label) in enumerate(options, start=1):
             print(f"  {index}. {label}")
         while True:
-            raw = input(f"Select provider family [1-{len(options)}] [1]: ").strip()
+            raw = input(f"Select provider family [1-{len(options)}] [8, local Ollama]: ").strip()
             if not raw:
-                return options[0][0]
+                return "ollama"
             try:
                 selected = int(raw)
             except ValueError:

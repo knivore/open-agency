@@ -41,7 +41,7 @@ class SetupScriptTests(unittest.TestCase):
             patch("scripts.setup.input", side_effect=[
                 "Local Admin",
                 "admin@example.com",
-                "",  # Default provider
+                "1",  # Explicit OpenAI provider
                 "fixture-chat-model",
                 "",
                 "",

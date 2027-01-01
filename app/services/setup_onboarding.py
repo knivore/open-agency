@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from app.domain import ModelProfileDefinition, ModelProviderDefinition, ModelProviderType, ProviderEndpointDefinition
 from app.services.main_agent_setup.prompt_doc import extract_prompt_from_doc
-from app.services.main_agent_setup.service import MainAgentSetupConfig, MainAgentSetupService
+from app.services.main_agent_setup import DEFAULT_MAIN_AGENT_NAME, MainAgentSetupConfig, MainAgentSetupService
 
 if TYPE_CHECKING:
     from app.api.context import ApiContext
@@ -101,7 +101,7 @@ class SetupOnboardingService:
             self,
             *,
             model_profile_id: str,
-            agent_name: str = "Main Agent",
+            agent_name: str = DEFAULT_MAIN_AGENT_NAME,
     ):
         service = MainAgentSetupService(self.context)
         existing = await service.get_active_main_agent_profile()
@@ -114,7 +114,7 @@ class SetupOnboardingService:
 
         return await service.create_main_agent(
             MainAgentSetupConfig(
-                agent_name=agent_name.strip() or "Main Agent",
+                agent_name=agent_name.strip() or DEFAULT_MAIN_AGENT_NAME,
                 agent_description="Default conversational orchestrator for this local install.",
                 agent_instructions=extract_prompt_from_doc(),
                 model_profile_id=model_profile_id,
@@ -128,6 +128,7 @@ class SetupOnboardingService:
             include_coder: bool = True,
             include_embedding: bool = True,
             include_evaluation: bool = True,
+            configure_review: bool = True,
     ) -> RecommendedAgentSetupResult:
         # Reuse the canonical setup routines that already keep these agent
         # profiles aligned with the prompt docs. This lets browser and terminal
@@ -135,14 +136,64 @@ class SetupOnboardingService:
         # another provisioning implementation.
         from scripts import setup as setup_script
 
-        coder = await setup_script.setup_coder_agent(context=self.context) if include_coder else None
-        embedding = await setup_script.setup_embedding_agent(context=self.context) if include_embedding else None
-        evaluation = await setup_script.setup_evaluation_agent(context=self.context) if include_evaluation else None
+        from app.llm.model_access import local
+        from app.services import agent_improvements, review_models
+        from app.services.improvement_rules import state
+        from app.services.main_agent_graph import save_metadata
+
+        ctx = self.context
+        profile = await MainAgentSetupService(ctx).get_active_main_agent_profile()
+        fresh = bool(profile and profile.metadata.get("supervised_setup_id"))
+        primary = await ctx.model_profile_repo.get(profile.default_model_profile_id) if fresh else None
+        local_main = primary and local(ctx.llm_provider_registry, primary)
+
+        # Setup may be retried after a partial install. Never reset a renamed,
+        # disabled or user-managed agent, or claim a similarly named main agent.
+        primary_ids = {p.agent_id for p in await ctx.main_agent_profile_repo.list(include_deleted=True)}
+        agents = [a for a in await ctx.agent_repo.list(include_deleted=True) if a.id not in primary_ids]
+
+        def existing(role):
+            if role in primary_ids:
+                raise ValueError("A Main Agent already owns this supporting agent ID.")
+            return next((a for a in agents if a.id == role or a.name.strip().lower() == role), None)
+
+        coder = existing("coder") if include_coder else None
+        if include_coder and not coder:
+            coder = await setup_script.setup_coder_agent(
+                context=ctx, model_profile_id=primary.id if local_main else None)
+        embedding = existing("embedding") if include_embedding else None
+        if include_embedding and not embedding:
+            embedding = (await setup_script.setup_embedding_agent(context=ctx)).agent
+        evaluation = existing("evaluation") if include_evaluation else None
+        if include_evaluation and not evaluation:
+            evaluation = (await setup_script.setup_evaluation_agent(context=ctx, local_only=bool(fresh))).agent
+
+        # Use the graph's own validation and conditional save. A legacy installation
+        # or an owner's existing manual policy must never acquire delegation on restart.
+        if (configure_review and local_main and coder and evaluation and not state(profile)
+                and coder.id == "coder" and evaluation.id == "evaluation"
+                and coder.metadata.get("agent_kind") == "coder"
+                and evaluation.metadata.get("agent_kind") == "evaluation"
+                and profile.agent_id not in {coder.id, evaluation.id}):
+            preset = "assigned" if evaluation.model_profile_id else "gemma"
+            if preset == "assigned" or primary.model != review_models.GEMMA:
+                policy = agent_improvements.Policy(level="supervised", coder=coder.id, reviewer=evaluation.id,
+                                                   review_model=preset)
+                try:
+                    profile = await agent_improvements.change(ctx, profile, agent_improvements.Improvement(
+                        action="configure", profile_id=profile.id, version=0, policy=policy), "setup")
+                except ValueError:
+                    # Incompatible endpoints or disabled team members leave changes manual.
+                    pass
+        if configure_review and profile and profile.metadata.get("pending_supporting_agents"):
+            metadata = dict(profile.metadata)
+            del metadata["pending_supporting_agents"]
+            await save_metadata(ctx.main_agent_profile_repo, profile, metadata)
         return RecommendedAgentSetupResult(
             coder_agent_id=coder.id if coder is not None else None,
-            embedding_agent_id=embedding.agent.id if embedding is not None else None,
-            embedding_model_profile_id=embedding.model_profile.id if embedding is not None else None,
-            evaluation_agent_id=evaluation.agent.id if evaluation is not None else None,
+            embedding_agent_id=embedding.id if embedding is not None else None,
+            embedding_model_profile_id=embedding.model_profile_id if embedding is not None else None,
+            evaluation_agent_id=evaluation.id if evaluation is not None else None,
         )
 
     async def _upsert_provider(

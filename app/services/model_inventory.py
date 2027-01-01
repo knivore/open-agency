@@ -162,9 +162,16 @@ class ModelInventory:
 
     async def _settings(self, profile):
         data = await self._load()
-        if data.get("profile_id") != profile.id:
-            return {"profile_id": profile.id, "version": 0, "nightly": True, "deployment": "auto", "remote": []}
-        return data
+        setup_id = profile.metadata.get("supervised_setup_id")
+        if data.get("profile_id") == profile.id and data.get("setup_id") == setup_id:
+            return data
+        defaults = {"profile_id": profile.id, "version": 0, "nightly": True, "deployment": "auto", "remote": []}
+        # Only newly provisioned installations opt into local idle comparisons.
+        # Missing settings on older profiles retain their main-only, inactive policy.
+        if setup_id:
+            defaults.update(setup_id=setup_id, coverage=agency_models.Coverage(scope="agency").model_dump(),
+                            trials=model_trials.TrialPolicy(enabled=True).model_dump())
+        return defaults
 
     async def configure(self, context, profile, command):
         from app.services.main_agent_graph import GraphConflict

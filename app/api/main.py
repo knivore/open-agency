@@ -170,11 +170,13 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                         settings=settings,
                         default_agent_instructions=extract_prompt_from_doc(),
                     )
-                except (
-                        MainAgentModelProfileRequiredError,
-                        MainAgentSetupRequiredError,
-                        MainAgentSetupInvalidError,
-                ) as exc:
+                except (MainAgentModelProfileRequiredError, MainAgentSetupRequiredError) as exc:
+                    # The browser creates its first model and agent through this API.
+                    # Explicit provisioning errors must still stop a headless deployment.
+                    if settings.main_agent_bootstrap_enabled or interactive_startup:
+                        raise RuntimeError(setup_service.startup_guidance(exc)) from exc
+                    logger.info("Waiting for main-agent onboarding at /setup.")
+                except MainAgentSetupInvalidError as exc:
                     raise RuntimeError(setup_service.startup_guidance(exc)) from exc
             for server_id in runtime_context.builtin_mcp_server_ids_for_startup_discovery():
                 try:

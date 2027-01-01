@@ -14,6 +14,7 @@ from typing import Optional
 
 from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import resolve_current_user
+from app.services.main_agent_setup import DEFAULT_MAIN_AGENT_NAME
 from app.services.openvoice_setup import OpenVoiceSetupService
 from app.services.public_endpoints import PublicEndpointService
 from app.services.setup_onboarding import SetupOnboardingService
@@ -31,7 +32,7 @@ class SetupModelProfileRequest(BaseModel):
 
 class SetupMainAgentRequest(BaseModel):
     model_profile_id: str
-    agent_name: str = Field(default="Main Agent", min_length=1)
+    agent_name: str = Field(default=DEFAULT_MAIN_AGENT_NAME, min_length=1)
 
 
 class SetupRecommendedAgentsRequest(BaseModel):
@@ -132,9 +133,10 @@ def create_setup_router(context: Optional[ApiContext] = None) -> APIRouter:
 
     @router.post("/recommended-agents", summary="Create Recommended Setup Agents")
     async def create_setup_recommended_agents(payload: SetupRecommendedAgentsRequest, request: Request):
-        await resolve_current_user(request, context, required_scopes=["agents:write"])
+        user = await resolve_current_user(request, context, required_scopes=["agents:write"])
         try:
             result = await service.ensure_recommended_agents(
+                configure_review="admin" in user.roles,
                 include_coder=payload.include_coder,
                 include_embedding=payload.include_embedding,
                 include_evaluation=payload.include_evaluation,
