@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import httpx
 import os
 from dataclasses import dataclass
@@ -396,7 +397,10 @@ class ModelCatalogService:
     async def _health_payload(self, profile: ModelProfileDefinition) -> dict[str, Any]:
         try:
             client = self.context.llm_provider_registry.resolve(profile)
-            health = await asyncio.to_thread(client.health_check)
+            # Codex loads its provider through the async database pool. Running
+            # that lookup on a worker loop can falsely report expired credentials.
+            check = getattr(client, "ahealth_check", None)
+            health = await check() if inspect.iscoroutinefunction(check) else await asyncio.to_thread(client.health_check)
             payload = {
                 "ok": bool(health.get("ok")),
                 "provider": profile.provider,
