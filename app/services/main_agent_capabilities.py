@@ -41,7 +41,9 @@ async def capability_inventory(context, profile, main, owner: str, *, terminal_f
         "guardrail_count": len(main.guardrails) if main else 0,
         "tools": [{"id": tool.id, "name": tool.display_name or tool.name,
                    "description": (tool.description or "")[:220], "read_only": tool.security.read_only,
-                   "requires_approval": tool.security.requires_approval}
+                   "requires_approval": tool.security.requires_approval, "dangerous": tool.security.dangerous,
+                   "group": tool.routing.group if tool.routing else None,
+                   "skills": sorted(bundled_skills_for([tool.id])) if main and surface.enabled else []}
                   for tool in sorted(tools, key=lambda t: (t.display_name or t.name).casefold())],
         "skills": sorted(skills, key=lambda item: item["name"].casefold()),
         "code_mode": program_inventory(surface, model is None or model.supports_tools),

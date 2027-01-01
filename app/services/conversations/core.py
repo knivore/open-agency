@@ -2085,7 +2085,8 @@ class ConversationService:
                 conversation_id=conversation_id,
                 event_type=event_type,
                 payload=payload,
-                metadata=metadata,
+                # Keep routing and receipts correlated across overlapping replies.
+                metadata=self._metadata_with_turn(metadata),
                 metrics=metrics,
                 actor=actor,
                 agent_id=agent_id,

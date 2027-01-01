@@ -1041,6 +1041,35 @@ class ConversationDailySummaryServiceTests(unittest.IsolatedAsyncioTestCase):
             "tool-receipt": {"type": "tool_receipt", "tool_id": "agency.command.run", "status": "error", "exit_code": 2},
         })
 
+    async def test_missed_repeated_failures_get_one_reviewable_test_without_raw_tool_output(self):
+        chat = await self._create_conversation("repeated-failures")
+        self.context.llm_provider_registry.register("ollama", OllamaModelClient)
+        await self.context.model_profile_repo.save(ModelProfileDefinition(
+            id="fixture", name="Fixture", provider="ollama", model="fixture-local", base_url="http://127.0.0.1:11434"))
+        agent = await self.context.main_agent_profile_repo.get(chat.main_agent_profile_id)
+        await self.context.main_agent_profile_repo.save(agent.model_copy(update={"default_model_profile_id": "fixture"}))
+        reviewer = ConversationDailyLearning(self.context)
+        messages = []
+        for i, status in enumerate(("failed", "blocked", "timeout")):
+            messages.append(await self.context.conversation_message_repo.create(ConversationMessage(
+                id=f"event-{i}", conversation_id=chat.id, role="tool", message_type="tool_result",
+                content={"tool_id": "agency.browser.open", "result": {"status": status, "body": "private trace"}})))
+        empty = ModelResponse(content={"overview": "", "candidates": []}, provider="ollama", model="fixture-local")
+        with patch.object(OllamaModelClient, "require_installed_model"), patch.object(
+                OllamaModelClient, "agenerate_structured", new=AsyncMock(return_value=empty)):
+            one = await reviewer.review(chat, evidence=reviewer.evidence(messages[:2]), review_id="day")
+            self.assertFalse(one["candidates"])
+            result = await reviewer.review(chat, evidence=reviewer.evidence(messages), review_id="day")
+            lesson, = result["candidates"]
+            self.assertEqual(lesson["evidence_ids"], ["event-0", "event-2"])
+            self.assertEqual(lesson["kind"], "lesson")
+            self.assertEqual(lesson["status"], "pending_review")
+            self.assertIn("agency.browser.open", lesson["proposed_change"])
+            self.assertNotIn("private trace", str(result))
+            later = await reviewer.review(chat, evidence=reviewer.evidence(messages), review_id="day",
+                                          changed={"event-2"}, prior_candidates=[lesson])
+            self.assertFalse(later["candidates"])
+
     async def test_missed_standing_instruction_is_staged_and_temporary_candidate_is_rejected(self) -> None:
         when = datetime(2026, 5, 7, 10, tzinfo=timezone.utc)
         chat = await self._create_conversation("standing-evidence")

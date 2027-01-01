@@ -520,6 +520,9 @@ class ConversationDailyLearning:
                 "Compare owner corrections with earlier requests and verified tool receipts. When a correction "
                 "identifies a wrong answer or tool choice, propose a lesson with a fresh check for that mistake. "
                 "An assistant_failure only confirms a failed turn. Never infer its cause or a user preference. "
+                "For repeated tool errors, cite two receipts for the same tool and suggest a lesson. "
+                "Describe a synthetic reproduction, expected result and an independent control case. "
+                "Do not infer the root cause, request real actions or suggest expanding permissions. "
                 "Look for standing preferences the owner explicitly states for future tasks. One such message is "
                 "sufficient evidence for a pending memory candidate. A skill is a reusable method with steps, "
                 "inputs and a result to check. Classify a repeatable computation or operating method as a skill "
@@ -636,6 +639,33 @@ class ConversationDailyLearning:
                 "validation": "Check a fresh request in the stated scope and a separate one-off override.",
                 "evidence_ids": [ref],
             })
+        # An omitted recurring failure still warrants a reproducible check.
+        # Keep it below owner instructions and model suggestions. Never turn
+        # a failed receipt into an installable skill or an automatic retry.
+        covered = {ref for candidate in [*candidates.values(), *(prior_candidates or [])]
+                   for ref in candidate["evidence_ids"]}
+        failures = {}
+        for ref, item in relevant.items():
+            if item["type"] != "tool_receipt" or item.get("status") in {"blocked", "cancelled"}:
+                continue
+            if item.get("status") in {"failed", "error", "timeout"} or item.get("exit_code", 0) != 0:
+                failures.setdefault(item["tool_id"], []).append(ref)
+        for tool, receipts in failures.items():
+            if len(receipts) < 2 or not covered.isdisjoint(receipts):
+                continue
+            latest = [ref for ref in receipts if changed is None or ref in changed]
+            if not latest or not _SAFE_TOOL_ID.fullmatch(tool) or not self._safe_text(tool, redactor=redactor):
+                continue
+            refs = sorted([latest[-1], next(ref for ref in reversed(receipts) if ref != latest[-1])])
+            candidate_id = str(uuid5(NAMESPACE_URL, json.dumps([review_id, "lesson", refs])))
+            candidates[candidate_id] = {
+                "id": candidate_id, "kind": "lesson", "status": "pending_review",
+                "derived_from": "repeated_tool_failure", "evidence_ids": refs,
+                "observation": "Two failure receipts were recorded for the same tool.",
+                "proposed_change": f"Investigate repeated failures of {tool}. Reproduce with synthetic inputs first.",
+                "validation": "Compare a failing fixture and a known good case before and after the proposed fix. "
+                              "Keep permissions and approvals unchanged.",
+            }
         pending = [*direct, *candidates.values()][:4]
         current = await self._current_learning_source(source)
         cited_refs = sorted({ref for candidate in pending for ref in candidate["evidence_ids"]})

@@ -46,6 +46,61 @@ class AgentHealthTest(IsolatedAsyncioTestCase):
         self.assertNotIn("private trace", response.text)
         return {row["id"]: row for row in response.json()["agents"]}
 
+    async def test_decisions_follow_exact_turns_only_and_never_disclose_another_owner(self):
+        from app.services.conversations.core import CURRENT_CONVERSATION_TURN_ID
+        service = ConversationService(self.ctx)
+        for key, owner in (("first", "owner"), ("second", "other")):
+            await self.ctx.conversation_repo.create(Conversation(id=key, created_by_user_id=owner,
+                                                                main_agent_profile_id="profile"))
+            for i in range(2):
+                token = CURRENT_CONVERSATION_TURN_ID.set(f"turn:{i}")
+                try:
+                    await service._audit_conversation_event(
+                        conversation_id=key, agent_id="main", event_type=ExecutionEventType.ROUTING_DECISION_RECORDED,
+                        payload={"routing_mode": "selected_tools", "intent": "private trace", "reason_code": "accepted",
+                                 "selected_tool_groups": ["search", "private trace"], "context_scope": "recent_turns"},
+                        metrics={"routing_confidence": 0.91, "selected_tool_count": 3},
+                        metadata={"shadow_mode": True})
+                finally:
+                    CURRENT_CONVERSATION_TURN_ID.reset(token)
+            await service._audit_conversation_event(
+                conversation_id=key, event_type=ExecutionEventType.LLM_RESPONSE_CREATED,
+                metadata={"turn_id": "turn:0"}, payload={"content": "private trace", "response_kind": "clarification_check"},
+                metrics={"latency_ms": 150, "total_tokens": 231})
+            # An older turn can finish after a later request has started.
+            await service._audit_conversation_event(
+                conversation_id=key, event_type=ExecutionEventType.TOOL_CALL_FAILED,
+                metadata={"turn_id": "turn:0"}, payload={"result": "private trace", "tool_id": "agency.browser.open"})
+        await self.monitor.run_once()
+        response = await self.client.get(self.url)
+        self.assertNotIn("private trace", response.text)
+        decisions = response.json()["decisions"]
+        self.assertEqual(len(decisions), 2)
+        self.assertEqual(decisions[0]["route"]["selected"], 3)
+        self.assertTrue(decisions[0]["route"]["shadow"])
+        self.assertEqual(decisions[0]["events"][0]["kind"], "clarification_check")
+        self.assertEqual(decisions[0]["events"][0]["tokens"], 231)
+        self.assertEqual(decisions[0]["events"][1]["kind"], "tool_failed")
+        self.assertEqual(decisions[1]["events"], [])
+        self.owner.roles = ["admin"]
+        self.assertEqual((await self.client.get(self.url)).json()["decisions"], decisions)
+        await self.client.patch(self.url, json={"workflow_id": "default", "monitor_self": False})
+        self.assertEqual((await self.client.get(self.url)).json()["decisions"], [])
+
+    async def test_checks_repeat_without_live_actions_and_isolate_a_regression(self):
+        await self.monitor.run_once()
+        before = (await self.client.get(self.url)).json()
+        self.assertTrue(before["scheduled_checks"])
+        self.assertTrue(all(row["passed"] for row in before["scheduled_checks"]))
+        with patch("app.services.agent_diagnostics.asks_for_page_overview", return_value=True):
+            await self.monitor.run_once()
+        during = (await self.client.get(self.url)).json()
+        self.assertEqual([row["id"] for row in during["scheduled_checks"] if not row["passed"]], ["page"])
+        self.assertTrue(next(row["passed"] for row in during["checks"] if row["id"] == "page"))
+        self.assertFalse(during["decisions"])
+        await self.monitor.run_once()
+        self.assertTrue(all(row["passed"] for row in (await self.client.get(self.url)).json()["scheduled_checks"]))
+
     async def test_catalog_includes_idle_and_scoped_failures_and_does_not_double_count(self):
         await self.run_record("my-task")
         await self.run_record("other-task", "other", owner="different")

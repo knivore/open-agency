@@ -40,6 +40,24 @@ class AgentHealth:
     enabled: bool = True
     primary: str | None = None
     controls: dict = field(default_factory=dict)
+    decisions: tuple = ()
+    scheduled_checks: list = field(default_factory=list)
+    scanned_profile: str | None = None
+
+    def traces_for(self, profile, owner, visible_tools):
+        if not owner or self.scanned_profile != profile.id or not health_controls(profile)["monitor_self"]:
+            return []
+        cutoff = utc_now().timestamp() - self.window_seconds
+        rows = []
+        for at, _, user, trace in self.decisions:
+            if user != owner or at.timestamp() < cutoff:
+                continue
+            events = [{**event, "tool_id": event["tool_id"] if event["tool_id"] in visible_tools else None}
+                      for event in trace["events"]]
+            rows.append({**trace, "at": at.isoformat(), "events": events})
+            if len(rows) == 24:
+                break
+        return rows
 
     def record(self, agent: str, owner: str | None, source: str, status: str):
         flag = "monitor_self" if agent == self.primary else "monitor_agents"
@@ -102,6 +120,7 @@ class AgentScan:
         self.monitored = {a.id for a in agents if a.metadata.get("enabled") is not False
                           and controls["monitor_self" if a.id == self.primary else "monitor_agents"]}
         self.signals = []
+        self.decisions = []
         self.sequence = 0
         self.cutoff = utc_now().timestamp() - settings.main_agent_workflow_monitor_terminal_lookback_seconds
 
@@ -133,6 +152,15 @@ class AgentScan:
             # running state say nothing about the health of any one turn.
             if not self.profile or run.metadata.get("main_agent_profile_id") not in (None, self.profile.id):
                 return
+            if run.created_by and self.primary in self.monitored:
+                from app.services.agent_diagnostics import decision_traces
+                for trace in decision_traces(events, self.primary, self.cutoff):
+                    self.sequence += 1
+                    item = (trace["at"], self.sequence, run.created_by, trace)
+                    if len(self.decisions) < 2048:
+                        heapq.heappush(self.decisions, item)
+                    else:
+                        heapq.heappushpop(self.decisions, item)
             for event in events:
                 agent_id = event.agent_id or self.primary
                 if agent_id not in self.monitored or ensure_utc(event.timestamp).timestamp() < self.cutoff:
@@ -185,6 +213,11 @@ class AgentScan:
 
     def publish(self, health):
         health.configure(self.profile, self.settings)
+        from app.services.agent_diagnostics import behavior_checks
+
         health.snapshot = tuple(item[-1] for item in self.signals)
+        health.decisions = tuple(sorted(self.decisions, reverse=True))
+        health.scanned_profile = self.profile.id if self.profile else None
+        health.scheduled_checks = behavior_checks() if self.primary in self.monitored else []
         health.checked_at = utc_now()
         return {"monitored": len(self.monitored), "checked_at": health.checked_at.isoformat()}

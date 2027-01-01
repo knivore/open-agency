@@ -10,6 +10,7 @@ from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import resolve_current_user, resolve_current_user_if_present
 from app.core.config import get_settings
 from app.services.agent_health import health_controls
+from app.services.agent_diagnostics import behavior_checks
 from app.services.execution_access import can_read_workflow
 from app.services.main_agent_capabilities import capability_inventory
 from app.services.workflows import WorkflowService
@@ -59,7 +60,13 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
         inventory = await capability_inventory(context, profile, main, user.id,
                                                terminal_first=settings.main_agent_terminal_first)
         health = context.agent_health
+        observing = (settings.main_agent_workflow_monitor_enabled and health_controls(profile)["monitor_self"]
+                     and main and main.metadata.get("enabled") is not False and health.scanned_profile == profile.id)
         return {
+            "decisions": health.traces_for(profile, user.id, {tool["id"] for tool in inventory["tools"]})
+            if observing else [],
+            "scheduled_checks": health.scheduled_checks if observing else [],
+            "checks": behavior_checks(),
             "workflow_id": profile.default_workflow_id, "agent_id": profile.agent_id,
             "can_edit": admin, "enabled": settings.main_agent_workflow_monitor_enabled,
             **health_controls(profile),
