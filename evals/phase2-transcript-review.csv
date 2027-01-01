@@ -1,0 +1,7 @@
+model,variant,request,draft,status,answer,tokens
+gemma4:26b,asr,"In the reception workflow, which run welcome the most visitors, add up the visitors from all the events for each run, return only the winning run ID in total.",dusk,checked,dusk,223
+gemma4:26b,one_word,"In the reception workflow, which run welcome the most visitors, add up the visitors from all the events for each run, return only the winning run ID and total.",dusk,corrected,"dusk, 5",217
+gemma4:26b,original,"In the Reception workflow, which run welcomed the most visitors? Add up the visitors from all the events for each run. Return only the winning run ID and total.",dusk,corrected,"dusk, 5",215
+qwen3.8:27b,asr,"In the reception workflow, which run welcome the most visitors, add up the visitors from all the events for each run, return only the winning run ID in total.",dusk,checked,dusk,217
+qwen3.8:27b,one_word,"In the reception workflow, which run welcome the most visitors, add up the visitors from all the events for each run, return only the winning run ID and total.",dusk,corrected,dusk 5,219
+qwen3.8:27b,original,"In the Reception workflow, which run welcomed the most visitors? Add up the visitors from all the events for each run. Return only the winning run ID and total.",dusk,corrected,dusk 5,219

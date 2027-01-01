@@ -3,10 +3,12 @@
   "@type": "ToolContract",
   "name": "agency.workflow.list",
   "version": "1.0",
-  "description": "List workflow definitions visible to the Agency runtime through the contract layer.",
+  "description": "List workflows or supply an exact name to return only matching IDs and names (case insensitive).",
   "inputs": {
     "type": "object",
-    "properties": {},
+    "properties": {
+      "name": {"type": "string", "pattern": "\\S"}
+    },
     "additionalProperties": false
   },
   "outputs": {

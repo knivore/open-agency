@@ -30,6 +30,7 @@ from app.runtime.channels import agent_output_channel, human_reply_channel
 from app.runtime.native.errors import ExecutionNotFoundError, WorkflowNotFoundError
 from app.runtime.native.planner import LinearWorkflowPlanner
 from app.runtime.process_supervisor import execution_process_manager
+from app.services.execution_access import can_read_execution, readable_executions
 from app.services.execution_classification import classify_execution_staleness
 from app.services.execution_waits import ExecutionWaitService
 from app.services.goals import GoalService
@@ -108,17 +109,26 @@ class ExecutionService:
             statuses: list[str] | None = None,
             active_only: bool = False,
             limit: int | None = None,
+            viewer_id: str | None = None,
     ) -> dict[str, Any]:
         # The main agent needs a bounded discovery surface before it can drill into
         # a specific run with execution.get/events/artifacts.
-        if workflow_id:
-            executions = await self.context.execution_store.list_executions_by_workflow(workflow_id)
+        store = self.context.execution_store
+        if active_only:
+            executions = await store.list_active_executions()
+        elif workflow_id:
+            executions = await store.list_executions_by_workflow(workflow_id)
         elif agent_id:
-            executions = await self.context.execution_store.list_executions_by_agent(agent_id)
-        elif active_only:
-            executions = await self.context.execution_store.list_active_executions()
+            executions = await store.list_executions_by_agent(agent_id)
         else:
-            executions = await self.context.execution_store.list_executions()
+            executions = await store.list_executions()
+
+        # Each storage query selects one dimension. Intersect the remaining
+        # filters before choosing the newest readable matches.
+        if active_only and workflow_id:
+            executions = [run for run in executions if run.workflow_id == workflow_id]
+        if agent_id and (active_only or workflow_id):
+            executions = [run for run in executions if agent_id in (run.metadata.get("agent_ids") or [])]
 
         normalized_statuses = {item.strip().lower() for item in statuses or [] if
                                isinstance(item, str) and item.strip()}
@@ -130,7 +140,9 @@ class ExecutionService:
             key=lambda item: item.created_at,
             reverse=True,
         )
-        if isinstance(limit, int) and limit > 0:
+        if viewer_id is not None:
+            executions = await readable_executions(self.context, executions, viewer_id, limit=limit)
+        elif isinstance(limit, int) and limit > 0:
             executions = executions[:limit]
 
         return {
@@ -557,9 +569,12 @@ class ExecutionService:
             raise ExecutionNotFoundError("Pending approval was not found")
         return {"rejected": True, "execution_id": execution_id, "tool_id": tool_id}
 
-    async def get_execution(self, execution_id: str) -> dict[str, Any]:
+    async def get_execution(self, execution_id: str, *, viewer_id: str | None = None,
+                            include_replacements: bool = True) -> dict[str, Any]:
         snapshot = await self.context.runtime_registry.get_execution_state(execution_id)
-        replacement_chain = await self._build_replacement_chain(snapshot.execution.id)
+        # Building the chain enumerates other runs even when this run has no links.
+        links = ({"replacement": await self._build_replacement_chain(snapshot.execution.id, viewer_id=viewer_id)}
+                 if include_replacements else {})
         return {
             "execution": self._execution_payload(snapshot.execution),
             "state": {
@@ -579,7 +594,7 @@ class ExecutionService:
                 ),
             },
             "runtime": await self._runtime_details_for(snapshot.execution),
-            "replacement": replacement_chain,
+            **links,
         }
 
     def _execution_payload(self, execution) -> dict[str, Any]:
@@ -1328,18 +1343,22 @@ class ExecutionService:
                                                                                            dict) else {},
         }
 
-    async def _build_replacement_chain(self, execution_id: str) -> dict[str, Any]:
+    async def _build_replacement_chain(self, execution_id: str, *, viewer_id: str | None) -> dict[str, Any]:
         execution = await self.context.execution_store.get_execution(execution_id)
         if execution is None:
             raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
         replaced_execution = None
         if execution.replacement_of_execution_id:
             replaced_execution = await self.context.execution_store.get_execution(execution.replacement_of_execution_id)
+            if viewer_id is not None and not await can_read_execution(self.context, replaced_execution, viewer_id):
+                replaced_execution = None
+        # A run's creator need not own the workflow or its other executions.
         all_executions = await self.context.execution_store.list_executions()
         replaced_by = [
             item.model_dump(mode="json")
             for item in all_executions
             if item.replacement_of_execution_id == execution_id
+            and (viewer_id is None or await can_read_execution(self.context, item, viewer_id))
         ]
         return {
             "restart_reason": execution.restart_reason,

@@ -120,12 +120,23 @@ model calls, tokens, active seconds and any stop reason in `turn_usage`. Its `ca
 separates prompt, completion, cached tokens and search counts. Totals include repeated
 prompt context across requests. Cached tokens are a subset of input.
 
+When a fresh voice turn ends in a user message, the Main Agent places the
+speech style and active turn reminder immediately before that request. This
+keeps the speaker's question together with the history it refers to. Reviewed
+tool results retain their call and receipt order. No extra planning call or
+mandatory read is added. [Voice comparison](main-agent-capability-trials.md#voice-request-order-and-playback)
+
 For an ordinary spoken answer with a completion budget, the Main Agent aims for
 one word per four available output tokens, between 1 and 70 words. The user's requested
 length and format take priority. Calculations, reviewed procedures and replies after
 tool use retain their own guidance. The provider's output limit stays unchanged.
 When the provider reports a length stop on a nonempty direct answer, Agency saves
 the text with `metadata.output_truncated` set to `true`. Treat that reply as partial.
+Chat and the companion mark it incomplete. Playback says “This answer is unfinished”
+before the remaining text. The stored answer is unchanged.
+A cut-off tool proposal cannot request approval or run. A native workflow retains
+the response in its model event and reports `IncompleteModelResponseError` through
+the normal failure path without retrying the task or asking to rerun it.
 A natural stop still needs a check against the requested facts and format.
 [Exact values and reply budgets](../evals/guide-accuracy.md)
 
@@ -239,6 +250,19 @@ in its authorized workspace. Agency keeps the durable conversation and audit rec
 Use `agency_capability` with `action=search` to inspect a schema or list the current session's operations.
 Only `action=call` executes a managed operation. A catalog response grants no access and proves no action ran.
 
+For equal keyword scores the catalog puts simple reads first. They must
+be marked read-only, have no required arguments and need no approval,
+sandbox or dangerous access. The tool ID breaks remaining ties. This
+changes neither the score used to attach a schema nor the order when
+browsing `*` or a whole group. Search never performs the read.
+
+The [execution evidence skill](../app/tools/skills/execution-evidence/SKILL.md)
+connects workflow names, run IDs and event payloads. The existing selector
+can offer the shorter read hint when comparing runs, including when the
+request supplies no operation name. The gateway checks the referenced
+grants before advertising it. A hint conveys no record, permission or
+claim that the workflow exists. [Discovery trials](main-agent-capability-trials.md#finding-records-without-a-supplied-operation)
+
 For a firm boundary in Main Agent chat, start the message with `/lookup`, for example
 `/lookup Which inputs does agency.workflow.run require?` The direct reply offers only granted
 catalog and skill searches. The server rejects commands, direct aliases and operation calls before
@@ -250,17 +274,244 @@ the reply, not independent workflows or client actions.
 Ordinary questions retain the full tool surface. When catalog evidence precedes the first
 managed action, clients with async structured generation, including Ollama, can check scope
 in a tool-free round. The model sees the request and original proposals without the catalog
-text. A negative or malformed verdict restricts the rest of the reply to inspection.
+text. A malformed verdict leaves only inspection. A negative verdict blocks that
+proposal and leaves only inspection unless the narrower read below passes both checks.
 A positive verdict only returns the original proposals to normal validation and review.
 This check uses the existing turn budget. Direct answers, search-only turns and a command
 that already stops for human review avoid that extra inference. Natural-language scope is
 a model judgment. Use `/lookup` for a guaranteed restriction on the reply.
+
+The first proposed workflow list or execution read on this surface also
+goes through the permission check, even when the model already knows the
+operation. This includes a proposed Code Mode program. After a positive
+decision, a second short call classifies the requested records. It sees
+the request and any selected run ID. It receives no proposed IDs, code or
+page descriptions. Neither decision can replace a proposal or grant a tool.
+
+A later proposal to change state needs a separate decision. After the
+record check, a batch that proposes a managed operation marked as writable
+gets a tool-free check against the original request. The model must
+confirm the user asked for the changes. A negative, incomplete or invalid
+answer blocks the proposal. A positive answer still goes through the
+existing access policy and any required approval. This is an intent check
+by the model. A second read alone does not trigger it.
+
+For named runs the server checks each ID against the request or selection
+and allows only exact matches. It rejects workflow and execution lists,
+skips replacement history on detail reads and checks program reads before
+using a saved result. The same selection applies to retries in the reply.
+An inaccessible ID stays inaccessible. A request for workflow definitions
+alone excludes run reads. A request to discover runs can use the normal
+access-filtered list. A missing or invalid selection closes record access.
+The classification can be wrong. [Phase 2 trials](main-agent-capability-trials.md#checking-a-single-run)
+track both refused work and unwanted reads.
+
+**Correcting a single operation.** The gateway checks a proposed call
+against the granted schema before asking the model whether it fits the
+request. Missing required inputs can return the complete call shape
+with the operation ID and the input schema in separate fields. No
+placeholder is executed. A correction goes through the ordinary intent,
+scope, validation and approval checks.
+
+**A source named by the user.** When a user answers a clarification,
+the existing record check separates run IDs from workflow names and IDs.
+A copied workflow reference limits the search even if the reviewer also
+selected general browsing. The server checks the reference against user
+text. Standalone requests without a matching prior name keep the usual record check. An exact name
+filter taken from the user can narrow an ordinary discovery request when
+the agent looks up that name. Once scoped, a run list must use
+that exact ID or one verified against visible workflows in this turn.
+An exact name or ID returned with a definitions-only decision now limits
+the visible definitions and any following detail read. It does not
+authorize reading executions. When the proposed name filter differs
+from every selected reference, Agency stops before that lookup and asks
+for clarification. [Redirection trials](main-agent-capability-trials.md#changing-from-a-launch-to-an-inspection)
+
+After a result, the user can repeat the name of a workflow from the
+immediately preceding turn. Agency checks for a paired workflow list
+call and successful receipt in the same conversation, with the current
+read grant. A matching name activates separate fields for individual
+run IDs and workflow references in the existing target review. The
+review sees the new request without the previous results or proposed
+arguments. The model must still select a reference from the user.
+Before reusing an ID, Agency checks that the same unique workflow is
+visible now. A changed or ambiguous match needs clarification. The
+binding supplies neither run IDs nor permission to read. Ordinary calls
+and Code Mode still need an in-turn run list for workflow-scoped events.
+
+When old tool results are present, the active turn marker precedes the
+new user request. The budget estimate stays ahead of the new call and
+result so the latest read remains at the end. Resuming a pending
+operation preserves its call order. A repeated run list can present
+the varying fields as a table with the ID first when it saves space.
+A final column keeps optional fields on their original rows without
+inventing values. Truncated results retain their warning and original
+format. The stored result, scope,
+paging information and inputs to Code Mode are unchanged. Order and
+presentation alone cannot guarantee a fresh read or a correct answer.
+
+Reading a workflow definition alongside a complete set of execution
+events allows a narrow check of a proposed run ID. Code Mode still
+requires the same complete list and event coverage. The independent
+review receives only the projected measurements and the request.
+Two conflicting bare run IDs yield an inconclusive reply. The event
+projection cannot replace a general answer about the definition.
+
+An unsuccessful name lookup rules out reusing that name as an ID. A
+successful list supplies the run IDs for subsequent event and detail
+reads, including reads inside Code Mode. Cached data cannot bypass this
+check. Explicit cross-workflow browsing remains available.
+
+A missing or ambiguous match reserves the next reply for clarification.
+The model sees the filtered receipt and gives a single answer. The runtime
+marks the reply as awaiting clarification so that a correction can continue
+the task even when the reply ends in a period. The next user message still
+goes through normal review. A recognizer can hear a different valid name,
+and a model can omit a source. The check cannot establish what was spoken.
+[Source selection trials](main-agent-capability-trials.md#checking-the-workflow-before-reading-runs)
+
+**Short replies.** A new message still takes priority for skill discovery.
+If it is part of a clarification and has no match, Agency ranks the
+user's words across that exchange against the current grants. It omits
+assistant suggestions, earlier tool results and old grants. A short
+parenthetical or bracketed example can follow the question. The
+fallback supplies only the existing optional hint. Explicit resource
+discovery, catalog-only limits and approval checks remain in force.
+
+For a single read with a nonempty argument object during a clarification,
+the proposal reviewer can see the canonical read ID and arguments directly.
+This requires a granted, read-only operation without an approval or danger
+flag and an exact gateway request shape. The original call stays intact
+for execution. When the previous user turn named that catalog entry,
+a substantive follow-up is reviewed against the user's own words. This
+also covers reads with empty arguments. It keeps an assistant's offer
+out of the decision to move from documentation to real data. A bare
+confirmation still needs the question it answers. Batches, changes and
+Code Mode programs keep their original representation.
+A gateway read with a declared empty default gets the same review
+whether its input object is empty or omitted. Required arguments,
+dangerous operations and approval checks keep their existing rules.
+For an unfiltered list after a substantive clarification, the first
+review asks whether answering requires existing records now. A request
+for guidance, an example or access later does not require a read now.
+The independent record decision sees the full exchange without the
+proposed arguments. It selects the requested scope and verifies references
+against user text. Both checks must pass before a record read.
+When an exact reference matches multiple workflows, the receipt gives
+their names and IDs for clarification. Descriptions and other details
+of those candidates are withheld. A missing or ambiguous match cannot
+support a conclusion about the requested workflow's contents.
+
+A proposed managed change after a clarification, a record read or a failed tool request
+gets a separate, tool-free decision before dispatch. It sees the request,
+question, reply and unchanged proposal. It uses the same explicit-change
+instruction in each case. A refusal, a malformed decision or a truncated
+decision leaves only catalog inspection available. A positive decision
+cannot change the arguments, grant access or approve a protected workflow.
+Terminal approval policy still applies separately.
+
+When a complete, comparable set of event receipts arrives at the last
+permitted answer, the existing record checker can compute directly from
+the measurements in that slot. It rechecks access and has no tools. The
+`computed` outcome distinguishes this single calculation from checking
+a provisional answer. A missing or unsupported calculation has no draft
+to fall back on, so the agent reports that it could not verify the result.
+Partial pages or extra filters still exclude a list from this path.
+An ordinary reread can overlap pages read in Code Mode. The receipts
+must agree on the next event at every cursor and on where the history
+ends. A complete chain counts each event once. Any conflict or broken
+link disqualifies that history.
+
+When the draft consists of a run ID alone, the agent can still use the
+same independent review as a numeric answer. The comparison must have
+complete, authorized receipts and room in the turn budget. This can
+use one existing review slot to check whether the answer omitted a
+requested measurement.
+
+After tool use, an unstreamed local reply consisting solely of a
+`<tool_call>` envelope with no structured call is treated as an empty
+answer. The agent can retry within the existing turn budget. It never
+executes the envelope. A requested verbatim quotation stays available.
+
+For both the last call and a draft review, a calculation must cite a
+measurement from the event payload. A missing value can instead be
+identified by its event position. Run, task and agent identifiers can
+appear in the answer, but their digits alone cannot support arithmetic.
+The same Code Mode check covers explicit integer comparisons in
+record reviews, user-supplied quantities and complete file receipts.
+It uses one isolated worker with no read functions. It accepts
+addition, subtraction, multiplication, parentheses and comparisons,
+including complete equations on separate lines or separated by
+semicolons. Labels remain outside the worker. No model or record
+call is added. A contradiction makes the review inconclusive and
+withholds the draft, which could repeat the same mistake.
+
+Prose, decimal calculations, incomplete expressions and unavailable
+workers provide no arithmetic verdict. The original evidence rules
+still apply, including keeping an existing draft on other inconclusive
+reviews. Correct arithmetic alone cannot establish coverage, units
+or the choice of records.
+[Follow-up review trials](main-agent-capability-trials.md#recovering-a-lookup-after-a-short-reply)
+
+If the model declines a single proposed program or an unfiltered run
+list before any operation runs, it can propose a smaller read once.
+This option needs time in the existing turn budget. The new proposal
+sees the user's request alone. It can choose a granted detail or event
+read for up to 12 distinct IDs copied from that request. It can also
+decline. No generated code, tool arguments or page text enter this choice.
+
+The server holds the original proposal blocked. The replacement must pass
+a fresh operation check and an independent selection of exactly the same
+named runs. The ordinary dispatcher still checks the grants and record
+ownership. After the batch the model gets one tool-free answer. A declined
+replacement leaves only catalog search. A malformed initial decision,
+a mixed batch, explicit lookup and a failed record selection do not start
+this retry. Human reviews and authorization failures remain binding.
+[Recovery trials](main-agent-capability-trials.md#recovery-after-a-declined-program)
 
 Topic searches can return one strongly matched bundled skill alongside the operation results.
 The existing ranking uses the granted guide names, descriptions and bodies. Exact operation
 addresses and applicable reviewed procedures take priority. An optional first-turn suggestion
 is metadata. Only a resolved read appears in `loaded_skills`. Quoted examples are excluded
 from suggestion ranking. Explicit skill addresses remain available.
+
+A bundled skill can include one short page hint in its trusted metadata. See
+[execution evidence](../app/tools/skills/execution-evidence/SKILL.md). The page
+supplies the surface name. Agency uses the matching `page-surfaces` entry only
+when all `page-tools` are already available to this turn. The `page-hint` text
+is limited to 320 characters. It neither grants access nor runs anything.
+Catalog-only requests skip it. The full procedure remains available on demand.
+
+For run reads, `evidence_truncated` describes a shortened model view. The saved
+result stays intact. On event reads `has_more` reports whether the current filters
+matched additional events. Continue with `next_after_sequence` when needed.
+An older receipt without that field may have unknown coverage.
+
+The Main Agent's run list applies workflow, agent, status and active filters
+together, then counts readable runs toward the requested limit. The model
+sees `visible_runs` and `other_runs: unknown` during the turn and on replay.
+The saved result keeps its original `items` and `count`. A private run cannot
+take a readable run's place or change the reported count.
+
+For lists with a known positive limit, `limit_reached` says whether the
+server returned that many readable runs. A full page could be the last one.
+A shorter page can still have shortened fields. Check `evidence_truncated`
+separately. An older receipt may have no limit. These flags say nothing
+about inaccessible rows. A Code Mode helper reads the authorized source
+records and their original fields.
+
+To fit more evidence in a reply, the model view skips null columns and
+empty metadata, metrics and redaction lists on run and event rows. It keeps
+the values inside payloads, including nulls and zeroes, subject to the
+existing excerpt limit. Inactive runs with no staleness checks show just
+eligibility and the stale flag. The detail read and saved receipt still
+carry the diagnostic clocks. [Comparison](main-agent-capability-trials.md#run-and-event-receipts-in-voice-chat)
+
+Run detail checks the caller's access to each linked execution before returning
+its record. If the reply is excerpted, authorized retry links survive in the
+compact view. Event evidence can establish why a run failed. Launch history
+can establish whether another run replaced it. A missing link alone leaves
+that question open. [Repeat the evidence comparison](../evals/README.md#investigate-a-recorded-run)
 
 | Search query | What it returns |
 | --- | --- |
@@ -289,6 +540,17 @@ turns keep their granted command and discovery interfaces when the optional inte
 tool group, or a clarification. The router can focus the context, and the Main Agent can still resolve ambiguity
 from nearby messages, call tools outside the predicted group, or continue earlier work. The runtime enforces the
 session's grants and reviews when the model acts. Explicit specialist handoffs use the specialist's own tool scope.
+
+For typed and spoken follow-ups, the Main Agent interprets a short reply in the same conversation with the
+question it answers. The router and tool reviews can use up to four adjacent question and answer exchanges
+within 4,096 characters of prior dialogue. Tool outputs, page text and approval records stay outside this
+dialogue. An approval or Stop record breaks the chain. The original user messages remain unchanged.
+
+When a likely detail is available, ask one yes/no question. If an unstreamed local Ollama draft asks an open
+question, one tool-free check can look for a single matching name or value in the previous user message.
+Multiple candidates or an unverified suggestion leave the question open. A bare “No” stops tool use for
+that reply. A correction such as “No, the May report” can continue the task with the new detail.
+Confirming a detail never grants tool access or satisfies an approval request.
 
 Treat the capability catalog as a description of what the agent can access. The user request defines what it is
 trying to accomplish. Use the smallest standing prompt that explains the runtime. Load operation-specific guidance
@@ -377,10 +639,241 @@ stays in the editor and requires an explicit owner decision before it can launch
 
 ## Growing reusable capabilities
 
-Inspect conversation and workflow outcomes against the user's goal, then discover related operations and
-reviewed procedures. Use an existing operation when it covers the job. Propose a versioned skill update or
-draft when the repeatable improvement is a procedure the available operations can already carry out. A missing
-grant goes through the existing access review. [Capability growth decisions](jarvis-learning.md#choosing-between-an-existing-capability-a-skill-and-a-tool)
+Use the owner's outcome and the evidence from the attempt to decide what to build.
+A local script or a temporary program can adapt several operations to one request.
+Keep the shared tool catalog small. [Capability growth decisions](jarvis-learning.md#choosing-between-an-existing-capability-a-skill-and-a-tool)
+
+### Reading capabilities in an ordinary workflow
+
+Open an agent or its linked tools in the workflow graph. **Current capabilities**
+lists relevant bundled skills. Expand **Tool groups and approvals** to see
+which operations share a model tool and which need review. An explicit
+task list replaces the agent defaults for that task. Its operations appear
+under a separate task heading. The labels describe the current draft and
+registry. Use execution receipts to check what actually ran.
+
+The editor requests `GET /tools?view=workflow` with its existing catalog read.
+The response keeps display metadata separate from the tool definitions.
+The server applies module and user visibility, then derives groups, skill names
+and Code Mode eligibility from the runtime registries. The graph intersects
+those results with each agent's assignments. It stores no capability snapshot
+in workflow saves. Related skills provide guidance. A Code Mode label means
+the operation is compatible with the Main Agent's program runner, subject to
+its own grants and model support. Native workflow tasks use their assigned
+tools directly. No label changes access or bypasses approval.
+
+### Temporary programs in Code Mode
+
+**Phase 2 backend prototype.** The model can already write scripts through
+`run_command`. For records behind the gateway, it can now use
+`agency_capability` with `action=compose` and a `code` string. The string is a
+Python function body. It can define helpers, loop, join records, transform inputs
+and check results. Each attempt starts fresh. A second attempt can change the
+algorithm and reuse authorized evidence. The helper cannot install itself.
+
+**When it appears.** A named operation, a catalog result (even a mixed page)
+or a successful read can expose the corresponding program functions. A
+matching bundled skill can also make them available from the first call.
+The worker exposes only granted `list_executions`, `get_execution` and
+`list_execution_events` calls. It generates signatures from their input
+schemas. A catalog lookup grants no access. A lookup-only turn cannot run a
+program.
+
+**How to make an existing read easier to find.** First check whether the
+agent can already solve the task once it knows the operation and return
+shape. If discovery is the gap, a trusted bundled skill may include
+`metadata.read-hint` of up to 240 characters. See the
+[example](../app/tools/skills/execution-evidence/SKILL.md). Name the exact
+operation IDs, required inputs and useful output fields. Keep task examples,
+answers and selection rules out of the hint. Changing skill text cannot
+register a callable function or widen the worker's allowlist.
+
+On a matching new request the short contract replaces the gateway's usual
+shortcuts for that turn. Every referenced operation must be available,
+read-only, safe and free of approval requirements. A missing grant suppresses
+the whole hint. Explicit resource selection, page context and review
+continuations have their own guidance. Ordinary calls, search and the terminal
+remain available within the same grants. Compare free choice with the hint
+withheld and include unrelated requests before retaining a hint.
+
+**Example for testing.** With the list and event reads granted, a model could
+use this body to count events for the three newest visible runs. A page at its
+limit means the count may be partial.
+
+```python
+def count(run):
+    events = list_execution_events(execution_id=run["id"])
+    return [run["id"], len(events["items"]), events["has_more"]]
+
+return [count(run) for run in list_executions(limit=3)["items"]]
+```
+
+**Limits and evidence.** The pinned [Monty interpreter](https://pydantic.dev/docs/monty/concepts/security/architecture/)
+provides language-level isolation. The host supplies no filesystem mounts, shell,
+network client or credentials. Each attempt uses a fresh worker with a 16 MiB
+interpreter memory limit and a 12 second outer timeout. Code and returned JSON
+are each limited to 4,096 characters. A direct reply gets two attempts, up to
+12 read requests including cache hits and 2 MB of serialized read data in total.
+The worker checks current grants and ownership before reusing identical list
+and event reads in that reply. Detail reads run again because linked records
+can have different permissions. If the dependency is missing or the budget is
+exhausted the model can still use ordinary calls.
+
+**Final answer after a program.** A normal turn can still answer, run
+another read or change approach. When the harness has already reserved
+a tool-free reply and a program succeeded, a client with asynchronous
+structured output gets a single `answer` field. Only its text reaches
+the user. An incomplete object, an extra field or a tool proposal cannot
+become a final answer or trigger another action. The model still sees
+the evidence, including missing inputs and unsuccessful attempts.
+This uses the existing reply budget. [Delivery trials](main-agent-capability-trials.md#when-a-successful-program-gets-no-spoken-answer)
+
+**Shared run fields.** In the live and replayed list, identical
+descriptive strings can appear once in `shared_run_fields`. Each
+visible run inherits those fields. The run ID, its payloads, differing
+fields and numeric values remain with the row. Stored results and
+Code Mode reads retain the full rows. A shorter page can preserve
+outputs inside the same excerpt budget. Check the page limit and any
+truncation marker before drawing conclusions.
+[Measured coverage and costs](main-agent-capability-trials.md#sharing-fields-across-run-receipts)
+
+**Verifying a comparison before delivery.** An ordinary read or a Code
+Mode program can leave the same authorized receipts in the turn cache.
+For a complete list of two to twelve visible runs in one workflow,
+the harness can reconstruct each run's event history. Each chain must
+start at the beginning, follow every returned cursor in sequence and
+end on a page with no continuation. Filtered, conflicting, truncated
+or missing pages cannot establish a complete comparison. This check
+uses cached receipts only and never grants a new read.
+
+Event type, task and agent separate numeric series. Each run must
+cover the same series. A missing field stays null within its series
+and a recorded zero stays zero. Comparisons are bounded to 32 events
+per run, four numeric fields across series and 1,536 projected characters.
+
+When one successful program used every cached source in a complete
+comparison, the live report can show `measurements_by_run` in place
+of the receipt IDs and field-name summary. The replacement must fit
+in the serialized space those fields occupied. The saved report keeps
+the original IDs, program result and audit trail. An unrelated source,
+an incomplete read or an oversized projection leaves the references
+in place.
+
+If a later program fails without reading any sources, the existing
+reviewer can use the preceding complete comparison. This applies to a
+single program retry with no other proposed operations. The reviewer
+checks access again, sees no program text or failed result, and has
+no tools. It may give a supported answer or leave the decision open
+for the ordinary agent if budget remains. No new tool round is granted.
+[Comparison and recovery trials](main-agent-capability-trials.md#using-measured-values-in-the-live-report)
+
+A numerical conclusion can reuse an input, for example when another
+reading was zero. A draft containing a quantity in this scoped comparison
+can use one remaining call for an independent answer.
+After rechecking grants, the harness supplies the request and projected
+records. For a [clarification](main-agent-capability-trials.md#checking-the-calculation-separately),
+the request includes the user's original question and subsequent answers
+within a combined 2,048 characters. Longer requests skip this check.
+The reviewer receives no draft, assistant suggestions, tools or other
+conversation history. It cannot fetch more events. A replacement needs
+a numerical link to the evidence.
+An inconclusive check keeps the draft. The review records a decision
+in turn usage and does not publish the provisional answer. A changed
+answer can be a shorter restatement. It is no guarantee of correctness.
+[Results and limitations](main-agent-capability-trials.md#checking-a-conclusion-against-receipts)
+
+**Remaining attempts.** After a program runs, its live tool result
+includes `compose_attempts_left`. A failed attempt counts too. An
+exhausted read or byte budget makes this zero even when only one
+program has run. This counts the worker's capacity at that point.
+The overall turn budget, Stop and all normal grant checks still apply.
+The count is left out of saved results and cannot make repeated data
+look like fresh evidence. [Comparison](main-agent-capability-trials.md#showing-the-remaining-program-attempts)
+
+**Checking field names.** A program can return zero or an empty list
+when it looks up the wrong field. If the program mentions `"payload"`
+and none of its string literals name a key in the observed payloads,
+`observed_payloads` can show the numeric keys and how many events had
+each combination. For example, `[{"keys":["mass"],"events":8}]` says
+eight events carried a numeric mass. It does not establish what was
+weighed or whether every event should contain a measurement.
+
+Only the current program's permitted event reads count. Repeated reads
+of a run and sequence count once. Events without numeric fields are
+omitted. Zero counts and booleans do not. The hint is omitted if there
+are more than three combinations, over four numeric keys per event or
+a numeric key outside the short identifier format. The receipt adds no
+field values, calls or grants. A computed key may already work. The
+model can choose to check the result, revise the program or ask for
+clarification. [Field trials](main-agent-capability-trials.md#repairing-a-program-that-read-the-wrong-field)
+
+**Missing measurements.** A successful Code Mode receipt can list up to
+three `missing_event_values` with run ID, sequence and field name. The
+worker compares events in the same run with the same type, task and agent
+using only the current program's permitted reads. If a short field name
+appears as a string literal in the program and has a numeric value on
+one event, an absent or null value on another is worth checking. Zero
+counts as recorded. The marker includes no field values. It grants no
+additional access and does not require another model call.
+
+This is a clue about uneven data. A field may be optional or intentionally
+filtered out. Computed keys, nested fields and measurements absent from
+every event can go undetected. `more_missing_event_values` indicates
+additional gaps. `incomplete_sources` flags limited results, including
+a tail read without the earlier pages. A successful program that followed
+an entire unfiltered chain can clear the flag for that run using its
+own receipts. Other runs keep their flags. [Page checks](main-agent-capability-trials.md#checking-results-across-event-pages)
+can establish coverage even when a measurement is missing. In earlier
+[trials](main-agent-capability-trials.md#missing-measurements-in-code-mode),
+both models sometimes gave a definitive answer despite a known gap.
+
+Full redacted receipts stay in the conversation. The model gets a bounded
+answer with host-supplied source IDs and possible incompleteness flags.
+A successful program establishes that it ran. Its conclusion still needs
+checking against the request and the records. A program cannot authorize a
+write. Use the existing review path for actions. The [first comparison](main-agent-capability-trials.md#code-mode-in-the-conversation-loop)
+and [skill discovery trials](main-agent-capability-trials.md#discovering-reads-through-skills)
+cover synthetic run histories. Spoken interaction and delegation still need acceptance.
+
+**Contract for expansion**
+
+- **Choice.** Let the model respond directly, use a single operation, batch
+  ordinary requests, run a local pipeline or write a small program. It can
+  choose again after seeing a result. Avoid a mandatory planning turn.
+- **Discovery.** Within `agency_capability`, derive callable names, parameters
+  and return shapes from the granted operations the model selects. Make them
+  available on demand, including after a list reveals dependent reads. A
+  catalog-only request stays a lookup. Keep the initial tool list and prompt small.
+- **Adaptation.** The model can define its own temporary functions, normalize
+  inputs, combine results, validate a sample, fix a failure and try a different
+  approach. Reuse current, authorized receipts. Changes to the helper apply only
+  to this task. A new shared implementation follows the review path below.
+- **Execution.** Start with isolated, bounded reads. The host enforces each
+  operation's contract, caller scope, budgets, review and cancellation. Keep
+  credentials, unrestricted network, the host shell and further code execution
+  outside this worker. Hand any proposed side effect back to the existing review path.
+- **Results.** Accept an explicit return value or, when absent, bounded printed
+  output. Separate these from diagnostics and operation requests. The host
+  supplies source IDs, scope, errors and truncation flags. Verify the answer
+  against the receipts before reporting completion or speaking the result.
+- **Recovery.** Keep completed reads available under their original permissions.
+  On an empty result, expose what succeeded. When a budget runs out, stop further
+  program attempts for that turn. Use remaining authorized evidence or report
+  the precise gap. Stop cancels outstanding work. A reconnect cannot repeat it.
+
+For example, a user asks which trips overlap with appointments, then changes
+the question to morning appointments only. Given authorized records, the agent
+can adjust the time filter in its helper and check the original dates again.
+The calendar and travel operations stay unchanged. If a source is unavailable,
+the answer identifies which comparison could not be made. Keep such examples
+in evaluation fixtures, outside the runtime's decision logic.
+
+### Changes to shared tools
+
+If the underlying operation is incomplete, draft a revision against its current
+version. Test old callers, the newly required behavior and a denied request.
+Record the change, source receipts, decision and rollback path. A missing grant
+goes through the existing access review.
 
 When the evidence reveals a missing execution primitive, define the smallest operation that supplies it.
 Prefer an extension within an existing capability group so the model can keep using the existing surface.

@@ -77,6 +77,26 @@ class ModelHealthApiTests(unittest.TestCase):
 
         return asyncio.run(awaitable)
 
+    def test_async_health_check_keeps_provider_lookup_on_the_request_loop(self):
+        import asyncio
+        from app.services.models import ModelCatalogService
+
+        async def check():
+            request_loop = asyncio.get_running_loop()
+
+            class AccountClient:
+                async def ahealth_check(self):
+                    return {"ok": asyncio.get_running_loop() is request_loop}
+
+                def health_check(self):
+                    raise AssertionError("Provider connections belong to the request loop")
+
+            profile = ModelProfileDefinition(name="Coder", provider="openai_codex", model="gpt-6.3-astra")
+            with patch.object(self.context.llm_provider_registry, "resolve", return_value=AccountClient()):
+                return await ModelCatalogService(self.context)._health_payload(profile)
+
+        self.assertTrue(self._run(check())["ok"])
+
     def test_codex_picker_before_connection(self):
         from unittest.mock import patch
         from app.llm.model_availability import CodexCatalog

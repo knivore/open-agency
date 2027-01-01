@@ -27,6 +27,7 @@ from app.domain import (
     Execution,
     ExecutionEvent,
     ExecutionEventType,
+    MainAgentProfile,
     PersonaDefinition,
     PersonaVersion,
     TokenBudgetPolicy,
@@ -480,11 +481,52 @@ class WorkflowService:
             ),
         }
 
+    async def main_agent_workflow_assignments(self) -> tuple[str | None, set[str]]:
+        # A disabled profile can be re-enabled. Its workflow must survive a
+        # rename, a metadata replacement and selection of a different profile.
+        profiles = await self.context.main_agent_profile_repo.list(include_deleted=True)
+        active = MainAgentProfile.select_active(profiles)
+        return (active.default_workflow_id if active else None,
+                {profile.default_workflow_id for profile in profiles if profile.default_workflow_id})
+
     async def main_agent_default_workflow_id(self) -> str | None:
-        profiles = await self.context.main_agent_profile_repo.list()
-        enabled = [profile for profile in profiles if getattr(profile, "enabled", True)]
-        profile = enabled[0] if enabled else (profiles[0] if profiles else None)
-        return getattr(profile, "default_workflow_id", None)
+        active, _ = await self.main_agent_workflow_assignments()
+        return active
+
+    @staticmethod
+    def _last_monitor_check(actions: list[dict[str, Any]]) -> dict[str, Any] | None:
+        return next((item for item in reversed(actions) if item.get("action") in {
+            "main_agent_monitor.tick", "main_agent_monitor.tick_failed",
+        }), None)
+
+    def main_agent_runtime(self) -> dict[str, Any]:
+        # These services have their own lifecycles. Running the graph must
+        # never create a second monitor or schedule another nightly job.
+        settings = get_settings()
+        tick = self._last_monitor_check(self.context.runtime_operations.snapshot().recent_actions)
+        return {
+            # Raw actions may contain exception details or cross-workspace counts.
+            "last_monitor_check": (
+                {"at": tick["occurred_at"], "ok": tick["action"] == "main_agent_monitor.tick"}
+                if tick and tick.get("occurred_at") else None
+            ),
+            "monitor_enabled": settings.main_agent_workflow_monitor_enabled,
+            "monitor_interval_seconds": settings.main_agent_workflow_monitor_interval_seconds,
+            "workflow_review_enabled": settings.main_agent_workflow_monitor_enabled and settings.main_agent_workflow_review_enabled,
+            "daily_summary_enabled": settings.memory_daily_summary_enabled,
+            "daily_learning_enabled": settings.memory_daily_summary_enabled and settings.memory_daily_learning_enabled,
+            "review_time": f"{settings.memory_daily_summary_target_hour:02d}:{settings.memory_daily_summary_target_minute:02d}",
+            "timezone": settings.memory_daily_summary_timezone,
+            "lookback_days": settings.memory_daily_learning_lookback_days,
+            "automatic_context": all((
+                settings.memory_context_pack_enabled, settings.memory_context_pack_auto_create_enabled,
+                settings.memory_context_pack_prompt_injection_enabled, settings.memory_context_pack_prompt_limit > 0,
+                settings.memory_context_pack_history_compaction_enabled,
+            )),
+            "recent_messages": settings.memory_context_pack_history_recent_messages,
+            "history_message_threshold": settings.memory_context_pack_history_min_messages,
+            "history_token_threshold": settings.memory_context_pack_history_max_raw_tokens,
+        }
 
     def monitoring_operator_payload(
             self,
@@ -560,6 +602,11 @@ class WorkflowService:
         return {
             **summary,
             "is_main_agent_default_workflow": is_main_agent_default_workflow,
+            "monitor_eligible": summary["enabled"] and (
+                not is_main_agent_default_workflow or controls["allow_self_monitoring"]
+            ),
+            **({"main_agent_runtime": self.main_agent_runtime(), "deletion_protected": True}
+               if is_main_agent_default_workflow else {}),
             "status_label": self._monitoring_status_label(summary),
             "controls": controls,
             "explicit_controls": explicit_controls,
@@ -2306,9 +2353,9 @@ class WorkflowService:
             }
             for workflow in workflows
         ]
-        monitored_workflows = [item for item in workflow_summaries if item["monitoring"]["enabled"]]
+        monitored_workflows = [item for item in workflow_summaries if item["monitoring"]["monitor_eligible"]]
         exempt_workflows = [item for item in workflow_summaries if item["monitoring"]["exempted"]]
-        strict_workflows = [item for item in workflow_summaries if item["monitoring"]["level"] == "strict"]
+        strict_workflows = [item for item in monitored_workflows if item["monitoring"]["level"] == "strict"]
 
         approvals = [
             item
@@ -2341,17 +2388,7 @@ class WorkflowService:
             for item in operations.get("recent_actions", [])
             if str(item.get("action", "")).startswith("main_agent_monitor.")
         ]
-        last_tick = next(
-            (
-                item
-                for item in reversed(monitor_actions)
-                if item.get("action") in {
-                "main_agent_monitor.tick",
-                "main_agent_monitor.tick_failed",
-            }
-            ),
-            None,
-        )
+        last_tick = self._last_monitor_check(monitor_actions)
         from app.services.workflow_reviews import WorkflowReviewService
         return {
             "settings": {
@@ -2476,9 +2513,7 @@ class WorkflowService:
         return await self.main_agent_monitor_command_center()
 
     async def _active_main_agent_profile(self):
-        profiles = await self.context.main_agent_profile_repo.list()
-        enabled = [profile for profile in profiles if getattr(profile, "enabled", True)]
-        return enabled[0] if enabled else (profiles[0] if profiles else None)
+        return MainAgentProfile.select_active(await self.context.main_agent_profile_repo.list())
 
     def _workflow_monitoring_metadata(self, workflow: WorkflowDefinition) -> tuple[dict[str, Any], dict[str, Any]]:
         metadata = dict(workflow.metadata)

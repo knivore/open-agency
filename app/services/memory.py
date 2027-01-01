@@ -1632,6 +1632,10 @@ class MemoryService:
         if source_start is None or source_end is None:
             return False
         for summary in summaries:
+            # A daily learning receipt records proposed improvements, not a
+            # conversation summary. It cannot replace a handoff the next morning.
+            if "learning_review" in summary.metadata:
+                continue
             if summary.archived_window_start is None or summary.archived_window_end is None:
                 continue
             if summary.archived_window_start <= source_start and source_end <= summary.archived_window_end:
@@ -1931,6 +1935,17 @@ class MemoryService:
         return profile
 
     async def _embed_texts(self, profile: ModelProfileDefinition, texts: list[str]) -> list[list[float]]:
+        # The embedding worker is identified by the configured model profile.
+        # No conversation owner can be inferred for shared indexing jobs.
+        try:
+            result = await self._run_embedding(profile, texts)
+        except Exception:
+            self.context.agent_health.record(profile.id, None, "embedding", "failed")
+            raise
+        self.context.agent_health.record(profile.id, None, "embedding", "completed")
+        return result
+
+    async def _run_embedding(self, profile: ModelProfileDefinition, texts: list[str]) -> list[list[float]]:
         try:
             client = self.context.llm_provider_registry.resolve(profile)
         except Exception as exc:

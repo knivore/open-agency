@@ -492,6 +492,109 @@ class WorkingContextTests(unittest.TestCase):
 
 
 class EvidenceCheckTests(unittest.TestCase):
+    def test_record_check_reconsiders_a_winner_even_when_the_total_repeats_one_reading(self):
+        from app.services.conversations.turn_progress import RecordCheck
+
+        check = RecordCheck("Which run had the highest total?", (
+            '{"run":"a","events":{"1":{"v":4},"2":{"v":0}}}',
+            '{"run":"b","events":{"1":{"v":3},"2":{"v":0}}}',
+        ))
+        draft = check.proposed("b with 3.")
+        self.assertIsNotNone(draft)
+        self.assertEqual(draft.resolve({"independent_calculation": "4+0 > 3+0", "correction": "a with 4."}),
+                         ("corrected", "a with 4."))
+        self.assertIsNone(check.proposed("Unable to tell."))
+        self.assertIsNone(check.proposed("4" * 1601))
+
+    def test_independent_conflicting_run_ids_cannot_confirm_the_draft(self):
+        from app.services.conversations.turn_progress import RecordCheck
+
+        check = RecordCheck("Which run had the highest total?", (
+            '{"run":"first","events":{"1":{"v":3},"2":{"v":0}}}',
+            '{"run":"second","events":{"1":{"v":0},"2":{"v":4}}}',
+        ))
+        data = {"independent_calculation": "3 + 0 < 0 + 4", "correction": "second"}
+        disputed = check.proposed("first")
+        status, reply = disputed.resolve(data)
+        self.assertEqual(status, "check_inconclusive")
+        self.assertNotIn(reply, {"first", "second"})
+        self.assertEqual(check.proposed("second").resolve(data), ("checked", "second"))
+        self.assertEqual(disputed.resolve({**data, "correction": "second with 4"}), ("corrected", "second with 4"))
+        limited = RecordCheck(check.request, check.sources, identifier_only=True)
+        self.assertIsNone(limited.proposed("The definition has 12 steps."))
+        self.assertIsNotNone(limited.proposed("**first**."))
+
+    def test_record_check_requires_measurements_even_when_the_reviewer_agrees(self):
+        from app.services.conversations.turn_progress import RecordCheck
+
+        for source in (
+            '{"run":"r-31","events":{"1":{"v":44},"2":{"v":57}}}',
+            '{"run":"r-31","series":[{"task_id":"t-42","events":{"1":{"v":44}}},'
+            '{"agent_id":"a-65","events":{"2":{"v":57}}}]}',
+        ):
+            check = RecordCheck("Sum the 2 samples.", (source,))
+            for equation in ("1 + 2 = 3", "31 - 28 = 3", "65 - 42 - 20 = 3"):
+                for draft in (check, check.proposed("3"), check.proposed("101")):
+                    with self.subTest(source=source, equation=equation, draft=draft.draft):
+                        status, answer = draft.resolve({"independent_calculation": equation, "correction": "3"})
+                        self.assertEqual(status, "check_inconclusive")
+                        if draft.draft != "3":
+                            self.assertNotEqual(answer, "3")
+            valid = {"independent_calculation": "44 + 57 = 101", "correction": "r-31, 101"}
+            self.assertEqual(check.resolve(valid), ("computed", "r-31, 101"))
+            self.assertEqual(check.proposed("r-31, 101").resolve(valid), ("checked", "r-31, 101"))
+
+    def test_record_check_can_report_a_missing_measurement_by_position(self):
+        from app.services.conversations.turn_progress import RecordCheck
+
+        check = RecordCheck("Is the total known?", ('{"run":"lilac","events":{"1":{"v":54},"2":{"v":null}}}',))
+        answer = "Missing value in lilac at event 2."
+        self.assertEqual(check.resolve({"independent_calculation": "Event 2 is null", "correction": answer}),
+                         ("computed", answer))
+        status, _ = check.resolve({"independent_calculation": "1 + 2 = 3", "correction": "3"})
+        self.assertEqual(status, "check_inconclusive")
+
+    def test_reserved_comparison_never_returns_an_empty_or_unsupported_answer(self):
+        from app.services.conversations.turn_progress import RecordCheck
+
+        check = RecordCheck("Total volume?", ('{"run":"a","events":{"1":{"v":2},"2":{"v":5}}}',))
+        basis = {"independent_calculation": "2 + 5 = 7"}
+        self.assertEqual(check.resolve({**basis, "correction": "7 litres"}), ("computed", "7 litres"))
+        for data in (None, {}, basis, {**basis, "correction": ""}, {**basis, "correction": "7 plus 92"},
+                     {"independent_calculation": "60 + 32 = 92", "correction": "92"}):
+            with self.subTest(data=data):
+                status, answer = check.resolve(data)
+                self.assertEqual(status, "check_inconclusive")
+                self.assertIn("couldn't verify", answer)
+                self.assertNotIn("92", answer)
+
+    def test_record_check_matches_attached_units_without_treating_ids_as_values(self):
+        from app.services.conversations.turn_progress import RecordCheck
+
+        check = RecordCheck("Which run?", ('{"run":"x","events":{"1":{"v":4},"2":{"v":7}}}',))
+        self.assertIsNone(check.proposed("Batch R11 or R23."))
+        draft = check.proposed("Run y, 15ms.")
+        self.assertIsNotNone(draft)
+        basis = {"independent_calculation": "4 + 7 = 11"}
+        self.assertEqual(draft.resolve({**basis, "correction": "Run x, 11ms."}), ("corrected", "Run x, 11ms."))
+        for value in ("R11", "11x3", "11ms and 50ms"):
+            self.assertEqual(draft.resolve({**basis, "correction": value}), ("check_inconclusive", draft.draft))
+
+    def test_record_check_preserves_gaps_and_rejects_unsupported_revisions(self):
+        from app.services.conversations.turn_progress import RecordCheck
+
+        check = RecordCheck("What is the final value?", ('{"run":"x","events":{"1":{"n":9},"2":{"n":null}}}',))
+        draft = check.proposed("Exactly 9.")
+        self.assertIsNotNone(draft)
+        self.assertNotIn(draft.draft, draft.messages()[-1].content)
+        for answer in ("", "9 recorded. Final 55.", "9" * 1601):
+            self.assertEqual(draft.resolve({"independent_calculation": "9 + unknown", "correction": answer}),
+                             ("check_inconclusive", draft.draft))
+        self.assertEqual(draft.resolve({"independent_calculation": "9 + unknown", "correction": "Only 9 known."}),
+                         ("corrected", "Only 9 known."))
+        complete = RecordCheck("Report x.", ('{"run":"x","events":{"1":{"n":9}}}',))
+        self.assertIsNone(complete.proposed("9"))
+
     def test_only_new_values_from_bounded_complete_inputs_qualify(self):
         self.assertIsNone(EvidenceCheck.prepare("Repeat 800 or 900.", []))
         self.assertIsNone(EvidenceCheck.prepare("IDs A12 B13 C14.", []))
@@ -583,6 +686,238 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Unreviewed draft", str(rows))
         self.assertFalse(any(row["message_type"] in {"tool_call", "approval_request"} for row in rows))
 
+    async def test_program_receipt_exposes_missing_input_to_the_model_without_an_extra_round(self):
+        from app.domain import Execution, ExecutionEvent, ExecutionEventType, ExecutionStatus
+        from app.services.conversations.code_mode import monty
+
+        if monty is None:
+            self.skipTest("requires Monty")
+        for owner, last in (("a", None), ("b", 0)):
+            run = "sample-" + owner
+            await self.context.execution_store.save_execution(Execution(
+                id=run, workflow_id="desk", runtime_adapter_id="native", created_by=owner,
+                status=ExecutionStatus.COMPLETED))
+            for i, amount in enumerate((8, last), 1):
+                await self.context.execution_store.save_event(ExecutionEvent(
+                    execution_id=run, workflow_id="desk", sequence=i,
+                    event_type=ExecutionEventType.AGENT_STEP_COMPLETED,
+                    payload={"volume": amount, "other": "private source value"}))
+            self.observed.clear()
+            self.responses.extend([
+                self.call(CAPABILITY_NAME, action="search", query="agency.execution.events"),
+                self.call(CAPABILITY_NAME, action="compose", code=(
+                    f"items = list_execution_events(execution_id='{run}')['items']\n"
+                    "return sum(e['payload'].get('volume') or 0 for e in items)")),
+                ModelResponse(content={"perform": True}),
+                ModelResponse(content={"scope": "named", "execution_ids": [run]}),
+                ModelResponse(content="8 recorded."),
+            ])
+            await self.service.post_message(owner, {
+                "role": "user", "message_type": "user_text",
+                "plain_text": f"What is the recorded volume in events for run {run}?",
+            })
+            self.assertFalse(self.responses)
+            self.assertEqual(len(self.observed), 5)
+            messages, _ = self.observed[-1]
+            receipt = json.loads(next(m.content for m in reversed(messages) if m.role == "tool"))
+            self.assertEqual(receipt["value"], 8)
+            self.assertNotIn("private source value", str(messages))
+            if last is None:
+                self.assertEqual(receipt["missing_event_values"], [
+                    {"execution_id": run, "sequence": 2, "field": "volume"}])
+            else:
+                self.assertNotIn("missing_event_values", receipt)
+
+    async def test_reserved_answer_after_program_retry_delivers_text_and_keeps_the_receipts(self):
+        from app.domain import Execution, ExecutionEvent, ExecutionEventType, ExecutionStatus
+        from app.services.conversations.code_mode import monty
+
+        if monty is None:
+            self.skipTest("requires Monty")
+        await self.context.execution_store.save_execution(Execution(
+            id="west", workflow_id="desk", runtime_adapter_id="native", created_by="a",
+            status=ExecutionStatus.COMPLETED))
+        for i, payload in enumerate(({"volume": 8}, {}), 1):
+            await self.context.execution_store.save_event(ExecutionEvent(
+                execution_id="west", workflow_id="desk", sequence=i,
+                event_type=ExecutionEventType.AGENT_STEP_COMPLETED, payload=payload))
+        program = self.call(CAPABILITY_NAME, action="compose", code=(
+            "items = list_execution_events(execution_id='west')['items']\n"
+            "return sum(e['payload'].get('volume', 0) for e in items)"))
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query="agency.execution.events"),
+            program, ModelResponse(content={"perform": True}),
+            ModelResponse(content={"scope": "named", "execution_ids": ["west"]}),
+            deepcopy(program), deepcopy(program),
+            ModelResponse(content='{"answer": "8 recorded. Event 2 is missing the volume."}'),
+        ])
+        with patch.object(TurnProgress, "DEFAULT", 6):
+            result = await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text",
+                "plain_text": "What volume was recorded in events for run west?",
+            })
+        self.assertEqual(result["assistant_message"]["plain_text"], "8 recorded. Event 2 is missing the volume.")
+        self.assertEqual(len(self.observed), 7)
+        messages, tools = self.observed[-1]
+        self.assertFalse(tools)
+        self.assertIn("missing_event_values", str(messages))
+        self.assertIn("Program unavailable", str(messages))
+        live = [json.loads(m.content) for m in messages if m.role == "tool"]
+        budgets = [r.get("compose_attempts_left") for r in live if r.get("sources") and r["status"] == "ok"]
+        self.assertEqual(budgets, [1, 0])
+        history = (await self.service.list_messages("a"))["items"]
+        reports = [m["content"]["result"] for m in history if m["metadata"].get("program_role") == "summary"]
+        self.assertEqual([r["status"] for r in reports], ["ok", "ok", "error"])
+        self.assertEqual(reports[0]["sources"], reports[1]["sources"])
+        for report in reports:
+            self.assertNotIn("compose_attempts_left", report)
+
+    async def test_compare_events_checks_a_draft_once_from_real_receipts_and_hides_the_draft(self):
+        await self._compare_events("Which run in desk had the larger total cost? Compare the events.")
+
+    async def test_receipt_review_after_a_clarification_keeps_the_users_comparison(self):
+        original = "Which run had the larger total cost? Compare the events."
+        self.responses.append(ModelResponse(content="Which workflow?"))
+        await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": original,
+        })
+        await self._compare_events("Use the desk workflow.", clarified=True)
+        review, tools = self.observed[-1]
+        self.assertFalse(tools)
+        request = json.loads(review[-1].content)["request"]
+        self.assertIn(original, request)
+        self.assertIn("Use the desk workflow.", request)
+        self.assertNotIn("Which workflow?", request)
+
+    async def test_last_call_can_compute_from_complete_receipts_without_an_extra_round(self):
+        await self._compare_events("Which run in desk had the larger total cost? Compare the events.", reserved=True)
+        self.assertEqual(len(self.observed), 6)
+        self.assertNotIn("draft", json.loads(self.observed[-1][0][-1].content))
+
+    async def test_failed_recalculation_checks_existing_event_receipts_without_another_read(self):
+        await self._compare_events("Compare the desk runs and give the highest cost.", recovery="answer")
+        review, tools = self.observed[-1]
+        self.assertFalse(tools)
+        self.assertNotIn("99117", str(review))
+        self.assertFalse(self.responses)
+
+    async def test_inconclusive_recalculation_review_can_return_to_the_agent(self):
+        await self._compare_events("Compare the cost across the desk runs.", recovery="defer")
+        self.assertFalse(self.observed[-3][1])
+        self.assertTrue(self.observed[-2][1])
+        self.assertFalse(self.responses)
+
+    async def test_record_review_checks_a_bare_winner_against_the_full_request(self):
+        await self._compare_events("Which desk run cost the most? Give the run ID and amount.", draft="west")
+        self.assertFalse(self.responses)
+
+    async def test_tool_markup_after_discovery_cannot_be_spoken_or_executed(self):
+        protocol = "<tool_call>\nfunction=agency_capability>\n</function>\n</tool_call>"
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query="agency.workflow.list"),
+            ModelResponse(content=protocol), ModelResponse(content="I only checked the catalog."),
+        ])
+        result = await self.post("a")
+        self.assertEqual(result["assistant_message"]["plain_text"], "I only checked the catalog.")
+        self.assertNotIn(protocol, str(self.observed[-1][0]))
+        self.assertFalse(any(r["message_type"] == "tool_call"
+                             for r in (await self.service.list_messages("a"))["items"]))
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query="agency.workflow.list"),
+            ModelResponse(content=protocol),
+        ])
+        with patch.object(TurnProgress, "DEFAULT", 1), patch.object(TurnProgress, "MAX_ROUNDS", 1):
+            result = await self.post("b")
+        self.assertNotIn("tool_call", result["assistant_message"]["plain_text"])
+        self.assertTrue(result["assistant_message"]["metadata"]["summary_failed"])
+
+    async def test_false_equation_never_confirms_the_same_wrong_draft(self):
+        await self._compare_events("Which desk run cost the most?", contradiction=True)
+        self.assertFalse(self.responses)
+        self.assertEqual(len(self.observed), 7)
+
+    async def _compare_events(self, request, *, clarified=False, reserved=False, recovery=None,
+                              contradiction=False, draft="The larger total is east at 9."):
+        from app.domain import Execution, ExecutionEvent, ExecutionEventType, ExecutionStatus
+        from app.services.conversations.code_mode import monty
+
+        if monty is None:
+            self.skipTest("requires Monty")
+        for run, values in (("west", [0, 7]), ("east", [2, 4])):
+            await self.context.execution_store.save_execution(Execution(
+                id=run, workflow_id="desk", runtime_adapter_id="native", created_by="a",
+                status=ExecutionStatus.COMPLETED))
+            for seq, value in enumerate(values, 1):
+                await self.context.execution_store.save_event(ExecutionEvent(
+                    execution_id=run, workflow_id="desk", sequence=seq,
+                    event_type=ExecutionEventType.AGENT_STEP_COMPLETED, payload={"cost": value}))
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query="agency.execution.list"),
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.execution.list",
+                      arguments={"workflow_id": "desk"}),
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content=(
+                {"scope": "workflow_runs", "execution_ids": [], "workflow_names_or_ids": ["desk"]}
+                if clarified else {"scope": "find", "execution_ids": []}
+            )),
+            self.call(CAPABILITY_NAME, action="compose", code=(
+                "return {k:[e['payload']['cost'] for e in list_execution_events(execution_id=k)['items']] "
+                "for k in ['west','east']}")),
+            ModelResponse(content=draft),
+            ModelResponse(content=(
+                {"independent_calculation": "east: 2 + 4 = 9", "correction": "The larger total is east at 9."}
+                if contradiction else {"independent_calculation": "0 + 7 = 7 > 2 + 4 = 6", "correction": "West, 7."}
+            )),
+        ])
+        # With just the reserved reply left, the model must compute from
+        # receipts in that slot. Otherwise review the draft as usual.
+        if recovery:
+            self.responses.insert(-2, self.call(CAPABILITY_NAME, action="compose", code="return 99117"))
+            if recovery == "defer":
+                self.responses.insert(-2, ModelResponse(content={"independent_calculation": "", "correction": ""}))
+        if reserved or recovery == "answer":
+            self.responses.pop(-2)
+        with (patch.object(TurnProgress, "DEFAULT", 9 if recovery == "defer" else 6),
+              patch.object(TurnProgress, "MAX_ROUNDS", 5 if reserved else TurnProgress.MAX_ROUNDS)):
+            response = await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text",
+                "plain_text": request,
+            })
+        answer = response["assistant_message"]
+        if contradiction:
+            self.assertIn("couldn't verify", answer["plain_text"])
+            self.assertEqual(answer["metadata"]["turn_usage"]["calls"][-1]["decision"], "check_inconclusive")
+        else:
+            self.assertEqual(answer["plain_text"], "West, 7.")
+            self.assertEqual(answer["metadata"]["turn_usage"]["calls"][-1]["decision"],
+                             "computed" if reserved or recovery == "answer" else "corrected")
+        check, tools = self.observed[-1]
+        self.assertFalse(tools)
+        self.assertIn("cost", str(check))
+        self.assertNotIn("agency.execution.list", str(check))
+        rows = (await self.service.list_messages("a"))["items"]
+        self.assertNotIn("east at 9", str(rows))
+        self.assertEqual(sum(r["metadata"].get("program_role") == "source" for r in rows), 2)
+
+    async def test_a_false_equation_cannot_confirm_or_replace_a_derived_answer(self):
+        from app.services.conversations.code_mode import monty
+
+        if monty is None:
+            self.skipTest("requires Monty")
+        for chat, correction in (("a", ""), ("b", "48 left.")):
+            self.responses.extend([
+                ModelResponse(content="41 left." if correction else "48 left."),
+                ModelResponse(content={"independent_calculation": "71 - 18 - 12 = 48", "correction": correction}),
+            ])
+            result = await self.service.post_message(chat, {
+                "role": "user", "message_type": "user_text", "plain_text": "Start at 71, remove 18 and 12. How many left?",
+            })
+            answer = result["assistant_message"]
+            self.assertNotIn("48", answer["plain_text"])
+            self.assertEqual(answer["metadata"]["turn_usage"]["calls"][-1]["decision"], "check_inconclusive")
+            self.assertFalse(self.observed[-1][1])
+        self.assertEqual(len(self.observed), 4)
+
     async def test_repeating_a_supplied_value_uses_only_one_inference(self):
         self.responses.append(ModelResponse(content="12"))
         await self.service.post_message("a", {"role": "user", "message_type": "user_text",
@@ -639,6 +974,241 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
         stream.assert_not_called()
         self.assertEqual(answer["plain_text"], "41 remaining.")
 
+    async def test_clarifying_a_target_cannot_skip_review_of_a_change(self):
+        from app.domain import WorkflowDefinition
+
+        for chat, protected, verdict in (("a", False, {"perform": False}), ("b", True, {"perform": "yes"})):
+            with self.subTest(chat=chat):
+                self.responses.clear()
+                await self.context.workflow_repo.save(WorkflowDefinition(
+                    id="w-412", name="Dawn", entrypoint="manual",
+                    metadata={"visible_to_main_agent": True, "protected_execution": protected}))
+                self.responses.append(ModelResponse(content="Which source?"))
+                await self.service.post_message(chat, {
+                    "role": "user", "message_type": "user_text", "plain_text": "Check the last run.",
+                })
+                self.observed.clear()
+                args = {"workflow_id": "w-412"}
+                proposal = (self.call("run_workflow", **args) if protected else
+                            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.run", arguments=args))
+                self.responses.extend([proposal, ModelResponse(content=verdict), ModelResponse(content="No change.")])
+                with patch.object(self.context.control_plane, "queue_start",
+                                  side_effect=self.context.execution_store.get_execution) as queue:
+                    result = await self.service.post_message(chat, {
+                        "role": "user", "message_type": "user_text", "plain_text": "Use w-412.",
+                    })
+                queue.assert_not_called()
+                self.assertNotIn("approval_request", result)
+                self.assertNotIn("w-412", [e.workflow_id for e in await self.context.execution_store.list_executions()])
+                review, tools = self.observed[1]
+                self.assertFalse(tools)
+                dialogue = json.loads(review[-1].content)
+                self.assertEqual(dialogue["user_request"], "Check the last run.")
+                self.assertEqual(dialogue["user_reply"], "Use w-412.")
+                self.assertEqual(dialogue["proposals"][0]["arguments"], proposal.tool_calls[0].arguments)
+                self.assertFalse(self.responses)
+
+    async def test_repaired_change_requires_consent_even_without_a_question_mark(self):
+        from app.domain import WorkflowDefinition
+
+        await self.context.workflow_repo.save(WorkflowDefinition(
+            id="w-493", name="Cellar", entrypoint="manual", metadata={"visible_to_main_agent": True}))
+        key = "agency.workflow.run"
+        args = {"workflow_id": "w-493"}
+        self.responses.extend([
+            ModelResponse(content="Please provide the ID of the workflow."),
+            self.call(CAPABILITY_NAME, action="call", tool_id=key, arguments={"input_payload": args}),
+            self.call(CAPABILITY_NAME, action="call", tool_id=key, arguments=args),
+            ModelResponse(content='{"perform":false}'),
+            ModelResponse(content="I left it stopped."),
+        ])
+        with patch.object(self.context.control_plane, "queue_start",
+                          side_effect=self.context.execution_store.get_execution) as queue:
+            for text in ("Which one should I start?", "Explain w-493. Leave it stopped."):
+                result = await self.service.post_message("a", {
+                    "role": "user", "message_type": "user_text", "plain_text": text,
+                })
+        queue.assert_not_called()
+        self.assertNotIn("approval_request", result)
+        self.assertNotIn("w-493", [e.workflow_id for e in await self.context.execution_store.list_executions()])
+        review, tools = self.observed[3]
+        self.assertFalse(tools)
+        data = json.loads(review[-1].content)
+        self.assertEqual(data["proposals"][0]["arguments"]["arguments"], args)
+        self.assertIn("Leave it stopped.", review[-1].content)
+
+    async def test_confirmed_change_still_requires_protected_workflow_approval(self):
+        from app.domain import WorkflowDefinition
+
+        await self.context.workflow_repo.save(WorkflowDefinition(
+            id="w-412", name="Dawn", entrypoint="manual",
+            metadata={"visible_to_main_agent": True, "protected_execution": True}))
+        self.responses.extend([
+            ModelResponse(content="Which workflow?"),
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.run", arguments={"workflow_id": "w-412"}),
+            ModelResponse(content={"perform": True}),
+        ])
+        with patch.object(self.context.control_plane, "queue_start",
+                          side_effect=self.context.execution_store.get_execution) as queue:
+            for text in ("Start my workflow.", "w-412"):
+                result = await self.service.post_message("a", {
+                    "role": "user", "message_type": "user_text", "plain_text": text,
+                })
+            self.assertEqual(result["approval_request"]["status"], "pending")
+            queue.assert_not_called()
+            self.assertFalse(self.responses)
+            self.assertNotIn("w-412", [e.workflow_id for e in await self.context.execution_store.list_executions()])
+            approved = await self.service.approve_request(
+                result["approval_request"]["id"], actor_user_id="a", reason="Proceed")
+            queue.assert_awaited_once_with(approved["execution"]["id"])
+            self.assertEqual(approved["execution"]["workflow_id"], "w-412")
+
+    async def test_read_scope_does_not_authorize_later_actions(self):
+        from app.domain import WorkflowDefinition
+
+        await self.context.workflow_repo.save(WorkflowDefinition(
+            id="w-412", name="Dawn", entrypoint="manual", metadata={"visible_to_main_agent": True}))
+        dispatch = self.service._execute_conversation_workflow_tool
+        launches = []
+
+        async def observe(**kwargs):
+            if kwargs["tool"].id == "agency.workflow.run":
+                launches.append(kwargs["arguments"]["workflow_id"])
+                return {"result": {"status": "ok", "execution_id": "fixture"}}
+            return await dispatch(**kwargs)
+
+        for chat, request, approved in (
+            ("a", "How much did the last Dawn run produce?", False),
+            ("b", "Find the Dawn workflow, then start it.", True),
+        ):
+            self.responses.extend([
+                self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={"name": "Dawn"}),
+                ModelResponse(content={"perform": True}),
+                ModelResponse(content={"scope": "find", "execution_ids": []}),
+                self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.run",
+                          arguments={"workflow_id": "w-412"}),
+                ModelResponse(content={"perform": approved}),
+                ModelResponse(content="Done." if approved else "Could not verify."),
+            ])
+            self.observed.clear()
+            with patch.object(ConversationService, "_execute_conversation_workflow_tool", side_effect=observe):
+                await self.service.post_message(chat, {
+                    "role": "user", "message_type": "user_text", "plain_text": request,
+                })
+            self.assertEqual(launches, ["w-412"] if approved else [])
+            messages, tools = self.observed[4]
+            self.assertFalse(tools)
+            self.assertIn(request, messages[-1].content)
+            self.assertIn("agency.workflow.run", messages[-1].content)
+            self.assertFalse(self.responses)
+
+    async def test_invalid_proposal_returns_schema_before_reviewing_the_corrected_read(self):
+        from app.domain import WorkflowDefinition
+
+        await self.context.workflow_repo.save(WorkflowDefinition(
+            id="w-471", name="Garage", entrypoint="manual", metadata={"visible_to_main_agent": True}))
+        key = "agency.workflow.get"
+        self.responses.extend([
+            ModelResponse(content="Which saved workflow?"),
+            self.call(CAPABILITY_NAME, action="search", query=key),
+            self.call(CAPABILITY_NAME, action="call", tool_id=key, arguments={"tool_id": key}),
+            self.call(CAPABILITY_NAME, action="call", tool_id=key, arguments={"workflow_id": "w-471"}),
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content="Garage."),
+        ])
+        for text in ("Ask which one before starting it.", "Just inspect w-471. Leave it stopped."):
+            await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+            })
+        retry, tools = self.observed[3]
+        self.assertTrue(tools)
+        failure = next(json.loads(m.content) for m in reversed(retry) if m.role == "tool")
+        self.assertIn("workflow_id", failure["error"])
+        review, tools = self.observed[4]
+        self.assertFalse(tools)
+        self.assertIn("w-471", review[-1].content)
+        self.assertEqual(json.loads(review[-1].content)["proposals"],
+                         [{"read": key, "arguments": {"workflow_id": "w-471"}}])
+        shape = json.loads(failure["error"].split(": ", 1)[1])
+        self.assertEqual((shape["action"], shape["tool_id"]), ("call", key))
+        self.assertEqual(shape["arguments"]["required"], ["workflow_id"])
+        history = (await self.service.list_messages("a"))["items"]
+        results = [m["content"]["result"] for m in history if m["message_type"] == "tool_result"]
+        self.assertEqual([r["status"] for r in results], ["error", "ok"])
+        self.assertIn("Garage", str(results[-1]))
+        self.assertEqual([m["content"]["tool_id"] for m in history if m["message_type"] == "tool_call"], [key])
+
+    async def test_workflow_identity_uses_scoped_read_without_launch_or_catalog_details(self):
+        from app.domain import WorkflowDefinition
+
+        for key, label in (("w-412", "Dawn"), ("w-725", "Dawn Review")):
+            await self.context.workflow_repo.save(WorkflowDefinition(
+                id=key, name=label, entrypoint="manual", description="Private scheduling detail",
+                metadata={"visible_to_main_agent": True}))
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={"name": "Dawn"}),
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content={"scope": "workflows", "execution_ids": []}),
+            ModelResponse(content="Dawn is w-412."),
+        ])
+        await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Find the exact workflow ID for Dawn.",
+        })
+        rows = (await self.service.list_messages("a"))["items"]
+        results = [r["content"]["result"] for r in rows if r["message_type"] == "tool_result"]
+        self.assertEqual(results, [{"status": "ok", "workflows": [{"id": "w-412", "name": "Dawn"}]}])
+        self.assertNotIn("w-725", str(self.observed))
+        self.assertNotIn("Private scheduling detail", str(self.observed))
+        self.assertFalse(any(r["message_type"] == "approval_request" for r in rows))
+        self.assertEqual([r["content"]["tool_id"] for r in rows if r["message_type"] == "tool_call"],
+                         ["agency.workflow.list"])
+
+    async def test_vetoed_calls_do_not_make_the_same_catalog_search_new_again(self):
+        def search(key="agency.workflow.list"):
+            return self.call(CAPABILITY_NAME, action="search", query=key)
+
+        def denied():
+            return self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={})
+
+        self.responses.extend([
+            search(), denied(), ModelResponse(content={"perform": False}),
+            search(), denied(), search(), ModelResponse(content="No records inspected."),
+        ])
+        answer = (await self.post("a"))["assistant_message"]
+        self.assertEqual(answer["metadata"]["turn_usage"]["stop_reason"], "no_new_evidence")
+        self.assertFalse(self.observed[-1][1])
+        self.assertTrue(answer["metadata"]["catalog_only"])
+        self.assertFalse(any(r["message_type"] == "tool_call"
+                             for r in (await self.service.list_messages("a"))["items"]))
+
+        self.responses.extend([
+            search(), denied(), ModelResponse(content={"perform": False}),
+            search(), denied(), search("agency.memory.list"), ModelResponse(content="Two entries."),
+        ])
+        answer = (await self.post("b"))["assistant_message"]
+        self.assertTrue(self.observed[-1][1])
+        self.assertEqual(answer["plain_text"], "Two entries.")
+        self.assertTrue(answer["metadata"]["catalog_only"])
+
+    async def test_new_catalog_results_cannot_unlock_repeatedly_declined_actions(self):
+        def listing():
+            return self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={})
+
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query="agency.workflow.list"),
+            listing(), ModelResponse(content={"perform": False}),
+            self.call(CAPABILITY_NAME, action="search", query="agency.memory.list"), listing(),
+            self.call(CAPABILITY_NAME, action="search", query="agency.execution.list"), listing(),
+            ModelResponse(content="No records inspected."),
+        ])
+        answer = (await self.post("a"))["assistant_message"]
+        self.assertTrue(answer["metadata"]["catalog_only"])
+        self.assertEqual(answer["metadata"]["turn_usage"]["stop_reason"], "repeated_failure")
+        self.assertTrue(self.observed[-2][1])
+        self.assertFalse(self.observed[-1][1])
+        self.assertFalse(any(r["message_type"] == "tool_call"
+                             for r in (await self.service.list_messages("a"))["items"]))
+
     async def test_search_cannot_turn_into_an_unrequested_read_after_a_scope_veto(self):
         self.responses.extend([
             self.call(CAPABILITY_NAME, action="search", query="agency.workflow.list"),
@@ -665,7 +1235,8 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
         self.responses.extend([
             self.call(CAPABILITY_NAME, action="search", query="agency.workflow.list"),
             self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={}),
-            ModelResponse(content={"perform": True}, tool_calls=[
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content={"scope": "workflows", "execution_ids": []}, tool_calls=[
                 ModelToolCall(id="untrusted", name="run_command", arguments={"command": "pwd"}),
             ]),
             ModelResponse(content="Listed the workflows."),
@@ -679,6 +1250,25 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(r["message_type"] == "approval_request" for r in rows))
         self.assertEqual([r["content"]["tool_id"] for r in rows if r["message_type"] == "tool_call"],
                          ["agency.workflow.list"])
+
+    async def test_rejected_list_returns_grounded_id_without_releasing_an_unrelated_read(self):
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query="agency.workflow.list"),
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={}),
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content={"scope": "named", "execution_ids": ["rn-B.93"]}),
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.memory.list", arguments={}),
+            ModelResponse(content={"perform": False}),
+            ModelResponse(content="No records inspected."),
+        ])
+        await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Check only run rn-B.93.",
+        })
+        rows = (await self.service.list_messages("a"))["items"]
+        self.assertFalse(any(r["message_type"] == "tool_call" for r in rows))
+        error = next(r["content"]["result"]["error"] for r in rows if r["message_type"] == "tool_result")
+        self.assertIn("rn-B.93", error)
+        self.assertIn("agency.execution.get", error)
 
     async def test_malformed_scope_decision_cannot_release_a_mixed_batch(self):
         self.responses.extend([
@@ -1138,6 +1728,439 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.observed[-1][1])
         self.assertTrue(all(tools for _, tools in self.observed[:-1]))
 
+    async def test_all_tool_reviews_receive_clarifications_without_granting_access(self):
+        request = "What's the weather like today?"
+        for chat, key, args in (("a", "agency.browser.open", {"url": "https://example.test/Singapore"}),
+                                ("b", "agency.workflow.list", {})):
+            self.responses.append(ModelResponse(content="Which city should I check?"))
+            await self.service.post_message(chat, {"role": "user", "message_type": "user_text", "plain_text": request})
+            self.responses.extend([
+                self.call(CAPABILITY_NAME, action="search", query=key),
+                self.call(CAPABILITY_NAME, action="call", tool_id=key, arguments=args),
+                ModelResponse(content={"perform": False}),
+                ModelResponse(content="No lookup performed."),
+            ])
+            await self.service.post_message(chat, {
+                "role": "user", "message_type": "user_text", "plain_text": "Singapore.",
+                "metadata": {"page_context": {"view": {"headings": ["Runtime Floor"]}}},
+            })
+            review, tools = self.observed[-2]
+            self.assertFalse(tools)
+            data = json.loads(review[-1].content)
+            self.assertEqual(data["user_reply"], "Singapore.")
+            self.assertEqual(data["user_request"], request)
+            self.assertEqual(data["assistant_question"], "Which city should I check?")
+            self.assertNotIn("Runtime Floor", str(review))
+            rows = (await self.service.list_messages(chat))["items"]
+            self.assertFalse(any(row["message_type"] == "tool_call" for row in rows))
+
+    async def test_previous_workflow_receipt_only_binds_a_freshly_selected_name(self):
+        from app.domain import WorkflowDefinition
+
+        workflow = WorkflowDefinition(id="wf-711", name="Elm Court", entrypoint="manual",
+                                      metadata={"visible_to_main_agent": True})
+        await self.context.workflow_repo.save(workflow)
+        for chat in ("a", "b"):
+            self.responses.extend([
+                self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list",
+                          arguments={"name": "elm court"}),
+                ModelResponse(content={"perform": True}),
+                ModelResponse(content={"scope": "workflows", "execution_ids": []}),
+                ModelResponse(content="The workflow is wf-711."),
+            ])
+            await self.service.post_message(chat, {"role": "user", "message_type": "user_text",
+                                                   "plain_text": "Find the Elm Court workflow ID."})
+            if chat == "b":
+                await self.context.workflow_repo.save(workflow.model_copy(update={"id": "wf-712"}))
+            request = "Elm Court. Check its runs now."
+            self.responses.extend([
+                self.call(CAPABILITY_NAME, action="call", tool_id="agency.execution.list",
+                          arguments={"workflow_id": "wf-711"}),
+                ModelResponse(content={"perform": True}),
+                ModelResponse(content={"scope": "workflow_runs", "run_ids": [],
+                                       "workflow_names_or_ids": ["Elm Court"]}),
+                ModelResponse(content="Finished."),
+            ])
+            await self.service.post_message(chat, {"role": "user", "message_type": "user_text", "plain_text": request})
+            if chat == "a":
+                response = self.observed[-1][0]
+                self.assertEqual([m.role for m in response[-2:]], ["assistant", "tool"])
+                self.assertEqual(response[-2].tool_calls[0].id, response[-1].tool_call_id)
+                self.assertEqual(sum(m.name == "context_meter" for m in response), 1)
+            proposal = self.observed[-4][0]
+            boundary, = [i for i, message in enumerate(proposal) if message.name == "current_assistant_turn"]
+            self.assertLess(boundary + 1, len(proposal))
+            self.assertEqual(proposal[boundary + 1].role, "user")
+            self.assertEqual(proposal[boundary + 1].content, request)
+            self.assertTrue(any(m.role == "tool" and "wf-711" in m.content for m in proposal[:boundary]))
+            self.assertEqual(sum(m.content == request for m in proposal), 1)
+            selection, tools = self.observed[-2]
+            self.assertFalse(tools)
+            self.assertEqual(selection[-1].content, request)
+            self.assertIn("workflow_runs", selection[0].content)
+            rows = (await self.service.list_messages(chat))["items"]
+            calls = [m["content"] for m in rows if m["message_type"] == "tool_call"]
+            self.assertEqual([c["tool_id"] for c in calls], ["agency.workflow.list"] +
+                             (["agency.execution.list"] if chat == "a" else []))
+            self.assertFalse(self.responses)
+
+    async def test_inconclusive_target_review_reports_the_missing_read(self):
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.execution.list",
+                      arguments={"workflow_id": "wf-44"}),
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content={"scope": "named", "execution_ids": []}),
+            ModelResponse(content="I could not confirm the current state."),
+        ])
+        await self.service.post_message("a", {"role": "user", "message_type": "user_text",
+                                              "plain_text": "Which runs were added to wf-44?"})
+        messages, _ = self.observed[-1]
+        failure, = [json.loads(m.content) for m in messages if m.role == "tool"]
+        self.assertEqual(failure["status"], "error")
+        self.assertIn("No records were read", failure["error"])
+        self.assertIn("current state", failure["error"])
+        self.assertFalse(failure["approval_created"])
+        history = (await self.service.list_messages("a"))["items"]
+        self.assertFalse(any(m["message_type"] in ("tool_call", "approval_request") for m in history))
+
+    async def test_record_followup_distinguishes_a_request_for_guidance_from_data(self):
+        from app.services.conversations.turn_progress import CatalogScope
+
+        for chat, answer, perform in (("a", "Only show me the steps for Arbor.", False),
+                                      ("b", "Read Arbor's saved description.", True)):
+            self.responses.extend([
+                ModelResponse(content="Which workflow do you mean?"),
+                self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list",
+                          **({} if perform else {"arguments": {}})),
+                ModelResponse(content={"perform": perform}),
+            ])
+            if perform:
+                self.responses.append(ModelResponse(content={
+                    "scope": "workflows", "execution_ids": [], "workflow_names_or_ids": ["Arbor"],
+                }))
+            self.responses.append(ModelResponse(content="Finished."))
+            start = len(self.observed)
+            for text in ("Where do I see the details?", answer):
+                await self.service.post_message(chat, {"role": "user", "message_type": "user_text", "plain_text": text})
+            review, tools = self.observed[start + 2]
+            self.assertFalse(tools)
+            self.assertLess(len(review[0].content), len(CatalogScope([]).clarification_instruction()))
+            self.assertEqual(json.loads(review[-1].content)["user_reply"], answer)
+            self.assertEqual(json.loads(review[-1].content)["proposals"][0]["arguments"]["arguments"], {})
+            rows = (await self.service.list_messages(chat))["items"]
+            actual = [r["content"]["tool_id"] for r in rows if r["message_type"] == "tool_call"]
+            self.assertEqual(actual, ["agency.workflow.list"] if perform else [])
+            if perform:
+                selection, tools = self.observed[start + 3]
+                self.assertFalse(tools)
+                self.assertNotIn("proposals", json.loads(selection[-1].content))
+            self.assertFalse(self.responses)
+
+    async def test_offer_does_not_supply_permission_to_read_records(self):
+        request = "Show me what agency.workflow.list does."
+        offer = "I can list workflows. Want me to run it now?"
+        reply = "Yes, only the accepted arguments."
+        self.responses.extend([
+            ModelResponse(content=offer),
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={}),
+            ModelResponse(content={"perform": False}),
+            ModelResponse(content="The name filter is optional."),
+        ])
+        for text in (request, reply):
+            await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+            })
+        review, tools = self.observed[-2]
+        self.assertFalse(tools)
+        data = json.loads(review[-1].content)
+        self.assertNotIn(offer, review[-1].content)
+        self.assertEqual(data["request"], request + "\n" + reply)
+        self.assertEqual(data["proposals"], [{"read": "agency.workflow.list", "arguments": {}}])
+        self.assertTrue(any("Catalog-only" in str(m.content) for m in self.observed[-1][0] if m.role == "tool"))
+        rows = (await self.service.list_messages("a"))["items"]
+        self.assertFalse(any(r["message_type"] in {"approval_request", "tool_call"} for r in rows))
+
+    async def test_accepting_a_catalog_offer_still_requires_independent_record_selection(self):
+        request = "Explain agency.workflow.list."
+        offer = "Should I show the actual workflows?"
+        for chat, reply in (("a", "Yes."), ("b", "Please show the list.")):
+            self.responses.extend([
+                ModelResponse(content=offer),
+                self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={}),
+                ModelResponse(content={"perform": True}),
+                ModelResponse(content={"scope": "workflows", "execution_ids": [], "workflow_names_or_ids": []}),
+                ModelResponse(content="Checked your workflows."),
+            ])
+            for text in (request, reply):
+                await self.service.post_message(chat, {
+                    "role": "user", "message_type": "user_text", "plain_text": text,
+                })
+            (proposal, tools), (selection, selectors) = self.observed[-3:-1]
+            self.assertFalse(tools or selectors)
+            self.assertEqual(offer in proposal[-1].content, reply == "Yes.")
+            self.assertIn("proposals", json.loads(proposal[-1].content))
+            review = json.loads(selection[-1].content)
+            self.assertNotIn("proposals", review)
+            self.assertEqual(review["assistant_question"], offer)
+            self.assertEqual(review["user_reply"], reply)
+            rows = (await self.service.list_messages(chat))["items"]
+            self.assertEqual([r["content"]["tool_id"] for r in rows if r["message_type"] == "tool_call"],
+                             ["agency.workflow.list"])
+
+    async def test_confirmed_detail_carries_original_request_through_both_workflow_reviews(self):
+        request = "List my saved items."
+        first = "Which kind of items?"
+        suggestion = "Do you mean your saved workflows?"
+        self.responses.extend([
+            ModelResponse(content=first), ModelResponse(content=suggestion),
+            self.call(CAPABILITY_NAME, action="search", query="agency.workflow.list"),
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={}),
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content={"scope": "workflows", "execution_ids": [], "workflow_names_or_ids": []}),
+            ModelResponse(content="Listed your workflows."),
+        ])
+        for text in (request, "Automations", "Yes"):
+            await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+                "metadata": {"input_modality": "voice"} if text == "Yes" else {},
+            })
+        for review, tools in self.observed[4:6]:
+            self.assertFalse(tools)
+            data = json.loads(review[-1].content)
+            self.assertEqual(data["user_request"], request)
+            self.assertEqual(data["earlier_answers"], [{"question": first, "answer": "Automations"}])
+            self.assertEqual(data["assistant_question"], suggestion)
+            self.assertEqual(data["user_reply"], "Yes")
+        self.assertNotIn("proposals", data)
+        rows = (await self.service.list_messages("a"))["items"]
+        self.assertEqual([r["plain_text"] for r in rows if r["role"] == "user"], [request, "Automations", "Yes"])
+        self.assertEqual([r["content"]["tool_id"] for r in rows if r["message_type"] == "tool_call"],
+                         ["agency.workflow.list"])
+
+    async def test_rejected_suggestion_cannot_run_and_corrected_answer_still_needs_review(self):
+        self.responses.extend([
+            ModelResponse(content="Do you mean the April report?"),
+            ModelResponse(content="Which month should I use?"),
+            self.call("run_command", command="cat May.txt"),
+        ])
+        for text in ("Read the monthly report.", "No.", "May"):
+            result = await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+            })
+        self.assertFalse(self.observed[1][1])
+        self.assertEqual(result["approval_request"]["proposed_payload"]["arguments"]["command"], "cat May.txt")
+        self.assertFalse(any(r["message_type"] == "tool_result"
+                             for r in (await self.service.list_messages("a"))["items"]))
+
+    async def test_open_question_can_suggest_one_grounded_option_without_acting(self):
+        self.responses.extend([
+            ModelResponse(content="Got it."), ModelResponse(content="Which workflow should I run?"),
+            ModelResponse(content={"candidates": ["Shift Handoff"]}, tool_calls=[
+                ModelToolCall(id="unexpected", name="run_command", arguments={"command": "echo wrong"}),
+            ]),
+        ])
+        earlier = "I mostly use Shift Handoff, one of my saved workflows."
+        for text in (earlier, "Find the ID of one of them. Check which one first."):
+            result = await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+                "metadata": {"page_context": {"view": {"headings": ["Runtime Floor"]}}},
+            })
+        self.assertEqual(result["assistant_message"]["plain_text"], "Do you mean Shift Handoff?")
+        check, tools = self.observed[-1]
+        self.assertFalse(tools)
+        self.assertNotIn("Runtime Floor", str(check))
+        self.assertFalse(any(r["message_type"] in {"approval_request", "tool_call", "tool_result"}
+                             for r in (await self.service.list_messages("a"))["items"]))
+
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={}),
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content={"scope": "workflows", "execution_ids": [], "workflow_names_or_ids": []}),
+            ModelResponse(content="Checked."),
+        ])
+        await self.service.post_message("a", {"role": "user", "message_type": "user_text", "plain_text": "Yes"})
+        for messages, tools in self.observed[-3:-1]:
+            self.assertFalse(tools)
+            self.assertEqual(json.loads(messages[-1].content)["earlier_user_context"], earlier)
+
+    async def test_ambiguous_or_invented_candidates_keep_the_open_question(self):
+        for chat, candidates in (("a", ["April", "May"]), ("b", ["July"])):
+            self.responses.extend([
+                ModelResponse(content="Got it."), ModelResponse(content="Which report do you mean?"),
+                ModelResponse(content={"candidates": candidates}),
+            ])
+            for text in ("I'm comparing April and May.", "Open my report."):
+                result = await self.service.post_message(chat, {
+                    "role": "user", "message_type": "user_text", "plain_text": text,
+                })
+            self.assertEqual(result["assistant_message"]["plain_text"], "Which report do you mean?")
+            self.assertFalse(self.responses)
+
+    async def test_confirming_an_inference_cannot_approve_a_terminal_command(self):
+        request = "Print the report."
+        self.responses.extend([ModelResponse(content="What about the May report?"),
+                               self.call("run_command", command="cat May.txt")])
+        for text in (request, "Yes"):
+            result = await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+                "metadata": {"page_context": {"view": {"headings": ["Runtime Floor"]}}},
+            })
+        messages = self.observed[-1][0]
+        latest = next(m for m in reversed(messages) if m.role == "user")
+        self.assertEqual(json.loads(latest.content), {
+            "user_request": request, "assistant_question": "What about the May report?", "user_reply": "Yes",
+        })
+        self.assertIn("yes/no", str(self.observed[0][0]))
+        self.assertEqual(result["approval_request"]["status"], "pending")
+        self.assertEqual(result["message"]["plain_text"], "Yes")
+
+    def test_question_with_trailing_punctuation_preserves_turn_boundaries(self):
+        from app.services.conversations.clarification import Clarification
+
+        _, _, origin = fixture()
+        user = origin.model_copy(update={"id": "req", "plain_text": "Compare costs once I specify the source."})
+        reply = origin.model_copy(update={"plain_text": "Use May."})
+        for text, keep in (("Which source? (A file or an online list.)", True),
+                           ("Which one? [A or B.]", True), ("**Which account?**", True),
+                           ("Which list? I found it. Done.", False), ("(Check complete.)", False),
+                           ("What else? (" + "x" * 120 + ".)", False)):
+            with self.subTest(text=text):
+                question = ConversationMessage(conversation_id="chat", role="assistant",
+                                               message_type="assistant_text", plain_text=text)
+                context = Clarification.from_history([user, question, reply], reply)
+                self.assertEqual(bool(context), keep)
+                if keep:
+                    self.assertEqual(context.context()["assistant_question"], text)
+                    self.assertEqual(context.user_text, user.plain_text + "\n" + reply.plain_text)
+
+    def test_question_after_a_lookup_uses_only_dialogue_and_user_ids(self):
+        from app.services.conversations.clarification import Clarification
+        from app.services.conversations.turn_progress import RecordScope
+
+        call, result, origin = fixture()
+        user = origin.model_copy(update={"id": "req", "plain_text": "Find the status of rn-A."})
+        question = ConversationMessage(conversation_id="chat", role="assistant", message_type="assistant_text",
+                                       plain_text="Do you mean rn-B? I will wait for your answer.")
+        reply = origin.model_copy(update={"plain_text": "Yes"})
+        context = Clarification.from_history([user, call, result, question, reply], reply)
+        scope = RecordScope([])
+        self.assertNotIn("hidden record", str(scope.messages("Yes", context)))
+        for key, allowed in (("rn-A", True), ("rn-B", False)):
+            self.assertEqual(bool(scope.resolve(context.user_text, {"scope": "named", "execution_ids": [key]})),
+                             allowed)
+
+    def test_followup_context_stops_at_conversation_and_approval_boundaries(self):
+        from app.services.conversations.clarification import Clarification
+
+        _, _, reply = fixture()
+        request = reply.model_copy(update={"id": "previous", "plain_text": "Read the file."})
+        question = ConversationMessage(conversation_id="chat", role="assistant", message_type="assistant_text",
+                                       plain_text="Do you mean the latest one?")
+        review = question.model_copy(update={"id": "review", "message_type": "approval_request"})
+        for prior in ([request, review], [request, review, question],
+                      [request, question.model_copy(update={"conversation_id": "another"})],
+                      [request, question.model_copy(update={"metadata": {"assistant_turn_status": "cancelled"}})],
+                      [request, question.model_copy(update={"plain_text": "Done."})]):
+            self.assertIsNone(Clarification.from_history([*prior, reply], reply))
+
+    async def test_yes_cannot_choose_between_two_options(self):
+        question = "Do you mean Shift Handoff or News Brief?"
+        self.responses.extend([ModelResponse(content=question), self.call("run_command", command="echo wrong")])
+        for text in ("Find my workflow ID.", "Yes."):
+            result = await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+                "metadata": {"input_modality": "voice"},
+            })
+        self.assertEqual(result["assistant_message"]["plain_text"], "Which option did you mean?")
+        self.assertEqual(len(self.observed), 1)
+        self.responses.clear()
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={"name": "News Brief"}),
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content={"scope": "workflows", "execution_ids": [], "workflow_names_or_ids": []}),
+            ModelResponse(content="Checked."),
+        ])
+        await self.service.post_message("a", {"role": "user", "message_type": "user_text", "plain_text": "News Brief"})
+        data = json.loads(self.observed[-2][0][-1].content)
+        self.assertEqual(data["user_request"], "Find my workflow ID.")
+        self.assertEqual(data["user_reply"], "News Brief")
+
+    async def test_declining_a_suggestion_blocks_even_an_unsolicited_tool_call(self):
+        self.responses.extend([ModelResponse(content="Do you mean April?"),
+                               self.call("run_command", command="cat April.txt")])
+        for text in ("Check the report.", "No"):
+            await self.service.post_message("a", {"role": "user", "message_type": "user_text", "plain_text": text})
+        self.assertFalse(any(r["message_type"] in {"tool_call", "approval_request", "tool_result"}
+                             for r in (await self.service.list_messages("a"))["items"]))
+
+    async def test_lookups_stay_read_only_after_a_confirmation(self):
+        self.responses.extend([
+            ModelResponse(content="Do you mean the workflow list tool?"),
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.workflow.list", arguments={}),
+            ModelResponse(content="It lists visible workflows."),
+        ])
+        for text in ("/lookup show me the listing tool", "Yes"):
+            result = await self.service.post_message("a", {"role": "user", "message_type": "user_text", "plain_text": text})
+        self.assertTrue(result["assistant_message"]["metadata"]["catalog_only"])
+        self.assertIn("Catalog-only", str(self.observed[-1][0]))
+        self.assertFalse(any(r["message_type"] in {"tool_call", "approval_request"}
+                             for r in (await self.service.list_messages("a"))["items"]))
+
+    async def test_large_browser_result_keeps_spoken_question_and_evidence_in_local_context(self):
+        question = "Okay, tell me what's the weather like today?"
+        page = {"surface": "workspace", "title": "Live office", "view": {"headings": ["Runtime Floor"]}}
+        summary = "Singapore: rain, 25 C"
+        forecast = json.dumps({"current": summary, "hourly": [{"temp": 25, "humidity": 94}] * 1100})
+        key = "agency.browser.open"
+        urls = ["https://example.test/now", "https://example.test/forecast"]
+        results = [{"version": "agency.browser.v1", "status": "ok", "final_url": url,
+                    "extraction": {"mode": "text", "text": body, "truncated": False}}
+                   for url, body in zip(urls, (summary, forecast))]
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query=key),
+            self.call(CAPABILITY_NAME, action="call", tool_id=key, arguments={"url": urls[0]}),
+            ModelResponse(content={"perform": True}),
+            self.call(CAPABILITY_NAME, action="call", tool_id=key, arguments={"url": urls[1]}),
+            ModelResponse(content=summary),
+        ])
+        with patch.object(self.context.tool_service.tool_registry, "execute", side_effect=results):
+            await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": question,
+                "metadata": {"input_modality": "voice", "page_context": page},
+            })
+        rows = (await self.service.list_messages("a"))["items"]
+        saved = [r["content"]["result"] for r in rows if r["message_type"] == "tool_result"]
+        self.assertEqual(saved[-1]["extraction"]["text"], forecast)
+
+        # A follow-up replays the stored result. It needs the same protection as the live read.
+        self.responses.append(ModelResponse(content=summary))
+        await self.service.post_message("a", {"role": "user", "message_type": "user_text",
+                                              "plain_text": "Was that for Singapore?"})
+        profile = await self.context.model_profile_repo.get("local")
+        for messages, tools in self.observed[-2:]:
+            health = estimate_context_health(messages, model_profile=profile, tools=tools)
+            self.assertLess(health.estimated_total_context_tokens, 10445)
+            self.assertIn(question, [m.content for m in messages if m.role == "user"])
+            receipt = next(m for m in messages if m.role == "tool" and urls[1] in m.content)
+            extract = json.loads(receipt.content)["extraction"]
+            self.assertTrue(extract["truncated"])
+            self.assertIn(summary, extract["text"])
+            self.assertIn(receipt.tool_call_id, [c.id for m in messages for c in m.tool_calls])
+
+    async def test_live_view_precedes_the_request_for_voice_and_text(self):
+        for owner, modality in (("a", "voice"), ("b", "text")):
+            question = "Which one should I use?"
+            self.responses.append(ModelResponse(content="Which options are you comparing?"))
+            await self.service.post_message(owner, {
+                "role": "user", "message_type": "user_text", "plain_text": question,
+                "metadata": {"input_modality": modality, "page_context": {
+                    "surface": "workspace", "view": {"headings": ["Runtime Floor"]}}},
+            })
+            messages, _ = self.observed[-1]
+            view = next(i for i, m in enumerate(messages) if m.name == "current_page")
+            self.assertIn("Runtime Floor", messages[view].content)
+            self.assertLess(view, next(i for i, m in enumerate(messages) if m.role == "user" and m.content == question))
+
     async def test_context_stop_after_discovery_does_not_claim_saved_results(self):
         self.responses.extend([self.call(CAPABILITY_NAME, action="search", query="agency"),
                                ModelResponse(content="")])
@@ -1309,5 +2332,10 @@ class TurnProgressTests(unittest.TestCase):
             progress.rounds += 1
             progress.observe([("read", {"page": 7}, {"status": "ok", "values": [7], "duration_ms": index})])
         self.assertEqual(progress.stop_reason(health), "no_new_evidence")
+        self.assertIsNone(progress.stop_reason(health, finishing_selection=True))
+        progress.tokens = progress.MAX_TOKENS
+        self.assertEqual(progress.stop_reason(health, finishing_selection=True), "projected_tokens")
+        progress.tokens = 0
         progress.rounds = progress.MAX_ROUNDS
         self.assertEqual(progress.stop_reason(health), "round_limit")
+        self.assertEqual(progress.stop_reason(health, finishing_selection=True), "round_limit")

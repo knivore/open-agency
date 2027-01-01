@@ -15,6 +15,19 @@ Due schedules fire only while the background scheduler runs:
 
 With the scheduler off you can still create schedules and use trigger-now or event dispatch; nothing fires on time. Cron and interval schedules are therefore checked at the poll interval, not to the second.
 
+## When timers overlap
+
+For a workflow with `concurrency_limit` set to 1, equivalent cron schedules
+due at the same UTC instant share a run. The scheduler checks the workflow,
+input template and runtime override. Two different verified owners always
+remain separate. An older timer with no recorded owner can match an owned
+timer. Timers bound to goals or physical actions keep separate runs.
+
+Only the winning timer records the execution ID and last fire time. Its
+duplicate advances to its next due time. A distinct job stays due while another
+scheduled run occupies the slot. A paused goal releases the claim without
+starting a continuation. Manual and event triggers retain their own checks.
+
 ## Create a schedule
 
 `POST /schedules` with a JSON body:

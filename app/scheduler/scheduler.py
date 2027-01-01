@@ -22,6 +22,10 @@ class ScheduleConcurrencyError(RuntimeError):
     """Raised when a schedule hits its concurrency limit."""
 
 
+class _WorkflowBusy(ScheduleConcurrencyError):
+    """A different scheduled run holds the workflow's single execution slot."""
+
+
 class WorkflowScheduler:
     def __init__(
             self,
@@ -104,6 +108,7 @@ class WorkflowScheduler:
             scheduled_fire_at: datetime | None = None,
             event_payload: dict[str, Any] | None = None,
             actor: str | None = None,
+            single_run: bool = False,
     ) -> ScheduledJobResult:
         schedule = await self.schedule_repo.get(schedule_id)
         if schedule is None:
@@ -129,18 +134,19 @@ class WorkflowScheduler:
             trigger["scheduled_fire_at"] = ensure_utc(scheduled_fire_at).isoformat()
         if event_payload is not None:
             trigger["event"] = event_payload
-        goal = await self._resolve_schedule_goal(schedule, scheduled_fire_at=scheduled_fire_at, now=now)
-        goal_id = goal.id if goal is not None else None
-        input_payload = dict(schedule.input_template)
-        if goal_id:
-            # Only schedules bound through the authenticated setup path may
-            # attribute a run to the goal owner for user-controlled Stop.
-            if goal.owner_actor and schedule.metadata.get("schedule_owner_actor") == goal.owner_actor:
-                trigger["created_by"] = goal.owner_actor
-            trigger["goal_id"] = goal_id
-            input_payload.setdefault("goal_id", goal_id)
         try:
-            await self._assert_concurrency(schedule)
+            # A paused or missing goal must release its slot for other due work.
+            goal = await self._resolve_schedule_goal(schedule, scheduled_fire_at=scheduled_fire_at, now=now)
+            goal_id = goal.id if goal is not None else None
+            input_payload = dict(schedule.input_template)
+            if goal_id:
+                # Only schedules bound through the authenticated setup path may
+                # attribute a run to the goal owner for user-controlled Stop.
+                if goal.owner_actor and schedule.metadata.get("schedule_owner_actor") == goal.owner_actor:
+                    trigger["created_by"] = goal.owner_actor
+                trigger["goal_id"] = goal_id
+                input_payload.setdefault("goal_id", goal_id)
+            await self._assert_concurrency(schedule, single_run=single_run)
             execution = await self.runtime_registry.create_execution(
                 schedule.workflow_id,
                 input_payload,
@@ -412,14 +418,18 @@ class WorkflowScheduler:
             if not computation.ready:
                 continue
             scheduled_fire_at = schedule.next_fire_at or now
-            if not await self._acquire_fire_claim(schedule.id, scheduled_fire_at):
-                continue
             try:
+                workflow = await self.runtime_registry.workflow_repository.get_workflow(schedule.workflow_id)
+                single_run = workflow is not None and workflow.concurrency_limit == 1
+                if not await self._acquire_fire_claim(
+                        schedule, scheduled_fire_at, single_run=single_run, next_fire_at=computation.next_fire_at):
+                    continue
                 results.append(
                     await self.trigger_now(
                         schedule.id,
                         source="scheduler",
                         scheduled_fire_at=scheduled_fire_at,
+                        single_run=single_run,
                     )
                 )
             except WorkflowNotFoundError as exc:
@@ -437,6 +447,11 @@ class WorkflowScheduler:
                     error_type=exc.__class__.__name__,
                     error=str(exc),
                 )
+                continue
+            except _WorkflowBusy:
+                # Leave a distinct due job eligible for a later tick.
+                self._record_operation("scheduler.workflow_busy", schedule_id=schedule.id,
+                                       workflow_id=schedule.workflow_id)
                 continue
             except Exception as exc:
                 logger.exception(
@@ -464,7 +479,11 @@ class WorkflowScheduler:
             )
         )
 
-    async def _acquire_fire_claim(self, schedule_id: str, scheduled_fire_at: datetime) -> bool:
+    async def _acquire_fire_claim(
+            self, schedule: ScheduleDefinition, scheduled_fire_at: datetime, *,
+            single_run: bool, next_fire_at: datetime | None,
+    ) -> bool:
+        schedule_id = schedule.id
         acquire = getattr(self.schedule_repo, "acquire_schedule_fire_claim", None)
         if acquire is None:
             self._record_operation(
@@ -478,6 +497,7 @@ class WorkflowScheduler:
             scheduled_fire_at=scheduled_fire_at,
             claimed_by=self.scheduler_id,
             lease_seconds=self.claim_lease_seconds,
+            **({"single_run": schedule, "next_fire_at": next_fire_at} if single_run else {}),
         )
 
     async def _mark_fire_claim_fired(self, schedule_id: str, scheduled_fire_at: datetime, execution_id: str) -> None:
@@ -501,8 +521,13 @@ class WorkflowScheduler:
             claimed_by=self.scheduler_id,
         )
 
-    async def _assert_concurrency(self, schedule: ScheduleDefinition) -> None:
+    async def _assert_concurrency(self, schedule: ScheduleDefinition, *, single_run: bool) -> None:
         active = await self.execution_store.list_active_executions()
+        if single_run and any(
+                execution.workflow_id == schedule.workflow_id and execution.trigger_type == "schedule"
+                for execution in active
+        ):
+            raise _WorkflowBusy(f"Workflow '{schedule.workflow_id}' has an active scheduled run")
         matching = [
             execution
             for execution in active

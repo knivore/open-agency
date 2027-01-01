@@ -367,6 +367,13 @@ test('a spelling target outside the saved answer is ignored', async t => {
   assert.equal(c.element('spell').hidden, true);
 });
 
+test('a partial answer stays legible with an incomplete warning on the companion', async t => {
+  const c = await companion(t, {enable: false});
+  await c.send('assistant_text', {plain_text: 'The first is', metadata: {turn_id: 'turn:one', output_truncated: true}});
+  assert.equal(c.element('reply').textContent, 'Reply incomplete. The first is');
+  assert.equal(c.commits.length, 0);
+});
+
 test('an answer is visible immediately and starts speaking after the receipt finishes', async t => {
   const c = await playingReceipt(t);
   await c.send('assistant_text');

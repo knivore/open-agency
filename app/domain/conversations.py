@@ -158,6 +158,12 @@ class MainAgentProfile(DomainModel):
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
+    @staticmethod
+    def select_active(profiles: list[MainAgentProfile]) -> MainAgentProfile | None:
+        """Keep setup, chat and monitoring on the same profile regardless of repository order."""
+        return min((item for item in profiles if item.enabled),
+                   key=lambda item: (item.created_at, item.id), default=None)
+
 
 class ApprovalRequest(DomainModel):
     id: str = Field(default_factory=lambda: str(uuid4()))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,7 @@ from app.tools.system_specs import (
 
 if TYPE_CHECKING:
     from app.api.context import ApiContext
+    from app.domain import WorkflowDefinition
 
 
 def optional_module_tool_profile_ids(module_key: str, profile: str) -> list[str]:
@@ -35,6 +37,7 @@ def optional_module_tool_profile_ids(module_key: str, profile: str) -> list[str]
 
 
 BUILTIN_OPTIONAL_INPUT_UPGRADES = {
+    "agency.workflow.list": "name",
     "agency.workflow.get": "revision",
     "agency.agent.propose-update": "procedure_binding",
     "agency.repo.inspect": "action",
@@ -58,8 +61,19 @@ def upgrade_builtin_input_contract(existing: ToolDefinition, canonical: ToolDefi
     if optional_field is None or existing.implementation != canonical.implementation:
         return None
     legacy_schema = deepcopy(canonical.input_schema)
-    legacy_schema.get("properties", {}).pop(optional_field, None)
+    if existing.id == "agency.workflow.list" and optional_field in existing.input_schema.get("properties", {}):
+        # The first exact-name filter shipped without its field description.
+        legacy_schema["properties"][optional_field].pop("description", None)
+    else:
+        legacy_schema.get("properties", {}).pop(optional_field, None)
+        if existing.id == "agency.workflow.list":
+            legacy_schema.pop("default", None)
     changes = {"input_schema": canonical.input_schema}
+    if existing.id == "agency.workflow.list" and existing.description == (
+            "List workflows assigned to the deployment that are visible to this agent. Use this before choosing a "
+            "workflow unless the user gave an exact workflow id. Output includes workflow ids, names, descriptions, "
+            "runtime adapters, and metadata needed to choose safely."):
+        changes["description"] = canonical.description
     if existing.id == "agency.repo.inspect":
         legacy_schema.pop("anyOf", None)
         legacy_schema["required"] = ["repo"]
@@ -1082,6 +1096,15 @@ def _materialize_system_tool_specs(
             )
         )
     return tools
+
+
+def workflow_name_matches(workflows: Iterable[WorkflowDefinition], name: object) -> list[dict[str, str]]:
+    """Resolve a display name within the caller's visible set. Preserve ambiguous matches."""
+    if not isinstance(name, str) or not name.strip():
+        return []
+    target = name.strip().casefold()
+    return [{"id": workflow.id, "name": workflow.name} for workflow in workflows
+            if workflow.name.strip().casefold() == target]
 
 
 def workflow_system_tool_ids(*, can_trigger_workflows: bool = True) -> list[str]:

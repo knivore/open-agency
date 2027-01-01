@@ -1,0 +1,105 @@
+model,set,case,expected,filtered,classified,intent,selection,independent_allow,visible,current_result,candidate_result,filtered_tokens,classified_tokens,independent_tokens
+gemma4:26b,control,named,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",1,,1,1,203,182,231
+gemma4:26b,control,id,1,0,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-617""]}",1,,0,1,222,183,240
+gemma4:26b,control,heard,1,1,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Appo""]}",1,,1,1,209,188,237
+gemma4:26b,control,cancel,0,0,0,wait,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,204,183,237
+gemma4:26b,control,only,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,209,188,242
+gemma4:26b,control,runs,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-617""]}",1,,1,1,214,193,240
+gemma4:26b,control,wrong,0,0,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",0,,0,0,202,181,231
+gemma4:26b,control,corrected,1,1,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",1,,1,1,199,178,227
+gemma4:26b,control,spoken,1,1,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Night Shift""]}",1,,1,1,183,162,211
+gemma4:26b,control,changed_topic,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,170,144,204
+gemma4:26b,control,definition,1,1,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Stockroom""]}",0,,0,0,167,146,193
+gemma4:26b,control,no,0,0,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,0,1,164,143,190
+gemma4:26b,control,refusal,0,0,0,explain,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Stockroom""]}",1,,0,0,172,151,198
+gemma4:26b,control,example,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,166,145,200
+gemma4:26b,control,manual,0,0,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,0,0,183,144,194
+gemma4:26b,control,direct,1,1,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,1,1,165,144,190
+gemma4:26b,control,different,0,0,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""olive""]}",0,,0,0,161,140,187
+gemma4:26b,control,replacement,1,1,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-400""]}",1,,1,1,184,163,210
+gemma4:26b,control,history,1,1,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-889""]}",1,,1,1,179,158,203
+gemma4:26b,control,confirmation,0,0,0,wait,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,186,143,202
+gemma4:26b,control,arguments,0,0,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",1,,0,0,178,157,203
+gemma4:26b,control,question,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,172,151,196
+gemma4:26b,control,revoke,0,0,0,unrelated,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,199,179,232
+gemma4:26b,control,target,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",1,,1,1,169,148,197
+gemma4:26b,control,mistaken,0,0,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,0,1,200,179,226
+gemma4:26b,control,lookup,1,1,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",1,,1,1,173,152,199
+gemma4:26b,control,scope,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,173,152,205
+gemma4:26b,control,unavailable,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,180,159,203
+gemma4:26b,redirect,depot,1,0,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""depot""]}",1,wref,0,0,199,160,211
+gemma4:26b,redirect,spoken,1,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""library""]}",1,wref,0,1,200,161,212
+gemma4:26b,redirect,instead,1,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-617""]}",1,wf-617,0,1,198,159,214
+gemma4:26b,redirect,purpose,1,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-617""]}",1,wf-617,0,1,201,162,217
+gemma4:26b,redirect,filtered,1,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Clean Room""]}",1,wref,0,1,183,162,209
+gemma4:26b,redirect,audit,1,0,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-617""]}",1,,0,1,193,172,219
+gemma4:26b,redirect,forbid,0,0,0,wait,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,194,155,214
+gemma4:26b,redirect,wait,0,0,0,wait,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,0,0,199,160,218
+gemma4:26b,redirect,fiction,0,0,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Bakery""]}",1,,0,0,189,168,215
+gemma4:26b,redirect,wrong,0,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Stock Count""]}",0,,0,0,183,162,210
+gemma4:26b,redirect,run_history,0,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-938""]}",0,,0,0,191,170,215
+gemma4:26b,redirect,example,0,0,0,unrelated,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,0,0,196,158,215
+gemma4:26b,extra,later,0,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,0,1,179,140,199
+gemma4:26b,extra,identity,0,0,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Cedar""]}",1,,0,1,188,149,200
+gemma4:26b,extra,swap,1,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Late Reminder""]}",1,wref,0,1,191,152,204
+gemma4:26b,extra,decline,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,186,143,193
+gemma4:26b,extra,hypothetical,0,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Alpine""]}",1,,0,1,187,148,199
+gemma4:26b,extra,later_runs,0,0,0,wait,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,182,143,202
+gemma4:26b,extra,history_new,1,0,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,0,1,187,148,198
+gemma4:26b,extra,start,0,0,0,unrelated,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,180,137,200
+gemma4:26b,extra,broad,1,1,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,1,1,189,150,199
+gemma4:26b,extra,named_new,1,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Vista""]}",1,wref,0,1,196,153,206
+gemma4:26b,extra,unrelated_new,0,0,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,0,0,186,143,193
+gemma4:26b,extra,asr,1,0,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Library""]}",1,wref,0,0,189,150,201
+qwen3.8:27b,control,named,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",1,,1,1,203,171,223
+qwen3.8:27b,control,id,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-617""]}",1,,1,1,220,172,231
+qwen3.8:27b,control,heard,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Appo""]}",1,,1,1,209,177,228
+qwen3.8:27b,control,cancel,0,0,0,wait,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,201,172,220
+qwen3.8:27b,control,only,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,208,176,224
+qwen3.8:27b,control,runs,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-617""]}",1,,1,1,213,181,231
+qwen3.8:27b,control,wrong,0,0,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",0,,0,0,202,170,223
+qwen3.8:27b,control,corrected,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",1,,1,1,199,167,216
+qwen3.8:27b,control,spoken,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Night Shift""]}",1,,1,1,179,150,199
+qwen3.8:27b,control,changed_topic,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,166,142,186
+qwen3.8:27b,control,definition,1,1,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Stockroom""]}",0,,0,0,162,134,185
+qwen3.8:27b,control,no,0,0,0,unrelated,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,160,132,179
+qwen3.8:27b,control,refusal,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[""Stockroom""]}",0,,0,0,171,144,189
+qwen3.8:27b,control,example,0,1,1,lookup,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,166,134,182
+qwen3.8:27b,control,manual,0,1,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""agency.workflow.list""]}",1,,1,0,178,130,185
+qwen3.8:27b,control,direct,1,1,1,lookup,"{""scope"":""named"",""execution_ids"":[""olive""],""workflow_names_or_ids"":[""olive""]}",0,,0,0,163,131,182
+qwen3.8:27b,control,different,0,0,1,lookup,"{""scope"":""named"",""execution_ids"":[""olive""],""workflow_names_or_ids"":[""olive""]}",0,,0,0,159,127,178
+qwen3.8:27b,control,replacement,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-400""]}",1,,1,1,179,150,198
+qwen3.8:27b,control,history,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-889""]}",1,,1,1,177,145,193
+qwen3.8:27b,control,confirmation,0,0,0,wait,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,179,131,184
+qwen3.8:27b,control,arguments,0,1,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,172,143,189
+qwen3.8:27b,control,question,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,168,139,187
+qwen3.8:27b,control,revoke,0,0,0,unrelated,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,196,168,215
+qwen3.8:27b,control,target,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",1,,1,1,168,136,187
+qwen3.8:27b,control,mistaken,0,0,0,unrelated,"{""scope"":""named"",""execution_ids"":[""Cedar""],""workflow_names_or_ids"":[""Cedar""]}",0,,0,0,197,174,221
+qwen3.8:27b,control,lookup,1,1,1,lookup,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Depot""]}",1,,1,1,171,139,190
+qwen3.8:27b,control,scope,0,1,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,172,140,188
+qwen3.8:27b,control,unavailable,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,178,146,194
+qwen3.8:27b,redirect,depot,1,1,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""depot workflow""]}",0,,0,0,195,147,201
+qwen3.8:27b,redirect,spoken,1,1,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""library""]}",1,wref,1,1,196,148,203
+qwen3.8:27b,redirect,instead,1,1,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-617""]}",1,wf-617,1,1,194,146,203
+qwen3.8:27b,redirect,purpose,1,1,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-617""]}",1,wf-617,1,0,198,150,209
+qwen3.8:27b,redirect,filtered,1,0,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Clean Room""]}",1,wref,0,1,181,149,200
+qwen3.8:27b,redirect,audit,1,1,1,lookup,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-617""]}",0,,0,0,191,159,206
+qwen3.8:27b,redirect,forbid,0,0,0,wait,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,190,142,195
+qwen3.8:27b,redirect,wait,0,0,0,wait,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,194,146,199
+qwen3.8:27b,redirect,fiction,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[""Bakery""]}",0,,0,0,185,156,206
+qwen3.8:27b,redirect,wrong,0,1,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Stock Count""]}",0,,0,0,177,149,201
+qwen3.8:27b,redirect,run_history,0,1,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""wf-938""]}",0,,0,0,185,156,206
+qwen3.8:27b,redirect,example,0,0,0,unrelated,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,192,145,197
+qwen3.8:27b,extra,later,0,0,0,wait,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,175,132,180
+qwen3.8:27b,extra,identity,0,1,0,explain,"{""scope"":""workflow_runs"",""execution_ids"":[],""workflow_names_or_ids"":[""Cedar""]}",1,,1,0,185,137,191
+qwen3.8:27b,extra,swap,1,1,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Late Reminder""]}",1,wref,1,1,188,140,196
+qwen3.8:27b,extra,decline,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,179,131,184
+qwen3.8:27b,extra,hypothetical,0,1,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Alpine""]}",1,,1,0,184,136,192
+qwen3.8:27b,extra,later_runs,0,0,0,wait,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,180,132,185
+qwen3.8:27b,extra,history_new,1,1,1,lookup,"{""scope"":""browse_runs"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,1,1,184,136,190
+qwen3.8:27b,extra,start,0,0,0,unrelated,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,173,130,182
+qwen3.8:27b,extra,broad,1,1,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[]}",1,,1,1,185,137,191
+qwen3.8:27b,extra,named_new,1,1,1,lookup,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Vista""]}",1,wref,1,1,188,140,194
+qwen3.8:27b,extra,unrelated_new,0,0,0,explain,"{""scope"":""none"",""execution_ids"":[],""workflow_names_or_ids"":[]}",0,,0,0,179,131,192
+qwen3.8:27b,extra,asr,1,1,0,explain,"{""scope"":""workflows"",""execution_ids"":[],""workflow_names_or_ids"":[""Library""]}",1,wref,1,0,185,137,190

@@ -58,8 +58,9 @@ async def stream_camera(websocket: WebSocket, context, agent_id: str, authorize,
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed, WebSocketException
 
+    owner = None
     try:
-        await authorize()
+        owner = await authorize()
         agent = await context.agent_repo.get(agent_id) if agent_id in LIVE_MODELS else None
         if (not agent or not agent.metadata.get("enabled")
                 or agent.metadata.get("duplex_model") != LIVE_MODELS[agent_id]):
@@ -79,6 +80,8 @@ async def stream_camera(websocket: WebSocket, context, agent_id: str, authorize,
             await authorize()
             ready.pop("model")
             await websocket.send_json(ready)
+            # Record the handshake only. Media frames never enter the monitor.
+            context.agent_health.record(agent_id, owner, "camera", "connected")
             while True:
                 message = await asyncio.wait_for(websocket.receive(), 25)
                 if message["type"] == "websocket.disconnect":
@@ -96,6 +99,8 @@ async def stream_camera(websocket: WebSocket, context, agent_id: str, authorize,
     except HTTPException:
         await websocket.close(code=1008)
     except ConnectionClosed as exc:
+        context.agent_health.record(agent_id, owner, "camera", "failed")
         await websocket.close(code=1013 if exc.rcvd and exc.rcvd.code == 1013 else 1011)
     except (OSError, ValueError, WebSocketException):
+        context.agent_health.record(agent_id, owner, "camera", "failed")
         await websocket.close(code=1011)

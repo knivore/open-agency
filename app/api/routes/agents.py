@@ -181,9 +181,13 @@ def create_agents_router(context: Optional[ApiContext] = None) -> APIRouter:
                 context, user, agent_id, payload, include_results=has_chat_scopes(request, "executions:read"),
             )
         except ChatUnavailable as exc:
+            if not payload.workflow_id:
+                context.agent_health.record(agent_id, user.id, "desk", "failed")
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         if turn is None:
             raise HTTPException(status_code=404, detail="This agent is unavailable for chat.")
+        if not payload.workflow_id:
+            context.agent_health.record(agent_id, user.id, "desk", "completed")
         return {"agent_id": agent_id, "id": turn.id, "reply": turn.reply}
 
     @router.post("/agents/{agent_id}/tasks", summary="Assign a desk task", status_code=202)

@@ -230,7 +230,9 @@ def _recheck_correction(decoder, recording, playback, original, name, options):
         return original
     independent = verification.result() if verification is not None else recheck_address_audio(recording, language=language)
     if not stronger(independent) or _words(independent.text) != _words(clean.text):
-        return original
+        # The cleaner pass disputes who was addressed and may also change
+        # the task. Neither version can safely start a new turn on its own.
+        return replace(original, uncertain_addressee=True)
     return replace(clean, recovered_address=True)
 
 

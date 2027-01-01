@@ -12,6 +12,7 @@ import wave
 from array import array
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, time
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -37,6 +38,10 @@ _PREVIEW_SLOT = BoundedSemaphore(1)
 # disconnects. Let a completed interruption use the other Whisper worker.
 _INTERRUPTION_SLOT = BoundedSemaphore(1)
 _ADDRESS_SLOT = BoundedSemaphore(1)
+_ADDRESS_LOAD_LOCK = Lock()
+# A correction can share startup while its first-pass transcript is being checked.
+# Bound the wait for an existing load independently of the actual speech decode.
+_ADDRESS_STARTUP_GRACE_SECONDS = 2.0
 _ADDRESS_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-address")
 _MODEL_LOAD_LOCK = Lock()
 _COMPOSE_SPEECH_MODEL_DIR = Path("/app/data/local-speech/small.en")
@@ -47,6 +52,10 @@ _WHOLE_DOLLARS = re.compile(
     r'(?<![^\s("“])\$(0|[1-9][0-9]{0,11}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})'
     r'(?=$|\s|[.,!?;:)"”](?!\w))(?!\s+(?:hundred|thousand|million|billion|trillion|[kmbt]|dollars?)\b)',
     re.IGNORECASE,
+)
+_ZONED_TIME = re.compile(
+    r"(?<![^\s(])(?:\d{4}-\d\d-\d\dT)?\d\d:\d\d:\d\d(?:\.\d{1,6})?"
+    r"(?:Z|[+-]\d\d:[0-5]\d)(?=$|\s|[.,!?;:)](?!\w))"
 )
 _DUPLICATE_CLOCK_TIME = re.compile(
     r"\b([01]?\d|2[0-3]):([0-5]\d)\s*\((0?[1-9]|1[0-2]):\2\s*([ap])\.?m\.?\)(?:\.(?!\.))?",
@@ -186,13 +195,12 @@ def warm_local_transcription_model() -> None:
         _local_transcription_model(Path(configured).expanduser().resolve())
 
 
-def _reserve_address_model() -> Path | None:
+def _address_model_directory() -> Path | None:
     settings = get_settings()
     directory = Path(settings.agency_local_transcription_recheck_dir or _ADDRESS_MODEL_DIR).expanduser()
     primary = settings.agency_local_transcription_model_dir
     if (not primary or not (directory / "tokenizer.json").is_file()
-            or directory.resolve() == Path(primary).expanduser().resolve()
-            or not _ADDRESS_SLOT.acquire(blocking=False)):
+            or directory.resolve() == Path(primary).expanduser().resolve()):
         return None
     return directory
 
@@ -200,8 +208,15 @@ def _reserve_address_model() -> Path | None:
 def _check_reserved_address(directory: Path, recording: bytes | None, language: str | None,
                             hotwords: str | None) -> RecordingTranscript | None:
     try:
-        # The slot serializes this load independently of the primary model lock.
-        model = _load_transcription_model(directory.resolve(), address_check=True)
+        # Startup shares the model cache, never the microphone slot. Concurrent
+        # cache misses must not construct two copies of the same local model.
+        wait = _ADDRESS_STARTUP_GRACE_SECONDS if recording is not None else 0
+        if not _ADDRESS_LOAD_LOCK.acquire(timeout=wait):
+            return None
+        try:
+            model = _load_transcription_model(directory.resolve(), address_check=True)
+        finally:
+            _ADDRESS_LOAD_LOCK.release()
         if recording is not None:
             return _transcribe_local(recording, directory, language=language, beam_size=5,
                                      hotwords=hotwords, model=model)
@@ -209,14 +224,16 @@ def _check_reserved_address(directory: Path, recording: bytes | None, language: 
         if recording is None:
             logger.warning("Could not warm the secondary local speech model.")
     finally:
-        _ADDRESS_SLOT.release()
+        if recording is not None:
+            _ADDRESS_SLOT.release()
     return None
 
 
 def recheck_address_audio(recording: bytes | None = None, *, language: str | None = None,
                           hotwords: str | None = None) -> RecordingTranscript | None:
-    """Use a separately installed local recognizer. Never queue a Stop behind its cold load."""
-    if directory := _reserve_address_model():
+    """Warm the optional model or check one recording without queuing behind another."""
+    directory = _address_model_directory()
+    if directory and (recording is None or _ADDRESS_SLOT.acquire(blocking=False)):
         return _check_reserved_address(directory, recording, language, hotwords)
     return None
 
@@ -229,8 +246,8 @@ def begin_address_recheck(recording: bytes, language: str | None) -> Future[Reco
         return None
     # Reserve before submission. Even when the primary rejects the candidate
     # early, a second recording cannot queue behind the unused verification.
-    directory = _reserve_address_model()
-    if directory is None:
+    directory = _address_model_directory()
+    if directory is None or not _ADDRESS_SLOT.acquire(blocking=False):
         return None
     try:
         return _ADDRESS_WORKER.submit(_check_reserved_address, directory, recording, language, None)
@@ -319,8 +336,26 @@ def faster_speech_copy(recording: bytes) -> bytes | None:
     return output.getvalue()
 
 
+def prepare_request_audio(recording: bytes) -> bytes:
+    """Give a clipped onset room in the decoder without changing the submitted recording."""
+    try:
+        return _quiet_lead_in(recording, immediate=True)
+    except (EOFError, wave.Error, ValueError, OSError):
+        # Non-WAV uploads and malformed input belong to the normal decoder.
+        return recording
+
+
 def prepare_overlap_audio(recording: bytes, *, half_frame: bool = False) -> bytes:
     """Give the recognizer a quiet lead-in when a live clip starts during playback."""
+    return _quiet_lead_in(recording, half_frame=half_frame)
+
+
+def _quiet(pcm: bytes) -> bool:
+    samples = array("h", pcm)
+    return sum(x * x for x in samples) <= len(samples) * (0.0035 * 32768) ** 2
+
+
+def _quiet_lead_in(recording: bytes, *, half_frame: bool = False, immediate: bool = False) -> bytes:
     with wave.open(BytesIO(recording), "rb") as source:
         rate = source.getframerate()
         if source.getnchannels() != 1 or source.getsampwidth() != 2:
@@ -328,11 +363,18 @@ def prepare_overlap_audio(recording: bytes, *, half_frame: bool = False) -> byte
         # A short interjection can straddle two 32 ms speech detector frames.
         # Shift by half a frame to check missed speech or an uncertain address.
         lead = rate * 16 // 1000 if half_frame else rate // 20
+        if immediate and (not 8000 <= rate <= 48000 or source.getnframes() < lead):
+            return recording
         first = source.readframes(lead)
+        # A normal request may already include quiet before the first word.
+        # Only consider adding silence when the first 10 ms are already active.
+        if immediate and _quiet(first[:2 * (rate // 100)]):
+            return recording
         rest = source.readframes(len(recording) // 2)
-        samples = array("h", first + rest if half_frame else first)
+        if immediate and len(first) + len(rest) != 2 * source.getnframes():
+            return recording
         # Keep existing quiet pre-roll. Match the capture worklet's minimum RMS.
-        if sum(x * x for x in samples) <= len(samples) * (0.0035 * 32768) ** 2:
+        if _quiet(first + rest if half_frame else first):
             return recording
         output = BytesIO()
         with wave.open(output, "wb") as target:
@@ -494,6 +536,35 @@ def _convert_to_wav(recording: bytes, output: Path) -> None:
         raise InvalidRecording("The audio recording could not be decoded.")
 
 
+def _speak_timestamp(match: re.Match[str]) -> str:
+    """Speak the supplied date and precision without inventing a date or inferring a zone."""
+    raw = match[0]
+    if raw.endswith("-00:00"):  # Unknown offset.
+        return raw
+    try:
+        stamp = datetime.fromisoformat(raw) if "T" in raw else time.fromisoformat(raw)
+    except ValueError:
+        return raw
+
+    def units(n, unit):
+        return f"{n} {unit}" + ("" if n == 1 else "s")
+
+    clock = f"{stamp.hour % 12 or 12}:{stamp.minute:02} {'PM' if stamp.hour >= 12 else 'AM'}"
+    if stamp.second:
+        clock += " and " + units(stamp.second, "second")
+    if stamp.microsecond:
+        # Plain decimals can collapse two neighboring instants into the same spoken time.
+        millis, remainder = divmod(stamp.microsecond, 1000)
+        clock += " and " + (units(stamp.microsecond, "microsecond") if remainder else units(millis, "millisecond"))
+    zone = "UTC"
+    if offset := stamp.utcoffset():
+        hours, minutes = divmod(abs(int(offset.total_seconds())) // 60, 60)
+        zone += " plus " if offset.total_seconds() > 0 else " minus "
+        zone += " and ".join(units(n, u) for n, u in ((hours, "hour"), (minutes, "minute")) if n)
+    date = f"{stamp:%B} {stamp.day}, {stamp.year} at " if isinstance(stamp, datetime) else ""
+    return f"{date}{clock} {zone}"
+
+
 def _speak_clock_once(match: re.Match[str]) -> str:
     hour, minute, twelve_hour, period = match.groups()
     period = period.lower()
@@ -541,15 +612,51 @@ def spell_saved_reply(text: str) -> str | None:
     return "The letters are " + "-".join(target.upper()) + "."
 
 
+_EXPRESSION = r"[0-9]+(?:\.[0-9]+)?(?: +[+×÷*/−-] +[0-9]+(?:\.[0-9]+)?)+"
+_AMOUNT = r"[0-9]+(?:\.[0-9]+)?(?: [A-Za-z]+){0,3}"
+_LABELED_CALCULATION = re.compile(
+    r"(?P<label>[A-Za-z][A-Za-z '’-]{0,39}): +"
+    rf"(?:(?P<expression>{_EXPRESSION}) += +(?P<result>{_AMOUNT})"
+    rf"|(?P<amount>{_AMOUNT}) +(?P<aside>\({_EXPRESSION}\))"
+    r"|(?P<measurement>[0-9]+(?:\.[0-9]+)? [A-Za-z]+))(?P<end>[.!]?)"
+)
+
+
+def _paced_measurements(line: str) -> str | None:
+    """Use the list cadence for a whole paragraph of like measurements."""
+    fields = line.removesuffix(".").split(", ")
+    if len(fields) < 2:
+        return None
+    phrases = []
+    units = set()
+    for field in fields:
+        # Leave zero-padded identifiers and English ordinals intact.
+        if re.search(r": +(?:0[0-9]|[0-9]+(?:st|nd|rd|th)$)", field):
+            return None
+        spaced = re.sub(r"(?<=\d)([a-z]+)$", r" \1", field)
+        match = _LABELED_CALCULATION.fullmatch(spaced)
+        if not match or match["end"] or not (amount := match["measurement"]):
+            return None
+        units.add(amount.rsplit(" ", 1)[1])
+        phrases.append(f"For {match['label']}, {amount}.")
+    return " ".join(phrases) if len(units) == 1 else None
+
+
 def spoken_file_separators(text: str) -> str:
     return text.replace("-", " dash ").replace("_", " underscore ")
 
 
 def speakable_reply(
     text: str, *, code_words_first: bool = False, whole_dollars: bool = False, pace_asides: bool = False,
+    speak_times: bool = False, pace_calculations: bool = False,
 ) -> str:
     html = MarkdownIt("commonmark", {"html": False}).enable("table").render(text)
     document = BeautifulSoup(html, "html.parser")
+    if speak_times:
+        for node in document.find_all(string=_ZONED_TIME):
+            if node.find_parent(("pre", "a")) or (node.parent.name == "code" and not _ZONED_TIME.fullmatch(node)):
+                continue
+            node.replace_with(_ZONED_TIME.sub(_speak_timestamp, node))
     for element in document.find_all(("code", "li", "p", "strong", "em")):
         if element.name == "code" and "$" in element.get_text():
             whole_dollars = False  # Preserve shell arguments and other literal syntax.
@@ -568,6 +675,19 @@ def speakable_reply(
             letters = " ".join(filename[2].upper())
             suffix = "text file" if filename[2].lower() == "txt" else f"with the {letters} extension"
             element.string = f"{stem}, {suffix}"
+    if pace_calculations:
+        # Separate the label, expression and amount. Preserve the author's order.
+        for item in document.find_all("li"):
+            if item.find(("code", "a", "ul", "ol", "pre", "img", "br", "table")):
+                continue
+            if calculation := _LABELED_CALCULATION.fullmatch(item.get_text().strip()):
+                if calculation["measurement"]:
+                    values = calculation["measurement"]
+                elif calculation["expression"]:
+                    values = f"{calculation['expression']}, equals {calculation['result']}"
+                else:
+                    values = f"{calculation['amount']}, {calculation['aside']}"
+                item.string = f"For {calculation['label']}, {values}{calculation['end']}"
     for table in document.find_all("table"):
         headings = [cell.get_text(" ", strip=True) for cell in table.select("thead th")]
         spoken_rows = []
@@ -585,6 +705,10 @@ def speakable_reply(
         if paragraph.find(("code", "a")):
             continue
         lines = paragraph.get_text().strip().splitlines()
+        if pace_calculations and len(lines) == 1 and not paragraph.find(("img", "br")):
+            if paced := _paced_measurements(lines[0]):
+                paragraph.string = paced
+                continue
         if (len(lines) >= 3 and re.fullmatch(r"[\w '’&-]{1,80}", lines[0])
                 and all(re.fullmatch(r"[\w '’&-]{1,40}:\s+\S.*", line) for line in lines[1:])):
             fields = [line if line.endswith((".", "!", "?", ",")) else line + "," for line in lines[1:-1]]
@@ -636,7 +760,8 @@ def _validate_reply_wav(audio: bytes, *, piper_rate: int | None = None) -> None:
 
 def piper_reply_text(text: str, *, pace_english: bool) -> str:
     """Keep streamed and saved replies on the same pronunciation and pacing."""
-    spoken = speakable_reply(text, code_words_first=True, whole_dollars=pace_english, pace_asides=pace_english)
+    spoken = speakable_reply(text, code_words_first=True, whole_dollars=pace_english,
+                             pace_asides=pace_english, speak_times=pace_english, pace_calculations=pace_english)
     if pace_english:
         # Give an isolated number sentence-final intonation on both speech paths.
         if re.fullmatch(r"0|[1-9][0-9]*", spoken):

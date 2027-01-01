@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from sqlalchemy import delete, select, tuple_, update
+from sqlalchemy import delete, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 from typing import Any, Protocol, TypeVar
@@ -1268,6 +1268,16 @@ class SQLMainAgentProfileRepository(SQLDomainRepositoryBase):
                 return None
             return self._to_domain(item)
 
+    async def replace_graph_metadata(self, expected: MainAgentProfile, metadata: dict) -> MainAgentProfile | None:
+        """Serialize admin edits and monitor tuning without rewriting other profile fields."""
+        async with self.session_factory() as session:
+            row = await session.get(MainAgentProfileORM, expected.id, with_for_update=True)
+            if (not row or not row.enabled or row.default_workflow_id != expected.default_workflow_id
+                    or row.agent_id != expected.agent_id or (row.metadata_json or {}) != expected.metadata):
+                return None
+            row.metadata_json = metadata
+            return self._to_domain(await self._commit_and_refresh(session, row))
+
     async def update(self, item_id: str, patch: dict[str, Any]) -> MainAgentProfile | None:
         current = await self.get(item_id, include_deleted=True)
         if current is None:
@@ -1565,8 +1575,9 @@ class SQLScheduleRepository(SQLDomainRepositoryBase):
                 "runtime_adapter_override": orm.runtime_adapter,
                 "max_concurrent_executions": orm.max_concurrent_executions,
                 "timezone": orm.timezone,
-                "next_fire_at": orm.next_fire_at,
-                "last_fire_at": orm.last_fire_at,
+                # SQLite returns naive timestamps even for timezone-aware columns.
+                "next_fire_at": ensure_utc(orm.next_fire_at) if orm.next_fire_at else None,
+                "last_fire_at": ensure_utc(orm.last_fire_at) if orm.last_fire_at else None,
                 "metadata": metadata,
             }
         )
@@ -1650,6 +1661,41 @@ class SQLScheduleRepository(SQLDomainRepositoryBase):
             await session.commit()
             return True
 
+    async def _single_run_available(
+            self, session: AsyncSession, schedule: ScheduleDefinition, scheduled_fire_at: datetime,
+            next_fire_at: datetime | None, now: datetime,
+    ) -> bool:
+        # Different schedule IDs have independent unique claims. Serialize only
+        # the claim decision, never hold a database lock during agent execution.
+        if session.get_bind().dialect.name == "sqlite":
+            await session.execute(text("BEGIN IMMEDIATE"))
+        else:
+            await session.scalar(select(WorkflowORM.id).where(WorkflowORM.id == schedule.workflow_id).with_for_update())
+        current = await session.get(ScheduleORM, schedule.id, with_for_update=True)
+        if current is None or self._to_domain(current) != schedule:
+            return False  # Another tick or an edit already advanced this timer.
+
+        claim = ScheduleFireClaimORM
+        peers = await session.execute(
+            select(claim.status, ScheduleORM)
+            .join(ScheduleORM, ScheduleORM.id == claim.schedule_id)
+            .where(ScheduleORM.workflow_id == schedule.workflow_id)
+            .where(
+                ((claim.status == "claimed") & (claim.lease_expires_at > now))
+                | ((claim.status == "fired") & (claim.scheduled_fire_at == scheduled_fire_at))
+            )
+        )
+        for status, peer in peers:
+            if status == "claimed":
+                return False
+            if schedule.shares_cron_run_with(self._to_domain(peer)):
+                # Consume this duplicate slot even after the winner has finished.
+                # Keep last_fire_at and the execution reference with the winner.
+                current.next_fire_at = next_fire_at
+                await session.commit()
+                return False
+        return True
+
     async def acquire_schedule_fire_claim(
             self,
             *,
@@ -1657,11 +1703,16 @@ class SQLScheduleRepository(SQLDomainRepositoryBase):
             scheduled_fire_at: datetime,
             claimed_by: str,
             lease_seconds: int,
+            single_run: ScheduleDefinition | None = None,
+            next_fire_at: datetime | None = None,
     ) -> bool:
         scheduled_fire_at = ensure_utc(scheduled_fire_at)
         now = utc_now()
         lease_expires_at = now + timedelta(seconds=lease_seconds)
         async with self.session_factory() as session:
+            if single_run is not None and not await self._single_run_available(
+                    session, single_run, scheduled_fire_at, next_fire_at, now):
+                return False
             claim = ScheduleFireClaimORM(
                 id=str(uuid4()),
                 schedule_id=schedule_id,
@@ -1671,12 +1722,16 @@ class SQLScheduleRepository(SQLDomainRepositoryBase):
                 status="claimed",
                 execution_id=None,
             )
-            session.add(claim)
             try:
+                # Keep the workflow lock while reclaiming a failed or expired lease.
+                async with session.begin_nested():
+                    session.add(claim)
+                    await session.flush()
+            except IntegrityError:
+                pass
+            else:
                 await session.commit()
                 return True
-            except IntegrityError:
-                await session.rollback()
 
             result = await session.execute(
                 update(ScheduleFireClaimORM)
@@ -3049,6 +3104,11 @@ class SQLWorkflowRepository(SQLDomainRepositoryBase):
         async with self.session_factory() as session:
             workflow = await session.get(WorkflowORM, item_id)
             if workflow is None:
+                return False
+            # Repeat the assignment check at the write boundary for non-HTTP callers.
+            assigned = await session.scalar(select(MainAgentProfileORM.id).where(
+                MainAgentProfileORM.default_workflow_id == item_id).limit(1))
+            if assigned is not None:
                 return False
             domain_workflow = await self._load_domain(session, item_id)
             workflow.enabled = False

@@ -11,7 +11,7 @@ from app.domain import ModelProfileDefinition, ModelProviderDefinition
 from app.llm.model_availability import check_model, codex_catalog
 from app.llm.ollama import OllamaModelClient
 from app.llm.openai_codex import OpenAICodexModelClient
-from app.llm.registry import LLMEnvironmentConfig
+from app.llm.registry import LLMEnvironmentConfig, ModelProviderRegistry
 from app.services.models import ModelCatalogService
 
 
@@ -57,9 +57,17 @@ class ModelAvailabilityTest(IsolatedAsyncioTestCase):
         self.assertEqual(one.models, ("live",))
         self.assertEqual(self.cli.call_count, 3)
         provider = ModelProviderDefinition(id="codex", name="Codex", provider_type="openai_codex")
-        service = ModelCatalogService(SimpleNamespace(model_provider_repo=SimpleNamespace(
-            get=AsyncMock(return_value=provider)
-        )))
+        registry = ModelProviderRegistry()
+        service = ModelCatalogService(SimpleNamespace(
+            model_provider_repo=SimpleNamespace(get=AsyncMock(return_value=provider)),
+            llm_provider_registry=registry,
+        ))
+        registry.set_access("local", ())
+        with patch("app.services.models.codex_catalog") as lookup:
+            self.assertFalse((await service.list_codex_cli_models())["models"])
+            self.assertNotEqual((await service.list_model_provider_models("codex"))["source"], "live")
+            lookup.assert_not_called()
+        registry.set_access("hybrid", ())
         with patch("app.services.models.codex_catalog", return_value=one), patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
             result = await service.list_model_provider_models("codex")
             self.assertEqual(result["source"], "live")

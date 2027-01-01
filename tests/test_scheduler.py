@@ -551,6 +551,123 @@ class SchedulerApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved.metadata["last_execution_id"], execution.id)
         self.assertEqual(await self.context.scheduler.run_due_schedules(), [])
 
+    async def test_single_run_workflow_coalesces_two_crons_even_across_scheduler_ticks(self):
+        from app.domain import ScheduleDefinition
+
+        await self.context.workflow_repo.save(self.workflow.model_copy(update={"concurrency_limit": 1}))
+        slot = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+        for name, cron, metadata in [
+            ("combined", "0 7,20 * * *", {"schedule_owner_actor": "owner"}),
+            ("legacy", "0 20 * * *", {}),
+        ]:
+            await self.context.schedule_repo.create(ScheduleDefinition(
+                id=name, name=name, workflow_id=self.workflow.id, trigger_type="cron",
+                timezone="Asia/Singapore", cron=cron, next_fire_at=slot, metadata=metadata,
+            ))
+
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def hold_first(_execution_id):
+            if not started.is_set():
+                started.set()
+                await release.wait()
+
+        self.context.scheduler.execution_starter = hold_first
+        with patch("app.scheduler.scheduler.utc_now", return_value=slot + timedelta(seconds=2)):
+            first = asyncio.create_task(self.context.scheduler.run_due_schedules())
+            try:
+                await asyncio.wait_for(started.wait(), timeout=2)
+                second = await self.context.scheduler.run_due_schedules()
+            finally:
+                release.set()
+                launched = await first
+            self.assertEqual(len(launched + second), 1)
+            self.assertEqual(await self.context.scheduler.run_due_schedules(), [])
+        combined = await self.context.schedule_repo.get("combined")
+        legacy = await self.context.schedule_repo.get("legacy")
+        self.assertEqual(combined.next_fire_at, slot + timedelta(hours=11))
+        self.assertEqual(legacy.next_fire_at, slot + timedelta(days=1))
+        self.assertIsNone(legacy.last_fire_at)
+        self.assertNotIn("last_execution_id", legacy.metadata)
+        self.assertEqual(combined.metadata["schedule_owner_actor"], "owner")
+
+    async def test_single_run_workflow_defers_a_different_timer_while_scheduled_run_is_active(self):
+        from app.domain import ScheduleDefinition
+
+        await self.context.workflow_repo.save(self.workflow.model_copy(update={"concurrency_limit": 1}))
+        slot = utc_now() - timedelta(seconds=1)
+        timer = await self.context.schedule_repo.create(ScheduleDefinition(
+            name="Later", workflow_id=self.workflow.id, trigger_type="cron",
+            cron="0 20 * * *", next_fire_at=slot,
+        ))
+        active = Execution(
+            workflow_id=self.workflow.id, runtime_adapter_id="native", status=ExecutionStatus.RUNNING,
+            trigger_type="schedule", metadata={"trigger": {"schedule_id": "earlier"}},
+        )
+        await self.context.execution_store.save_execution(active)
+        self.assertEqual(await self.context.scheduler.run_due_schedules(), [])
+        self.assertEqual((await self.context.schedule_repo.get(timer.id)).next_fire_at, slot)
+        active.status = ExecutionStatus.COMPLETED
+        await self.context.execution_store.save_execution(active)
+        self.assertEqual(len(await self.context.scheduler.run_due_schedules()), 1)
+
+    async def test_paused_goal_does_not_hold_an_unrelated_due_timer(self):
+        from app.domain import ScheduleDefinition
+
+        await self.context.workflow_repo.save(self.workflow.model_copy(update={"concurrency_limit": 1}))
+        goal = await self.context.goal_repo.create(GoalDefinition(
+            id="pending", objective="Hold this task", status=GoalStatus.PAUSED))
+        slot = utc_now() - timedelta(seconds=1)
+        for name, metadata in [
+            ("paused", {"goal": {"mode": "continue", "goal_id": goal.id}}), ("other", {}),
+        ]:
+            await self.context.schedule_repo.create(ScheduleDefinition(
+                id=name, name=name, workflow_id=self.workflow.id, trigger_type="cron",
+                cron="0 20 * * *", next_fire_at=slot, metadata=metadata,
+            ))
+
+        with assert_logs_with_enabled_logger(self, "app.scheduler.scheduler", "ERROR"):
+            results = await self.context.scheduler.run_due_schedules()
+        self.assertEqual([item.schedule.id for item in results], ["other"])
+        self.assertEqual((await self.context.goal_repo.get(goal.id)).execution_ids, [])
+        self.assertEqual((await self.context.schedule_repo.get("paused")).next_fire_at, slot)
+
+    async def test_coincident_goal_and_device_timers_keep_their_own_receipts(self):
+        from app.domain import ScheduleDefinition
+
+        await self.context.workflow_repo.save(self.workflow.model_copy(update={"concurrency_limit": 1}))
+        slot = utc_now() - timedelta(seconds=1)
+        for name, metadata in [
+            ("plain", {}), ("goal", {"goal": {"mode": "create", "objective": "Collect evidence"}}),
+            ("device", {"physical_action": {"device_id": "fixture", "command_type": "status"}}),
+        ]:
+            await self.context.schedule_repo.create(ScheduleDefinition(
+                id=name, name=name, workflow_id=self.workflow.id, trigger_type="cron",
+                cron="0 20 * * *", next_fire_at=slot, metadata=metadata,
+            ))
+
+        results = await self.context.scheduler.run_due_schedules()
+        runs = {r.schedule.id: await self.context.execution_store.get_execution(r.execution_id) for r in results}
+        self.assertEqual(set(runs), {"plain", "goal", "device"})
+        self.assertEqual(len({r.id for r in runs.values()}), 3)
+        self.assertIsNotNone(runs["goal"].goal_id)
+        self.assertEqual(runs["device"].trigger_payload["physical_action"]["device_id"], "fixture")
+        self.assertNotIn("physical_action", runs["plain"].trigger_payload)
+
+    async def test_coincident_crons_keep_distinct_inputs_and_distinct_owners(self):
+        from app.domain import ScheduleDefinition
+
+        await self.context.workflow_repo.save(self.workflow.model_copy(update={"concurrency_limit": 1}))
+        slot = utc_now() - timedelta(seconds=1)
+        for owner, topic in [("one", "news"), ("one", "sports"), ("two", "news")]:
+            await self.context.schedule_repo.create(ScheduleDefinition(
+                name=topic, workflow_id=self.workflow.id, trigger_type="cron", cron="0 20 * * *",
+                next_fire_at=slot, input_template={"topic": topic}, metadata={"schedule_owner_actor": owner},
+            ))
+        results = await self.context.scheduler.run_due_schedules()
+        self.assertEqual(len(results), 3)
+        self.assertEqual(await self.context.scheduler.run_due_schedules(), [])
+
     async def test_due_schedule_failure_is_logged_and_recorded(self):
         schedule = await self.context.scheduler.create_schedule(
             self.context.schedule_repo.model_cls.model_validate(
@@ -748,6 +865,28 @@ class SchedulerRouteTests(unittest.TestCase):
                 UserDefinition(id="user-schedules", email="schedules@example.com", display_name="Schedules User")
             )
         )
+
+    def test_cron_edit_reschedules_the_next_run_returned_by_the_list(self):
+        now = datetime(2026, 5, 14, 22, 30, tzinfo=timezone.utc)
+        with patch("app.scheduler.scheduler.utc_now", return_value=now):
+            created = self.client.post("/schedules", json={
+                "id": "morning", "name": "Morning", "workflow_id": "workflow-schedule",
+                "trigger_type": "cron", "trigger_config": {"cron": "0 7 * * *"},
+                "timezone": "Asia/Singapore",
+            })
+            self.assertEqual(created.status_code, 200)
+            self.assertEqual(datetime.fromisoformat(created.json()["next_fire_at"]),
+                             datetime(2026, 5, 14, 23, 0, tzinfo=timezone.utc))
+
+            edited = self.client.patch("/schedules/morning", json={
+                "trigger_type": "cron", "trigger_config": {"cron": "30 8 * * *"},
+            })
+            self.assertEqual(edited.status_code, 200)
+            expected = datetime(2026, 5, 15, 0, 30, tzinfo=timezone.utc)
+            self.assertEqual(datetime.fromisoformat(edited.json()["next_fire_at"]), expected)
+            [saved] = self.client.get("/schedules").json()["items"]
+            self.assertEqual(saved["trigger_config"]["cron"], "30 8 * * *")
+            self.assertEqual(datetime.fromisoformat(saved["next_fire_at"]), expected)
 
     def test_schedule_routes(self):
         payload = {

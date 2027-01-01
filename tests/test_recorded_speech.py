@@ -393,7 +393,10 @@ class RecordedSpeechTests(unittest.TestCase):
             for other in (None, RecordingTranscript(candidate.text, "en", "test", -0.49),
                           RecordingTranscript(candidate.text.replace("train", "hotel"), "en", "test", -0.2)):
                 independent.return_value = other
-                self.assertIs(recognize(), original)
+                disputed = recognize()
+                self.assertTrue(disputed.uncertain_addressee)
+                self.assertEqual(disputed.text, original.text)
+                self.assertFalse(disputed.recovered_address)
             independent.reset_mock()
             subtract.side_effect = lambda audio, ref, **kw: audio
             self.assertIs(recognize(), original)
@@ -437,7 +440,8 @@ class RecordedSpeechTests(unittest.TestCase):
                                                   "Blue Jay", {"hotwords": "Blue Jay."})
                 self.assertEqual(heard.recovered_address, result is candidate)
                 if result is not candidate:
-                    self.assertIs(heard, original)
+                    self.assertTrue(heard.uncertain_addressee)
+                    self.assertEqual(heard.text, original.text)
             self.assertEqual(secondary.call_count, 3)
             cores.return_value = 8
             self.assertIsNone(speech.begin_address_recheck(clip, "en"))
@@ -448,6 +452,61 @@ class RecordedSpeechTests(unittest.TestCase):
                 self.assertIsNone(speech.begin_address_recheck(clip, "en"))
             self.assertTrue(speech._ADDRESS_SLOT.acquire(blocking=False))
             speech._ADDRESS_SLOT.release()
+
+    def test_one_address_check_can_share_a_cold_load_without_queuing_other_audio(self):
+        from app.services import recorded_speech as speech
+
+        started, resume = Event(), Event()
+        model = object()
+
+        def initialize(*args, **kwargs):
+            started.set()
+            self.assertTrue(resume.wait(5))
+            return model
+
+        _load_transcription_model.cache_clear()
+        self.addCleanup(_load_transcription_model.cache_clear)
+        constructor = Mock(side_effect=initialize)
+        with (TemporaryDirectory() as directory, patch.dict(speech.os.environ, {"OMP_NUM_THREADS": "4"}),
+              patch.object(speech, "_available_cpus", return_value=16),
+              patch.object(speech, "get_settings", return_value=SimpleNamespace(
+                  agency_local_transcription_model_dir=".", agency_local_transcription_recheck_dir=directory)),
+              patch.dict(sys.modules, {"faster_whisper": SimpleNamespace(WhisperModel=constructor)}),
+              patch.object(speech, "_transcribe_local") as decode, ThreadPoolExecutor(max_workers=1) as pool):
+            (Path(directory) / "tokenizer.json").touch()
+            startup = pool.submit(speech.recheck_address_audio)
+            try:
+                self.assertTrue(started.wait(2))
+                first = speech.begin_address_recheck(b"first", "en")
+                self.assertIsNotNone(first)
+                self.assertIsNone(speech.begin_address_recheck(b"second", "en"))
+                self.assertIsNone(speech.recheck_address_audio(b"third"))
+                decode.assert_not_called()
+            finally:
+                resume.set()
+            startup.result(timeout=3)
+            self.assertIs(first.result(timeout=3), decode.return_value)
+            constructor.assert_called_once()
+            decode.assert_called_once_with(b"first", Path(directory), language="en", beam_size=5,
+                                           hotwords=None, model=model)
+
+    def test_startup_deadline_releases_the_microphone_slot_without_a_second_load(self):
+        from app.services import recorded_speech as speech
+
+        with (TemporaryDirectory() as directory,
+              patch.object(speech, "get_settings", return_value=SimpleNamespace(
+                  agency_local_transcription_model_dir=".", agency_local_transcription_recheck_dir=directory)),
+              patch.object(speech, "_ADDRESS_STARTUP_GRACE_SECONDS", 0),
+              patch.object(speech, "_load_transcription_model") as load,
+              patch.object(speech, "_transcribe_local") as decode):
+            (Path(directory) / "tokenizer.json").touch()
+            with speech._ADDRESS_LOAD_LOCK:
+                self.assertIsNone(speech.recheck_address_audio(b"expired"))
+                load.assert_not_called()
+                decode.assert_not_called()
+            self.assertIs(speech.recheck_address_audio(b"next"), decode.return_value)
+            decode.assert_called_once_with(b"next", Path(directory), language=None, beam_size=5,
+                                           hotwords=None, model=load.return_value)
 
     def test_only_the_serial_address_check_uses_extra_threads_on_larger_hosts(self):
         from app.services import recorded_speech as speech
@@ -597,6 +656,34 @@ class RecordedSpeechTests(unittest.TestCase):
                           mono_wav([]), b"not a wav", b"RIFF"):
             self.assertIs(reduce_playback_tail(recording), recording)
 
+    def test_request_with_speech_in_the_first_frame_preserves_the_whole_word(self):
+        from app.api.routes.conversations import core
+
+        samples = [1200, -900] * 1300
+        original = mono_wav(samples)
+        with patch.object(core, "transcribe_recording") as decode:
+            core._transcribe_request(original, language="en", hotwords="Towels")
+        decoded, = decode.call_args.args
+        with wave.open(io.BytesIO(decoded)) as source:
+            self.assertEqual(source.getframerate(), 16000)
+            self.assertEqual(source.readframes(800), bytes(1600))
+            self.assertEqual(source.readframes(3000), struct.pack("<2600h", *samples))
+        self.assertEqual(original, mono_wav(samples))
+        decode.assert_called_once_with(decoded, language="en", hotwords="Towels")
+
+    def test_request_keeps_existing_lead_in_or_unsupported_audio_for_the_regular_decoder(self):
+        from app.api.routes.conversations import core
+
+        samples = [1200, -900] * 1300
+        high_rate = bytearray(mono_wav(samples))
+        struct.pack_into("<I", high_rate, 24, 0x7fffffff)
+        for recording in (mono_wav([10] * 160 + samples), mono_wav([0] * 2400),
+                          mono_wav(samples[:20]), b"RIFF", b"other codec", bytes(high_rate),
+                          mono_wav(samples)[:-8]):
+            with self.subTest(length=len(recording)), patch.object(core, "transcribe_recording") as decode:
+                core._transcribe_request(recording, language=None)
+                decode.assert_called_once_with(recording, language=None)
+
     def test_live_overlap_lead_in_preserves_samples_and_existing_quiet(self):
         samples = [900, -720] * 900
         original = mono_wav(samples)
@@ -662,6 +749,37 @@ class RecordedSpeechTests(unittest.TestCase):
 
         asyncio.run(trial())
 
+    def test_bundled_renderer_keeps_line_order_and_same_samples_for_file_and_stream(self):
+        from app.services.piper_renderer import render
+
+        voice = Mock()
+        voice.config.sample_rate = 22050
+        voice.synthesize.side_effect = lambda text, config: [
+            SimpleNamespace(audio_int16_bytes=struct.pack("<h", ord(char))) for char in text]
+        raw, wav = io.BytesIO(), io.BytesIO()
+        for output, streaming in [(raw, True), (wav, False)]:
+            render(voice, None, [" abc ", "", "d"], output, raw=streaming)
+        self.assertEqual(raw.getvalue(), struct.pack("<hhhh", 97, 98, 99, 100))
+        wav.seek(0)
+        with wave.open(wav, "rb") as audio:
+            self.assertEqual(audio.getparams()[:3], (1, 2, 22050))
+            self.assertEqual(audio.readframes(4), raw.getvalue())
+
+    def test_bundled_voice_runs_isolated_renderer_when_venv_is_available(self):
+        with TemporaryDirectory() as folder:
+            model = Path(folder) / "voice.onnx"
+            model.touch()
+            Path(f"{model}.json").write_text('{"audio":{"sample_rate":22050}}', encoding="utf8")
+            settings = SimpleNamespace(agency_local_piper_model=str(model), agency_local_piper_executable="piper")
+            with (patch("app.services.piper_speech.get_settings", return_value=settings),
+                  patch("app.services.piper_speech.shutil.which", return_value="/opt/piper/bin/piper"),
+                  patch("app.services.piper_speech.os.access", return_value=True)):
+                voice = configured_piper_voice()
+            self.assertEqual(voice.command[:3], ("/opt/piper/bin/python", "-I", "-B"))
+            self.assertTrue(Path(voice.command[3]).is_file())
+            self.assertEqual(Path(voice.command[3]).name, "piper_renderer.py")
+            self.assertEqual(voice.command[4:], ("--model", str(model)))
+
     def test_bundled_piper_uses_stable_noise_settings_without_changing_custom_commands(self):
         with TemporaryDirectory() as folder:
             model = Path(folder) / "example.onnx"
@@ -672,6 +790,7 @@ class RecordedSpeechTests(unittest.TestCase):
             with (
                 patch("app.services.piper_speech.get_settings", return_value=settings),
                 patch("app.services.piper_speech.shutil.which", side_effect=["/opt/piper/bin/piper"] * 3 + ["/custom/piper"]),
+                patch("app.services.piper_speech.os.access", return_value=False),
             ):
                 voice = configured_piper_voice()
                 self.assertTrue(voice.english)
@@ -685,6 +804,45 @@ class RecordedSpeechTests(unittest.TestCase):
                 del config["language"]
                 Path(f"{model}.json").write_text(json.dumps(config), encoding="utf-8")
                 self.assertEqual(configured_piper_voice(), PiperReplyVoice(("/custom/piper", "--model", str(model)), 22050))
+
+    def test_english_piper_speaks_zoned_times_without_changing_literals(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        stamp = "2026-12-30T12:00:00+00:00"
+        for text, expected in (
+            (f"Starts at `{stamp}`.", "Starts at December 30, 2026 at 12:00 PM UTC."),
+            ("2024-02-29T00:06:00Z", "February 29, 2024 at 12:06 AM UTC"),
+            ("2027-03-05T15:07:08+05:30", "March 5, 2027 at 3:07 PM and 8 seconds UTC plus 5 hours and 30 minutes"),
+            ("2025-01-01T08:15:01-01:00", "January 1, 2025 at 8:15 AM and 1 second UTC minus 1 hour"),
+        ):
+            self.assertEqual(piper_reply_text(text, pace_english=True), expected)
+            self.assertEqual(piper_reply_text(text, pace_english=False), speakable_reply(text))
+        for literal in ("2025-02-29T12:00:00Z", "2026-12-30T12:00:00", "2026-12-30T12:00:00-00:00",
+                        f"trace-{stamp}", f"https://example.org/{stamp}", f"`echo {stamp}`",
+                        f"```\n{stamp}\n```"):
+            self.assertEqual(piper_reply_text(literal, pace_english=True), speakable_reply(literal))
+
+    def test_english_piper_distinguishes_precise_clock_times_with_and_without_dates(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        for text, expected in (
+            ("At `12:00:00.000100Z` and 12:00:00.000200Z.",
+             "At 12:00 PM and 100 microseconds UTC and 12:00 PM and 200 microseconds UTC."),
+            ("Ended at 12:01:00Z.", "Ended at 12:01 PM UTC."),
+            ("2026-12-31T01:02:03.5+08:00",
+             "December 31, 2026 at 1:02 AM and 3 seconds and 500 milliseconds UTC plus 8 hours"),
+            ("00:00:00.001Z", "12:00 AM and 1 millisecond UTC"),
+            ("02:03:00.000001-03:00", "2:03 AM and 1 microsecond UTC minus 3 hours"),
+            ("16:30:00.000000Z", "4:30 PM UTC"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(piper_reply_text(text, pace_english=True), expected)
+                self.assertEqual(piper_reply_text(text, pace_english=False), speakable_reply(text))
+
+        for literal in ("12:01:00", "12:01:00-00:00", "25:00:00Z", "12:61:00Z",
+                        "12:00:00.1234567Z", "trace-12:00:00Z", "12:00:00Z.log",
+                        "`echo 12:00:00.000100Z`", "https://example.org/12:00:00Z"):
+            self.assertEqual(piper_reply_text(literal, pace_english=True), speakable_reply(literal))
 
     def test_english_piper_finishes_an_isolated_integer_without_changing_other_replies(self):
         from app.services.recorded_speech import piper_reply_text
@@ -706,6 +864,51 @@ class RecordedSpeechTests(unittest.TestCase):
                        "Choose River Park or Amber Court.",
                        "The file is `River Park.txt`.", "Run `cd River Park`."):
             self.assertEqual(piper_reply_text(phrase, pace_english=True), speakable_reply(phrase))
+
+    def test_piper_paces_inline_measurements_only_in_english_reply_prose(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        for text, expected in (
+            ("**East Wing**: 7.5 hours, North: 0 hours.", "For East Wing, 7.5 hours. For North, 0 hours."),
+            ("Farm: 48kg, Mill: 72kg", "For Farm, 48 kg. For Mill, 72 kg."),
+            ("North: 2 tiles, East: 8 tiles, South: 12 tiles", "For North, 2 tiles. For East, 8 tiles. For South, 12 tiles."),
+        ):
+            self.assertEqual(piper_reply_text(text, pace_english=True), expected)
+            self.assertEqual(piper_reply_text(text, pace_english=False), speakable_reply(text))
+        for text in ("Name: 8 kg, note: omit", "A: 7 kg, B: 5 units remaining", "A: 5kg, B: 4km",
+                     "Version: 2.4, patch: 1.5", "A: 08:30, B: 09:15", "A: 08Z, B: 19Z",
+                     "Blue: 1st, Red: 21st", "Lane: 04b, Track: 02b",
+                     "[East](#x): 8 kg, West: 0 kg", "East: `8 kg`, West: 9 kg", "East: 8 kg, West: 9 kg?"):
+            self.assertEqual(piper_reply_text(text, pace_english=True), speakable_reply(text))
+
+    def test_english_piper_separates_names_and_plain_measurements_in_lists(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        text = "- **Upper Ridge**: 61 grams\n- West: **6.4 kg**\n- South: 0 g."
+        self.assertEqual(piper_reply_text(text, pace_english=True),
+                         "For Upper Ridge, 61 grams. For West, 6.4 kg. For South, 0 g.")
+        self.assertEqual(piper_reply_text(text, pace_english=False), speakable_reply(text))
+        for literal in ("East: 15 boxes", "- Path: `7 files`", "- [East](#x): 7 kg",
+                        "- Note: 13 items remain", "- Version: 4.2", "- Meet: 11:30 AM",
+                        "- ID-44: 5 days", "- Name: 4 kg\n  - Rain", "- West — 61 g", "- South – 24 boxes"):
+            self.assertEqual(piper_reply_text(literal, pace_english=True), speakable_reply(literal))
+
+    def test_english_piper_separates_labels_and_results_in_calculation_lists(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        text = "- **East Wing**: 18 + 8 = **26 boxes**\n- West: 9.5 - 1 = 8.5 kg."
+        self.assertEqual(piper_reply_text(text, pace_english=True),
+                         "For East Wing, 18 + 8, equals 26 boxes. For West, 9.5 - 1, equals 8.5 kg.")
+        self.assertEqual(piper_reply_text(text, pace_english=False), speakable_reply(text))
+        result_first = "- **East Wing**: **26 boxes** (18 + 8)\n- West: 8.5 kg (9.5 - 1)."
+        self.assertEqual(piper_reply_text(result_first, pace_english=True),
+                         "For East Wing, 26 boxes, (18 + 8). For West, 8.5 kg, (9.5 - 1).")
+        self.assertEqual(piper_reply_text(result_first, pace_english=False), speakable_reply(result_first))
+        for literal in ("- File: 7 (draft)", "- Total: 3 (2)", "- A: 8 (x + 3)", "- A: `3 (1 + 2)`",
+                        "Example: 2 + 2 = 4", "- Example: `2 + 2 = 4`", "- [Example](#x): 2 + 2 = 4",
+                        "- Example: 2 + 2 = four", "- notes.txt: 2 + 2 = 4", "- Time: 18:00",
+                        "- Example: 2 + 2 = 4\n  - Detail", "- Example: x + 2 = 4", "- 部门: 2 + 2 = 4"):
+            self.assertEqual(piper_reply_text(literal, pace_english=True), speakable_reply(literal))
 
     def test_english_piper_pauses_before_trailing_prose_asides(self):
         from app.services.recorded_speech import piper_reply_text

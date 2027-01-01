@@ -102,6 +102,27 @@ class A2AIntegrationTests(unittest.TestCase):
         self.assertEqual(lookup.status_code, 200)
         self.assertEqual(lookup.json()["metadata"]["trigger"]["created_by"], "user-a2a")
 
+    def test_message_receipt_uses_persisted_sequence_when_store_copies_input(self):
+        import asyncio
+        from app.protocols.a2a.adapter import A2AAdapter
+
+        created = self.client.post("/a2a/tasks", json={"workflowId": self.workflow.id, "input": {}})
+        self.assertEqual(created.status_code, 200)
+        task_id = created.json()["id"]
+        store = self.context.execution_store
+
+        # An adapter cannot rely on storage mutating the caller's event in place.
+        class CopyOnWrite:
+            async def save_event(self, event):
+                return await store.save_event(event.model_copy(deep=True))
+
+        adapter = A2AAdapter(execution_store=CopyOnWrite())
+        first = asyncio.run(adapter.append_message(task_id, {"content": "first"}))
+        second = asyncio.run(adapter.append_message(task_id, {"content": "second"}))
+        stored = {event.id: event.sequence for event in asyncio.run(store.list_events(task_id))}
+        self.assertEqual([first.sequence, second.sequence], [stored[first.id], stored[second.id]])
+        self.assertGreater(second.sequence, first.sequence)
+
     def test_message_exchange_and_artifact_creation(self):
         create = self.client.post("/a2a/tasks", json={"workflowId": "workflow-a2a", "input": {}})
         task_id = create.json()["id"]

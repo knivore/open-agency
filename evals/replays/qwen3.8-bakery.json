@@ -1,0 +1,14 @@
+{
+  "model": "qwen3.8:27b",
+  "case": "bakery",
+  "workflow_key": "wf-617",
+  "rerank": true,
+  "turns": [
+    {
+      "done_reason": "stop",
+      "programs": [
+        "runs = list_executions(workflow_id=\"wf-617\")[\"items\"]\nout = []\nfor run in runs:\n    events = list_execution_events(execution_id=run[\"id\"])[\"items\"]\n    total = 0\n    for e in events:\n        d = e.get(\"payload\") or {}\n        for k, v in d.items():\n            if \"yeast\" in str(k).lower() and isinstance(v, (int, float)):\n                total += v\n    out.append((run[\"id\"], total))\nreturn out\n"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+version,backend,labels,equations,seconds,pcm_sha256,file_pcm_identical,heard,exact
+original,Open-Agency,Pine Birch,25 tiles (17 + 8) / 21 tiles (7 + 14),5.108,8839aad28c4c3d43bc0bd097e115ef91e1451dabf88a39adcde26f9479d34bd9,true,"Hein, 25 tiles 17 plus 8. Burch, 21 tiles 7 plus 14.",false
+original,Open-Agency,Mint Lime,25 tiles (17 + 8) / 21 tiles (7 + 14),5.108,e704c5347c4c7d36f3fdc271a4bb60f2ec81783d9ea859ce7c8071bd79ea8a96,true,Mint 25 tile 17 plus 8 Lime 21 tile 7 plus 14,false
+original,Open-Agency,North South,25 tiles (17 + 8) / 21 tiles (7 + 14),5.364,b42bfd314bf2df6402f54290f5e569ceb2839ccdce60fbbda3eb430ef655b7a4,true,North 25 tiles 17 plus 8 South 21 tiles 7 plus 14,true
+original,Open-Agency,Rain Wind,25 tiles (17 + 8) / 21 tiles (7 + 14),5.271,929253f246986584b33b152bf4622564de62221dc40d19a2be2ccbebd8249130,true,Rain 25 tiles 17 plus 8 Wind 21 tiles 7 plus 14,true
+original,Open-Agency,Oak Reed,25 tiles (17 + 8) / 21 tiles (7 + 14),5.166,70b04aa6b1bac8526f1cc667c655f01f1b897f50a984cbaa40605a9629263754,true,"Oak 25 tiles 17 plus 8, read 21 tiles 7 plus 14.",false
+original,Open-Agency,Fern Ash,27 grams (21 + 6) / 20 grams (12 + 8),4.632,4c669edffa947c66481f10799e8146b2ec5b59958533957b0570f706a8ca9db2,true,Thurn 27 grams 21 plus 6 Ash 20 grams 12 plus 8,false
+original,Open-Agency,Blue Gray,27 grams (21 + 6) / 20 grams (12 + 8),4.644,06057ac35288c2afd6bd6944bda47e9ce86cd29120d390073bb5a47b8525674a,true,Blue 27 grams 21 plus 6 Gray 20 grams 12 plus 8,true
+original,Open-Agency,Spring Fall,27 grams (21 + 6) / 20 grams (12 + 8),4.76,f066739e01b48daa03886c0f1d8aa0dd9531437fa9d367735af12b6a4260b205,true,"spring 27 grams 21 plus 6, fall 20 grams 12 plus 8.",true
+original,Open-Agency,Green Red,18 books (10 + 8) / 17 books (11 + 6),4.47,1c84119e2c145300006eb20913d1efd1326fe4a12f817419de5ee99d09d17574,true,"Green, 18 books 10 plus 8, read 17 books 11 plus 6.",false
+original,Open-Agency,Lake Hill,18 books (10 + 8) / 17 books (11 + 6),4.18,93b210deb54f987dd9cf5db27351e5f7b0e361aac4be566c4fb35b8e5113fb7b,true,"Lake 18 books 10 plus 8, Hills 17 books 11 plus 6",false
+original,Open-Agency,Mars Earth,18 books (10 + 8) / 17 books (11 + 6),4.342,bf1d47f6668c330b41f9d15bbeede47238495c816ba10ef4f032856a02e30081,true,"Mars, 18 books 10 plus 8 Earth, 17 books 11 plus 6",true
+original,Open-Agency,Lion Tiger,18 books (10 + 8) / 17 books (11 + 6),4.377,2167887307cf75b9dc9f84b7da9fd2e371d2785ccb34c83ecc50b0737181c791,true,"Lion, 18 books 10 plus 8, Tigers 17 books 11 plus 6.",false
+paced,Open-Agency,Pine Birch,25 tiles (17 + 8) / 21 tiles (7 + 14),6.211,e0161c8117746deb490fc2803380238674b6f528b14a51c1ccc6bd3a65995bb7,true,"For Pine, 25 tiles, 17 plus 8 For Birch, 21 tiles, 7 plus 14",true
+paced,Open-Agency,Mint Lime,25 tiles (17 + 8) / 21 tiles (7 + 14),6.235,aa0298585cb10316c405fbdccaefb03a0fe7a8fc0100357017d5d79a13db7829,true,"For mint, 25 tiles, 17 plus 8. For lime, 21 tiles, 7 plus 14.",true
+paced,Open-Agency,North South,25 tiles (17 + 8) / 21 tiles (7 + 14),6.258,b1ce956fca14cf72f12966393ff5010ff7a3499623e98c8bf8f2a96c54e100a7,true,"for north, 25 tiles, 17 plus 8, for south, 21 tiles, 7 plus 14.",true
+paced,Open-Agency,Rain Wind,25 tiles (17 + 8) / 21 tiles (7 + 14),6.246,246ae618149a2056076e97014bf5fbe0e425ef97d4e8992343b226fd93cf7cc3,true,"For rain, 25 tiles, 17 plus 8 For wind, 21 tiles, 7 plus 14",true
+paced,Open-Agency,Oak Reed,25 tiles (17 + 8) / 21 tiles (7 + 14),6.107,352629610e69421ee2330e68bce9ad09e914479f395c1b0d39f626beebd7df2c,true,"For Oak, 25 tiles, 17 plus 8. For Reed, 21 tiles, 7 plus 14.",true
+paced,Open-Agency,Fern Ash,27 grams (21 + 6) / 20 grams (12 + 8),5.724,2287dcf2802bd5d74d5d4e71fab34a384423e04232ceeca9395ce560645bf5c9,true,"For fern, 27 grams, 21 plus 6. For ash, 20 grams, 12 plus 8.",true
+paced,Open-Agency,Blue Gray,27 grams (21 + 6) / 20 grams (12 + 8),5.608,98c8afab656fab1472f47ad512e4f3a64597fc5531533e9f5752c06a479e5f25,true,"for blue, 27 grams, 21 plus 6, for gray, 20 grams, 12 plus 8.",true
+paced,Open-Agency,Spring Fall,27 grams (21 + 6) / 20 grams (12 + 8),5.735,ea3b705efef3687d079141a4511a426c61317e5b9c509709421176ed9e6bf4f5,true,"for spring, 27 grams, 21 plus 6, for 4, 20 grams, 12 plus 8.",false
+paced,Open-Agency,Green Red,18 books (10 + 8) / 17 books (11 + 6),5.526,21bdf9b8f5341e822e57232b47fa6cc9fb1d8b91f5929a0e4443aa13a9f61835,true,Full green 18 books 10 plus 8 for read 17 books 11 plus 6,false
+paced,Open-Agency,Lake Hill,18 books (10 + 8) / 17 books (11 + 6),5.538,500bdbd0fe3a72a47e88a8c6b16cd6b5bb0d7d4c0dfe8473fd8088419b3641a1,true,"For Lake, 18 books, 10 plus 8. For Hill, 17 books, 11 plus 6.",true
+paced,Open-Agency,Mars Earth,18 books (10 + 8) / 17 books (11 + 6),5.573,a5fc79a6ee7f37d4aedbd89dc205f85d31a22071ec62fdcd3d28bba07249be05,true,"for Mars, 18 books, 10 plus 8 for Earth, 17 books, 11 plus 6.",true
+paced,Open-Agency,Lion Tiger,18 books (10 + 8) / 17 books (11 + 6),5.689,1ba130d934e673919aad63340022193f8f4badb1d48e8e832b03ba9c6ddac7d4,true,"for Lion, 18 books, 10 plus 8 for Tiger, 17 books, 11 plus 6.",true
+paced,Agency-BE,Pine Birch,25 tiles (17 + 8) / 21 tiles (7 + 14),6.211,e0161c8117746deb490fc2803380238674b6f528b14a51c1ccc6bd3a65995bb7,true,"For Pine, 25 tiles, 17 plus 8 For Birch, 21 tiles, 7 plus 14",true
+paced,Agency-BE,Mint Lime,25 tiles (17 + 8) / 21 tiles (7 + 14),6.235,aa0298585cb10316c405fbdccaefb03a0fe7a8fc0100357017d5d79a13db7829,true,"For mint, 25 tiles, 17 plus 8. For lime, 21 tiles, 7 plus 14.",true
+paced,Agency-BE,North South,25 tiles (17 + 8) / 21 tiles (7 + 14),6.258,b1ce956fca14cf72f12966393ff5010ff7a3499623e98c8bf8f2a96c54e100a7,true,"for north, 25 tiles, 17 plus 8, for south, 21 tiles, 7 plus 14.",true
+paced,Agency-BE,Rain Wind,25 tiles (17 + 8) / 21 tiles (7 + 14),6.246,246ae618149a2056076e97014bf5fbe0e425ef97d4e8992343b226fd93cf7cc3,true,"For rain, 25 tiles, 17 plus 8 For wind, 21 tiles, 7 plus 14",true
+paced,Agency-BE,Oak Reed,25 tiles (17 + 8) / 21 tiles (7 + 14),6.107,352629610e69421ee2330e68bce9ad09e914479f395c1b0d39f626beebd7df2c,true,"For Oak, 25 tiles, 17 plus 8. For Reed, 21 tiles, 7 plus 14.",true
+paced,Agency-BE,Fern Ash,27 grams (21 + 6) / 20 grams (12 + 8),5.724,2287dcf2802bd5d74d5d4e71fab34a384423e04232ceeca9395ce560645bf5c9,true,"For fern, 27 grams, 21 plus 6. For ash, 20 grams, 12 plus 8.",true
+paced,Agency-BE,Blue Gray,27 grams (21 + 6) / 20 grams (12 + 8),5.608,98c8afab656fab1472f47ad512e4f3a64597fc5531533e9f5752c06a479e5f25,true,"for blue, 27 grams, 21 plus 6, for gray, 20 grams, 12 plus 8.",true
+paced,Agency-BE,Spring Fall,27 grams (21 + 6) / 20 grams (12 + 8),5.735,ea3b705efef3687d079141a4511a426c61317e5b9c509709421176ed9e6bf4f5,true,"for spring, 27 grams, 21 plus 6, for 4, 20 grams, 12 plus 8.",false
+paced,Agency-BE,Green Red,18 books (10 + 8) / 17 books (11 + 6),5.526,21bdf9b8f5341e822e57232b47fa6cc9fb1d8b91f5929a0e4443aa13a9f61835,true,Full green 18 books 10 plus 8 for read 17 books 11 plus 6,false
+paced,Agency-BE,Lake Hill,18 books (10 + 8) / 17 books (11 + 6),5.538,500bdbd0fe3a72a47e88a8c6b16cd6b5bb0d7d4c0dfe8473fd8088419b3641a1,true,"For Lake, 18 books, 10 plus 8. For Hill, 17 books, 11 plus 6.",true
+paced,Agency-BE,Mars Earth,18 books (10 + 8) / 17 books (11 + 6),5.573,a5fc79a6ee7f37d4aedbd89dc205f85d31a22071ec62fdcd3d28bba07249be05,true,"for Mars, 18 books, 10 plus 8 for Earth, 17 books, 11 plus 6.",true
+paced,Agency-BE,Lion Tiger,18 books (10 + 8) / 17 books (11 + 6),5.689,1ba130d934e673919aad63340022193f8f4badb1d48e8e832b03ba9c6ddac7d4,true,"for Lion, 18 books, 10 plus 8 for Tiger, 17 books, 11 plus 6.",true

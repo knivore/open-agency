@@ -1423,6 +1423,8 @@ start_background() {
     return 1
   fi
 
+  report_local_inference_host || echo "Host hardware is unavailable. Using backend detection." >&2
+
   # The projector depends on completed backend migrations and a healthy Neo4j.
   # Start it only after the backend health gate so a normal launcher start brings
   # up the full graph stack without racing database initialization.

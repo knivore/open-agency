@@ -1,0 +1,13 @@
+model,case,request,command,stdout,draft,target,answer,status,arithmetic,tokens
+gemma4:26b,supply,How many packages remain after both pickups? Give only the count.,cat counts.txt,"start 71
+pickup 18
+pickup 12",48,41,41,corrected,true,151
+gemma4:26b,waste,"After subtracting rejects, how many usable pieces did both shifts make? Just the number.",Get-Content -LiteralPath counts.txt,"shift A: 45 made, 8 rejected
+shift B: 53 made, 7 rejected",75,83,83,corrected,true,177
+gemma4:26b,two,"I had 118 tickets and used 7, 10 and 7. How many remain? Give just the number.",,,94,94,94,checked,true,148
+qwen3.8:27b,supply,How many packages remain after both pickups? Give only the count.,cat counts.txt,"start 71
+pickup 18
+pickup 12",48,41,41,corrected,true,145
+qwen3.8:27b,waste,"After subtracting rejects, how many usable pieces did both shifts make? Just the number.",Get-Content -LiteralPath counts.txt,"shift A: 45 made, 8 rejected
+shift B: 53 made, 7 rejected",75,83,83,corrected,none,189
+qwen3.8:27b,two,"I had 118 tickets and used 7, 10 and 7. How many remain? Give just the number.",,,94,94,94,checked,true,146

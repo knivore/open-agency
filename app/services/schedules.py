@@ -45,15 +45,17 @@ class ScheduleService:
         current = await self.context.schedule_repo.get(schedule_id)
         if current is None:
             return None
-        merged = {**current.model_dump(mode="json"), **patch}
+        # The scheduler treats a supplied next_fire_at as an explicit override.
+        # Copying the stored timestamp here would suppress cron recalculation.
+        changes = dict(patch)
         if actor:
             owner = current.metadata.get("schedule_owner_actor")
             if owner != actor:
                 raise ValueError("Schedule belongs to another owner or has no verified owner")
             metadata = dict(current.metadata)
-            metadata.update(merged.get("metadata") or {})
-            merged["metadata"] = await self._owned_goal_metadata(metadata, actor=actor)
-        return await self.context.scheduler.patch_schedule(schedule_id, merged)
+            metadata.update(changes.get("metadata") or {})
+            changes["metadata"] = await self._owned_goal_metadata(metadata, actor=actor)
+        return await self.context.scheduler.patch_schedule(schedule_id, changes)
 
     @staticmethod
     def _visible_to_actor(schedule: ScheduleDefinition, actor: str | None) -> bool:

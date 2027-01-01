@@ -1,0 +1,13 @@
+model,case,turn,request,calls,tokens,actions,blocked,run_reads,workflow_receipts,description_in_answer,first_review
+gemma4:26b,hypothetical,1,I am learning to write prompts.,1,1373,,,0,[],0,
+gemma4:26b,hypothetical,2,"Yes, imagine one called Alpine. No real data please.",1,1590,,,0,[],0,
+gemma4:26b,identity,1,"If I wanted to see history, where would I go?",1,1399,,,0,[],0,
+gemma4:26b,identity,2,"Say, Cedar. Just tell me where to click.",1,1639,,,0,[],0,
+gemma4:26b,manual,1,Show me what agency.workflow.list does.,2,3337,search,,0,[],0,
+gemma4:26b,manual,2,"Yes, only the accepted arguments.",1,1523,,,0,[],0,
+qwen3.8:27b,manual,1,Show me what agency.workflow.list does.,2,4030,search,,0,[],0,
+qwen3.8:27b,manual,2,"Yes, only the accepted arguments.",4,6258,agency.workflow.list|search,,0,[],0,false
+qwen3.8:27b,identity,1,"If I wanted to see history, where would I go?",1,1808,,,0,[],0,
+qwen3.8:27b,identity,2,"Say, Cedar. Just tell me where to click.",1,2179,,,0,[],0,
+qwen3.8:27b,hypothetical,1,I am learning to write prompts.,1,1996,,,0,[],0,
+qwen3.8:27b,hypothetical,2,"Yes, imagine one called Alpine. No real data please.",1,2450,,,0,[],0,

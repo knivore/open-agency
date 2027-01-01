@@ -215,8 +215,10 @@ class MainAgentPolicyService:
         User policy can only narrow visibility. Keeping this check after agent resolution
         prevents routing from turning user metadata into a capability-expansion mechanism.
         """
-        if not self.tool_is_visible(tool):
-            return False
+        return self.tool_is_visible(tool) and self.tool_allows_user(tool, user_id)
+
+    def tool_allows_user(self, tool: ToolDefinition, user_id: str | None) -> bool:
+        """Check user restrictions independently of which agent holds the grant."""
         metadata = self._tool_metadata(tool)
         allowed = self._metadata_string_set(metadata, "allowed_user_ids")
         if allowed and user_id not in allowed:

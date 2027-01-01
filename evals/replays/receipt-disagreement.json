@@ -1,0 +1,12 @@
+{
+  "question": "In the reception workflow, which run welcome the most visitors, add up the visitors from all the events for each run, return only the winning run ID in total.",
+  "responses": [
+    {"calls":[{"action":"call","tool_id":"agency.workflow.list","arguments":{"name":"Reception"}}]},
+    {"content":{"perform":true}},
+    {"content":{"scope":"find","execution_ids":[]}},
+    {"calls":[{"action":"call","tool_id":"agency.execution.list","arguments":{"workflow_id":"wf-617","limit":200}}]},
+    {"calls":[{"action":"call","tool_id":"agency.execution.events","arguments":{"execution_id":"dawn"}},{"action":"call","tool_id":"agency.execution.events","arguments":{"execution_id":"noon"}},{"action":"call","tool_id":"agency.execution.events","arguments":{"execution_id":"dusk"}}]},
+    {"content":"dawn"},
+    {"content":{"independent_calculation":"0 + 5 > 4 + 0","correction":"dusk"}}
+  ]
+}

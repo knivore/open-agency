@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,9 +42,14 @@ def configured_piper_voice() -> PiperReplyVoice | None:
     except (OSError, TypeError, KeyError, ValueError):
         logger.warning("The configured local Piper voice is unavailable. Using system speech.")
         return None
-    # The bundled CLI supports both switches. Re-render the same samples for
-    # PCM and WAV without retaining private audio or changing custom runners.
-    options = ("--noise-scale", "0", "--noise-w-scale", "0") if revision is not None else ()
+    command = (executable,)
+    if revision is not None:
+        python = "/opt/piper/bin/python"
+        renderer = Path(__file__).with_name("piper_renderer.py")
+        if os.access(python, os.X_OK) and renderer.is_file():
+            command = (python, "-I", "-B", str(renderer))
+        else:
+            command = (executable, "--noise-scale", "0", "--noise-w-scale", "0")
     language = config.get("language")
     english = isinstance(language, dict) and language.get("family") == "en"
-    return PiperReplyVoice((executable, *options, "--model", str(model)), rate, english, revision)
+    return PiperReplyVoice((*command, "--model", str(model)), rate, english, revision)

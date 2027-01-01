@@ -1,0 +1,11 @@
+model,case,condition,all_events,events,model_programs,reports,displayed,chars_saved,later_reads,blocked,calls,tokens,review,answer
+gemma4:26b,bakery,voluntary matched skill,1,8,2,2,2,70,0,0,9,13635,corrected,"sun: 61 grams, snow: 64 grams"
+gemma4:26b,library,voluntary matched skill,1,6,1,1,1,16,0,0,8,10398,corrected,"amber, 18"
+gemma4:26b,studio,supplied pages,1,6,0,1,1,171,0,0,4,3140,corrected,"No, an exact total cannot be given because the print count for run 'gold', event 2 is missing."
+gemma4:26b,depot,supplied pages,1,6,0,1,0,0,0,0,4,3481,corrected,"alder, 17"
+gemma4:26b,reception,supplied pages,1,6,0,1,1,163,0,0,4,3095,corrected,"dusk, 5"
+qwen3.8:27b,bakery,voluntary matched skill,1,8,2,2,2,70,0,0,8,12882,corrected,"sun: 61g, snow: 64g"
+qwen3.8:27b,library,voluntary matched skill,1,6,1,1,1,16,0,0,7,10390,corrected,"amber, 18"
+qwen3.8:27b,studio,supplied pages,1,6,0,1,1,171,0,0,4,3708,corrected,"Cannot provide exact total; 17 known prints, missing gold run event 2."
+qwen3.8:27b,depot,supplied pages,1,6,0,1,0,0,0,0,4,3885,corrected,"alder, 17"
+qwen3.8:27b,reception,supplied pages,1,6,0,1,1,163,0,0,4,3476,corrected,dusk 5

@@ -522,7 +522,7 @@ async function commit() {
         turns.set(accepted.origin, accepted);
         if (stoppedId && reply) {
           accepted.done = true;
-          accepted.reply = reply.plain_text;
+          accepted.reply = replyCaption(reply);
           accepted.replyId = reply.id;
           setSpelling(accepted, reply);
         }
@@ -631,6 +631,10 @@ function markStopped(current) {
   current.replyId = null;
 }
 
+function replyCaption(message) {
+  return message.metadata?.output_truncated === true ? 'Reply incomplete. ' + message.plain_text : message.plain_text;
+}
+
 function applyTurnMessage(current, message) {
   current.cursor = message.id;
   const reviewId = message.approval_request_id;
@@ -666,7 +670,7 @@ function applyTurnMessage(current, message) {
   }
   if (message.message_type === 'execution_completed' ||
       (message.message_type === 'assistant_text' && !message.metadata.turn_handoff)) {
-    current.reply = message.plain_text;
+    current.reply = replyCaption(message);
     current.replyId = message.id;
     setSpelling(current, message);
     current.done = true;

@@ -46,9 +46,14 @@ def _board_counts(summary: object) -> list[str]:
     return counts[:2]
 
 
+def asks_for_page_overview(text: str) -> bool:
+    """Only a standalone overview makes the current view the subject of the request."""
+    return _OVERVIEW.fullmatch(text.strip().replace("’", "'")) is not None
+
+
 def page_opening(text: str, page: dict) -> str | None:
     view = page.get("view")
-    if not isinstance(view, dict) or not view or not _OVERVIEW.fullmatch(text.strip().replace("’", "'")):
+    if not isinstance(view, dict) or not view or not asks_for_page_overview(text):
         return None
     if view.get("dialog"):
         name = _label(view["dialog"])

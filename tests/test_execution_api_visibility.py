@@ -172,6 +172,26 @@ class ExecutionApiVisibilityTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.client.close()
 
+    def test_detail_only_includes_linked_records_visible_to_the_caller(self):
+        context = create_test_api_context()
+        app = FastAPI()
+        app.include_router(create_executions_router(context))
+        for owner in ("reader", "other"):
+            asyncio.run(context.user_repo.create(UserDefinition(id=owner, email=f"{owner}@example.test", roles=[])))
+        for key, owner, link in (("source", "other", None), ("mine", "reader", "source"),
+                                 ("next", "other", "mine"), ("own-retry", "reader", "mine")):
+            asyncio.run(context.execution_store.save_execution(Execution(
+                id=key, workflow_id="workflow", runtime_adapter_id="native", created_by=owner,
+                replacement_of_execution_id=link, metadata={"note": f"{owner}-only"})))
+        with TestClient(app, headers={"x-agency-user-id": "reader", "x-agency-user-email": "reader@example.test"}) as client:
+            self.assertEqual(client.get("/executions/next").status_code, 404)
+            response = client.get("/executions/mine")
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("other-only", response.text)
+            links = response.json()["replacement"]
+            self.assertIsNone(links["replaces_execution"])
+            self.assertEqual([item["id"] for item in links["replaced_by_executions"]], ["own-retry"])
+
     def test_get_execution_includes_runtime_and_replacement_visibility(self):
         response = self.client.get("/executions/execution-current")
 

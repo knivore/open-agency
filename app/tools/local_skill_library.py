@@ -34,6 +34,13 @@ def _catalog() -> dict:
     return json.loads(manifest)["skills"] if manifest else {}
 
 
+def local_skill_catalog(grants: Container[str]) -> dict[str, str]:
+    """List pinned metadata only. Each body is still verified on use."""
+    if "agency.command.run" not in grants:
+        return {}
+    return {name: entry["description"] for name, entry in _catalog().items()}
+
+
 def local_skill(name: str, grants: Container[str]) -> BundledSkill | None:
     if "agency.command.run" not in grants or not (entry := _catalog().get(name)):
         return None

@@ -17,6 +17,7 @@ from app.db.session import get_async_engine, get_session_maker, reset_session_st
 from app.domain import (
     AgentDefinition,
     FrameworkHints,
+    MainAgentProfile,
     MemorySettings,
     ModelProfileDefinition,
     ScheduleDefinition,
@@ -166,6 +167,31 @@ class StorageMigrationIntegrationTests(unittest.IsolatedAsyncioTestCase):
             default_runtime_adapter_id="native",
             versioning=VersionDefinition(revision=1, is_published=True),
         )
+
+    async def test_assigned_workflow_cannot_be_deleted_through_sql_repository(self) -> None:
+        workflow = self._workflow_definition(self._tool_definition())
+        await self.context.workflow_repo.create(workflow)
+        await self.context.main_agent_profile_repo.create(MainAgentProfile(
+            id="main", name="Main", agent_id=workflow.agent_definitions[0].id,
+            default_workflow_id=workflow.id, enabled=False,
+        ))
+        self.assertFalse(await self.context.workflow_repo.soft_delete(workflow.id))
+        self.assertIsNotNone(await self.context.workflow_repo.get(workflow.id))
+        copy = workflow.model_copy(update={"id": "other"})
+        await self.context.workflow_repo.create(copy)
+        self.assertTrue(await self.context.workflow_repo.soft_delete(copy.id))
+
+    async def test_monitor_and_workflow_use_same_primary_profile_as_chat(self) -> None:
+        from app.services.workflows import WorkflowService
+        from app.services.main_agent_workflow_monitor import MainAgentWorkflowMonitorService
+
+        # SQL returns alphabetical order, whereas setup selects the oldest enabled profile.
+        for key in ("Z", "A"):
+            await self.context.main_agent_profile_repo.create(MainAgentProfile(
+                id=key, name=key, agent_id="agent", default_workflow_id=key,
+            ))
+        self.assertEqual(await WorkflowService(self.context).main_agent_workflow_assignments(), ("Z", {"Z", "A"}))
+        self.assertEqual(await MainAgentWorkflowMonitorService(self.context)._self_monitor_workflow_id(), "Z")
 
     async def test_api_creates_and_reads_records_from_database_backed_repositories(self) -> None:
         workflow = WorkflowDefinition(
@@ -321,6 +347,35 @@ class StorageMigrationIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(execution.workflow_id, workflow.id)
         self.assertEqual(execution.metadata["trigger"]["schedule_id"], schedule.id)
         self.assertIn(execution.id, {item.id for item in executions_for_workflow})
+
+    async def test_database_coincident_crons_dispatch_only_once_across_workers(self) -> None:
+        import asyncio
+        from datetime import timedelta
+        from app.core.time import ensure_utc
+        from app.scheduler.scheduler import WorkflowScheduler
+
+        workflow = WorkflowDefinition(id="news", name="News", entrypoint="manual",
+                                      default_runtime_adapter_id="native", concurrency_limit=1)
+        await self.context.workflow_repo.create(workflow)
+        slot = utc_now().replace(second=0, microsecond=0) - timedelta(minutes=1)
+        for name, cron in [("morning-evening", "0 7,20 * * *"), ("evening", "0 20 * * *")]:
+            await self.context.schedule_repo.create(ScheduleDefinition(
+                id=name, name=name, workflow_id=workflow.id, trigger_type="cron",
+                cron=cron, timezone="Asia/Singapore", next_fire_at=slot,
+            ))
+        other = WorkflowScheduler(
+            schedule_repo=type(self.context.schedule_repo)(self.session_factory),
+            runtime_registry=self.context.scheduler.runtime_registry,
+            execution_store=self.context.execution_store, execution_starter=AsyncMock(),
+        )
+        first, second = await asyncio.gather(
+            self.context.scheduler.run_due_schedules(), other.run_due_schedules(),
+        )
+        self.assertEqual(len(first + second), 1)
+        self.assertEqual(await other.run_due_schedules(), [])
+        timers = await self.context.schedule_repo.list()
+        self.assertTrue(all(ensure_utc(timer.next_fire_at) > slot for timer in timers))
+        self.assertEqual(sum(timer.last_fire_at is not None for timer in timers), 1)
 
     async def test_database_schedule_fire_claim_blocks_duplicate_claims(self) -> None:
         workflow = WorkflowDefinition(

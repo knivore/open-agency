@@ -15,6 +15,19 @@ Starting a workflow answers 202 with `execution_id`, a `status_url` and a `resul
 
 Treat `failed` and `cancelled` as final and read `error` rather than retrying blindly. Access is limited to the run's creator, an admin, or an owner of the workflow; anyone else gets 404, the same as for a missing run.
 
+## Check related runs
+
+The run detail API and the Main Agent check each linked record with the
+caller's existing execution permissions. A person who created one run may
+see fewer records than the workflow owner. A missing linked record can mean
+that it is outside the caller's access. Compare visible trigger and replacement
+details before deciding whether to retry. Reading a record does not launch work.
+
+When the assistant lists runs, its limit applies to runs the caller can read
+that match all requested filters. The count describes the returned page.
+An empty result leaves other launches unverified. The [run evidence guide](agent-harness.md)
+explains how the same results reach the assistant on replay.
+
 ## Inspect and close a run's browser
 
 When a run drives a browser, the page may be signed in to private sites. For that reason these routes are stricter than other run routes: only the run's creator or an admin may use them (404 otherwise), and workflow collaborators do not inherit access. Responses are not cached.

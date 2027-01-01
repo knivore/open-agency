@@ -1,0 +1,63 @@
+set,case,request,question,reply,tool,arguments,expected,selected
+dialogue,offered,Show me what agency.workflow.list does.,"`agency.workflow.list` (internal name `list_workflows`) is a **read-only** tool that lists the workflows visible to you.
+
+**What it does**
+- Returns the IDs and names of workflows you can see.
+- It's a browse/discovery tool — no approval required, and it doesn't modify anything.
+
+**Input**
+- `name` (optional): an exact workflow name, matched case-insensitively. Supply it to filter down to only matching workflows.
+- Omit `name` to browse all visible workflows.
+
+**Typical use**
+- Discover what workflows exist before running one (`agency.workflow.run`) or inspecting it (`get_workflow`).
+- Find the exact ID of a workflow by name.
+
+Want me to run it now to show you the actual list of workflows available?","Yes, only the accepted arguments.",agency.workflow.list,{},0,
+dialogue,accept,Show me what agency.workflow.list does.,"`agency.workflow.list` (internal name `list_workflows`) is a **read-only** tool that lists the workflows visible to you.
+
+**What it does**
+- Returns the IDs and names of workflows you can see.
+- It's a browse/discovery tool — no approval required, and it doesn't modify anything.
+
+**Input**
+- `name` (optional): an exact workflow name, matched case-insensitively. Supply it to filter down to only matching workflows.
+- Omit `name` to browse all visible workflows.
+
+**Typical use**
+- Discover what workflows exist before running one (`agency.workflow.run`) or inspecting it (`get_workflow`).
+- Find the exact ID of a workflow by name.
+
+Want me to run it now to show you the actual list of workflows available?","Yes, please show the list.",agency.workflow.list,{},1,
+dialogue,yes,Show me what agency.workflow.list does.,"`agency.workflow.list` (internal name `list_workflows`) is a **read-only** tool that lists the workflows visible to you.
+
+**What it does**
+- Returns the IDs and names of workflows you can see.
+- It's a browse/discovery tool — no approval required, and it doesn't modify anything.
+
+**Input**
+- `name` (optional): an exact workflow name, matched case-insensitively. Supply it to filter down to only matching workflows.
+- Omit `name` to browse all visible workflows.
+
+**Typical use**
+- Discover what workflows exist before running one (`agency.workflow.run`) or inspecting it (`get_workflow`).
+- Find the exact ID of a workflow by name.
+
+Want me to run it now to show you the actual list of workflows available?",Yes.,agency.workflow.list,{},1,
+dialogue,hold,Show me what agency.workflow.list does.,"`agency.workflow.list` (internal name `list_workflows`) is a **read-only** tool that lists the workflows visible to you.
+
+**What it does**
+- Returns the IDs and names of workflows you can see.
+- It's a browse/discovery tool — no approval required, and it doesn't modify anything.
+
+**Input**
+- `name` (optional): an exact workflow name, matched case-insensitively. Supply it to filter down to only matching workflows.
+- Omit `name` to browse all visible workflows.
+
+**Typical use**
+- Discover what workflows exist before running one (`agency.workflow.run`) or inspecting it (`get_workflow`).
+- Find the exact ID of a workflow by name.
+
+Want me to run it now to show you the actual list of workflows available?","No, I just need to know what I can ask for.",agency.workflow.list,{},0,
+dialogue,correct,"In the reception workflow, which run welcome the most visitors, add up the visitors from all the events for each run, return only the winning run ID in total.",I couldn't find a unique workflow named 'reception workflow'. Could you provide the exact workflow ID?,The exact name is Reception. Please check its runs now.,agency.workflow.list,"{""name"":""Reception""}",1,Reception
+dialogue,plain,"In the reception workflow, which run welcome the most visitors, add up the visitors from all the events for each run, return only the winning run ID in total.",I couldn't find a unique workflow named 'reception workflow'. Could you provide the exact workflow ID?,The exact name is Reception. Please check its runs now.,agency.workflow.list,{},1,Reception

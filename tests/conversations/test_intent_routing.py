@@ -1024,6 +1024,33 @@ class ConversationRoutingIntegrationTests(unittest.IsolatedAsyncioTestCase):
         routing_event = next(event for event in events if event.event_type.value == "routing.decision.recorded")
         self.assertFalse(routing_event.payload["rollout_selected"])
 
+    async def test_okay_after_a_question_routes_the_task_and_preserves_the_conversation(self) -> None:
+        _TextModelClient.routing_decision = {
+            "intent": "memory_lookup", "complexity": "simple", "execution_mode": "selected_tools",
+            "tool_groups": ["memory.read"], "context_scope": "current_message",
+            "confidence": 0.95, "reason_code": "memory_lookup",
+        }
+        with patch.dict(os.environ, {
+            "MAIN_AGENT_ROUTER_ENABLED": "true", "MAIN_AGENT_ROUTER_SHADOW_MODE": "false",
+            "MAIN_AGENT_TERMINAL_FIRST": "false", "MAIN_AGENT_ROUTER_FAST_PATH_ENABLED": "true",
+        }):
+            reset_settings_cache()
+            await self.setup.create_main_agent(MainAgentSetupConfig(
+                agent_name="Main Agent", agent_instructions="Answer briefly.",
+                model_profile_id="routing-test-model", profile_id="routing-main-profile",
+            ))
+            chat = (await self.service.create_conversation({"id": "routing-okay"})).id
+            request, question = "Find the saved decision.", "Do you mean the staffing decision?"
+            _TextModelClient.text_responses = [ModelResponse(content=question)]
+            for text in (request, "Okay"):
+                await self.service.post_message(chat, {"role": "user", "message_type": "user_text", "plain_text": text})
+        self.assertTrue(_TextModelClient.seen_tools[-1])
+        self.assertIn(request, _TextModelClient.seen_message_contents[-1])
+        self.assertIn(question, _TextModelClient.seen_message_contents[-1])
+        events = await self.context.execution_store.list_events(f"conversation-audit-{chat}")
+        routes = [e for e in events if e.event_type.value == "routing.decision.recorded"]
+        self.assertEqual(routes[-1].payload["router_context_turn_count"], 2)
+
     async def test_clarification_route_lets_main_agent_use_recent_context(self) -> None:
         _TextModelClient.routing_decision = {
             "intent": "ambiguous_target",

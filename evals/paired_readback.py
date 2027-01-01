@@ -16,7 +16,7 @@ from app.api.context import create_test_api_context
 from app.domain import Conversation, ConversationMessage, UserDefinition
 from app.services.recorded_speech import transcribe_recording
 from app.services.streamed_speech import PreparedCue, start_pcm_reply
-from paired_speech import _read_audio, heard_letters, paired_client
+from evals.paired_speech import _read_audio, heard_letters, paired_client
 
 
 NAMES = (

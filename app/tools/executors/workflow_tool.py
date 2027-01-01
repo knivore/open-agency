@@ -29,6 +29,7 @@ from app.services.agent_tools import (
     SYSTEM_GRAPH_WORKING_SET_SUMMARIZE_TOOL_ID,
     SYSTEM_WORKFLOW_GET_TOOL_ID,
     SYSTEM_WORKFLOW_LIST_TOOL_ID,
+    workflow_name_matches,
     SYSTEM_WORKFLOW_PROPOSE_CREATE_TOOL_ID,
     SYSTEM_WORKFLOW_PROPOSE_UPDATE_TOOL_ID,
     SYSTEM_WORKFLOW_RUN_TOOL_ID,
@@ -552,11 +553,9 @@ class WorkflowToolExecutor:
             if not await inspection_permitted():
                 return {"status": "blocked",
                         "error": "The source execution or goal stopped during workflow inspection."}
-            return {
-                "status": "ok",
-                "workflows": [workflow.model_dump(mode="json") for workflow in workflows],
-                "count": len(workflows),
-            }
+            items = (workflow_name_matches(workflows, arguments["name"]) if "name" in arguments else
+                     [workflow.model_dump(mode="json") for workflow in workflows])
+            return {"status": "ok", "workflows": items, "count": len(items)}
         if tool.id == SYSTEM_WORKFLOW_GET_TOOL_ID:
             workflow_id = str(arguments.get("workflow_id") or "")
             if not workflow_id:

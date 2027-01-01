@@ -180,11 +180,9 @@ class MainAgentSetupService:
 
     async def get_active_main_agent_profile(self) -> MainAgentProfile | None:
         profiles = await self.context.main_agent_profile_repo.list()
-        enabled = [item for item in profiles if item.enabled]
-        if not enabled:
+        profile = MainAgentProfile.select_active(profiles)
+        if profile is None:
             return None
-        enabled.sort(key=lambda item: (item.created_at, item.id))
-        profile = enabled[0]
         await self._assert_profile_references_are_valid(profile)
         return profile
 

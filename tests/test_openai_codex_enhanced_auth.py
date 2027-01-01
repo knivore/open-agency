@@ -409,6 +409,32 @@ class TestOpenAICodexEnhancedAuth(unittest.TestCase):
         self.assertEqual(mock_run.call_args.kwargs["cwd"], tmpdir)
         mock_which.assert_called_once_with("operator-codex")
 
+    def test_cli_passes_only_supported_profile_reasoning_effort(self):
+        for effort in (None, "medium", "high", 'high"\\nother="setting', ["high"]):
+            with self.subTest(effort=effort):
+                profile = ModelProfileDefinition(
+                    name="Coder", provider="openai_codex", model="gpt-6.3-astra",
+                    parameters={} if effort is None else {"reasoning_effort": effort},
+                )
+                client = OpenAICodexModelClient(profile, MagicMock())
+
+                def respond(command, **kwargs):
+                    Path(command[command.index("--output-last-message") + 1]).write_text("OK", encoding="utf-8")
+                    return MagicMock(returncode=0, stdout="", stderr="")
+
+                with patch("app.llm.openai_codex.shutil.which", return_value="codex"), patch(
+                    "app.llm.openai_codex.subprocess.run", side_effect=respond
+                ) as invoked:
+                    client._generate_text_with_codex_cli([ModelMessage(role="user", content="test")])
+                args = invoked.call_args.args[0]
+                if effort in ("medium", "high"):
+                    self.assertIn("--config", args)
+                    self.assertEqual(args[args.index("--config") + 1], f'model_reasoning_effort="{effort}"')
+                else:
+                    self.assertNotIn("--config", args)
+                self.assertIn("--ignore-user-config", args)
+                self.assertEqual(args[-1], "-")
+
     def test_codex_client_invalid_operator_sandbox_fails_closed(self):
         profile = ModelProfileDefinition(
             id="test-profile",

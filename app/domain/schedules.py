@@ -79,6 +79,22 @@ class ScheduleDefinition(DomainModel):
         updated.pop("next_run_at", None)
         return updated
 
+    def shares_cron_run_with(self, other: "ScheduleDefinition") -> bool:
+        """Compare the work for one UTC slot, independent of the two cron expressions."""
+        if self.trigger_type != ScheduleType.CRON or other.trigger_type != ScheduleType.CRON:
+            return False
+        # Plain legacy timers can duplicate an owned timer. Never merge two
+        # users' deliveries, goal lifecycles or device actions.
+        owner = self.metadata.get("schedule_owner_actor")
+        peer = other.metadata.get("schedule_owner_actor")
+        return (
+            self.workflow_id == other.workflow_id
+            and (not owner or not peer or owner == peer)
+            and self.input_template == other.input_template
+            and self.runtime_adapter_override == other.runtime_adapter_override
+            and not any(key in timer.metadata for timer in (self, other) for key in ("goal", "physical_action"))
+        )
+
     @property
     def schedule_type(self) -> ScheduleType:
         return self.trigger_type

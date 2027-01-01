@@ -542,6 +542,11 @@ class OpenAICodexModelClient(OpenAIChatRequests):
             "--output-last-message",
             output_path,
         ]
+        # Keep per-profile effort separate from operator-controlled CLI settings.
+        # Never forward arbitrary config keys or TOML from an agent profile.
+        effort = self.config.get("reasoning_effort")
+        if effort in ("low", "medium", "high", "xhigh"):
+            command.extend(["--config", f'model_reasoning_effort="{effort}"'])
         if schema_path:
             command.extend(["--output-schema", schema_path])
         command.append("-")

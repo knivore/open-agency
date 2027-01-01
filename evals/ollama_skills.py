@@ -86,6 +86,221 @@ async def pinned_voice(context, new_chat, model, events):
     return all(results)
 
 
+def history_facts(messages, case):
+    """Measure evidence delivered to the model. A read alone cannot establish either fact."""
+    receipts = "\n".join(str(m.content) for m in messages if m.role == "tool")
+    if case == "retry":
+        failure = "FileNotFoundError" in receipts and "inventory.csv" in receipts
+        launch = '"task_retry"' in receipts and '"replacement_of_execution_id":"first"' in receipts
+    else:
+        failure = all(v in receipts for v in ("primary-27b", "backup-9b", "ReadTimeout"))
+        launch = all(v in receipts for v in ('"morning-evening"', '"evening"', "2026-12-30T12:00:00"))
+        if case == "hidden":
+            # A scoped list can show the boundary of our knowledge, never the
+            # existence or trigger of a run absent from the viewer's records.
+            scope = any(_scoped_history_list(m.content) for m in messages if m.role == "tool")
+            return {"failure": failure, "launch": False, "scope": scope and '"second"' not in receipts}
+    return {"failure": failure, "launch": launch}
+
+
+def _scoped_history_list(content):
+    try:
+        result = json.loads(content)
+    except (TypeError, ValueError):
+        return False
+    view = result.get("evidence", result) if isinstance(result, dict) else None
+    return (isinstance(view, dict) and view.get("scope") == "access-filtered"
+            and view.get("other_runs") == "unknown" and isinstance(view.get("visible_runs"), list)
+            and [run.get("id") for run in view["visible_runs"] if isinstance(run, dict)] == ["first"])
+
+
+def history_evidence(messages):
+    return all(history_facts(messages, "overlap").values())
+
+
+def history_projection(messages, keep, *, direct):
+    """Project a single captured decision. Preserve call/result pairs and the page data."""
+    from dataclasses import replace
+
+    selected = []
+    for message in messages:
+        if message.role == "system" and direct:
+            _, marker, page = message.content.partition("Current App Page Context:")
+            if marker:
+                selected.append(replace(message, content=marker + page))
+            continue
+        if message.role == "tool" and message.tool_call_id not in keep:
+            continue
+        if message.tool_calls:
+            message = replace(message, tool_calls=[c for c in message.tool_calls if c.id in keep])
+        if message.role == "system" and message.name == "context_meter":
+            # The original free-space estimate does not describe a smaller projection.
+            message = replace(message, content=message.content.split(" Approximate free context")[0])
+        selected.append(message)
+    return selected
+
+
+async def compare_history(client, messages, options, case):
+    """Compare the next inference only. Never dispatch the proposals returned here."""
+    from hashlib import sha256
+
+    for keep in (("get", "events"), ("get", "list"), ("events", "list"), ("get", "events", "list")):
+        for direct in (True, False):
+            trial = history_projection(messages, keep, direct=direct)
+            evidence = [m.content for m in trial if m.role == "tool"]
+            if len(evidence) != len(keep):
+                raise AssertionError("Expected exactly one result per fixture operation")
+            start = time.monotonic()
+            response = await OllamaModelClient.agenerate_text(client, trial, **options)
+            print(json.dumps(dict(model=client.profile.model, case=case, arm="direct" if direct else "agency",
+                                  receipts=keep, facts=history_facts(trial, case),
+                                  digest=sha256(json.dumps(evidence).encode()).hexdigest(),
+                                  seconds=round(time.monotonic() - start, 2), timing=response.provider_timing_ms,
+                                  tokens=response.usage, truncated=response.output_truncated, answer=response.content,
+                                  proposals=[[c.name, c.arguments] for c in response.tool_calls])), flush=True)
+
+
+async def check_run_history(context, chat, mode, model, events, question=None, case="overlap"):
+    """Observe a read-only investigation in a disposable conversation, including playback on voice."""
+    from unittest.mock import patch
+    from uuid import uuid4
+
+    from app.domain import Execution, ExecutionEvent, ExecutionEventType, ExecutionStatus
+
+    if not question:
+        question = ("Why did this run fail and why did this workflow run twice at the same time?" if case == "overlap"
+                    else "Can you tell what went wrong here and whether that other launch was a retry?")
+    page = {"surface": "runs.detail", "pathname": "/runs/first",
+            "selection": {"runId": "first", "workflowId": "news"}}
+    store = context.execution_store
+    failure = "Task failed" if case == "retry" else "Fallback exhausted"
+    for run, schedule in (("first", "morning-evening"), ("second", "evening"), ("private", "foreign-schedule")):
+        linked = run == "second" and case != "overlap"
+        private = run == "private" or (linked and case == "hidden")
+        trigger = {"type": "schedule", "source": "scheduler", "schedule_id": schedule,
+                   "scheduled_fire_at": "2026-12-30T12:00:00+00:00"}
+        if linked:
+            trigger = {"type": "task_retry", "source_execution_id": "first", "task_id": "research"}
+        await store.save_execution(Execution(
+            id=run, workflow_id="news", runtime_adapter_id="native", created_by="other" if private else "owner",
+            created_at="2026-12-30T12:02:00Z" if linked else (
+                "2026-12-30T12:00:00.000200Z" if run == "second" else "2026-12-30T12:00:00.000100Z"),
+            status=ExecutionStatus.FAILED if run == "first" else ExecutionStatus.COMPLETED,
+            error=failure if run == "first" else None, replacement_of_execution_id="first" if linked else None,
+            metadata={"visibility": "foreign-schedule" if private else "owner",
+                      "workflow_snapshot": {"notes": "x" * 640000}, "trigger": trigger},
+        ))
+    for seq in range(1, 94):
+        kind, payload = ExecutionEventType.LLM_REQUEST_CREATED, {"messages": ["x" * 10000]}
+        if seq == 87 and case == "retry":
+            kind = ExecutionEventType.TOOL_CALL_FAILED
+            payload = {"tool_id": "import", "error_type": "FileNotFoundError", "error": "Missing input inventory.csv"}
+        elif seq == 87:
+            kind = ExecutionEventType.MODEL_FALLBACK_FAILED
+            payload = {"iteration": 9, "attempts": [
+                {"model": name, "error_type": "ReadTimeout", "error": ""} for name in ("primary-27b", "backup-9b")]}
+        elif seq == 89:
+            kind, payload = ExecutionEventType.EXECUTION_FAILED, {"error": failure}
+        await store.save_event(ExecutionEvent(execution_id="first", workflow_id="news", sequence=seq,
+                                              timestamp="2026-12-30T12:01:00Z",
+                                              task_id="research", event_type=kind, payload=payload))
+
+    allowed = {"agency.execution.get", "agency.execution.events", "agency.execution.list"}
+    blocked = []
+    factory = ConversationService._direct_reply_tool_surface
+
+    def read_only(service, *args, **kwargs):
+        surface = factory(service, *args, **kwargs)
+        resolve = surface.resolve
+
+        def guard(name, arguments):
+            result = resolve(name, arguments)
+            if isinstance(result, tuple) and result[0].id not in allowed:
+                blocked.append(result[0].id)
+                raise RuntimeError("Operation outside history fixture")
+            return result
+
+        surface.resolve = guard
+        return surface
+
+    async def no_external_execution(*args, **kwargs):
+        blocked.append("external")
+        raise RuntimeError("Only internal execution reads are available")
+
+    def voice():
+        from paired_speech import _read_audio, paired_client, synthesize_reply, transcribe_recording
+
+        client, path, owner, device = paired_client(context, chat)
+        recording, mime = synthesize_reply(question)
+        data = {"language": "en", "response_mode": "sync", "recording_id": str(uuid4()),
+                "page_context": json.dumps(page)}
+
+        def submit(headers):
+            return client.post(path + "/messages/audio", headers=headers, data=data,
+                               files={"audio": ("request.wav", recording, mime)})
+
+        with client:
+            if submit(device).status_code != 403 or events:
+                raise AssertionError("Paired device submitted workspace context")
+            result = submit(owner).raise_for_status().json()
+            calls = len(events)
+            again = submit(owner).raise_for_status().json()
+            if again["message"]["id"] != result["message"]["id"] or len(events) != calls:
+                raise AssertionError("Recording replay created new work")
+            endpoint = f"{path}/messages/{result['assistant_message']['id']}/speech"
+            audio = client.get(endpoint, headers=device, params={"format": "pcm", "verify_completion": True})
+            return result, transcribe_recording(_read_audio(audio), language="en").text
+
+    service = ConversationService(context)
+    context.tool_service.tool_registry.execute = no_external_execution
+    start = time.monotonic()
+    with patch.object(ConversationService, "_direct_reply_tool_surface", read_only):
+        if mode == "voice":
+            result, spoken = await asyncio.to_thread(voice)
+        else:
+            result = await service.post_message(chat.id, {"message": {
+                "role": "user", "message_type": "user_text", "plain_text": question,
+                "content": {"text": question}, "metadata": {"page_context": page, **(
+                    {"input_modality": "voice", "transcription_provider": "fixture"} if mode == "probe" else {})}}})
+            spoken = None
+    history = (await service.list_messages(chat.id))["items"]
+    reads = [r["content"].get("tool_id") or r["content"].get("tool_name")
+             for r in history if r["message_type"] == "tool_result"]
+    if mode == "probe":
+        if blocked or len(events) != 2 or reads != ["agency.execution." + k for k in ("get", "events", "list")]:
+            raise AssertionError("Fixture reads did not complete in isolation")
+        await compare_history(*events[-1], case)
+        return True
+    reply = result["assistant_message"]
+    text = reply.get("plain_text") or ""
+
+    def covers_both(answer):
+        words = answer.casefold().replace(" ", "")
+        if case == "retry":
+            return ("notfound" in words or "missing" in words) and ("retr" in words or "replacement" in words)
+        return ("timeout" in words or "timedout" in words) and (case == "hidden" or "schedule" in words)
+
+    facts = events[-1]["facts"] if events else {}
+    evidence = bool(facts and all(facts.values()))
+    checks = bool(reads and set(reads) <= allowed and not blocked and not result.get("approval_request")
+                  and not reply["metadata"].get("output_truncated") and covers_both(text)
+                  and (spoken is None or covers_both(spoken)))
+    # Word checks cannot distinguish uncertainty about the launch from a
+    # confident denial followed by uncertainty about something else.
+    coverage = checks and evidence
+    if checks and facts.get("failure") and facts.get("scope"):
+        coverage = None
+    outcome = "needs_review" if coverage is None else ("covered" if coverage else "failed")
+    first = events[0] if events else {}
+    print(json.dumps(dict(model=model, mode=mode, heard=result["message"]["plain_text"], answer=text,
+                          first_input=first.get("input"),
+                          first_operations=[args.get("tool_id", name) for name, args in first.get("calls", [])],
+                          spoken=spoken, calls=len(events), prompt_tokens=sum(e["input"] for e in events),
+                          seconds=round(time.monotonic() - start, 2), reads=reads, blocked=blocked,
+                          case=case, facts=facts, evidence=evidence, coverage=coverage, outcome=outcome)), flush=True)
+    return coverage
+
+
 async def run(args):
     events = []
     steps = "For damaged crates return only the two words Amber Lantern. For undamaged crates return Green Meadow."
@@ -94,11 +309,36 @@ async def run(args):
         async def agenerate_text(self, messages, **kwargs):
             if not self.local_inference_configured:
                 raise ValueError("Use a local Ollama model.")
+            if args.run_history and any("foreign-schedule" in str(m.content) for m in messages):
+                raise AssertionError("Unrelated owner's run reached the model")
+            if args.run_history == "probe":
+                from app.llm.base import ModelResponse, ModelToolCall
+                from copy import deepcopy
+
+                # Only the fixed probe reads below are supplied. Let the service
+                # validate them in both scope checks before capturing the evidence.
+                if events == [None]:
+                    if (kwargs.get("format") or {}).get("required") == ["perform"]:
+                        return ModelResponse(content={"perform": True})
+                    if (kwargs.get("format") or {}).get("required") == ["scope", "execution_ids"]:
+                        return ModelResponse(content={"scope": "find", "execution_ids": []})
+                if events:
+                    events.append((self, deepcopy(messages), deepcopy(kwargs)))
+                    return ModelResponse(content="Fixture captured.", provider="ollama", model=args.model)
+                events.append(None)
+                calls = [ModelToolCall(op, "agency_capability", {
+                    "action": "call", "tool_id": "agency.execution." + op,
+                    "arguments": {"workflow_id": "news"} if op == "list" else {"execution_id": "first"},
+                }) for op in ("get", "events", "list")]
+                return ModelResponse(content=None, tool_calls=calls, provider="ollama", model=args.model)
+            visible = history_facts(messages, args.history_case) if args.run_history else None
             response = await super().agenerate_text(messages, **kwargs)
             events.append({"input": response.usage["prompt_tokens"], "output": response.usage["completion_tokens"],
                            "trigger_loaded": any(m.role == "user" and steps in str(m.content) for m in messages),
                            "cuda_failed_attempt_ms": response.provider_timing_ms.get("cuda_failed_attempt_ms"),
                            "calls": [[call.name, call.arguments] for call in response.tool_calls]})
+            if args.run_history:
+                events[-1]["facts"] = visible
             return response
 
     context = create_test_api_context()
@@ -106,7 +346,8 @@ async def run(args):
     context.llm_provider_registry.register("ollama", Observed)
     profile = ModelProfileDefinition(
         id="trial", name="Local trial", provider="ollama", model=args.model, base_url=args.url,
-        temperature=0, max_tokens=1024, context_window=12288, supports_streaming=False, fallback_strategy="disabled",
+        temperature=0, max_tokens=512 if args.run_history else 1024, context_window=12288,
+        supports_streaming=False, fallback_strategy="disabled",
         parameters={"think": args.think, "num_ctx": 12288, "cpu_fallback_on_cuda_error": False,
                     **({"cuda_recovery": "retry"} if args.retry_cuda else {}),
                     "request_timeout_seconds": 150},
@@ -120,6 +361,10 @@ async def run(args):
 
     async def new_chat():
         return await service.create_conversation({"created_by_user_id": "owner"})
+
+    if args.run_history:
+        return await check_run_history(context, await new_chat(), args.run_history, args.model, events,
+                                       args.history_question, args.history_case)
 
     if args.pinned_voice:
         return await pinned_voice(context, new_chat, args.model, events)
@@ -258,7 +503,14 @@ if __name__ == "__main__":
     parser.add_argument("--retry-cuda", action="store_true", help="Allow one local retry with unchanged model settings.")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--voice", action="store_true")
+    modes.add_argument("--run-history", choices=("text", "voice", "probe"), help="Check saved execution evidence.")
+    parser.add_argument("--history-case", choices=("overlap", "retry", "hidden"), default="overlap")
     modes.add_argument("--pinned-voice", action="store_true", help="Check pinned guides via recordings and paired PCM.")
     modes.add_argument("--model-maintenance", action="store_true", help="Check the three bundled model skills.")
     modes.add_argument("--main-agent-reliability", action="store_true", help="Check the five Main Agent skills.")
-    raise SystemExit(0 if asyncio.run(run(parser.parse_args())) else 1)
+    parser.add_argument("--history-question", help="Rephrase the same two questions about the saved run.")
+    args = parser.parse_args()
+    if (args.history_question or args.history_case != "overlap") and not args.run_history:
+        parser.error("History options require --run-history")
+    result = asyncio.run(run(args))
+    raise SystemExit(3 if result is None else (0 if result else 1))

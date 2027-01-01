@@ -57,6 +57,18 @@ class ModelProviderRegistry:
     def __init__(self, env_config: Optional[LLMEnvironmentConfig] = None):
         self._providers: Dict[str, ProviderFactory] = {}
         self._env_config = env_config or LLMEnvironmentConfig.from_env()
+        self._access: tuple[str, frozenset[str]] | None = None
+
+    def set_access(self, mode: str, grants) -> None:
+        self._access = mode, frozenset(grants)
+
+    @property
+    def local_only(self) -> bool:
+        return self._access is not None and self._access[0] == "local"
+
+    def permits(self, profile: ModelProfileDefinition) -> bool:
+        from app.llm.model_access import allowed
+        return self._access is None or allowed(self, profile, *self._access)
 
     def register(self, key: str, factory: ProviderFactory) -> None:
         self._providers[key] = factory
@@ -97,6 +109,9 @@ class ModelProviderRegistry:
         raise KeyError(f"No provider registered for profile provider '{profile.provider}'")
 
     def _resolve_single(self, profile: ModelProfileDefinition) -> BaseModelClient:
+        # Fallback clients also come through this factory, including lazy retries.
+        if not self.permits(profile):
+            raise ValueError("Model access is blocked by Main Agent connectivity settings.")
         key = self.resolve_provider_key(profile)
         self._validate_profile_endpoint(profile, key)
         factory = self.get_factory(key)

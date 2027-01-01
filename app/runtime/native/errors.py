@@ -41,6 +41,10 @@ class ToolExecutionError(NativeRuntimeError):
     """Raised when tool execution fails."""
 
 
+class IncompleteModelResponseError(NativeRuntimeError):
+    """A provider length stop left the task without a complete model decision."""
+
+
 class DeliveryError(ToolExecutionError):
     """A partial or ambiguous Discord post must not trigger a task replay."""
 

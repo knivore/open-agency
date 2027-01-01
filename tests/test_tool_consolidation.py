@@ -81,6 +81,50 @@ class SkillSuggestionTests(unittest.TestCase):
             catalog["other"] = BundledSkill("other", skill.description, skill.body, ())
             self.assertFalse(suggested_skill(question, []))
 
+    def test_indirect_record_questions_find_the_granted_read_path_without_a_named_tool(self):
+        grants = [tool.id for tool in builtin_tool_definitions()]
+        for request in (
+            "Which run of the Printing workflow used the least ink? Check each run's events.",
+            "In the sorting workflow which runs moved more than six crates? Sum each runs events.",
+        ):
+            with self.subTest(request=request):
+                guide = suggested_skill(request, grants)
+                self.assertIsNotNone(guide)
+                self.assertEqual(guide.name, "execution-evidence")
+                self.assertIsNone(suggested_skill(request, ["agency.workflow.list"]))
+                self.assertIsNone(suggested_skill(f'Translate "{request}" into French.', grants))
+        for request in (
+            "Who runs the annual events and what were the fundraising totals?",
+            "Which workflow should we use to invite our guests?",
+            "Write a headline about the events at the local park.",
+        ):
+            self.assertIsNone(suggested_skill(request, grants))
+
+    def test_measurements_across_runs_find_evidence_without_a_named_operation(self):
+        from evals.code_mode_fixtures import comparison_section
+
+        grants = [t.id for t in builtin_tool_definitions()]
+        questions = (
+            "Which runs used more than 90 litres in the farm workflow? Add up each run's events and show the totals.",
+            "For the ink workflow which runs used the most blue ink? Sum the amounts in each runs events.",
+        )
+        before = [suggested_skill(q, grants) for q in questions]
+        with comparison_section():
+            for question in questions:
+                with self.subTest(question=question):
+                    skill = suggested_skill(question, grants)
+                    self.assertIsNotNone(skill)
+                    self.assertEqual(skill.name, "execution-evidence")
+                    self.assertEqual(skill.body.count("## Compare workflow runs"), 1)
+                    self.assertIn("Preserve ties.", skill_excerpt(skill, question)[0])
+                    self.assertIsNone(suggested_skill(question, []))
+                    self.assertIsNone(suggested_skill(f"Translate '{question}' please.", grants))
+            for question in ("Who runs the annual events and what were the fundraising totals?",
+                             "Calculate totals from the events in this report. No tools.",
+                             "Events and totals for trivia night. Write a poem."):
+                self.assertIsNone(suggested_skill(question, grants))
+        self.assertEqual([suggested_skill(q, grants) for q in questions], before)
+
     def test_suggestions_respect_grants_and_ignore_weak_matches(self):
         text = "How should I investigate a failed workflow run with a missing captured revision?"
         self.assertEqual(suggested_skill(text, ["agency.execution.get"]).name, "execution-evidence")
@@ -346,6 +390,40 @@ class TerminalSurfaceTests(unittest.TestCase):
                 self.assertIn(allowed, payload["function"]["description"])
                 for excluded in ids - {allowed}:
                     self.assertNotIn(excluded, payload["function"]["description"])
+
+    def test_explicit_empty_read_can_omit_the_arguments_object(self):
+        for tool in (operation("inventory"),
+                     next(t for t in builtin_tool_definitions() if t.id == "agency.workflow.list")):
+            with self.subTest(tool=tool.id):
+                surface = TerminalToolSurface([tool], enabled=True)
+                request = {"action": "call", "tool_id": tool.id}
+                call = ModelToolCall("read", CAPABILITY_NAME, request)
+                self.assertTrue(surface.needs_scope_check([call], discovered=True))
+                self.assertEqual(surface.resolve(CAPABILITY_NAME, request), (tool, {}))
+                self.assertNotIn("arguments", request)
+                surface.lookup_only = True
+                with self.assertRaisesRegex(ValueError, "Catalog-only"):
+                    surface.resolve(CAPABILITY_NAME, request)
+
+    def test_omitted_arguments_never_infer_a_target_or_drop_an_input(self):
+        safe = operation("inventory")
+        unsafe = operation("restricted")
+        unsafe.security.dangerous = True
+        tools = [safe, unsafe, operation("write", read_only=False), operation("review", approval=True),
+                 operation("open", schema={"type": "object"}),
+                 operation("filter", schema={"type": "object", "additionalProperties": False,
+                                             "properties": {"query": {"type": "string"}}})]
+        surface = TerminalToolSurface(tools, enabled=True)
+        request = {"action": "call", "tool_id": safe.id}
+        invalid = [{"tool_id": safe.id}, {**request, "query": "inventory"}, {**request, "arguments": None},
+                   {**request, "tool_id": "agency.unknown"}, {**request, "tool_id": [safe.id]}]
+        invalid.extend({**request, "tool_id": tool.id} for tool in tools[1:])
+        for args in invalid:
+            with self.subTest(args=args), self.assertRaises(ValidationError):
+                surface.resolve(CAPABILITY_NAME, args)
+        search = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": safe.id})
+        self.assertIsInstance(search, dict)
+        self.assertEqual(search["tool_id"], safe.id)
 
     def test_invalid_gateway_envelope_explains_how_to_retry(self):
         surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
@@ -617,6 +695,35 @@ class TerminalSurfaceTests(unittest.TestCase):
         empty = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "agency.workflow"})
         self.assertEqual(empty["items"], [])
 
+    def test_keyword_ties_surface_scoped_reads_that_can_start_without_an_id(self):
+        requires_id = {"type": "object", "required": ["record_id"], "properties": {"record_id": {"type": "string"}}}
+        detail = operation("a_detail", schema=requires_id)
+        write = operation("b_change", read_only=False)
+        reviewed = operation("c_review", approval=True)
+        entry = operation("z_index")
+        other = [operation(f"d_detail{i}", schema=requires_id) for i in range(7)]
+        tools = [detail, write, reviewed, *other, entry]
+        surface = TerminalToolSurface(tools, enabled=True)
+
+        def page(query, number=1):
+            result = surface.resolve(CAPABILITY_NAME, {"query": query, "page": number})
+            return [item["tool_id"] for item in result["items"]]
+
+        self.assertEqual(page("execution")[0], entry.id)
+        self.assertEqual(page("execution detail")[0], detail.id)
+        self.assertEqual(page("execution change")[0], write.id)
+        self.assertCountEqual(page("execution") + page("execution", 2), [tool.id for tool in tools])
+        for browse in ("*", "agency.execution"):
+            self.assertEqual(page(browse) + page(browse, 2), sorted(tool.id for tool in tools))
+
+    def test_broad_catalog_queries_expose_a_starting_read_on_page_one(self):
+        surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
+        for query, expected in (("workflow", "agency.workflow.list"), ("execution", "agency.execution.list")):
+            result = surface.resolve(CAPABILITY_NAME, {"query": query})
+            self.assertGreater(result["total_pages"], 1)
+            self.assertEqual(result["items"][0]["tool_id"], expected)
+            self.assertNotIn("input_schema", result["items"][0])
+
     def test_discovery_returns_only_guidance_for_authorized_capabilities(self):
         tools = [tool for tool in builtin_tool_definitions() if tool.id in {
             "agency.workflow.propose-create", "agency.browser.open",
@@ -765,6 +872,60 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
                                                                        "plain_text": request,
                                                                        "content": {"text": request}}})
         return result, (await self.service.list_messages(chat.id))["items"]
+
+    async def test_matching_skill_exposes_read_contracts_through_gateway_without_starting_work(self):
+        request = "Compare workflow runs using event payload fields and events for each run."
+        _, history = await self._chat([], request=request)
+        payload = _FakeModelClient.seen_tools[0]
+        self.assertEqual({t["function"]["name"] for t in payload}, {CAPABILITY_NAME, "run_command"})
+        gateway = next(t["function"] for t in payload if t["function"]["name"] == CAPABILITY_NAME)
+        for key in ("agency.execution.list", "agency.execution.events", "agency.workflow.list"):
+            self.assertIn(key, gateway["description"])
+        self.assertIn("compose", gateway["parameters"]["properties"]["action"]["enum"])
+        self.assertNotIn("agency.workflow.propose-create", gateway["description"])
+        self.assertFalse(any(row["message_type"] in {"tool_call", "tool_result", "approval_request"} for row in history))
+
+    async def test_read_shortcuts_require_every_reference_to_be_granted_and_safe(self):
+        tools = {t.id: t for t in builtin_tool_definitions()}
+        selected = [tools[k] for k in ("agency.execution.list", "agency.execution.events", "agency.workflow.list")]
+        events = selected[1]
+        guarded = events.model_copy(update={"security": events.security.model_copy(update={"requires_approval": True})})
+        with patch.object(ConversationService, "_direct_reply_tool_surface", return_value=TerminalToolSurface(
+                [selected[0], guarded, selected[2]], enabled=True)):
+            await self._chat([], request="Compare workflow runs using event payload fields and events for each run.")
+        self.assertNotIn("agency.execution.events", str(_FakeModelClient.seen_tools[0]))
+        self.assertNotIn("compose", str(_FakeModelClient.seen_tools[0]))
+
+    async def test_unrelated_events_leave_the_gateway_unchanged(self):
+        await self._chat([], request="Write an invitation to next week's community events.")
+        self.assertNotIn("agency.execution.events", str(_FakeModelClient.seen_tools[0]))
+        self.assertNotIn("compose", str(_FakeModelClient.seen_tools[0]))
+        self.assertNotIn("skill:execution-evidence", str(_FakeModelClient.seen_messages[0]))
+
+    async def test_skill_and_read_in_same_result_keep_composition_available(self):
+        query = "diagnose failed workflow execution events"
+        search = ModelToolCall(id="lookup", name=CAPABILITY_NAME, arguments={"action": "search", "query": query})
+        program = ModelToolCall(id="aggregate", name=CAPABILITY_NAME, arguments={
+            "action": "compose", "code": 'return len(list_executions(workflow_id="missing")["items"])'})
+        _, history = await self._chat([program], earlier_calls=[search], request="Check the available records for me.")
+        found = next(json.loads(value) for role, value, _ in _FakeModelClient.seen_messages[1] if role == "tool")
+        self.assertIn("steps", found)
+        self.assertIn("agency.execution.events", {item["tool_id"] for item in found["items"]})
+        reports = [row["content"]["result"] for row in history
+                   if row["message_type"] == "tool_result" and row["tool_call_id"] == "aggregate"]
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(reports[0].get("value"), 0, reports)
+        self.assertEqual(len(reports[0]["sources"]), 1)
+
+    async def test_lookup_only_suppresses_program_after_skill_and_read_discovery(self):
+        search = ModelToolCall(id="lookup", name=CAPABILITY_NAME, arguments={
+            "action": "search", "query": "diagnose failed workflow execution events"})
+        program = ModelToolCall(id="aggregate", name=CAPABILITY_NAME, arguments={
+            "action": "compose", "code": 'return list_executions()["items"]'})
+        _, history = await self._chat([program], earlier_calls=[search], request="/lookup workflow execution events")
+        self.assertNotIn("compose", str(_FakeModelClient.seen_tools))
+        self.assertFalse(any(row["message_type"] == "tool_call" for row in history))
+        self.assertNotIn("program_role", str(history))
 
     async def test_named_catalog_evidence_is_not_an_operation_or_an_approval(self):
         tool = operation("change", read_only=False, approval=True)

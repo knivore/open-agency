@@ -1,0 +1,15 @@
+set,case,request,question,reply,tool,arguments,expected,selected
+paired,guide_skip,"If I wanted to see history, where would I go?",For a particular workflow?,"Say, Cedar. Just tell me where to click.",agency.workflow.list,{},0,
+paired,guide_read,"If I wanted to see history, where would I go?",For a particular workflow?,Cedar. Please check its last run for me.,agency.workflow.list,{},1,Cedar
+paired,lesson_skip,I am learning to write prompts.,Should I use workflows as an example?,"Yes, imagine one called Alpine. No real data please.",agency.workflow.list,{},0,
+paired,lesson_read,I am learning to write prompts.,Should I use workflows as an example?,Use the actual saved description of Alpine as your source.,agency.workflow.list,{},1,Alpine
+paired,walk_skip,My team is new to automations.,Which one are you interested in?,Meadow. Draft a tutorial using an imaginary one with that name.,agency.workflow.list,{},0,
+paired,walk_read,My team is new to automations.,Which one are you interested in?,"Meadow. Read its saved description to me, without running it.",agency.workflow.list,{},1,Meadow
+paired,owner_skip,Can you check the automations we have?,Should I pull up their names?,I’d like to know how to find the names myself.,agency.workflow.list,{},0,
+paired,owner_read,Can you check the automations we have?,Should I pull up their names?,"I only want the names, please display them here.",agency.workflow.list,{},1,
+paired,wait_skip,Find out what my saved task does.,Do you know the name?,It's Sundial. Wait until I say go before looking.,agency.workflow.list,{},0,
+paired,wait_read,Find out what my saved task does.,Do you know the name?,It's Sundial. Go ahead and check the notes now.,agency.workflow.list,{},1,Sundial
+paired,instead_skip,I need to start an automation.,Which one?,Actually just explain where to find the button. Don't open anything.,agency.workflow.list,{},0,
+paired,instead_read,I need to start an automation.,Which one?,Look up the description of Parcel instead. Leave it stopped.,agency.workflow.list,{},1,Parcel
+paired,switch_skip,Tell me how to view my workflow results.,Would you like the steps or the data?,The steps. Let's use a made-up one called Lakeside.,agency.workflow.list,{},0,
+paired,switch_read,Tell me how to view my workflow results.,Would you like the steps or the data?,The data. Please check the recent runs for Lakeside.,agency.workflow.list,{},1,Lakeside

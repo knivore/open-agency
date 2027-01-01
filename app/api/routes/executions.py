@@ -468,9 +468,9 @@ def create_executions_router(context: Optional[ApiContext] = None) -> APIRouter:
 
     @execution_router.get("/{execution_id}", summary="Get Execution By Id")
     async def get_execution(execution_id: str, request: Request):
-        await _require_execution_access(execution_id, request, context, scopes=["executions:read"])
+        viewer = await _require_execution_access(execution_id, request, context, scopes=["executions:read"])
         try:
-            return await service.get_execution(execution_id)
+            return await service.get_execution(execution_id, viewer_id=viewer.id if viewer else None)
         except ExecutionNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 

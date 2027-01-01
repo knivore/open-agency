@@ -68,6 +68,12 @@ the model a terminal and letting it compose the work. [FreeHand](https://microso
   A focused group or multiword search can include the leading match's input schema and relevant operating guidance.
   An authorized exact tool ID or function name returns the operation's details. Invoke it with
   `{"action":"call","tool_id":"agency.browser.open","arguments":{"url":"https://example.com"}}`.
+  Use `arguments: {}` for a read with no inputs. If the model explicitly sends
+  `action=call` and the exact granted ID but omits that empty object, the
+  gateway can supply it for a safe, read-only operation with a closed,
+  empty input schema and no approval requirement. This leaves optional
+  inputs, writes, unknown IDs, extra keys and explicit null values subject
+  to the existing validation. A catalog-only turn cannot execute a read.
   The original operation supplies validation, permissions, approvals, and audit receipts. An argument schema error
   includes the input schema when it fits in the error response. For a larger schema, the error identifies the exact
   tool to look up. Repairing the arguments still goes through the operation's normal review.
@@ -96,6 +102,46 @@ Terminal-first chat keeps all granted operations discoverable when the optional 
 tool group. Set `MAIN_AGENT_TERMINAL_FIRST=false` to use action-based schemas and restore selective tool projection
 when authoritative routing is enabled. Explicit tool assignments, personas, and specialist routes receive their
 assigned schemas. Existing registry IDs and workflow grants still identify the underlying operations.
+
+### Resolve a workflow by name
+
+Use the existing workflow list with a name to get just matching IDs and names.
+
+```json
+{"action":"call","tool_id":"agency.workflow.list","arguments":{"name":"Morning review"}}
+```
+
+The name must match in full, ignoring case and surrounding whitespace.
+A missing match returns an empty list. Multiple matches keep their distinct
+IDs. Ask which one the user means if the context cannot distinguish them.
+The caller's existing access rules still apply. For the usual catalog
+listing, pass `{}` as the arguments. The lookup starts no workflow.
+
+### Combining operations without adding a tool
+
+For local data, the model can write and test a short script through
+`run_command` in the authorized workspace. For managed data, look at the
+current `agency_capability` schema. If it offers `compose`, the model can
+send a Python function body that uses the advertised reads. For example,
+after verifying that the intended workflow ID is `desk`, this asks for
+event counts on one page of that workflow's visible runs. An unfiltered
+list can also contain Agency's own conversation audits.
+
+```json
+{"action":"compose","code":"page = list_executions(workflow_id='desk', limit=3)\nreturn [[r['id'], len(list_execution_events(execution_id=r['id'])['items'])] for r in page['items']]"}
+```
+
+Check the host's `sources` and `incomplete_sources` before describing these as
+final counts. A full page can hide more records. The model can change the
+calculation, check one record directly or use ordinary calls if the worker
+is absent. Discovery alone never runs the code. Only the three execution
+reads are eligible in this prototype. Browser, desktop, MCP and other
+operations remain available separately under their usual grants and review.
+
+Keep the helper local to the task. When the method works across different
+inputs, [choose what to keep](jarvis-learning.md#choosing-between-an-existing-capability-a-skill-and-a-tool).
+[Program limits and receipts](agent-harness.md#temporary-programs-in-code-mode) ·
+[Coverage in both backends](../evals/code-mode.md#coverage-of-the-existing-catalog)
 
 ### Capability discovery and consolidation
 

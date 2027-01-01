@@ -33,8 +33,25 @@ class InMemoryScheduleRepository(InMemoryCatalogRepository[ScheduleDefinition]):
             scheduled_fire_at: datetime,
             claimed_by: str,
             lease_seconds: int,
+            single_run: ScheduleDefinition | None = None,
+            next_fire_at: datetime | None = None,
     ) -> bool:
         now = utc_now()
+        if single_run is not None:
+            # No awaits between checking the workflow lease and claiming the slot.
+            current = self._items.get(schedule_id)
+            if not current or current.get("_deleted_at") or self._deserialize(current) != single_run:
+                return False
+            for claim in self._fire_claims.values():
+                peer = self._items.get(claim["schedule_id"])
+                if not peer or peer.get("workflow_id") != single_run.workflow_id:
+                    continue
+                if claim["status"] == "claimed" and claim["lease_expires_at"] > now:
+                    return False
+                if (claim["status"] == "fired" and claim["scheduled_fire_at"] == ensure_utc(scheduled_fire_at)
+                        and single_run.shares_cron_run_with(self._deserialize(peer))):
+                    current["next_fire_at"] = next_fire_at.isoformat()
+                    return False
         key = self._claim_key(schedule_id, scheduled_fire_at)
         existing = self._fire_claims.get(key)
         if existing is not None:

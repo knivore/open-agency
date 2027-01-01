@@ -74,7 +74,7 @@ from app.services.conversations.voice_interruption import recognize_overlap, rec
 from app.services.recorded_speech import (
     InvalidRecording, MAX_RECORDING_BYTES, NoSpeechDetected, TranscriptionUnavailable, local_transcript_preview_available,
     RecordingTranscript, is_overlap_dictation, preview_recording, spell_saved_reply, synthesize_reply,
-    recheck_address_audio, transcribe_recording, wake_name_hint,
+    prepare_request_audio, recheck_address_audio, transcribe_recording, wake_name_hint,
 )
 from app.services.streamed_speech import PROGRESS_CUES, TERMINAL_APPROVAL_CUE, start_pcm_reply
 from .._crud import serializable_validation_errors
@@ -128,6 +128,10 @@ class ConversationCompactRequest(BaseModel):
     model_profile_id: str | None = None
     custom_keep: list[str] | None = None
     custom_drop: list[str] | None = None
+
+
+def _transcribe_request(recording: bytes, **options) -> RecordingTranscript:
+    return transcribe_recording(prepare_request_audio(recording), **options)
 
 
 @dataclass(frozen=True)
@@ -486,7 +490,7 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
         if prepare:
             if overlap_message_id or wake_detected or is_voice_device_token(getattr(request.state, "authenticated_api_token", None)):
                 raise HTTPException(status_code=422, detail="Only ordinary browser speech can be prepared.")
-            await prepared.prepare(user.id, pcm_recording(pcm), transcribe_recording)
+            await prepared.prepare(user.id, pcm_recording(pcm), _transcribe_request)
             return Response(status_code=204, headers={"Cache-Control": "no-store"})
         profile = await voice_profile(conversation) if overlap_message_id is not None else None
         if overlap_message_id is not None:
@@ -539,13 +543,14 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             identity_scope["headers"] = [(b"authorization", f"Bearer {token}".encode("ascii"))]
         identity_request = Request(identity_scope)
 
-        async def authorize() -> None:
+        async def authorize() -> str:
             if not bearer_token(identity_request):
                 raise HTTPException(status_code=401)
             user = await resolve_current_user(identity_request, context, required_scopes=["conversations:write"])
             conversation = await service.get_conversation(conversation_id)
             if conversation is None or conversation.created_by_user_id != user.id:
                 raise HTTPException(status_code=404)
+            return user.id
 
         async def submit(recording: bytes, commit: CommitVoiceRecording, photo: bytes | None):
             return await submit_audio_recording(
@@ -636,7 +641,8 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
                     # recognition inputs requires a fresh full-quality pass on the actual audio.
                     transcript = await prepared.take(prepared_owner, recording) if prepared_owner and not hotwords else None
                     if transcript is None:
-                        transcript = await run_in_threadpool(transcribe_recording, recording, language=language,
+                        decoder = transcribe_recording if stop_target or review_id else _transcribe_request
+                        transcript = await run_in_threadpool(decoder, recording, language=language,
                                                              **({"hotwords": hotwords} if hotwords else {}))
             except InvalidRecording as exc:
                 # An open microphone can trigger on noise during playback. Only
@@ -872,6 +878,10 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
             elif pending_approval or message.message_type == ConversationMessageType.APPROVAL_REQUEST:
                 text = f"Approval requested. {text}\nReview the request in chat."
         pace_reply = progress is None and message.message_type == ConversationMessageType.ASSISTANT_TEXT
+        if pace_reply and message.metadata.get("output_truncated") is True:
+            # Apply after removing a previously heard opening. Replay and the
+            # streaming and file paths all warn without editing the saved text.
+            text = f"This answer is unfinished. {text}"
         keep_reference = pace_reply or cue is not None
         standby = getattr(request.app.state, "piper_standby", None)
         audio_bytes = None

@@ -11,7 +11,7 @@ from app.domain import ToolDefinition
 from app.runtime.native.errors import ToolExecutionError
 from app.services.generated_tool_workspace import GeneratedToolWorkspaceError, GeneratedToolWorkspaceService
 from app.tools.module_visibility import tool_definition_visible_with_enabled_modules
-from ._crud import build_crud_router
+from ._crud import build_crud_router, dump_response
 
 
 class ToolTestRequest(BaseModel):
@@ -54,6 +54,25 @@ def create_tools_router(context: Optional[ApiContext] = None) -> APIRouter:
             return await resolve_current_user_if_present(request, context, required_scopes=scopes)
         return await resolve_current_user(request, context, required_scopes=scopes)
 
+    def workflow_view(items: list[ToolDefinition], user):
+        # Keep display information separate from the tool definitions copied into workflows.
+        from app.services.conversations.code_mode import supports_code_mode
+        from app.services.conversations.policy import MainAgentPolicyService
+        from app.tools.capability_guidance import bundled_skills_for
+        from app.tools.consolidation import action_bindings
+
+        policy = MainAgentPolicyService(context)
+        visible = [tool for tool in items if policy.tool_allows_user(tool, user.id if user else None)]
+        groups = {tool.id: binding.name for binding in action_bindings(visible) for tool in binding.tools.values()}
+        return {
+            "items": [dump_response(tool) for tool in visible],
+            "workflow_capabilities": [
+                {"id": tool.id, "group": groups.get(tool.id), "skills": sorted(bundled_skills_for([tool.id])),
+                 "code_mode": policy.tool_is_visible(tool) and supports_code_mode(tool)}
+                for tool in visible
+            ],
+        }
+
     router.include_router(
         build_crud_router(
             prefix="/tools",
@@ -68,6 +87,7 @@ def create_tools_router(context: Optional[ApiContext] = None) -> APIRouter:
             require_write_auth=get_settings().app_env != "test",
             before_list=context.ensure_builtin_tool_seed_data,
             response_filter=tool_definition_visible_with_enabled_modules,
+            list_view=("workflow", workflow_view),
         )
     )
 

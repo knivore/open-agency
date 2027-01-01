@@ -1,0 +1,117 @@
+diff --git a/app/tools/capability_guidance.py b/app/tools/capability_guidance.py
+--- a/app/tools/capability_guidance.py
++++ b/app/tools/capability_guidance.py
+@@ -26,6 +26,12 @@
+ 
+ BUNDLED_SKILLS: dict[str, BundledSkill] = {}
+ _PAGE_HINTS: dict[str, tuple[frozenset[str], str]] = {}
++_SEARCH_LABELS: dict[str, tuple[str, ...]] = {}
++
++
++def search_labels_for(tool_id: str) -> tuple[str, ...]:
++    """Vocabulary for catalog ranking only. These labels cannot resolve a call."""
++    return _SEARCH_LABELS.get(tool_id, ())
+ 
+ 
+ def page_hint_for(surface: object, tool_ids: Iterable[str]) -> str:
+@@ -52,6 +58,15 @@
+         if not isinstance(values, list) or not all(isinstance(value, str) and value.strip() for value in values):
+             raise ValueError(f"Bundled skill {name!r} needs a list of names for {field}.")
+         return tuple(value.strip().casefold() for value in values)
++
++    search_labels = info.get("metadata", {}).get("search-labels", {})
++    if not isinstance(search_labels, dict):
++        raise ValueError(f"Invalid search labels in {name!r}")
++    for key, labels in search_labels.items():
++        if (not isinstance(key, str) or not key or key in _SEARCH_LABELS or not isinstance(labels, list)
++                or not labels or not all(isinstance(s, str) and s.strip() for s in labels)):
++            raise ValueError(f"Invalid or duplicate search labels in {name!r} for {key!r}")
++        _SEARCH_LABELS[key] = tuple(labels)
+ 
+     for surface in names("page-surfaces"):
+         required = frozenset(names("page-tools"))
+diff --git a/app/tools/terminal_surface.py b/app/tools/terminal_surface.py
+--- a/app/tools/terminal_surface.py
++++ b/app/tools/terminal_surface.py
+@@ -14,7 +14,7 @@
+ 
+ from app.domain import ToolDefinition
+ from app.services.generated_tool_tools import GENERATED_WORKSPACE_TOOL_IDS
+-from app.tools.capability_guidance import guidance_for_operation
++from app.tools.capability_guidance import guidance_for_operation, search_labels_for
+ from app.tools.consolidation import (
+     build_tool_payload, model_tool_schema, normalize_browser_arguments, normalize_desktop_arguments, resolve_action_call,
+ )
+@@ -423,6 +423,11 @@
+                 matches.append((0, tool.id, tool))
+                 continue
+             labels = _search_terms(f"{tool.id.removeprefix('agency.')} {tool.name} {tool_display_name(tool)}")
++            # A complete phrase contributes like a name. Common words on their own keep their original weight.
++            for phrase in search_labels_for(tool.id):
++                terms = _search_terms(phrase)
++                if terms <= words:
++                    labels.update(terms)
+             details = _search_terms(f"{' '.join(tool.tags)} {tool.description}")
+             properties = tool.input_schema.get("properties", {})
+             arguments = set()
+diff --git a/app/tools/skills/execution-evidence/SKILL.md b/app/tools/skills/execution-evidence/SKILL.md
+--- a/app/tools/skills/execution-evidence/SKILL.md
++++ b/app/tools/skills/execution-evidence/SKILL.md
+@@ -2,6 +2,10 @@
+ name: execution-evidence
+ description: Inspect workflow run history, event payload fields and events for each run. Compare execution records, diagnose failed runs, duplicate launches and check ownership or the captured revision.
+ metadata:
++  search-labels:
++    agency.execution.get: [workflow run status, execution status, workflow run details]
++    agency.execution.list: [workflow runs, workflow run history]
++    agency.execution.events: [workflow run events]
+   read-hint: >-
+     agency.workflow.list(name) -> id. agency.execution.list(workflow_id) -> items[].id.
+     agency.execution.events(execution_id) -> items[].payload.
+diff --git a/app/tools/config/agency_tools.yaml b/app/tools/config/agency_tools.yaml
+--- a/app/tools/config/agency_tools.yaml
++++ b/app/tools/config/agency_tools.yaml
+@@ -4434,7 +4434,7 @@
+         properties:
+           execution_id:
+             type: string
+-            description: ID of the execution to inspect.
++            description: Workflow run ID provided by the user or returned in a run record.
+         required:
+           - execution_id
+         additionalProperties: false
+diff --git a/tests/test_tool_consolidation.py b/tests/test_tool_consolidation.py
+--- a/tests/test_tool_consolidation.py
++++ b/tests/test_tool_consolidation.py
+@@ -611,6 +611,31 @@
+         self.assertEqual(arguments["keep_open"], "True")
+         with self.assertRaises(ValidationError):
+             surface.resolve(CAPABILITY_NAME, {**call, "arguments": {**arguments, "keep_open": "maybe"}})
++
++    def test_skill_search_labels_rank_granted_reads_without_becoming_call_names(self):
++        tools = builtin_tool_definitions(include_connectors=True)
++        surface = TerminalToolSurface(tools, enabled=True)
++        for query, expected in (
++            ("workflow run status", "agency.execution.get"),
++            ("workflow runs", "agency.execution.list"),
++            ("workflow run history", "agency.execution.list"),
++            ("workflow run events", "agency.execution.events"),
++            ("run workflow", "agency.workflow.run"),
++        ):
++            with self.subTest(query=query):
++                result = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": query})
++                self.assertEqual(result["items"][0]["tool_id"], expected)
++                self.assertIn("input_schema", result["items"][0])
++        exact = surface.resolve(CAPABILITY_NAME, {"action": "search", "query": "Get Execution"})
++        self.assertEqual(exact["tool_id"], "agency.execution.get")
++        parameter = exact["input_schema"]["properties"]["execution_id"]
++        self.assertIn("workflow run id", parameter["description"].lower())
++        with self.assertRaises(ValueError):
++            surface.resolve(CAPABILITY_NAME, {"action": "call", "tool_id": "workflow run status",
++                                              "arguments": {"execution_id": "an-id"}})
++        restricted = TerminalToolSurface([t for t in tools if t.id != "agency.execution.get"], enabled=True)
++        result = restricted.resolve(CAPABILITY_NAME, {"action": "search", "query": "workflow run status"})
++        self.assertNotIn("agency.execution.get", {row["tool_id"] for row in result["items"]})
+ 
+     def test_search_ranks_relevant_tools_for_live_browser_and_schedule_queries(self):
+         surface = TerminalToolSurface(builtin_tool_definitions(include_connectors=True), enabled=True)

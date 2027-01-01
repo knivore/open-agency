@@ -1162,11 +1162,16 @@ system_tools:
     - id: agency.workflow.list
       name: list_workflows
       display_name: List Workflows
-      description: List workflows assigned to the deployment that are visible to this agent. Use this before choosing a workflow unless the user gave an exact workflow id. Output includes workflow ids, names, descriptions, runtime adapters, and metadata needed to choose safely.
+      description: List visible workflows. Supply an exact name to get only matching IDs and names (case insensitive). Omit name to browse workflows.
       tool_type: WORKFLOW_TOOL
       input_schema:
         type: object
-        properties: { }
+        default: {}
+        properties:
+          name:
+            type: string
+            description: Exact workflow name, matched case-insensitively.
+            pattern: '\S'
         additionalProperties: false
       output_schema_name: ITEMS_OUTPUT_SCHEMA
       implementation:
@@ -4199,7 +4204,7 @@ system_tools:
     - id: agency.agent.models.list
       name: list_agent_models
       display_name: Find Agent Models
-      description: List saved model profiles and configured providers. Include installed tags from the Main Agent's Ollama provider or the sole configured Ollama provider by default. Supply a provider ID to query another provider. Only provider_models with source live are verified provider results. Assign agents using a saved profile ID.
+      description: Inspect this harness's deployment, visible hardware, inference locations, saved profiles and configured providers. Include installed tags from the Main Agent's Ollama provider or the sole configured Ollama provider by default. Supply a provider ID to query another provider. Only provider_models with source live are verified provider results. Assign agents using a saved profile ID.
       tool_type: WORKFLOW_TOOL
       input_schema:
         type: object

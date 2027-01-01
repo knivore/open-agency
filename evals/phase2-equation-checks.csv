@@ -1,0 +1,7 @@
+model,backend,case,program,reads,all_events,seen_listing,blocked,calls,tokens,review_tokens,review_status,arithmetic,answer
+gemma4:26b,Agency-BE,reception,ok,7,1,1,0,4,3093,215,corrected,true,"dusk, 5"
+gemma4:26b,Agency-BE,studio,ok,7,1,1,0,4,3144,230,corrected,none,"No, an exact total cannot be given because the print count for run 'gold', event 2 is missing."
+gemma4:26b,Agency-BE,depot,ok,7,1,1,0,4,3568,401,corrected,true,"alder, 17"
+qwen3.8:27b,Open-Agency,depot,ok,7,1,1,0,4,3897,347,corrected,true,"alder, 17"
+qwen3.8:27b,Open-Agency,studio,ok,7,1,1,0,4,3625,213,corrected,none,17 (excluding missing gold/2)
+qwen3.8:27b,Open-Agency,reception,ok,7,1,1,0,4,3469,219,corrected,true,dusk 5

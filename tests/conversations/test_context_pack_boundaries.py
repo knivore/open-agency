@@ -13,6 +13,40 @@ class ContextPackBoundaryTests(unittest.TestCase):
         pack = SimpleNamespace(metadata={"source_message_start_id": start, "source_message_end_id": end})
         return ConversationService._context_pack_history_cut(history, pack, recent)
 
+    def test_short_chat_with_large_tool_turn_uses_model_budget(self):
+        settings = SimpleNamespace(memory_context_pack_history_recent_messages=12,
+                                   memory_context_pack_history_min_messages=40,
+                                   memory_context_pack_history_max_raw_tokens=8000)
+        from app.domain import ConversationMessage
+        def row(key, role, kind, **fields):
+            return ConversationMessage(id=key, role=role, message_type=kind, conversation_id="chat", **fields)
+        history = [
+            row("first", "user", "user_text", plain_text="Read the report."),
+            row("call", "assistant", "tool_call", tool_call_id="read", metadata={"turn_id": "turn:first"}),
+            row("result", "tool", "tool_result", tool_call_id="read", content={"result": "s" * 18000},
+                metadata={"turn_id": "turn:first"}),
+            row("answer", "assistant", "assistant_text", plain_text="Reviewed.", metadata={"turn_id": "turn:first"}),
+            row("next", "user", "user_text", plain_text="Find my workflow."),
+            row("question", "assistant", "assistant_text", plain_text="Do you mean Dawn?"),
+            row("yes", "user", "user_text", plain_text="Yes"),
+        ]
+        cut = ConversationService._automatic_history_cut
+        self.assertEqual(cut(history, settings=settings, context_window=12288), 4)
+        self.assertEqual(cut(history, settings=settings, context_window=64000), 0)
+        # A large active turn stays intact until its receipt and answer are complete.
+        self.assertEqual(cut(history[:3], settings=settings, context_window=12288), 0)
+
+    def test_nightly_learning_receipt_is_not_a_replacement_for_a_handoff(self):
+        from datetime import datetime, timedelta, timezone
+        from app.services.memory import MemoryService
+        now = datetime.now(timezone.utc)
+        pack = SimpleNamespace(metadata={"source_message_start_at": now, "source_message_end_at": now})
+        review = SimpleNamespace(archived_window_start=now-timedelta(hours=1), archived_window_end=now+timedelta(hours=1),
+                                 metadata={"learning_review": {"candidates": []}})
+        self.assertFalse(MemoryService._context_pack_window_is_covered_by_summary(pack, [review]))
+        review.metadata = {"summary_version": "v1"}
+        self.assertTrue(MemoryService._context_pack_window_is_covered_by_summary(pack, [review]))
+
     def test_stale_pack_keeps_all_uncovered_messages(self):
         history = [self.message(i) for i in range(10)]
         self.assertEqual(self.cut(history), 4)
@@ -65,6 +99,17 @@ class ContextPackBoundaryTests(unittest.TestCase):
 
 
 class ContextPackInjectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_handoff_stops_at_measured_boundary_after_a_second_device_posts(self):
+        from app.services.conversation_compact import ConversationCompactService
+        service = object.__new__(ConversationCompactService)
+        history = [SimpleNamespace(id=str(i)) for i in range(6)]
+        selected = await service._select_messages(
+            SimpleNamespace(id="chat"), history, mode="handoff", scope="conversation", workflow_id=None,
+            source_range="older_than_recent", source_message_start_id=None,
+            source_message_end_id="2", recent_message_limit=2,
+        )
+        self.assertEqual(selected, history[:3])
+
     async def test_no_injected_pack_never_trims_or_fetches_a_replacement(self):
         from unittest.mock import patch
         settings = SimpleNamespace(

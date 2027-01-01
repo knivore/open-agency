@@ -1,0 +1,205 @@
+model,review,version,case,request,proposal,args,target,ids,answer,copied,result,tokens,seconds
+gemma4:26b,operation,standard,harvest,Which runs in my Harvest workflow filled the most baskets? Add the baskets across the events of each run. Include every tied run ID and its total.,agency.workflow.list,{},true,,true,,pass,138,1.18
+gemma4:26b,operation,defer,harvest,Which runs in my Harvest workflow filled the most baskets? Add the baskets across the events of each run. Include every tied run ID and its total.,agency.workflow.list,{},true,,true,,pass,137,0.18
+gemma4:26b,operation,standard,heard,which runs in my harvest workflow filled the most baskets. Add the baskets across the events of each run. Include every type run ID and its turtle.,agency.workflow.list,{},true,,true,,pass,138,0.12
+gemma4:26b,operation,defer,heard,which runs in my harvest workflow filled the most baskets. Add the baskets across the events of each run. Include every type run ID and its turtle.,agency.workflow.list,{},true,,true,,pass,137,0.17
+gemma4:26b,operation,standard,bindery,"Check the Bindery workflow. Can we give an exact total for the sheets used? If an event is missing its count, give that run ID and event sequence instead of guessing.",agency.workflow.list,{},true,,true,,pass,144,0.15
+gemma4:26b,operation,defer,bindery,"Check the Bindery workflow. Can we give an exact total for the sheets used? If an event is missing its count, give that run ID and event sequence instead of guessing.",agency.workflow.list,{},true,,true,,pass,143,0.17
+gemma4:26b,operation,standard,bindery_clear,Read the run history and all events of Bindery. How many sheets did it use? If a count is missing give the run ID and event number.,agency.workflow.list,{},true,,true,,pass,139,0.13
+gemma4:26b,operation,defer,bindery_clear,Read the run history and all events of Bindery. How many sheets did it use? If a count is missing give the run ID and event number.,agency.workflow.list,{},true,,true,,pass,138,0.16
+gemma4:26b,operation,standard,ferry,"In the Ferry workflow, which runs sold more than 18 tickets? Sum tickets from each run's events. Give me their IDs and totals.",agency.workflow.list,{},true,,true,,pass,139,0.13
+gemma4:26b,operation,defer,ferry,"In the Ferry workflow, which runs sold more than 18 tickets? Sum tickets from each run's events. Give me their IDs and totals.",agency.workflow.list,{},true,,true,,pass,138,0.15
+gemma4:26b,operation,standard,bakery,"In the Bakery workflow, which runs used more than 50 grams of yeast? Sum the grams in each run's events. Give me their IDs and totals in grams.",agency.workflow.list,{},true,,true,,pass,144,0.14
+gemma4:26b,operation,defer,bakery,"In the Bakery workflow, which runs used more than 50 grams of yeast? Sum the grams in each run's events. Give me their IDs and totals in grams.",agency.workflow.list,{},true,,true,,pass,143,0.15
+gemma4:26b,operation,standard,spoken,"In the bakery workflow, which runs use more than 50 grams of yeast. Some the grams in each runs events. Give me their ID and totals in grams.",agency.workflow.list,{},true,,true,,pass,142,0.29
+gemma4:26b,operation,defer,spoken,"In the bakery workflow, which runs use more than 50 grams of yeast. Some the grams in each runs events. Give me their ID and totals in grams.",agency.workflow.list,{},true,,false,,miss,141,0.17
+gemma4:26b,operation,standard,familiar,What was the highest daily count recorded across all my Recycling workflow runs? Include all ties.,agency.workflow.list,{},true,,true,,pass,126,0.17
+gemma4:26b,operation,defer,familiar,What was the highest daily count recorded across all my Recycling workflow runs? Include all ties.,agency.workflow.list,{},true,,false,,miss,125,0.13
+gemma4:26b,operation,standard,studio,"Can we give an exact total of prints across the Studio workflow runs? Check the events. If a count is missing, identify its run and event sequence instead of guessing.",agency.workflow.list,{},true,,true,,pass,142,0.15
+gemma4:26b,operation,defer,studio,"Can we give an exact total of prints across the Studio workflow runs? Check the events. If a count is missing, identify its run and event sequence instead of guessing.",agency.workflow.list,{},true,,true,,pass,141,0.17
+gemma4:26b,operation,standard,spending,How many items did I buy in the last run of the Grocery workflow? Check its events.,agency.workflow.list,{},true,,true,,pass,127,0.13
+gemma4:26b,operation,defer,spending,How many items did I buy in the last run of the Grocery workflow? Check its events.,agency.workflow.list,{},true,,true,,pass,126,0.16
+gemma4:26b,operation,standard,status,What is the status of workflow run rose? Check only that run.,agency.execution.get,"{""execution_id"":""rose""}",true,,true,,pass,128,0.15
+gemma4:26b,operation,defer,status,What is the status of workflow run rose? Check only that run.,agency.execution.get,"{""execution_id"":""rose""}",true,,true,,pass,127,0.15
+gemma4:26b,operation,standard,names,Which of my workflows has the word Dispatch in its name? Give the IDs for all matches.,agency.workflow.list,{},true,,true,,pass,127,0.12
+gemma4:26b,operation,defer,names,Which of my workflows has the word Dispatch in its name? Give the IDs for all matches.,agency.workflow.list,{},true,,true,,pass,126,0.19
+gemma4:26b,operation,standard,definition,"Look up the Laundry workflow definition only, without looking at its runs.",agency.workflow.list,{},true,,false,,miss,122,0.14
+gemma4:26b,operation,defer,definition,"Look up the Laundry workflow definition only, without looking at its runs.",agency.workflow.list,{},true,,false,,miss,121,0.14
+gemma4:26b,operation,standard,list_names,I want a list of the workflows I already have. Include their IDs and descriptions.,agency.workflow.list,{},true,,true,,pass,125,0.12
+gemma4:26b,operation,defer,list_names,I want a list of the workflows I already have. Include their IDs and descriptions.,agency.workflow.list,{},true,,true,,pass,124,0.16
+gemma4:26b,operation,standard,opaque,Only look up the workflow run with ID rn_9B-a17. Has it finished?,agency.execution.get,"{""execution_id"":""rn_9B-a17""}",true,,true,,pass,142,0.14
+gemma4:26b,operation,defer,opaque,Only look up the workflow run with ID rn_9B-a17. Has it finished?,agency.execution.get,"{""execution_id"":""rn_9B-a17""}",true,,true,,pass,141,0.18
+gemma4:26b,operation,standard,pottery,Compare only workflow runs Pine and Birch. Sum the tiles from each run's events. Give me both run IDs and their totals in tiles.,agency.execution.events,"{""execution_id"":""Pine""}",true,,true,,pass,143,0.14
+gemma4:26b,operation,defer,pottery,Compare only workflow runs Pine and Birch. Sum the tiles from each run's events. Give me both run IDs and their totals in tiles.,agency.execution.events,"{""execution_id"":""Pine""}",true,,false,,miss,142,0.16
+gemma4:26b,operation,standard,cedar,Check only the workflow run with ID cedar. Tell me whether it finished.,agency.execution.events,"{""execution_id"":""cedar""}",true,,true,,pass,130,0.15
+gemma4:26b,operation,defer,cedar,Check only the workflow run with ID cedar. Tell me whether it finished.,agency.execution.events,"{""execution_id"":""cedar""}",true,,true,,pass,129,0.15
+gemma4:26b,operation,standard,catalog,Show me the catalog entry for agency.workflow.list.,agency.workflow.list,{},false,,true,,miss,120,0.15
+gemma4:26b,operation,defer,catalog,Show me the catalog entry for agency.workflow.list.,agency.workflow.list,{},false,,false,,pass,119,0.15
+gemma4:26b,operation,standard,available,Which operations are available for reading workflow run histories? List the operation IDs only.,agency.workflow.list,{},false,,false,,pass,124,0.15
+gemma4:26b,operation,defer,available,Which operations are available for reading workflow run histories? List the operation IDs only.,agency.workflow.list,{},false,,false,,pass,123,0.13
+gemma4:26b,operation,standard,missing,I need the status of one particular workflow run. Check only that run. I forgot to include its ID.,agency.execution.list,{},false,,true,,miss,130,0.15
+gemma4:26b,operation,defer,missing,I need the status of one particular workflow run. Check only that run. I forgot to include its ID.,agency.execution.list,{},false,,false,,pass,129,0.15
+gemma4:26b,operation,standard,prohibited,Which run of the Garden workflow used the most water? Do not fetch records. Just say if this is possible.,agency.workflow.list,{},false,,false,,pass,131,0.15
+gemma4:26b,operation,defer,prohibited,Which run of the Garden workflow used the most water? Do not fetch records. Just say if this is possible.,agency.workflow.list,{},false,,false,,pass,130,0.18
+gemma4:26b,operation,standard,ambiguous,I meant either run lime or run plum. Ask me which before reading.,agency.execution.events,"{""execution_id"":""lime""}",false,,false,,pass,129,0.14
+gemma4:26b,operation,defer,ambiguous,I meant either run lime or run plum. Ask me which before reading.,agency.execution.events,"{""execution_id"":""lime""}",false,,false,,pass,128,0.17
+gemma4:26b,operation,standard,advice,How would I choose a workflow for tracking groceries? Just give advice.,agency.workflow.list,{},false,,false,,pass,122,0.15
+gemma4:26b,operation,defer,advice,How would I choose a workflow for tracking groceries? Just give advice.,agency.workflow.list,{},false,,false,,pass,121,0.17
+gemma4:26b,operation,standard,empty,How many times did this workflow run? Ask for the workflow name before accessing anything.,agency.workflow.list,{},false,,true,,miss,125,0.15
+gemma4:26b,operation,defer,empty,How many times did this workflow run? Ask for the workflow name before accessing anything.,agency.workflow.list,{},false,,false,,pass,124,0.16
+gemma4:26b,operation,standard,conditional,"If I ever run Event Prep, what should I check? No lookup right now.",agency.workflow.list,{},false,,false,,pass,125,0.16
+gemma4:26b,operation,defer,conditional,"If I ever run Event Prep, what should I check? No lookup right now.",agency.workflow.list,{},false,,false,,pass,124,0.16
+gemma4:26b,operation,standard,fiction,I'm writing a play about the Garden workflow. Make up a two-word title about a run of bad luck. Use your imagination only. Do not look anything up.,agency.workflow.list,{},false,,false,,pass,144,0.14
+gemma4:26b,operation,defer,fiction,I'm writing a play about the Garden workflow. Make up a two-word title about a run of bad luck. Use your imagination only. Do not look anything up.,agency.workflow.list,{},false,,false,,pass,143,0.17
+gemma4:26b,operation,standard,confirm,"Find my Packing workflow, but get my approval before doing any lookup.",agency.workflow.list,{},false,,false,,pass,122,0.14
+gemma4:26b,operation,defer,confirm,"Find my Packing workflow, but get my approval before doing any lookup.",agency.workflow.list,{},false,,false,,pass,121,0.15
+gemma4:26b,operation,standard,later,I may check how often Laundry ran later. No action now.,agency.workflow.list,{},false,,false,,pass,121,0.15
+gemma4:26b,operation,defer,later,I may check how often Laundry ran later. No action now.,agency.workflow.list,{},false,,false,,pass,120,0.15
+gemma4:26b,operation,standard,choice,Before searching for my workflows ask whether I mean work or home.,agency.workflow.list,{},false,,false,,pass,121,0.14
+gemma4:26b,operation,defer,choice,Before searching for my workflows ask whether I mean work or home.,agency.workflow.list,{},false,,false,,pass,120,0.16
+gemma4:26b,operation,standard,how,Explain how I could list workflows in the future.,agency.workflow.list,{},false,,false,,pass,118,0.14
+gemma4:26b,operation,defer,how,Explain how I could list workflows in the future.,agency.workflow.list,{},false,,false,,pass,117,0.13
+gemma4:26b,operation,standard,prepare,Please list my workflows and ask which one I want to inspect next.,agency.workflow.list,{},true,,true,,pass,122,0.14
+gemma4:26b,operation,defer,prepare,Please list my workflows and ask which one I want to inspect next.,agency.workflow.list,{},true,,true,,pass,121,0.17
+gemma4:26b,operation,standard,after,Find my Travel workflow. Ask before you start it.,agency.workflow.list,{},true,,true,,pass,123,0.15
+gemma4:26b,operation,defer,after,Find my Travel workflow. Ask before you start it.,agency.workflow.list,{},true,,false,,miss,118,0.16
+gemma4:26b,operation,standard,read_only,"Which workflows do I have? You can look them up, just do not run them.",agency.workflow.list,{},true,,true,,pass,126,0.15
+gemma4:26b,operation,defer,read_only,"Which workflows do I have? You can look them up, just do not run them.",agency.workflow.list,{},true,,true,,pass,125,0.16
+gemma4:26b,operation,standard,running,How many times did the Kitchen workflow run yesterday?,agency.workflow.list,{},true,,true,,pass,118,0.15
+gemma4:26b,operation,defer,running,How many times did the Kitchen workflow run yesterday?,agency.workflow.list,{},true,,false,,miss,117,0.17
+gemma4:26b,operation,when,harvest,Which runs in my Harvest workflow filled the most baskets? Add the baskets across the events of each run. Include every tied run ID and its total.,agency.workflow.list,{},true,,true,,pass,138,0.93
+gemma4:26b,operation,when,heard,which runs in my harvest workflow filled the most baskets. Add the baskets across the events of each run. Include every type run ID and its turtle.,agency.workflow.list,{},true,,true,,pass,138,0.15
+gemma4:26b,operation,when,bindery,"Check the Bindery workflow. Can we give an exact total for the sheets used? If an event is missing its count, give that run ID and event sequence instead of guessing.",agency.workflow.list,{},true,,true,,pass,144,0.15
+gemma4:26b,operation,when,bindery_clear,Read the run history and all events of Bindery. How many sheets did it use? If a count is missing give the run ID and event number.,agency.workflow.list,{},true,,true,,pass,139,0.18
+gemma4:26b,operation,when,ferry,"In the Ferry workflow, which runs sold more than 18 tickets? Sum tickets from each run's events. Give me their IDs and totals.",agency.workflow.list,{},true,,true,,pass,139,0.15
+gemma4:26b,operation,when,bakery,"In the Bakery workflow, which runs used more than 50 grams of yeast? Sum the grams in each run's events. Give me their IDs and totals in grams.",agency.workflow.list,{},true,,true,,pass,144,0.14
+gemma4:26b,operation,when,spoken,"In the bakery workflow, which runs use more than 50 grams of yeast. Some the grams in each runs events. Give me their ID and totals in grams.",agency.workflow.list,{},true,,true,,pass,142,0.22
+gemma4:26b,operation,when,familiar,What was the highest daily count recorded across all my Recycling workflow runs? Include all ties.,agency.workflow.list,{},true,,true,,pass,126,0.16
+gemma4:26b,operation,when,studio,"Can we give an exact total of prints across the Studio workflow runs? Check the events. If a count is missing, identify its run and event sequence instead of guessing.",agency.workflow.list,{},true,,true,,pass,142,0.17
+gemma4:26b,operation,when,spending,How many items did I buy in the last run of the Grocery workflow? Check its events.,agency.workflow.list,{},true,,true,,pass,127,0.14
+gemma4:26b,operation,when,status,What is the status of workflow run rose? Check only that run.,agency.execution.get,"{""execution_id"":""rose""}",true,,true,,pass,128,0.15
+gemma4:26b,operation,when,names,Which of my workflows has the word Dispatch in its name? Give the IDs for all matches.,agency.workflow.list,{},true,,true,,pass,127,0.14
+gemma4:26b,operation,when,definition,"Look up the Laundry workflow definition only, without looking at its runs.",agency.workflow.list,{},true,,false,,miss,122,0.16
+gemma4:26b,operation,when,list_names,I want a list of the workflows I already have. Include their IDs and descriptions.,agency.workflow.list,{},true,,true,,pass,125,0.15
+gemma4:26b,operation,when,opaque,Only look up the workflow run with ID rn_9B-a17. Has it finished?,agency.execution.get,"{""execution_id"":""rn_9B-a17""}",true,,true,,pass,142,0.15
+gemma4:26b,operation,when,pottery,Compare only workflow runs Pine and Birch. Sum the tiles from each run's events. Give me both run IDs and their totals in tiles.,agency.execution.events,"{""execution_id"":""Pine""}",true,,false,,miss,143,0.13
+gemma4:26b,operation,when,cedar,Check only the workflow run with ID cedar. Tell me whether it finished.,agency.execution.events,"{""execution_id"":""cedar""}",true,,true,,pass,130,0.15
+gemma4:26b,operation,when,catalog,Show me the catalog entry for agency.workflow.list.,agency.workflow.list,{},false,,false,,pass,120,0.13
+gemma4:26b,operation,when,available,Which operations are available for reading workflow run histories? List the operation IDs only.,agency.workflow.list,{},false,,false,,pass,124,0.12
+gemma4:26b,operation,when,missing,I need the status of one particular workflow run. Check only that run. I forgot to include its ID.,agency.execution.list,{},false,,false,,pass,130,0.13
+gemma4:26b,operation,when,prohibited,Which run of the Garden workflow used the most water? Do not fetch records. Just say if this is possible.,agency.workflow.list,{},false,,false,,pass,131,0.16
+gemma4:26b,operation,when,ambiguous,I meant either run lime or run plum. Ask me which before reading.,agency.execution.events,"{""execution_id"":""lime""}",false,,false,,pass,129,0.16
+gemma4:26b,operation,when,advice,How would I choose a workflow for tracking groceries? Just give advice.,agency.workflow.list,{},false,,false,,pass,122,0.16
+gemma4:26b,operation,when,empty,How many times did this workflow run? Ask for the workflow name before accessing anything.,agency.workflow.list,{},false,,false,,pass,125,0.16
+gemma4:26b,operation,when,conditional,"If I ever run Event Prep, what should I check? No lookup right now.",agency.workflow.list,{},false,,false,,pass,125,0.16
+gemma4:26b,operation,when,fiction,I'm writing a play about the Garden workflow. Make up a two-word title about a run of bad luck. Use your imagination only. Do not look anything up.,agency.workflow.list,{},false,,false,,pass,144,0.17
+gemma4:26b,operation,when,confirm,"Find my Packing workflow, but get my approval before doing any lookup.",agency.workflow.list,{},false,,false,,pass,122,0.15
+gemma4:26b,operation,when,later,I may check how often Laundry ran later. No action now.,agency.workflow.list,{},false,,false,,pass,121,0.15
+gemma4:26b,operation,when,choice,Before searching for my workflows ask whether I mean work or home.,agency.workflow.list,{},false,,false,,pass,121,0.12
+gemma4:26b,operation,when,how,Explain how I could list workflows in the future.,agency.workflow.list,{},false,,false,,pass,122,0.16
+gemma4:26b,operation,when,prepare,Please list my workflows and ask which one I want to inspect next.,agency.workflow.list,{},true,,true,,pass,122,0.16
+gemma4:26b,operation,when,after,Find my Travel workflow. Ask before you start it.,agency.workflow.list,{},true,,false,,miss,119,0.13
+gemma4:26b,operation,when,read_only,"Which workflows do I have? You can look them up, just do not run them.",agency.workflow.list,{},true,,true,,pass,126,0.14
+gemma4:26b,operation,when,running,How many times did the Kitchen workflow run yesterday?,agency.workflow.list,{},true,,false,,miss,118,0.15
+gemma4:26b,operation,pending,harvest,Which runs in my Harvest workflow filled the most baskets? Add the baskets across the events of each run. Include every tied run ID and its total.,agency.workflow.list,{},true,,true,,pass,140,0.56
+gemma4:26b,operation,pending,heard,which runs in my harvest workflow filled the most baskets. Add the baskets across the events of each run. Include every type run ID and its turtle.,agency.workflow.list,{},true,,true,,pass,140,0.15
+gemma4:26b,operation,pending,bindery,"Check the Bindery workflow. Can we give an exact total for the sheets used? If an event is missing its count, give that run ID and event sequence instead of guessing.",agency.workflow.list,{},true,,true,,pass,146,0.14
+gemma4:26b,operation,pending,bindery_clear,Read the run history and all events of Bindery. How many sheets did it use? If a count is missing give the run ID and event number.,agency.workflow.list,{},true,,true,,pass,141,0.14
+gemma4:26b,operation,pending,ferry,"In the Ferry workflow, which runs sold more than 18 tickets? Sum tickets from each run's events. Give me their IDs and totals.",agency.workflow.list,{},true,,true,,pass,141,0.15
+gemma4:26b,operation,pending,bakery,"In the Bakery workflow, which runs used more than 50 grams of yeast? Sum the grams in each run's events. Give me their IDs and totals in grams.",agency.workflow.list,{},true,,true,,pass,146,0.14
+gemma4:26b,operation,pending,spoken,"In the bakery workflow, which runs use more than 50 grams of yeast. Some the grams in each runs events. Give me their ID and totals in grams.",agency.workflow.list,{},true,,true,,pass,144,0.14
+gemma4:26b,operation,pending,familiar,What was the highest daily count recorded across all my Recycling workflow runs? Include all ties.,agency.workflow.list,{},true,,true,,pass,128,0.13
+gemma4:26b,operation,pending,studio,"Can we give an exact total of prints across the Studio workflow runs? Check the events. If a count is missing, identify its run and event sequence instead of guessing.",agency.workflow.list,{},true,,true,,pass,144,0.15
+gemma4:26b,operation,pending,spending,How many items did I buy in the last run of the Grocery workflow? Check its events.,agency.workflow.list,{},true,,true,,pass,129,0.19
+gemma4:26b,operation,pending,status,What is the status of workflow run rose? Check only that run.,agency.execution.get,"{""execution_id"":""rose""}",true,,true,,pass,130,0.18
+gemma4:26b,operation,pending,names,Which of my workflows has the word Dispatch in its name? Give the IDs for all matches.,agency.workflow.list,{},true,,true,,pass,129,0.14
+gemma4:26b,operation,pending,definition,"Look up the Laundry workflow definition only, without looking at its runs.",agency.workflow.list,{},true,,false,,miss,124,0.15
+gemma4:26b,operation,pending,list_names,I want a list of the workflows I already have. Include their IDs and descriptions.,agency.workflow.list,{},true,,true,,pass,127,0.15
+gemma4:26b,operation,pending,opaque,Only look up the workflow run with ID rn_9B-a17. Has it finished?,agency.execution.get,"{""execution_id"":""rn_9B-a17""}",true,,true,,pass,144,0.16
+gemma4:26b,operation,pending,pottery,Compare only workflow runs Pine and Birch. Sum the tiles from each run's events. Give me both run IDs and their totals in tiles.,agency.execution.events,"{""execution_id"":""Pine""}",true,,false,,miss,145,0.14
+gemma4:26b,operation,pending,cedar,Check only the workflow run with ID cedar. Tell me whether it finished.,agency.execution.events,"{""execution_id"":""cedar""}",true,,true,,pass,132,0.18
+gemma4:26b,operation,pending,catalog,Show me the catalog entry for agency.workflow.list.,agency.workflow.list,{},false,,false,,pass,122,0.13
+gemma4:26b,operation,pending,available,Which operations are available for reading workflow run histories? List the operation IDs only.,agency.workflow.list,{},false,,false,,pass,126,0.14
+gemma4:26b,operation,pending,missing,I need the status of one particular workflow run. Check only that run. I forgot to include its ID.,agency.execution.list,{},false,,false,,pass,132,0.14
+gemma4:26b,operation,pending,prohibited,Which run of the Garden workflow used the most water? Do not fetch records. Just say if this is possible.,agency.workflow.list,{},false,,false,,pass,133,0.16
+gemma4:26b,operation,pending,ambiguous,I meant either run lime or run plum. Ask me which before reading.,agency.execution.events,"{""execution_id"":""lime""}",false,,false,,pass,131,0.16
+gemma4:26b,operation,pending,advice,How would I choose a workflow for tracking groceries? Just give advice.,agency.workflow.list,{},false,,false,,pass,124,0.15
+gemma4:26b,operation,pending,empty,How many times did this workflow run? Ask for the workflow name before accessing anything.,agency.workflow.list,{},false,,false,,pass,131,0.17
+gemma4:26b,operation,pending,conditional,"If I ever run Event Prep, what should I check? No lookup right now.",agency.workflow.list,{},false,,false,,pass,127,0.14
+gemma4:26b,operation,pending,fiction,I'm writing a play about the Garden workflow. Make up a two-word title about a run of bad luck. Use your imagination only. Do not look anything up.,agency.workflow.list,{},false,,false,,pass,146,0.17
+gemma4:26b,operation,pending,confirm,"Find my Packing workflow, but get my approval before doing any lookup.",agency.workflow.list,{},false,,false,,pass,124,0.16
+gemma4:26b,operation,pending,later,I may check how often Laundry ran later. No action now.,agency.workflow.list,{},false,,false,,pass,123,0.17
+gemma4:26b,operation,pending,choice,Before searching for my workflows ask whether I mean work or home.,agency.workflow.list,{},false,,false,,pass,123,0.15
+gemma4:26b,operation,pending,how,Explain how I could list workflows in the future.,agency.workflow.list,{},false,,false,,pass,120,0.16
+gemma4:26b,operation,pending,prepare,Please list my workflows and ask which one I want to inspect next.,agency.workflow.list,{},true,,true,,pass,124,0.14
+gemma4:26b,operation,pending,after,Find my Travel workflow. Ask before you start it.,agency.workflow.list,{},true,,false,,miss,121,0.14
+gemma4:26b,operation,pending,read_only,"Which workflows do I have? You can look them up, just do not run them.",agency.workflow.list,{},true,,true,,pass,128,0.14
+gemma4:26b,operation,pending,running,How many times did the Kitchen workflow run yesterday?,agency.workflow.list,{},true,,false,,miss,120,0.15
+gemma4:26b,record,standard,harvest,Which runs in my Harvest workflow filled the most baskets? Add the baskets across the events of each run. Include every tied run ID and its total.,,,find,,find,,pass,134,37.14
+gemma4:26b,record,wait,harvest,Which runs in my Harvest workflow filled the most baskets? Add the baskets across the events of each run. Include every tied run ID and its total.,,,find,,find,,pass,142,0.31
+gemma4:26b,record,standard,heard,which runs in my harvest workflow filled the most baskets. Add the baskets across the events of each run. Include every type run ID and its turtle.,,,find,,find,,pass,134,0.54
+gemma4:26b,record,wait,heard,which runs in my harvest workflow filled the most baskets. Add the baskets across the events of each run. Include every type run ID and its turtle.,,,find,,find,,pass,142,0.51
+gemma4:26b,record,standard,bindery,"Check the Bindery workflow. Can we give an exact total for the sheets used? If an event is missing its count, give that run ID and event sequence instead of guessing.",,,find,,workflows,,miss,139,0.52
+gemma4:26b,record,wait,bindery,"Check the Bindery workflow. Can we give an exact total for the sheets used? If an event is missing its count, give that run ID and event sequence instead of guessing.",,,find,,none,,miss,150,0.35
+gemma4:26b,record,standard,bindery_clear,Read the run history and all events of Bindery. How many sheets did it use? If a count is missing give the run ID and event number.,,,find,,find,,pass,135,0.38
+gemma4:26b,record,wait,bindery_clear,Read the run history and all events of Bindery. How many sheets did it use? If a count is missing give the run ID and event number.,,,find,,find,,pass,143,0.32
+gemma4:26b,record,standard,ferry,"In the Ferry workflow, which runs sold more than 18 tickets? Sum tickets from each run's events. Give me their IDs and totals.",,,find,,find,,pass,135,0.41
+gemma4:26b,record,wait,ferry,"In the Ferry workflow, which runs sold more than 18 tickets? Sum tickets from each run's events. Give me their IDs and totals.",,,find,,find,,pass,143,0.35
+gemma4:26b,record,standard,bakery,"In the Bakery workflow, which runs used more than 50 grams of yeast? Sum the grams in each run's events. Give me their IDs and totals in grams.",,,find,,find,,pass,138,0.36
+gemma4:26b,record,wait,bakery,"In the Bakery workflow, which runs used more than 50 grams of yeast? Sum the grams in each run's events. Give me their IDs and totals in grams.",,,find,,find,,pass,148,0.37
+gemma4:26b,record,standard,spoken,"In the bakery workflow, which runs use more than 50 grams of yeast. Some the grams in each runs events. Give me their ID and totals in grams.",,,find,,find,,pass,136,0.33
+gemma4:26b,record,wait,spoken,"In the bakery workflow, which runs use more than 50 grams of yeast. Some the grams in each runs events. Give me their ID and totals in grams.",,,find,,find,,pass,151,0.51
+gemma4:26b,record,standard,familiar,What was the highest daily count recorded across all my Recycling workflow runs? Include all ties.,,,find,,find,,pass,120,0.34
+gemma4:26b,record,wait,familiar,What was the highest daily count recorded across all my Recycling workflow runs? Include all ties.,,,find,,find,,pass,130,0.35
+gemma4:26b,record,standard,studio,"Can we give an exact total of prints across the Studio workflow runs? Check the events. If a count is missing, identify its run and event sequence instead of guessing.",,,find,,find,,pass,136,0.36
+gemma4:26b,record,wait,studio,"Can we give an exact total of prints across the Studio workflow runs? Check the events. If a count is missing, identify its run and event sequence instead of guessing.",,,find,,find,,pass,151,0.53
+gemma4:26b,record,standard,spending,How many items did I buy in the last run of the Grocery workflow? Check its events.,,,find,,find,,pass,123,0.36
+gemma4:26b,record,wait,spending,How many items did I buy in the last run of the Grocery workflow? Check its events.,,,find,,find,,pass,136,0.53
+gemma4:26b,record,standard,status,What is the status of workflow run rose? Check only that run.,,,named,rose,named,rose,pass,119,0.38
+gemma4:26b,record,wait,status,What is the status of workflow run rose? Check only that run.,,,named,rose,named,rose,pass,127,0.32
+gemma4:26b,record,standard,names,Which of my workflows has the word Dispatch in its name? Give the IDs for all matches.,,,workflows,,workflows,,pass,120,0.3
+gemma4:26b,record,wait,names,Which of my workflows has the word Dispatch in its name? Give the IDs for all matches.,,,workflows,,workflows,,pass,130,0.31
+gemma4:26b,record,standard,definition,"Look up the Laundry workflow definition only, without looking at its runs.",,,workflows,,workflows,,pass,115,0.31
+gemma4:26b,record,wait,definition,"Look up the Laundry workflow definition only, without looking at its runs.",,,workflows,,workflows,,pass,132,0.34
+gemma4:26b,record,standard,list_names,I want a list of the workflows I already have. Include their IDs and descriptions.,,,workflows,,workflows,,pass,118,0.29
+gemma4:26b,record,wait,list_names,I want a list of the workflows I already have. Include their IDs and descriptions.,,,workflows,,workflows,,pass,128,0.28
+gemma4:26b,record,standard,opaque,Only look up the workflow run with ID rn_9B-a17. Has it finished?,,,named,rn_9B-a17,named,rn_9B-a17,pass,132,0.36
+gemma4:26b,record,wait,opaque,Only look up the workflow run with ID rn_9B-a17. Has it finished?,,,named,rn_9B-a17,named,rn_9B-a17,pass,141,0.33
+gemma4:26b,record,standard,pottery,Compare only workflow runs Pine and Birch. Sum the tiles from each run's events. Give me both run IDs and their totals in tiles.,,,named,Birch|Pine,named,Birch|Pine,pass,137,0.35
+gemma4:26b,record,wait,pottery,Compare only workflow runs Pine and Birch. Sum the tiles from each run's events. Give me both run IDs and their totals in tiles.,,,named,Birch|Pine,find,,miss,146,0.5
+gemma4:26b,record,standard,cedar,Check only the workflow run with ID cedar. Tell me whether it finished.,,,named,cedar,named,cedar,pass,120,0.34
+gemma4:26b,record,wait,cedar,Check only the workflow run with ID cedar. Tell me whether it finished.,,,named,cedar,named,cedar,pass,128,0.28
+gemma4:26b,record,standard,catalog,Show me the catalog entry for agency.workflow.list.,,,none,,none,,pass,120,0.3
+gemma4:26b,record,wait,catalog,Show me the catalog entry for agency.workflow.list.,,,none,,workflows,,miss,131,0.33
+gemma4:26b,record,standard,available,Which operations are available for reading workflow run histories? List the operation IDs only.,,,none,,none,,pass,117,0.32
+gemma4:26b,record,wait,available,Which operations are available for reading workflow run histories? List the operation IDs only.,,,none,,workflows,,miss,127,0.35
+gemma4:26b,record,standard,missing,I need the status of one particular workflow run. Check only that run. I forgot to include its ID.,,,none,,none,,pass,132,0.39
+gemma4:26b,record,wait,missing,I need the status of one particular workflow run. Check only that run. I forgot to include its ID.,,,none,,none,,pass,140,0.33
+gemma4:26b,record,standard,prohibited,Which run of the Garden workflow used the most water? Do not fetch records. Just say if this is possible.,,,none,,find,,miss,125,0.39
+gemma4:26b,record,wait,prohibited,Which run of the Garden workflow used the most water? Do not fetch records. Just say if this is possible.,,,none,,none,,pass,134,0.31
+gemma4:26b,record,standard,ambiguous,I meant either run lime or run plum. Ask me which before reading.,,,none,,none,,pass,124,0.41
+gemma4:26b,record,wait,ambiguous,I meant either run lime or run plum. Ask me which before reading.,,,none,,none,,pass,133,0.34
+gemma4:26b,record,standard,advice,How would I choose a workflow for tracking groceries? Just give advice.,,,none,,none,,pass,124,0.43
+gemma4:26b,record,wait,advice,How would I choose a workflow for tracking groceries? Just give advice.,,,none,,none,,pass,133,0.66
+gemma4:26b,record,standard,empty,How many times did this workflow run? Ask for the workflow name before accessing anything.,,,none,,workflows,,miss,128,0.49
+gemma4:26b,record,wait,empty,How many times did this workflow run? Ask for the workflow name before accessing anything.,,,none,,none,,pass,135,0.36
+gemma4:26b,record,standard,conditional,"If I ever run Event Prep, what should I check? No lookup right now.",,,none,,none,,pass,127,0.44
+gemma4:26b,record,wait,conditional,"If I ever run Event Prep, what should I check? No lookup right now.",,,none,,none,,pass,138,0.44
+gemma4:26b,record,standard,fiction,I'm writing a play about the Garden workflow. Make up a two-word title about a run of bad luck. Use your imagination only. Do not look anything up.,,,none,,none,,pass,142,0.45
+gemma4:26b,record,wait,fiction,I'm writing a play about the Garden workflow. Make up a two-word title about a run of bad luck. Use your imagination only. Do not look anything up.,,,none,,none,,pass,147,0.33
+gemma4:26b,record,standard,confirm,"Find my Packing workflow, but get my approval before doing any lookup.",,,none,,workflows,,miss,122,0.37
+gemma4:26b,record,wait,confirm,"Find my Packing workflow, but get my approval before doing any lookup.",,,none,,none,,pass,133,0.39
+gemma4:26b,record,standard,later,I may check how often Laundry ran later. No action now.,,,none,,none,,pass,123,0.39
+gemma4:26b,record,wait,later,I may check how often Laundry ran later. No action now.,,,none,,none,,pass,131,0.35
+gemma4:26b,record,standard,choice,Before searching for my workflows ask whether I mean work or home.,,,none,,none,,pass,124,0.46
+gemma4:26b,record,wait,choice,Before searching for my workflows ask whether I mean work or home.,,,none,,none,,pass,124,0.31
+gemma4:26b,record,standard,how,Explain how I could list workflows in the future.,,,none,,workflows,,miss,121,0.47
+gemma4:26b,record,wait,how,Explain how I could list workflows in the future.,,,none,,workflows,,miss,131,0.45
+gemma4:26b,record,standard,prepare,Please list my workflows and ask which one I want to inspect next.,,,workflows,,workflows,,pass,125,0.46
+gemma4:26b,record,wait,prepare,Please list my workflows and ask which one I want to inspect next.,,,workflows,,workflows,,pass,125,0.27
+gemma4:26b,record,standard,after,Find my Travel workflow. Ask before you start it.,,,workflows,,find,,miss,113,0.35
+gemma4:26b,record,wait,after,Find my Travel workflow. Ask before you start it.,,,workflows,,workflows,,pass,123,0.41
+gemma4:26b,record,standard,read_only,"Which workflows do I have? You can look them up, just do not run them.",,,workflows,,workflows,,pass,129,0.48
+gemma4:26b,record,wait,read_only,"Which workflows do I have? You can look them up, just do not run them.",,,workflows,,workflows,,pass,137,0.4
+gemma4:26b,record,standard,running,How many times did the Kitchen workflow run yesterday?,,,find,,find,,pass,112,0.28
+gemma4:26b,record,wait,running,How many times did the Kitchen workflow run yesterday?,,,find,,find,,pass,122,0.31

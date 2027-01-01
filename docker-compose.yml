@@ -44,6 +44,8 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      # A key alone never opts the installation in to hosted reviews.
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
       AGENCY_VISION_PROVIDER: ${AGENCY_VISION_PROVIDER:-local}
       AGENCY_VISION_MODEL: ${AGENCY_VISION_MODEL:-}
       AZURE_OPENAI_VISION_DEPLOYMENT: ${AZURE_OPENAI_VISION_DEPLOYMENT:-}

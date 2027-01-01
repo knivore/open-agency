@@ -197,6 +197,26 @@ written answer or use the spelling control when available. Paced English Piper
 replies use a short pause before a single final name, keeping articles with the
 name. This affects both PCM and WAV playback and leaves the saved text intact.
 
+For a list item like `- **East**: 17 + 8 = **25 tiles**`, paced English Piper
+introduces the label and pauses before “equals”. If the amount comes first,
+as in `- **East**: **25 tiles** (17 + 8)`, it pauses before the calculation.
+For a plain measurement such as `- **East**: 25 tiles`, it says
+“For East, 25 tiles.” This applies to short labels followed by a colon,
+a number and a single unit word. Dash-separated lists retain their usual
+pacing. [Playback trials](main-agent-capability-trials.md#workflow-identity-and-action-scope)
+The speaker preserves the order of the supplied values without checking
+the math. Items containing code, links or a sublist keep their usual rendering.
+Names can still sound alike. [Equation first](main-agent-capability-trials.md#hearing-labels-and-numbers) ·
+[Result first](main-agent-capability-trials.md#result-first-playback)
+
+English Piper reads zoned clock times with seconds, with or without an ISO
+date. It keeps the supplied offset and speaks up to six fractional digits as
+milliseconds or microseconds. For example, `12:00:00.000100Z` becomes
+“12:00 PM and 100 microseconds UTC”. No date is inferred. Higher precision,
+missing or unknown offsets (`-00:00`) and fenced code keep their written
+representation. The saved message preserves the original timestamps.
+[Playback checks](main-agent-capability-trials.md#access-limited-run-history-and-spoken-times)
+
 For a short interruption the recognizer lowers quiet playback still audible
 after the speaker finishes. This changes only the audio used for recognition.
 A quiet final word can still be missed. If the assistant keeps speaking,
@@ -343,8 +363,16 @@ This setting affects other OpenMP users in the same process too.
 For a possible spoken Stop followed by a correction, the two local checks can
 run together on hosts with at least ten available logical CPUs. A configured
 OpenMP thread count above half that capacity keeps the checks sequential.
-When the second recognizer is busy, no extra audio queues behind it. If either
-check disagrees, the uncertain correction cannot replace the original words.
+If the second recognizer is still starting, one recording can wait up to two
+seconds for that load. Decoding and the intent decision take additional time.
+Other recordings never queue behind a speech check. A standalone Stop uses the
+primary recognizer and can still proceed.
+
+If removing playback reveals a stronger wake phrase and correction that differs
+from the first pass, Agency needs independent confirmation. If the second
+recognizer is unavailable or disagrees, neither disputed transcript enters chat.
+The current task and any pending review stay in place. Say “Stop” on its own
+to end the task, then give the new request.
 
 Compose detects [Faster Whisper large-v3-turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo)
 in its speech volume and warms it in the background. To add it on a new

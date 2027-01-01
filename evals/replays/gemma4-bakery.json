@@ -1,0 +1,14 @@
+{
+  "model": "gemma4:26b",
+  "case": "bakery",
+  "workflow_key": "wf-617",
+  "rerank": true,
+  "turns": [
+    {
+      "done_reason": "stop",
+      "programs": [
+        "yeast_runs = []\nfor run in list_executions(workflow_id=\"wf-617\")[\"items\"]:\n    total_yeast = 0\n    for event in list_execution_events(execution_id=run[\"id\"])[\"items\"]:\n        data = event[\"payload\"]\n        if \"yeast\" in data:\n            total_yeast += data[\"yeast\"]\n    if total_yeast > 60:\n        yeast_runs.append({\"id\": run[\"id\"], \"total_yeast\": total_yeast})\nreturn yeast_runs\n"
+      ]
+    }
+  ]
+}

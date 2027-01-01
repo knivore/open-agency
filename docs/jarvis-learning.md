@@ -19,6 +19,28 @@ Agency can recall or which reviewed behavior it uses. Model-weight training has 
 Fresh installations enable layered retrieval, daily summaries and review, automatic context packs,
 prompt injection of packs, and history compaction. Capture the current behavior before changing retrieval budgets. [Memory reference](memory.md) · [Workflow review and improvement](local-access-and-improvement.md#improvement-cycle-and-human-approval) · [Markdown importer](agents-md-import.md)
 
+## Continuing a chat across devices
+
+Use the same authorized conversation ID when switching between voice and text or moving to another device.
+For full-thread requests the default history threshold is 40 messages. An earlier handoff can be triggered
+by estimated history size. With a known model window, the trigger is the smaller of one third of that window
+and the configured raw history token threshold. The recent window starts at 12 messages by default and
+adjusts for size and whole turns. The active request, unresolved calls and recent browser or terminal
+evidence keep their existing protections. The service only removes a prefix from model input when the
+injected handoff covers it. A concurrent message cannot extend that handoff beyond its measured endpoint.
+
+The context meter estimates the prompt from readable saved handoffs and remaining messages. It reports
+`summarized_message_count` without creating a summary. A daily learning receipt records review progress and
+cannot replace a chat handoff. Summaries are selective and the source transcript remains available.
+
+## Reviewing the Main Agent's own work
+
+The Main Workflow's Self-review node reports failed turns and tool calls. A successful tool call can still
+give the wrong answer. Daily review can compare a user's correction with the earlier request and verified
+outcomes. A server-recorded failed reply contributes a failure status only. It cannot establish the cause
+or a user preference. A lesson based on that status needs a new check and stays pending human review.
+Health monitoring and daily review have separate controls. Neither changes model weights.
+
 ## What to retain
 
 | Where it belongs | What it holds | When the main agent uses it |
@@ -77,7 +99,9 @@ authoritative source and gets tested before future turns use it.
 The daily reviewer is enabled by default. It uses the summary scheduler and the conversation's saved local
 Ollama profile. The local runtime controls are `MEMORY_DAILY_SUMMARY_ENABLED` and
 `MEMORY_DAILY_LEARNING_ENABLED`. The reviewer requires local Ollama and keeps review data on that host.
-The scheduler uses the configured local time. `MEMORY_DAILY_LEARNING_LOOKBACK_DAYS` sets its default three-day lookback. A dated
+The scheduler wakes at the configured local time even when the regular poll would fall later. Deferred
+reviews and unfinished pages retry within 30 seconds while the service is running.
+`MEMORY_DAILY_LEARNING_LOOKBACK_DAYS` sets its default three-day lookback. A dated
 conversation record checkpoints completed work. Partial days can retry. The existing
 `POST /memories/daily-summaries/run` endpoint supports an admin-triggered run and dry run.
 
@@ -334,18 +358,39 @@ to the owner while preserving audit evidence under the applicable retention poli
 
 ### Choosing between an existing capability, a skill, and a tool
 
-The main agent should begin with the outcome the owner wants and the evidence from the attempt. Discover relevant
-operations through the consolidated terminal and capability surfaces. Look for an approved skill or workflow
-that already covers the work. A routine task that succeeds can end with the result. Consider an improvement
-when a recurring need or repeated failure warrants one.
+The agent can invent a way to finish today's task without deciding to maintain it forever.
+Let the model choose how to use the authorized terminal, operations, skills and workflows.
+The [Code Mode prototype](agent-harness.md#temporary-programs-in-code-mode) lets the
+model compose authorized execution reads for one reply. Keep the evidence and
+review the method before deciding what deserves a permanent home.
+These choices require no separate planning call. Diagnose the gap before
+proposing a permanent change. If the agent can solve the task once it sees
+the current operation's inputs and outputs, test a smaller discovery hint.
+If it already finds the right evidence but reports the wrong answer, check
+the calculation, transcript and first claim before revising a tool.
+[Trial and counterexamples](main-agent-capability-trials.md#discovering-reads-through-skills)
 
 | What the evidence shows | What the main agent should propose |
 | --- | --- |
 | An existing shell command, managed operation, or workflow can do the job | Reuse it. If the current assignment lacks a grant or dependency, report the specific requirement and use the existing request or recovery path. |
+| The pieces exist but the task needs a different combination or data shape | Write a task-local helper, test it on a small sample and revise it as needed. Verify the full result. Leave the catalog unchanged. |
+| A correction or new constraint changes this task | Adapt the helper or its inputs immediately. Recheck affected results. Keep the exception in working context unless the owner asks to retain it. |
+| A project convention applies across tasks | Propose a scoped `AGENTS.md` update. Keep repeatable methods in `SKILL.md` and personal preferences in scoped memory. |
 | The authorized operations work and a reviewed procedure already covers the task | Update the smallest relevant section of the existing skill when its steps or evidence checks are stale or incomplete. Preserve the previous version and identify what changed. |
 | The authorized operations work and a repeatable method has no home | Draft a scoped `SKILL.md` with when to use it, prerequisites, the minimal useful procedure, evidence of success, and when to stop or ask. Use a workflow when the job requires a schedule, durable execution, or an explicit handoff. |
-| Discovery and representative attempts establish a missing execution primitive | Prefer extending a suitable operation or adding one operation to an existing capability group. Define its minimal inputs, outputs, access, expected errors, evidence and cancellation behavior. Explain why the existing shell, managed operations, or MCP cannot supply the primitive within policy. |
+| A reusable helper needs tested executable code alongside a method | Keep a reviewed, parameterized script with the procedure where supported. Load it on demand and run it within existing grants. |
+| An existing operation has a reproducible defect or a missing input, output or behavior | Propose a versioned change to that operation. Test existing callers and rollback. Keep task-specific transformations in the helper. |
+| Discovery and representative attempts establish a missing execution capability | Show why composition, a skill, an existing workflow or a revision cannot supply it. Propose the smallest operation in a suitable group with defined inputs, outputs, access, errors, evidence and cancellation. |
 | The scope or cause is still uncertain | Record the gap and the next narrow check. Ask the owner if a specific missing decision or permission blocks that check. |
+
+**What survives a turn.** Keep temporary code scoped to the task. Retain the ordinary
+audit evidence and retrieve the relevant parts by reference. A single success does not install a tool or add instructions
+to future prompts. Preserve a reusable method when the owner requests it or the evidence
+supports reuse. Daily review can compare related outcomes, including abandoned approaches,
+duplicate reads and successful corrections. Extract the method, remove private inputs and
+replace task-specific values with parameters. Check a fresh case and a similar case where
+the method should stay unused. Review a change against its previous version before adoption.
+On regression, restore that version and retain the evidence for the next review.
 
 Use a proposal to preserve the decision, alternatives examined, scope and source receipt IDs. Include the test
 that would falsify the recommendation. A procedure describes how to use capabilities and carries no authority

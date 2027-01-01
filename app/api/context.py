@@ -12,7 +12,7 @@ import importlib
 import os
 import shlex
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -111,6 +111,8 @@ from app.runtime.native.graph_context import RuntimeGraphContextAutoRetriever
 from app.runtime.native.memory import SharedMemoryPromptBuilder
 from app.runtime.native.state import InMemoryExecutionStore, SQLExecutionStore
 from app.runtime.operations import RuntimeOperationsRecorder
+from app.services.agent_health import AgentHealth
+from app.services.model_inventory import ModelInventory
 from app.runtime.reconcile import RuntimeReconciler
 from app.runtime.registry import RuntimeAdapterRegistry
 from app.runtime.revisions import RuntimeRevisionService
@@ -193,6 +195,8 @@ class ApiContext:
     workflow_webhook_repo: object | None = None
     workflow_review_repo: object | None = None
     agent_chat_repo: object | None = None
+    agent_health: AgentHealth = field(default_factory=AgentHealth)
+    model_inventory: ModelInventory = field(default_factory=ModelInventory)
 
     async def ensure_runtime_adapter_seed_data(self) -> None:
         """Ensure built-in runtime adapter records are present in the configured repository."""
@@ -536,6 +540,7 @@ def get_default_api_context() -> ApiContext:
     execution_store = SQLExecutionStore(session_factory, graph_projection_event_repo=graph_projection_event_repo)
     env_config = LLMEnvironmentConfig.from_env(model_provider_repo=model_provider_repo)
     llm_provider_registry = ModelProviderRegistry.create_default(env_config=env_config)
+    llm_provider_registry.set_access("local", ())
     mcp_registry = MCPClientRegistry()
     approval_manager = ApprovalManager(
         execution_store=execution_store,

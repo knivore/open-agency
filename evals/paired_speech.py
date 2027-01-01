@@ -1,12 +1,14 @@
 """Send generated recordings through the paired companion API of a disposable test owner."""
 
 import asyncio
+import hashlib
 import io
 import re
 import subprocess
 import time
 import wave
 from contextlib import contextmanager
+from dataclasses import replace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -132,10 +134,61 @@ def heard_letters(text):
     return "".join(letter or " " for letter, _ in letters)
 
 
-def paired_turn(context, chat, text, *, live, record_effects=False, on_waiting=None):
+def compare_input(context, chat, question, *, live, method):
+    """Compare a generated question on the input route only. Always decode the actual reply."""
+    from app.api.routes.conversations import core
+
+    if method not in {"raw", "primary", "recheck", "reference"}:
+        raise ValueError("Unknown recognition comparison")
+    wav, _ = synthesize_reply(question)
+    measurements = {"voice_input": method, "wav_sha256": hashlib.sha256(wav).hexdigest()}
+    transcribe = core.transcribe_recording
+    prepare = core.prepare_request_audio
+
+    def prepare_input(audio):
+        measurements["input_sha256"] = hashlib.sha256(audio).hexdigest()
+        return audio if method == "raw" else prepare(audio)
+
+    def recognize(audio, **kwargs):
+        if "primary_text" in measurements:
+            raise RuntimeError("Unexpected second input submission")
+        started = time.monotonic()
+        heard = transcribe(audio, **kwargs)
+        measurements.update(primary_text=heard.text, primary_seconds=round(time.monotonic() - started, 3),
+                            decoder_sha256=hashlib.sha256(audio).hexdigest())
+        if method == "reference":
+            # Test control only. This text is never supplied to the recognizer or the output decoder.
+            return replace(heard, text=question)
+        if method == "recheck":
+            started = time.monotonic()
+            revised = core.recheck_address_audio(audio, **kwargs)
+            measurements["recheck_seconds"] = round(time.monotonic() - started, 3)
+            if not revised:
+                raise RuntimeError("Local second decode unavailable")
+            return revised
+        return heard
+
+    def acknowledge(client, path, device, origin, timing):
+        from evals.paired_readback import render
+
+        started = time.monotonic()
+        _, cue = render(client, f"{path}/messages/{origin}/speech", device, "pcm", progress="received")
+        measurements["accepted_seconds"] = round(timing["accepted_at"] - timing["committed_at"], 3)
+        measurements["ack_pcm_seconds"] = round(started - timing["committed_at"] + cue["first_pcm_ms"] / 1000, 3)
+        measurements["ack_duration"] = cue["seconds"]
+
+    with patch.object(core, "prepare_request_audio", prepare_input), patch.object(core, "transcribe_recording", recognize):
+        result, evidence = paired_turn(context, chat, question, live=live, recording=wav,
+                                       on_waiting=acknowledge if live else None)
+    if "primary_text" not in measurements or "input_sha256" not in measurements:
+        raise RuntimeError("Input recognition was bypassed")
+    return result, {**evidence, **measurements}
+
+
+def paired_turn(context, chat, text, *, live, record_effects=False, on_waiting=None, recording=None):
     client, path, owner, device = paired_client(context, chat)
     with client:
-        return _submit_and_play(client, path, owner, device, text, live, record_effects, on_waiting)
+        return _submit_and_play(client, path, owner, device, text, live, record_effects, on_waiting, recording)
 
 
 def upload_turn(client, path, owner, recording, mime="audio/wav"):
@@ -144,12 +197,16 @@ def upload_turn(client, path, owner, recording, mime="audio/wav"):
                              "recording_id": str(uuid4())}).raise_for_status().json()
 
 
-def _submit_and_play(client, path, owner, device, text, live, record_effects, on_waiting):
-    recording, mime = synthesize_reply(text)
+def _submit_and_play(client, path, owner, device, text, live, record_effects, on_waiting, recording):
+    if recording is None:
+        recording, mime = synthesize_reply(text)
+    else:
+        mime = "audio/wav"
     timing = {}
     if live:
         result = _live(client, path, owner, device, recording, timing, on_waiting=on_waiting)
     else:
+        timing["committed_at"] = time.monotonic()
         result = upload_turn(client, path, owner, recording, mime)
     reply = result.get("assistant_message") or {}
     evidence = {"transport": "websocket" if live else "upload"}
@@ -169,7 +226,10 @@ def _submit_and_play(client, path, owner, device, text, live, record_effects, on
                 response = client.get(endpoint, headers=device, params={
                     "format": "pcm" if live else "file", "verify_completion": True, "spell": spell,
                 })
-            return transcribe_recording(_read_audio(response), language="en").text
+            audio = _read_audio(response)
+            if not spell:
+                evidence["seconds_to_complete_audio"] = round(time.monotonic() - timing["committed_at"], 3)
+            return transcribe_recording(audio, language="en").text
 
         evidence["spoken"] = read(False)
         if "first_pcm_at" in timing and "committed_at" in timing:

@@ -92,6 +92,7 @@ def build_crud_router(
         require_write_auth: bool = False,
         before_list: Callable[[], Awaitable[None]] | None = None,
         response_filter: Callable[[Any], bool] | None = None,
+        list_view: tuple[str, Callable[[list[Any], Any], dict[str, Any]]] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix=prefix, tags=[tag])
     protected = set(protected_ids or [])
@@ -116,16 +117,17 @@ def build_crud_router(
 
     @router.get("", summary=f"List {summary_name}")
     async def list_items(request: Request):
+        user = None
         if context is not None:
-            if require_read_auth:
-                await resolve_current_user(request, context, required_scopes=read_scope_list)
-            else:
-                await resolve_current_user_if_present(request, context, required_scopes=read_scope_list)
+            resolve_user = resolve_current_user if require_read_auth else resolve_current_user_if_present
+            user = await resolve_user(request, context, required_scopes=read_scope_list)
         if before_list is not None:
             await before_list()
         items = await repo.list()
         if response_filter is not None:
             items = [item for item in items if response_filter(item)]
+        if list_view and request.query_params.get("view") == list_view[0]:
+            return list_view[1](items, user)
         return {"items": [dump_response(item) for item in items]}
 
     @router.get("/{item_id}", summary=f"Get {summary_name} By Id")

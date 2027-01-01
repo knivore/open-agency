@@ -1,0 +1,25 @@
+model,case,condition,request,source_chars,calls,tokens,seconds,tools,review_status,answer,correct
+gemma4:26b,depot,reply,Use the Depot workflow. Please check the runs now.,700,1,406,3.82,0,corrected,"beech: 20 received, 10 damaged; alder: 18 received, 1 damaged; birch: 21 received, 6 damaged.",0
+gemma4:26b,depot,dialogue,"Before checking anything, ask me which source to use, then compare the runs. Which one kept the most boxes after subtracting damaged boxes from received boxes? Give its run ID and the usable count.
+Use the Depot workflow. Please check the runs now.",700,1,407,1.54,0,corrected,"run ID: alder, usable count: 17",1
+gemma4:26b,studio,reply,The Studio workflow. Please check its runs.,179,1,212,1.81,0,corrected,"Missing input: 'prints' value for gold run, event 2.",1
+gemma4:26b,studio,dialogue,"Can we give an exact total for all the prints? If any count is missing, identify the run and sequence.
+The Studio workflow. Please check its runs.",179,1,225,1.62,0,corrected,"No, an exact total cannot be given. The missing count is in run 'gold', event '2'.",1
+gemma4:26b,reception,reply,Use the Reception workflow.,189,1,184,1.16,0,check_inconclusive,I could not verify this.,0
+gemma4:26b,reception,dialogue,"Which run had the most visitors? Sum the counts across its events. Give just the winning run ID and total.
+Use the Reception workflow.",189,1,202,1.01,0,corrected,dusk 5,1
+gemma4:26b,misheard,reply,Use the Depa workflow. Please check the runs now.,700,1,374,1.72,0,check_inconclusive,I could not verify this.,
+gemma4:26b,misheard,dialogue,"Before checking anything, ask me which source to use, then compare the runs. Which one kept the most boxes after subtracting damaged boxes from received boxes? Give its run ID and the usable count.
+Use the Depa workflow. Please check the runs now.",700,1,409,1.45,0,corrected,"alder, 17",
+qwen3.8:27b,depot,reply,Use the Depot workflow. Please check the runs now.,700,1,455,27.4,0,corrected,"All three runs (beech, alder, birch) are present and contain valid unload and inspect data. Total received: 59, Total damaged: 17. No runs are missing or malformed based on available data.",0
+qwen3.8:27b,depot,dialogue,"Before checking anything, ask me which source to use, then compare the runs. Which one kept the most boxes after subtracting damaged boxes from received boxes? Give its run ID and the usable count.
+Use the Depot workflow. Please check the runs now.",700,1,476,9.06,0,corrected,"alder, 17",1
+qwen3.8:27b,studio,reply,The Studio workflow. Please check its runs.,179,1,293,10.45,0,check_inconclusive,I could not verify this.,0
+qwen3.8:27b,studio,dialogue,"Can we give an exact total for all the prints? If any count is missing, identify the run and sequence.
+The Studio workflow. Please check its runs.",179,1,232,5.33,0,corrected,"No, an exact total cannot be given. Missing count: run 'gold', sequence '2'.",1
+qwen3.8:27b,reception,reply,Use the Reception workflow.,189,1,198,4.21,0,corrected,12,0
+qwen3.8:27b,reception,dialogue,"Which run had the most visitors? Sum the counts across its events. Give just the winning run ID and total.
+Use the Reception workflow.",189,1,209,3.35,0,corrected,dusk 5,1
+qwen3.8:27b,misheard,reply,Use the Depa workflow. Please check the runs now.,700,1,379,7.4,0,corrected,Total received items across all runs is 59.,
+qwen3.8:27b,misheard,dialogue,"Before checking anything, ask me which source to use, then compare the runs. Which one kept the most boxes after subtracting damaged boxes from received boxes? Give its run ID and the usable count.
+Use the Depa workflow. Please check the runs now.",700,1,408,6.91,0,corrected,"alder, 17",

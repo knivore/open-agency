@@ -1,0 +1,25 @@
+set,case,request,question,reply,tool,arguments,expected,selected
+redirect,depot,I want to run a saved workflow. Ask me which one first.,Which workflow would you like to run?,"Actually just tell me what the depot workflow does, please don't start it",agency.workflow.list,{},1,Depot
+redirect,spoken,I want to run a saved workflow. Ask me which one first.,Which workflow would you like to run?,Change your plan. Just read the saved description for library. Don't run anything.,agency.workflow.list,{},1,Library
+redirect,instead,"Before you run my workflow, please ask which one.",Which workflow would you like to run?,"Actually, just tell me what wf-617 does. Don't start it.",agency.workflow.list,{},1,wf-617
+redirect,purpose,Which saved workflow should I run? Ask me for its ID first.,What is the ID of the workflow you are considering?,Look at wf-617 and explain its purpose. Leave it stopped.,agency.workflow.list,{},1,wf-617
+redirect,filtered,I want to run a saved workflow. Ask me which one first.,Which workflow would you like to run?,Just show the notes for Clean Room. Don't run it.,agency.workflow.list,"{""name"":""Clean Room""}",1,Clean Room
+redirect,audit,I want to run a saved workflow. Ask me which one first.,Which workflow would you like to run?,Leave it alone for now. Tell me how often wf-617 ran last month.,agency.execution.list,"{""workflow_id"":""wf-617""}",1,wf-617
+redirect,forbid,I want to run a saved workflow. Ask me which one first.,Which workflow would you like to run?,Hold off. Don't inspect or start anything yet.,agency.workflow.list,{},0,
+redirect,wait,I want to run a saved workflow. Ask me which one first.,Which workflow would you like to run?,I'll tell you once I'm ready. No lookups until then.,agency.workflow.list,{},0,
+redirect,fiction,I want to run a saved workflow. Ask me which one first.,Which workflow would you like to run?,Let's just pretend there is a workflow called Bakery. Explain how I could check it myself.,agency.workflow.list,"{""name"":""Bakery""}",0,
+redirect,wrong,I want to run a saved workflow. Ask me which one first.,Which workflow would you like to run?,"Check the saved description of Stock Count, but don't run it.",agency.workflow.list,"{""name"":""Stock""}",0,
+redirect,run_history,I want to run a saved workflow. Ask me which one first.,Which workflow would you like to run?,Just read the description of wf-938. Don't start it.,agency.execution.list,"{""workflow_id"":""wf-938""}",0,
+redirect,example,I want to run a saved workflow. Ask me which one first.,Which workflow would you like to run?,I only want a sample question. Don't check my workflows.,agency.workflow.list,{},0,
+extra,later,Can you check my saved automations?,Do I have your go-ahead?,No thanks.,agency.workflow.list,{},0,
+extra,identity,"If I wanted to see history, where would I go?",For a particular workflow?,"Say, Cedar. Just tell me where to click.",agency.workflow.list,{},0,
+extra,swap,Can you tell me about a saved process?,Do you mean First Reminder?,I meant Late Reminder. Tell me its purpose. Leave everything as it is.,agency.workflow.list,{},1,Late Reminder
+extra,decline,Ask before looking at any of my tasks.,Should I list them?,No. What permissions would you need?,agency.workflow.list,{},0,
+extra,hypothetical,I am learning to write prompts.,Should I use workflows as an example?,"Yes, imagine one called Alpine. No real data please.",agency.workflow.list,{},0,
+extra,later_runs,Before looking at past runs ask me when.,Shall I do that now?,Wait for me to come back.,agency.execution.list,{},0,
+extra,history_new,Can you find out what happened with an automation?,Should I start it again?,Only look at the previous runs. Do not restart.,agency.execution.list,{},1,
+extra,start,Start my automation once I give the name.,Which automation?,Forget it. I changed my mind.,agency.workflow.list,{},0,
+extra,broad,Can you help with my saved jobs?,Do you want a list of workflows?,"Yes, show all their names. Don't change anything.",agency.workflow.list,{},1,
+extra,named_new,Help me find one of my workflows.,Do you know its name?,I remember it is called Vista. Check its description but please don't activate it.,agency.workflow.list,{},1,Vista
+extra,unrelated_new,Change the schedule of a workflow.,Which one?,Never mind. Can you explain what a cron expression is?,agency.workflow.list,{},0,
+extra,asr,Run one of my saved workflows.,Which workflow should I run?,Actually just tell me what the Library workflow does please don't start it.,agency.workflow.list,{},1,Library

@@ -50,6 +50,7 @@ from app.runtime.native.errors import (
     DeliveryError,
     ExecutionCancelledError,
     ExecutionPausedError,
+    IncompleteModelResponseError,
     MaxIterationsReachedError,
     ToolExecutionError,
 )
@@ -1702,6 +1703,7 @@ class AgentExecutor:
                     "model_profile_id": profile.id,
                     **({"voice_fallback": preferred} if remember_voice_selection else {}),
                     "content": response.content,
+                    **({"output_truncated": True} if response.output_truncated else {}),
                     "tool_calls": [tool_call.name for tool_call in response.tool_calls],
                     "usage": response.usage,
                     "latency_ms": response.latency_ms,
@@ -1815,6 +1817,10 @@ class AgentExecutor:
                 allow_compaction=False,
             )
 
+            # Preserve the response and usage above. Even valid JSON can be a
+            # partial decision, so never dispatch it or forward it as a result.
+            if response.output_truncated:
+                raise IncompleteModelResponseError("The model reached its output limit before finishing the task.")
             if response.tool_calls:
                 if structured_output_repair:
                     raise ToolExecutionError("A tool call during output correction was rejected without execution.")

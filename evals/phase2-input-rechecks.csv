@@ -1,0 +1,3 @@
+case,sha256,primary,primary_seconds,recheck,recheck_seconds
+bakery,099204ddddca86ca7b3f16347096ea3e19ac2798e8c08abbe1bb71351fa0c25b,"In the bakery workflow, which runs use more than 50 grams of yeast. Some the grams in each runs events. Give me their ID and totals in grams.",4.295,"In the bakery workflow, which runs use more than 50 grams of yeast, sum the grams in each runs events, give me their ID and totals in grams.",28.96
+ferry,7759c731e7250820c5a8bdfd0c8c786f96dea2d371024dd4a5da6231ddae54e4,"In the furry workflow, which runs sold more than 18 tickets. Some tickets from each run's events, give me their ID and totals.",3.243,"In the furry workflow, which runs sold more than 18 tickets, some tickets from each runs events. Give me their ID and totals.",25.298

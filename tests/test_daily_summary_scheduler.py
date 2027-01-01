@@ -15,6 +15,15 @@ from app.services.conversation_daily_summary import DailySummaryScheduleCoordina
 
 
 class DailySummaryScheduleCoordinatorTests(unittest.TestCase):
+    def test_nightly_wake_respects_local_time_and_faster_busy_retry(self) -> None:
+        coordinator = DailySummaryScheduleCoordinator(timezone_name="Asia/Singapore")
+        before = datetime(2026, 12, 31, 16, 10, tzinfo=timezone.utc)
+        self.assertEqual(coordinator.next_check_seconds(3600, now=before), 300)
+        self.assertEqual(coordinator.next_check_seconds(30, now=before), 30)
+        after = before.replace(minute=15)
+        self.assertEqual(coordinator.next_check_seconds(3600, now=after), 3600)
+        self.assertEqual(coordinator.due_target_date(now=after), date(2026, 12, 31))
+
     def test_due_target_date_returns_previous_day_after_target_time(self) -> None:
         coordinator = DailySummaryScheduleCoordinator(timezone_name="UTC", target_hour=0, target_minute=15)
 

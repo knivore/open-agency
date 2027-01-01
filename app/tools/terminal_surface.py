@@ -68,9 +68,39 @@ class TerminalToolSurface:
         self.command = next((tool for tool in tools if tool.id == _COMMAND_ID), None) if self.enabled else None
         self.capabilities = {tool.id: tool for tool in tools if tool.id != _COMMAND_ID} if self.enabled else {}
         self.lookup_only = False
+        self.read_hint = ""
+
+    def advertise_reads(self, hint: str) -> list[str]:
+        """Use a bundled skill's short contract only if every operation is a granted safe read."""
+        if self.lookup_only or not hint:
+            return []
+        ids = re.findall(r"\b[\w-]+(?:\.[\w-]+){2,}", hint)
+        for key in ids:
+            tool = self.capabilities.get(key)
+            if (tool is None or not tool.security.read_only or tool.security.requires_approval
+                    or tool.security.dangerous):
+                return []
+        if ids:
+            self.read_hint = hint
+        return ids
+
+    def proposed_capability(self, call) -> ToolDefinition | None:
+        """Resolve a granted operation for a scope check without dispatch or catalog access."""
+        if call.name == CAPABILITY_NAME:
+            key = call.arguments.get("tool_id")
+            return self._named_capability(key) if isinstance(key, str) else None
+        if self.command and tool_matches_call_name(self.command, call.name):
+            return None
+        try:
+            resolved = resolve_action_call(self.tools, call.name, call.arguments)
+        except ValidationError:
+            return None
+        return resolved[0] if resolved else None
 
     def needs_scope_check(self, calls, *, discovered: bool) -> bool:
         """A catalog result alone does not authorize an otherwise automatic operation."""
+        if self.enabled and any(c.name == CAPABILITY_NAME and c.arguments.get("action") == "compose" for c in calls):
+            return True
         if not discovered and not any(c.name == CAPABILITY_NAME and "query" in c.arguments for c in calls):
             return False
         for call in calls:
@@ -195,8 +225,10 @@ class TerminalToolSurface:
                     ("For steps the client does not handle automatically. " if client_context else "")
                     + CATALOG_HELP
                     + (f' Search "module" for installed tools ({", ".join(modules)}).' if modules else "")
-                    + (' Repo edits: skill:local-coding-workflow.' if self.command else "")
-                    + (f" {routes}" if routes and not client_context else "")
+                    + (f" {self.read_hint}" if self.read_hint else (
+                        (' Repo edits: skill:local-coding-workflow.' if self.command else "")
+                        + (f" {routes}" if routes and not client_context else "")
+                    ))
                 ),
                 "parameters": deepcopy(_CAPABILITY_PARAMETERS),
             }})
@@ -262,7 +294,34 @@ class TerminalToolSurface:
             if tool.id in GENERATED_WORKSPACE_TOOL_IDS:
                 self._validate_operation_arguments(tool, original_arguments, nested=False)
             return tool, normalize_browser_arguments(tool.id, original_arguments)
-        arguments = self._capability_arguments(arguments)
+        return self._resolve_capability(arguments)
+
+    def proposal_error(self, calls) -> ValueError | ValidationError | None:
+        """Report a malformed single operation before asking for an intent decision."""
+        if len(calls) != 1 or calls[0].name != CAPABILITY_NAME or calls[0].arguments.get("action") != "call":
+            return None
+        try:
+            self._resolve_capability(calls[0].arguments)
+        except (ValueError, ValidationError) as exc:
+            return exc
+        return None
+
+    def with_read_default(self, arguments):
+        """Use the same declared empty input for review and dispatch, without mutating the proposal."""
+        if (arguments.get("action") == "call" and set(arguments) == {"action", "tool_id"}
+                and isinstance(arguments["tool_id"], str)):
+            target = self.capabilities.get(arguments["tool_id"])
+            if (target and target.security.read_only and not target.security.requires_approval
+                    and not target.security.dangerous and target.input_schema.get("type") == "object"
+                    and target.input_schema.get("additionalProperties") is False
+                    and (target.input_schema.get("default") == {} or target.input_schema == {
+                        "type": "object", "properties": {}, "additionalProperties": False,
+                    })):
+                return {**arguments, "arguments": {}}
+        return arguments
+
+    def _resolve_capability(self, arguments):
+        arguments = self._capability_arguments(self.with_read_default(arguments))
         if arguments["action"] == "search":
             offset = arguments.get("offset", 0)
             if "page" in arguments:
@@ -282,7 +341,13 @@ class TerminalToolSurface:
         try:
             validate(arguments, tool.input_schema)
         except ValidationError as exc:
-            schema = json.dumps(model_tool_schema(tool.input_schema), ensure_ascii=False, separators=(",", ":"))
+            inputs = model_tool_schema(tool.input_schema)
+            if nested and exc.validator == "required":
+                # Keep routing fields outside the input schema. Never supply missing values.
+                shape = json.dumps({"action": "call", "tool_id": tool.id, "arguments": inputs}, separators=(",", ":"))
+                if len(shape) <= 2400:
+                    raise ValidationError(f"Nothing ran. Supply values for this call schema: {shape}", cause=exc) from exc
+            schema = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
             if len(schema) <= 2400:
                 location = " inside arguments" if nested else ""
                 repair = f"Use this input schema{location}: {schema}"
@@ -404,7 +469,17 @@ class TerminalToolSurface:
             score = 4 * len(words & labels) + 2 * len(words & arguments) + len(words & details)
             if score:
                 matches.append((score, tool.id, tool))
-        matches.sort(key=lambda match: (-match[0], match[1]))
+        # Keep exact hits and browsing unchanged. On a keyword tie prefer a
+        # local read that needs no arguments before asking for an unknown ID.
+        def ordering(match):
+            score, tool_id, tool = match
+            security = tool.security
+            direct = (not browse and security.read_only and not security.requires_approval
+                      and not security.dangerous and not security.sandbox_required
+                      and not tool.input_schema.get("required"))
+            return -score, not direct, tool_id
+
+        matches.sort(key=ordering)
         page_end = offset + _SEARCH_LIMIT
         items = [self._summary(tool) for _, _, tool in matches[offset:page_end]]
         if (offset == 0 and not browse and (scoped or len(words) > 1)

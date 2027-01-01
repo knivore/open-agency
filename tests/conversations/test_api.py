@@ -1293,6 +1293,26 @@ class ConversationsApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         remember.assert_not_called()
 
+    def test_speech_warns_of_incomplete_audio_without_changing_the_stored_reply(self):
+        chat = "partial-reply"
+        self.assertEqual(self.client.post("/conversations", json={"id": chat}).status_code, 200)
+        message = self._run(self.context.conversation_message_repo.create(ConversationMessage(
+            conversation_id=chat, role=ConversationRole.ASSISTANT, message_type=ConversationMessageType.ASSISTANT_TEXT,
+            plain_text="Two items. The first is", metadata={"output_truncated": True, "voice_opening": "Two items."},
+        )))
+        endpoint = f"/conversations/{chat}/messages/{message.id}/speech"
+        with (
+            patch("app.api.routes.conversations.core.start_pcm_reply", return_value=None) as pcm,
+            patch("app.api.routes.conversations.core.synthesize_reply", return_value=(b"RIFF", "audio/wav")) as wav,
+        ):
+            self.assertEqual(self.client.get(endpoint + "?format=pcm&continuation=true").status_code, 200)
+            self.assertEqual(pcm.call_args.args[0], "This answer is unfinished. The first is")
+            self.assertEqual(wav.call_args.args[0], pcm.call_args.args[0])
+            self.assertEqual(self.client.get(endpoint).status_code, 200)
+            self.assertEqual(wav.call_args.args[0], "This answer is unfinished. Two items. The first is")
+        saved = self.client.get(f"/conversations/{chat}/messages").json()["items"]
+        self.assertEqual(next(m for m in saved if m["id"] == message.id)["plain_text"], "Two items. The first is")
+
     def test_pcm_request_falls_back_to_the_existing_reply_file(self):
         chat = "fallback-reply-audio"
         self.assertEqual(self.client.post("/conversations", json={"id": chat}).status_code, 200)

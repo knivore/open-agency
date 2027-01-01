@@ -75,6 +75,7 @@ These documents distinguish observed behavior from proposed improvements. A succ
 machine does not establish compatibility with a different camera, microphone, model or host.
 
 - [Main Agent acceptance checklist](ollama-voice-assistant-uat.md) and [capability trials](main-agent-capability-trials.md)
+- [Implementation order](ollama-voice-assistant-uat.md#implementation-order-across-both-products), [shared release checklist](ollama-voice-assistant-uat.md#shared-release-checklist) and [four-repository checkpoint](main-agent-capability-trials.md#four-repository-checkpoint)
 - [Owner voice checks](ollama-voice-assistant-uat.md#owner-session-in-assistant) and [next evidence comparison](ollama-voice-assistant-uat.md#verify-answers-against-evidence)
 - [Voice and camera setup](voice.md) and the optional local trial notes in `docs/live-camera-trial.md` when present
 - [Learning and context management](jarvis-learning.md) and [personal connection readiness](personal-second-brain.md)

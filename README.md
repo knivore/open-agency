@@ -47,19 +47,22 @@ assistant on the user's host with its own models and permissions.
 [Set up local voice and hands-free mode](docs/runbook.md#enable-hands-free-voice-on-the-paired-companion) ·
 [Android voice companion](mobile/android/README.md)
 
-Agency should learn from the results of its work. Its existing monitoring and proposal features are the foundation for
-an explicit cycle of observing an outcome, evaluating a candidate tool, instruction, skill, or workflow, and adopting a
-version after review. Reusable procedures belong in reviewed skills when the current tools can carry them out.
-The main agent should propose an additional operation when evidence shows a missing capability. The goal document tracks
-shipped behavior, unverified capabilities, and how to test each milestone.
+The Main Agent can write a local script in the terminal. With the
+[Phase 2 Code Mode prototype](docs/agent-harness.md#temporary-programs-in-code-mode)
+it can also write and revise short Python helpers over permitted workflow runs and events.
+The existing gateway handles each read. The helper ends with the task.
+Keep a useful method in a reviewed skill or workflow. Improve the existing operation
+when its contract is the problem. Add a tool only for a demonstrated gap.
+[Choosing what to keep](docs/jarvis-learning.md#choosing-between-an-existing-capability-a-skill-and-a-tool)
 [Main Agent goal and acceptance checklist](docs/ollama-voice-assistant-uat.md) ·
 [Five-phase harness goal](docs/ollama-voice-assistant-uat.md#five-phase-harness-goal) ·
 [Local Ollama comparison](evals/README.md#local-ollama-harness-comparison)
 
-For manual verification, start with the [owner voice checks](docs/ollama-voice-assistant-uat.md#owner-session-in-assistant).
-The [next evaluation](docs/ollama-voice-assistant-uat.md#verify-answers-against-evidence) checks whether
-the assistant applies the right rule, preserves exact values and finishes within the reply budget.
-[Gemma and Qwen results](evals/guide-accuracy.md) include the remaining failures.
+The [implementation plan](docs/ollama-voice-assistant-uat.md#implementation-order-across-both-products)
+pairs every shared backend and frontend change with a check in the receiving product.
+See the [four-repository checkpoint](docs/main-agent-capability-trials.md#four-repository-checkpoint)
+and [owner voice checks](docs/ollama-voice-assistant-uat.md#owner-session-in-assistant).
+[Earlier Gemma and Qwen results](evals/guide-accuracy.md) include the remaining accuracy and reply-budget failures.
 
 The assistant opens in **Basic** mode with voice and typing. **Intermediate** adds
 quick links to Workflows, Activity, and Approvals. **Advanced** opens the full Open Agency workspace.

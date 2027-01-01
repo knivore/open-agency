@@ -8,6 +8,38 @@ command_exists() {
   command -v "$1" >/dev/null 2>&1
 }
 
+# Supply only hardware labels and capacity, never a machine ID, hostname or
+# user information. A remote Docker daemon cannot use this client's hardware.
+report_local_inference_host() {
+  local endpoint system arch ram
+  endpoint="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)}"
+  case "${endpoint}" in
+    unix://*|npipe://*) ;;
+    *) return 0 ;;
+  esac
+  system="$(uname -s)"
+  arch="$(uname -m)"
+  case "${system}" in
+    MINGW*|MSYS*|CYGWIN*) system="Windows" ;;
+    Darwin) arch="$(sysctl -n hw.optional.arm64 2>/dev/null | grep -q '^1$' && echo arm64 || echo "${arch}")" ;;
+    Linux) ;;
+    *) return 0 ;;
+  esac
+  {
+    printf '%s\n%s\n' "${system}" "${arch}"
+    if [ "${system}" = Darwin ]; then
+      ram="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
+      printf '%s\n' "${ram}"
+      sysctl -n machdep.cpu.brand_string 2>/dev/null || true
+    else
+      printf '0\n'
+      if command_exists nvidia-smi; then
+        nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null || true
+      fi
+    fi
+  } | docker compose exec -T backend python -c 'from app.services.inference_environment import record_launcher; record_launcher()'
+}
+
 # Call after loading .env so configured/quoted values keep shell semantics.
 # A generated delegation key must be persisted before any public tunnel starts;
 # an in-memory fallback could leave frontend and backend with different identities.
