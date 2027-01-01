@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, StrictBool
 from typing import Any, Optional
 
 from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import resolve_current_user, resolve_current_user_if_present
 from app.core.config import get_settings
+from app.services import agent_improvements
 from app.services.agent_health import health_controls
 from app.services.main_agent_graph import GraphEdit, GraphConflict, active_checks, edit_graph, graph_view, save_metadata
 from app.services.execution_access import can_read_workflow
@@ -22,6 +23,7 @@ class AgentMonitoringPatch(BaseModel):
     monitor_agents: StrictBool | None = None
     monitor_self: StrictBool | None = None
     graph: GraphEdit | None = None
+    improvement: agent_improvements.Improvement | None = None
 
 
 _MONITOR_SCOPES = ["workflows:read", "agents:read", "executions:read", "conversations:read", "tools:read"]
@@ -32,7 +34,8 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
     router = APIRouter(prefix="/main-agent/monitor", tags=["Main Agent Monitor"])
     service = WorkflowService(context)
 
-    async def agent_overview(user, response: Response, patch: AgentMonitoringPatch | None = None):
+    async def agent_overview(user, response: Response, patch: AgentMonitoringPatch | None = None,
+                             background: BackgroundTasks | None = None):
         response.headers["Cache-Control"] = "private, no-store"
         profile = await service._active_main_agent_profile()
         if not profile or not can_read_workflow(await context.workflow_repo.get(profile.default_workflow_id), user):
@@ -45,11 +48,15 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
                 raise HTTPException(status_code=403, detail="Only administrators can change monitoring across agents.")
             if profile.default_workflow_id != patch.workflow_id:
                 raise HTTPException(status_code=409, detail="The active Main Workflow changed. Refresh and try again.")
-            changes = patch.model_dump(exclude_none=True, exclude={"workflow_id", "graph"})
-            if bool(changes) == bool(patch.graph):
-                raise HTTPException(status_code=422, detail="Choose monitoring settings or a graph revision.")
+            changes = patch.model_dump(exclude_none=True, exclude={"workflow_id", "graph", "improvement"})
+            if sum(map(bool, (changes, patch.graph, patch.improvement))) != 1:
+                raise HTTPException(status_code=422, detail="Choose one Main Agent action.")
             try:
-                if patch.graph:
+                if patch.improvement:
+                    profile = await agent_improvements.change(context, profile, patch.improvement, user.id)
+                    if patch.improvement.action in ("start", "draft"):
+                        background.add_task(agent_improvements.process, context, profile)
+                elif patch.graph:
                     profile, report = await edit_graph(context.main_agent_profile_repo, profile, patch.graph)
                 else:
                     metadata = dict(profile.metadata)
@@ -69,6 +76,7 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
         observing = (settings.main_agent_workflow_monitor_enabled and health_controls(profile)["monitor_self"]
                      and main and main.metadata.get("enabled") is not False and health.scanned_profile == profile.id)
         return {
+            "improvements": await agent_improvements.overview(context, profile, agents, admin),
             "graph": {**graph_view(profile, health, admin=admin, observing=observing), "trial": report},
             "decisions": health.traces_for(profile, user.id, {tool["id"] for tool in inventory["tools"]})
             if observing else [],
@@ -90,9 +98,9 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
         return await agent_overview(user, response)
 
     @router.patch("/agents", summary="Test or change Main Agent behavior and monitoring")
-    async def update_agents(patch: AgentMonitoringPatch, request: Request, response: Response):
+    async def update_agents(patch: AgentMonitoringPatch, request: Request, response: Response, background: BackgroundTasks):
         user = await resolve_current_user(request, context, required_scopes=[*_MONITOR_SCOPES, "workflows:write"])
-        return await agent_overview(user, response, patch)
+        return await agent_overview(user, response, patch, background)
 
     @router.get("", summary="Get Main-Agent Monitor Command Center")
     async def get_main_agent_monitor(request: Request):

@@ -283,8 +283,10 @@ class MainAgentWorkflowMonitorService:
         agent_health = scan.publish(self.context.agent_health) if scan else None
         if scan and profile:
             from app.services.main_agent_graph import tune
+            from app.services.agent_improvements import monitor
             try:
                 await tune(self.context, profile)
+                await monitor(self.context, profile, background=True)
             except Exception:
                 logger.exception("Graph evaluation failed. Continuing workflow supervision.")
         self._seen_finding_keys.update(self._persisted_goal_finding_keys(active_goals))

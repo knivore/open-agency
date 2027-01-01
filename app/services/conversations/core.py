@@ -93,6 +93,7 @@ from app.services.conversations.saved_tool_results import (
 )
 from app.services.conversations.voice_opening import asks_for_page_overview, verified_opening
 from app.services.agent_health import health_controls
+from app.services.improvement_rules import hide_passive, read_hint, skill_hint
 from app.services.main_agent_graph import AgentPlan, active_plan, revision as graph_revision
 from app.services.conversations.voice_submission import (
     VOICE_FOLLOWUP_PREFIX, VOICE_INPUT_PREFIX, VOICE_REPLY_PREFIX, VOICE_STOP_FOLLOWUP, VoiceSubmission,
@@ -6726,7 +6727,8 @@ class ConversationService:
             passive = not AgentPlan(chat="focused").attach_page(latest_user_text, explicit=explicit)
             page_context_prompt = self._page_context_prompt(
                 latest_user_message, tool_ids=(tool.id for tool in tools) if skills and not catalog_only else (),
-            ) if plan.attach_page(latest_user_text, explicit=explicit) else None
+            ) if (plan.attach_page(latest_user_text, explicit=explicit)
+                  and not hide_passive(profile, latest_user_text, passive)) else None
             attached = bool(page_context_prompt and page.get("view"))
             if page_context_prompt:
                 # A live snapshot belongs with this turn. Historical replies can describe a
@@ -9633,7 +9635,9 @@ class ConversationService:
                     tool_ids = [tool.id for tool in tool_surface.tools]
                     sources = skills.source_hint(resources, tool_ids, catalog_only=tool_surface.lookup_only)
                     if not sources and not current_tool_call_ids and not skills.loaded:
-                        hint = suggested_skill(latest_user_text, tool_ids)
+                        if plan.skills and not (declined or followup_id or tool_surface.lookup_only or clarification):
+                            hint = skill_hint(profile, latest_user_text, tool_ids)
+                        hint = hint or suggested_skill(latest_user_text, tool_ids)
                 programs = ExecutionPrograms(
                     self, tool_surface, conversation_id, conversation_owner_user_id,
                     profile.agent_id, CURRENT_CONVERSATION_TURN_ID.get(),
@@ -9643,8 +9647,13 @@ class ConversationService:
                     # Ordinary record reads keep their existing permission checks.
                     programs.tools.clear()
                 programs.discover(named_entries)
-                if hint and not (named_entries or client_context or followup_id):
-                    programs.discover(tool_surface.advertise_reads(hint.read_hint))
+                if not (named_entries or client_context or followup_id):
+                    # The same read-only grant filter validates any optional alias.
+                    alias = None if (current_tool_call_ids or clarification or sources) else read_hint(profile, latest_user_text)
+                    if alias:
+                        programs.discover(tool_surface.advertise_reads("For this request consider " + alias))
+                    elif hint:
+                        programs.discover(tool_surface.advertise_reads(hint.read_hint))
                 tool_payload = tool_surface.payload(
                     voice=spoken_request and model_profile.provider == "ollama",
                     client_context=client_context,
