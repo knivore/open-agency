@@ -79,11 +79,12 @@ class SetupOnboardingApiTests(unittest.TestCase):
             headers=self.auth_headers,
             json={
                 "model_profile_id": profile_body["id"],
-                "agent_name": "Main Agent",
+                "agent_name": " Nova ",
             },
         )
         self.assertEqual(main_agent.status_code, 200)
         self.assertEqual(main_agent.json()["default_model_profile_id"], profile_body["id"])
+        self.assertEqual(main_agent.json()["name"], "Nova")
         policy = main_agent.json()["policy"]
         for capability in ("can_create_workflows", "can_update_workflows", "can_manage_memory",
                            "can_run_commands", "enable_computer_use", "require_approval_for_mutations"):

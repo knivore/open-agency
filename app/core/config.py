@@ -360,6 +360,9 @@ class Settings(BaseSettings):
         alias="AGENT_CONTEXT_COMPACTION_PERSIST_CONTEXT_PACK_DEFAULT",
     )
     llm_request_timeout_seconds: float = Field(default=15.0, alias="LLM_REQUEST_TIMEOUT_SECONDS")
+    ollama_chat_load_timeout_seconds: float = Field(
+        default=420, ge=0, allow_inf_nan=False, alias="OLLAMA_CHAT_LOAD_TIMEOUT_SECONDS",
+    )
     # Custom model endpoints require an allowed host. The provider validator
     # also accepts Ollama's standard local HTTP endpoint.
     model_provider_allowed_hosts: str = Field(

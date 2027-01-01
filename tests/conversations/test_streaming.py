@@ -126,6 +126,24 @@ class ConversationStreamingServiceTests(unittest.IsolatedAsyncioTestCase):
         assert agent is not None
         await self.context.agent_repo.update(agent.id, {"tool_ids": [*agent.tool_ids, tool.id]})
 
+    async def test_late_subscriber_sees_only_the_current_model_load(self) -> None:
+        broker = self.context.conversation_event_broker
+        chat = self.conversation_id
+        for end in ("assistant.summary", "turn.cancelled", "turn.failed"):
+            loading = await self.service.publish_activity_event(
+                chat, "assistant.summary", "Preparing local model", turn_id="turn:current",
+                status="running", metadata={"phase": "model_loading"},
+            )
+            await self.service.publish_activity_event(chat, "turn.completed", "Previous", turn_id="turn:prior")
+            late = await broker.subscribe(chat)
+            self.assertEqual(late.qsize(), 1)
+            self.assertEqual(late.get_nowait(), loading)
+            await broker.unsubscribe(chat, late)
+            await self.service.publish_activity_event(chat, end, "Finished loading", turn_id="turn:current")
+            after = await broker.subscribe(chat)
+            self.assertTrue(after.empty())
+            await broker.unsubscribe(chat, after)
+
     async def test_service_stream_replays_history_and_respects_cursor(self) -> None:
         await self.context.conversation_message_repo.create(
             ConversationMessage(

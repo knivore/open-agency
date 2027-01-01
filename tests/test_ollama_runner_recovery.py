@@ -40,6 +40,78 @@ def serve(handler):
 
 
 class OllamaRunnerRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cold_loading_does_not_spend_the_active_tool_budget(self):
+        from app.services.conversations.turn_progress import TurnProgress
+
+        context = create_test_api_context()
+        context.llm_provider_registry.register("ollama", OllamaModelClient)
+        await context.model_profile_repo.save(local_profile())
+        await MainAgentSetupService(context).create_main_agent(MainAgentSetupConfig(
+            agent_name="Nova", agent_instructions="Look up a tool, then use it.", model_profile_id="recovery",
+        ))
+        service = ConversationService(context)
+        await context.user_repo.save(UserDefinition(id="owner", email="owner@example.test"))
+        chat = await service.create_conversation({"created_by_user_id": "owner"})
+        requests = []
+
+        async def respond(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": []})
+            payload = json.loads(request.content)
+            if not payload["messages"]:
+                await asyncio.sleep(1.1)
+                return httpx.Response(200, json={"done_reason": "load", "done": True})
+            requests.append(payload)
+            if len(requests) == 1:
+                return httpx.Response(200, json={"message": {"tool_calls": [
+                    {"function": {"name": "agency_capability", "arguments": {"action": "search", "query": "browser"}}}
+                ]}})
+            return httpx.Response(200, json={"message": {"content": "Found it."}})
+
+        with serve(respond), patch.object(TurnProgress, "MAX_SECONDS", 1):
+            await service.post_message(chat.id, {"role": "user", "message_type": "user_text",
+                                                 "plain_text": "Find a tool to check the weather."})
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(requests[1].get("tools"), "The slow load must leave room for a tool after discovery.")
+
+    async def test_chat_loads_cold_model_without_prompt_before_timed_inference(self):
+        context = create_test_api_context()
+        context.llm_provider_registry.register("ollama", OllamaModelClient)
+        await context.model_profile_repo.save(local_profile())
+        await MainAgentSetupService(context).create_main_agent(MainAgentSetupConfig(
+            agent_name="Nova", agent_instructions="Answer directly.", model_profile_id="recovery",
+        ))
+        service = ConversationService(context)
+        await context.user_repo.save(UserDefinition(id="owner", email="owner@example.test"))
+        chat = await service.create_conversation({"created_by_user_id": "owner"})
+        posts = []
+        resident = False
+
+        def respond(request):
+            nonlocal resident
+            if request.url.path == "/api/ps":
+                row = {"name": "local-recovery:27b", "context_length": 12288}
+                return httpx.Response(200, json={"models": [row] if resident else []})
+            payload = json.loads(request.content)
+            posts.append((payload, request.extensions["timeout"]["read"]))
+            if not payload["messages"]:
+                resident = True
+                return httpx.Response(200, json={"done_reason": "load", "done": True})
+            return httpx.Response(200, json={"message": {"content": "Hello!"}})
+
+        queue = await context.conversation_event_broker.subscribe(chat.id)
+        with serve(respond):
+            for text in ("Hello there", "Hello again"):
+                await service.post_message(chat.id, {"role": "user", "message_type": "user_text", "plain_text": text})
+        await context.conversation_event_broker.unsubscribe(chat.id, queue)
+        events = [queue.get_nowait() for _ in range(queue.qsize())]
+        self.assertEqual([bool(body["messages"]) for body, _ in posts], [False, True, True])
+        self.assertEqual(posts[0][0]["options"], {"num_ctx": 12288})
+        self.assertNotIn("tools", posts[0][0])
+        self.assertGreater(posts[0][1], 180)
+        self.assertEqual(posts[1][1], 30)
+        self.assertEqual(sum((e.get("metadata") or {}).get("phase") == "model_loading" for e in events), 1)
+
     async def test_overlap_never_restarts_a_lost_worker_or_changes_main_agent_recovery(self):
         from app.services.conversations.voice_interruption import classify_overlap
 
@@ -680,6 +752,8 @@ class OllamaRunnerRecoveryTests(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         def respond(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [{"name": "local-recovery:27b", "context_length": 12288}]})
             calls.append(json.loads(request.content))
             if len(calls) in (1, 3):
                 return httpx.Response(200, json={"done_reason": "length", "eval_count": 64,
@@ -725,6 +799,8 @@ class OllamaRunnerRecoveryTests(unittest.IsolatedAsyncioTestCase):
         attempts = []
 
         def respond(request):
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [{"name": "local-recovery:27b", "context_length": 12288}]})
             self.assertEqual(request.url.path, "/api/chat")
             attempts.append(request.content)
             if len(attempts) == 1:

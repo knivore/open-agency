@@ -16,7 +16,8 @@ import ssl
 import time
 from copy import copy
 from contextlib import contextmanager
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from threading import Event
@@ -66,6 +67,7 @@ def _cpu_recovery_hint(base_url: str, model: str, num_ctx: int | None, num_gpu: 
 
 @dataclass
 class _RunnerPreload:
+    chat_load_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task[None] | None = None
     next_attempt: float = 0
     waiters: int = 0
@@ -426,6 +428,29 @@ class OllamaModelClient:
         options = payload["options"]
         return _runner_preload(self.base_url.rstrip("/"), self.profile.model, options.get("num_ctx"),
                                options.get("num_gpu"), self._recovery_hint(payload) is not None)
+
+    async def prepare_chat_runner(self, on_loading: Callable[[], Awaitable[None]]) -> None:
+        """Load a cold local runner without sending the user's prompt or spending its reply budget."""
+        if not self.local_inference_configured:
+            return
+        limit = get_settings().ollama_chat_load_timeout_seconds
+        if not limit:
+            return
+        payload = self._payload([], temperature=None, max_tokens=None, stream=False)
+        # Match the real runner's context and placement. Empty messages must never unload it.
+        payload["options"] = {k: v for k, v in payload["options"].items() if k in {"num_ctx", "num_gpu"}}
+        state = self._preload_state(payload)
+        try:
+            async with asyncio.timeout(limit), state.chat_load_lock, self._inference_client() as http:
+                listing = await http.get(self.base_url.rstrip("/") + "/api/ps", timeout=min(2, limit))
+                if self._resident_runners(listing, payload):
+                    return
+                await on_loading()
+                await self._apost_chat(http, payload, time.perf_counter(), timeout=limit)
+        except (httpx.HTTPError, ValueError, ModelUnavailableError):
+            # Older servers may lack the residency probe or empty chat support.
+            # Leave inference, recovery and model fallback to the normal request.
+            logger.info("Could not pre-load %s, continuing with normal chat.", self.profile.model)
 
     def voice_preload_pending(self) -> bool:
         payload = self._payload([], temperature=None, max_tokens=None, stream=False)

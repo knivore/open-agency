@@ -112,9 +112,12 @@ class SetupOnboardingService:
                 )
             return existing
 
+        # Chat and wake phrases read the profile name, while the agent directory reads the agent.
+        name = agent_name.strip() or DEFAULT_MAIN_AGENT_NAME
         return await service.create_main_agent(
             MainAgentSetupConfig(
-                agent_name=agent_name.strip() or DEFAULT_MAIN_AGENT_NAME,
+                agent_name=name,
+                profile_name=name,
                 agent_description="Default conversational orchestrator for this local install.",
                 agent_instructions=extract_prompt_from_doc(),
                 model_profile_id=model_profile_id,

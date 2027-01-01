@@ -291,9 +291,15 @@ When the backend runs on the host with `./run.sh start`, use `http://localhost:1
 Docker and Ollama runs on the host machine, `localhost` points at the backend container itself; in that setup, prefer
 `http://host.docker.internal:11434`.
 
-Large local models can take longer than cloud APIs, especially on the first request while Ollama loads the model. Docker
-Compose defaults `LLM_REQUEST_TIMEOUT_SECONDS` to `180`; override it in `.env` if your hardware or model needs more
-time. Runtime executions resolve this value into `execution.metadata.runtime_policy`, where workflow, task, agent,
+For a new text request, the main agent checks whether the selected local Ollama model is in memory. If it needs
+to load, chat shows **Loading the local model**. The backend sends an empty request to prepare the model before
+sending your message. You can stop the turn while it loads. Set `OLLAMA_CHAT_LOAD_TIMEOUT_SECONDS` in `.env` to
+change the startup allowance (420 seconds by default). Set it to `0` to skip this step. Voice, remote providers
+and background work keep their existing timeouts.
+
+The reply timer starts separately. Docker Compose defaults `LLM_REQUEST_TIMEOUT_SECONDS` to `180`. Increase it in
+`.env` if the model still times out while processing a prompt after loading. Runtime executions resolve this
+value into `execution.metadata.runtime_policy`, where workflow, task, agent,
 trigger, or input metadata can also set `llm_request_timeout_seconds`. A single model profile can still set
 `request_timeout_seconds` in its parameters to override the app default for that profile. For Ollama models that support thinking, set
 `think` to `false` in profile parameters when you want normal chat responses instead of a separate hidden reasoning

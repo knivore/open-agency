@@ -1107,12 +1107,15 @@ class ConversationService:
                                                conversation_id=conversation_id, origin_message=origin_message,
                                                response_mode=response_mode), foreground=True)
             final_message = response.get("assistant_message")
+            # Provider errors are saved as readable replies, but the turn still failed.
+            metadata = (final_message.get("metadata") or {}) if isinstance(final_message, dict) else {}
+            failed = metadata.get("error") in ("model_timeout", "model_unavailable")
             await self.publish_activity_event(
                 conversation_id,
-                "turn.completed",
-                "Finished assistant turn",
+                "turn.failed" if failed else "turn.completed",
+                "Assistant turn failed" if failed else "Finished assistant turn",
                 turn_id=turn_id,
-                status="completed",
+                status="failed" if failed else "completed",
                 message_id=final_message.get("id") if isinstance(final_message, dict) else None,
             )
             return response
@@ -10007,6 +10010,20 @@ class ConversationService:
                     and (item.content.get("result") or {}).get("approval_created") is False
                     for item in history if isinstance(item.content, dict) and isinstance(item.content.get("result"), dict)
                 )
+                # Load before TurnProgress starts so setup cannot exhaust the tool budget.
+                # Voice has its own preload and fallback deadlines.
+                if not spoken_request and not followup_id and not photo_origin:
+                    primary = client.primary_client if isinstance(client, FallbackModelClient) else client
+                    if isinstance(primary, OllamaModelClient):
+                        async def show_model_loading() -> None:
+                            await self.publish_activity_event(
+                                conversation_id, "assistant.summary", "Preparing local model",
+                                detail=f"Loading {model_profile.model} into memory. This can take a few minutes.",
+                                status="running", metadata={"phase": "model_loading", "model": model_profile.model},
+                            )
+
+                        await primary.prepare_chat_runner(show_model_loading)
+
                 memory_lookup_misses: list[bool] = []
                 # Explicit routing limits are authoritative. Only a local terminal-first
                 # turn can earn more rounds from new evidence, including after review.

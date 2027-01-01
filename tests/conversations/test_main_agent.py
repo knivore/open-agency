@@ -2833,11 +2833,16 @@ class MainAgentConversationServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.setup_service.create_main_agent(MainAgentSetupConfig(
             agent_name="Main Agent", agent_instructions="Use available tools", model_profile_id="profile-fake"))
         conversation = await self.service.create_conversation({"created_by_user_id": "user-1"})
+        queue = await self.context.conversation_event_broker.subscribe(conversation.id)
         with patch.object(_FakeModelClient, "generate_text", side_effect=ReadTimeout("")):
             result = await self.service.post_message(conversation.id, {"message": {
                 "role": "user", "message_type": "user_text", "plain_text": "Find the start time for the design review.",
             }})
         response = result["assistant_message"]
+        await self.context.conversation_event_broker.unsubscribe(conversation.id, queue)
+        events = [queue.get_nowait() for _ in range(queue.qsize())]
+        terminal = [event["event_type"] for event in events if event["event_type"] in {"turn.completed", "turn.failed"}]
+        self.assertEqual(terminal, ["turn.failed"])
         self.assertEqual(response["plain_text"], "The model timed out while I was working on your request.")
         self.assertEqual(response["metadata"]["error"], "model_timeout")
         await self.service.post_message(conversation.id, {"message": {
