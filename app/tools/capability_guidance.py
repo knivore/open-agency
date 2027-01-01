@@ -297,7 +297,9 @@ _OPERATION_GUIDANCE = (
     ("agency.agent.models.list", (
         "For hardware and model questions, inspect environment in the model list result. Distinguish backend "
         "resources from launcher hardware and remote inference. Unknown GPU visibility is not proof of CPU-only "
-        "inference. For model comparisons, routing tests and Ollama maintenance, search skills for the matching procedure.",
+        "inference. For upgrade questions use environment.upgrade_review and cite the measured baseline and "
+        "candidate results. Never change assignments without explicit approval. For model comparisons, routing "
+        "tests and Ollama maintenance, search skills for the matching procedure.",
     )),
     ("agency.agent.propose-update", (
         'To grant an agent read-only access to a public GitHub repository named in the user message, '
