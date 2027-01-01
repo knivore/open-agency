@@ -279,49 +279,20 @@ class ApiMainTests(unittest.TestCase):
                 seen.add(key)
         self.assertEqual(duplicates, [])
 
-    def test_development_cors_allows_localhost_origin_by_default(self):
-        with patch.dict(
-                "os.environ",
-                {
-                    "APP_ENV": "development",
-                    "AGENCY_ALLOWED_ORIGINS": "",
-                },
-                clear=False,
+    def test_cors_allows_development_default_and_explicit_production_origin(self):
+        frontend = "https://agency-fe.example.com"
+        for env, allowed, origin in (
+            ("development", "", "http://localhost:3000"),
+            ("production", frontend, frontend),
         ):
-            reset_settings_cache()
-            client = TestClient(create_app(context=self.context))
-            response = client.options(
-                "/health",
-                headers={
-                    "Origin": "http://localhost:3000",
-                    "Access-Control-Request-Method": "GET",
-                },
-            )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers.get("access-control-allow-origin"), "http://localhost:3000")
-
-    def test_production_cors_allows_configured_frontend_origin(self):
-        with patch.dict(
-                "os.environ",
-                {
-                    "APP_ENV": "production",
-                    "AGENCY_ALLOWED_ORIGINS": "https://agency-fe.example.com",
-                },
-                clear=False,
-        ):
-            reset_settings_cache()
-            client = TestClient(create_app(context=self.context))
-            response = client.options(
-                "/health",
-                headers={
-                    "Origin": "https://agency-fe.example.com",
-                    "Access-Control-Request-Method": "GET",
-                },
-            )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers.get("access-control-allow-origin"), "https://agency-fe.example.com")
+            with self.subTest(env=env), patch.dict(os.environ, APP_ENV=env, AGENCY_ALLOWED_ORIGINS=allowed):
+                reset_settings_cache()
+                client = TestClient(create_app(context=self.context))
+                response = client.options(
+                    "/health", headers={"Origin": origin, "Access-Control-Request-Method": "GET"},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers.get("access-control-allow-origin"), origin)
 
     def test_production_cors_rejects_unknown_browser_origin(self):
         with patch.dict(

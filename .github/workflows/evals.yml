@@ -1,0 +1,44 @@
+name: Evals
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '27 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic-evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python scripts/test_tiers.py nightly
+      - name: Review duplicate candidates on Mondays
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          if [ "$(date -u +%u)" = 1 ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            python scripts/test_tiers.py audit >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Only a trusted, pre-provisioned test runner on the default branch may run local inference.
+  benchmark:
+    if: github.event_name == 'schedule' && vars.TEST_OLLAMA_MODEL != ''
+    runs-on: [self-hosted, agency-test]
+    timeout-minutes: 60
+    env:
+      APP_ENV: test
+      TEST_MODEL: ${{ vars.TEST_OLLAMA_MODEL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python scripts/test_tiers.py nightly --model "$TEST_MODEL"

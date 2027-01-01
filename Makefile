@@ -4,7 +4,11 @@ EVAL_ARGS ?=
 .PHONY: test lint eval migrate dev bootstrap start restart stop status doctor check-architecture check-tool-registry check-browser-runtime check-optional-modules check-module-separation secret-scan setup-local-onboarding sync-recommended-agents setup-main-agent setup-coder-agent setup-embedding-agent setup-evaluation-agent sync-main-agent-prompt check-main-agent setup-chat-channel chat-main-agent validate-runtimes db-export db-import db-export-all db-import-all
 
 test:
-	$(PYTHON) -m unittest
+	$(PYTHON) scripts/test_tiers.py full
+
+.PHONY: test-dev test-commit test-nightly test-audit
+test-dev test-commit test-nightly test-audit:
+	$(PYTHON) scripts/test_tiers.py $(@:test-%=%) $(TEST_ARGS)
 
 lint:
 	$(PYTHON) -m compileall app tests

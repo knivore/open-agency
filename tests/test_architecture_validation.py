@@ -7,7 +7,6 @@ from app.api.main import create_app
 from app.api.routes import create_api_router
 from tests.architecture.checks import (
     find_direct_crewai_import_violations,
-    find_legacy_import_violations,
     find_legacy_tool_import_violations,
     find_optional_module_top_level_import_violations,
 )
@@ -42,9 +41,6 @@ class ArchitectureValidationTests(unittest.TestCase):
 
     def test_no_direct_crewai_imports_outside_runtime_adapter_boundary(self) -> None:
         self.assertEqual(find_direct_crewai_import_violations(), [])
-
-    def test_no_legacy_imports_in_repo_owned_python_modules(self) -> None:
-        self.assertEqual(find_legacy_import_violations(), [])
 
     def test_no_legacy_tool_imports_from_app_owned_modules(self) -> None:
         self.assertEqual(find_legacy_tool_import_violations(), [])

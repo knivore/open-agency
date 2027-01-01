@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+if [ -x .venv/bin/python ]; then
+    exec .venv/bin/python scripts/test_tiers.py commit
+elif [ -x .venv/Scripts/python.exe ]; then
+    exec .venv/Scripts/python.exe scripts/test_tiers.py commit
+fi
+exec "${PYTHON:-python}" scripts/test_tiers.py commit

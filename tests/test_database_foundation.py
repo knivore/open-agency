@@ -274,50 +274,19 @@ class DatabaseFoundationTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "ONECLI_GATEWAY_CA_BUNDLE_PATH"):
                 get_settings().ensure_runtime_requirements()
 
-    def test_onecli_worker_enforcement_requires_execution_isolation(self) -> None:
-        with patch.dict(
-                os.environ,
-                {
-                    "APP_ENV": "test",
-                    "ONECLI_ENABLED": "true",
-                    "ONECLI_FORCE_FOR_ISOLATED_WORKERS": "true",
-                    "EXECUTION_ISOLATION_ENABLED": "false",
-                },
-                clear=False,
+    def test_onecli_rejects_conflicting_isolation_and_credential_settings(self) -> None:
+        for options, reason in (
+            ({"ONECLI_FORCE_FOR_ISOLATED_WORKERS": "true", "EXECUTION_ISOLATION_ENABLED": "false"},
+             "EXECUTION_ISOLATION_ENABLED"),
+            ({"ONECLI_FORCE_FOR_ISOLATED_WORKERS": "false", "ONECLI_WORKER_EGRESS_MODE": "docker_internal_network"},
+             "ONECLI_FORCE_FOR_ISOLATED_WORKERS"),
+            ({"ONECLI_MULTI_USER_MODE": "true", "ONECLI_ALLOW_GLOBAL_AGENT_TOKEN_FALLBACK": "true"},
+             "ONECLI_ALLOW_GLOBAL_AGENT_TOKEN_FALLBACK"),
         ):
-            reset_settings_cache()
-            with self.assertRaisesRegex(RuntimeError, "EXECUTION_ISOLATION_ENABLED"):
-                get_settings().ensure_runtime_requirements()
-
-    def test_onecli_worker_internal_egress_requires_worker_enforcement(self) -> None:
-        with patch.dict(
-                os.environ,
-                {
-                    "APP_ENV": "test",
-                    "ONECLI_ENABLED": "true",
-                    "ONECLI_FORCE_FOR_ISOLATED_WORKERS": "false",
-                    "ONECLI_WORKER_EGRESS_MODE": "docker_internal_network",
-                },
-                clear=False,
-        ):
-            reset_settings_cache()
-            with self.assertRaisesRegex(RuntimeError, "ONECLI_FORCE_FOR_ISOLATED_WORKERS"):
-                get_settings().ensure_runtime_requirements()
-
-    def test_onecli_multi_user_mode_rejects_global_agent_token_fallback(self) -> None:
-        with patch.dict(
-                os.environ,
-                {
-                    "APP_ENV": "test",
-                    "ONECLI_ENABLED": "true",
-                    "ONECLI_MULTI_USER_MODE": "true",
-                    "ONECLI_ALLOW_GLOBAL_AGENT_TOKEN_FALLBACK": "true",
-                },
-                clear=False,
-        ):
-            reset_settings_cache()
-            with self.assertRaisesRegex(RuntimeError, "ONECLI_ALLOW_GLOBAL_AGENT_TOKEN_FALLBACK"):
-                get_settings().ensure_runtime_requirements()
+            with self.subTest(options=options), patch.dict(os.environ, options, APP_ENV="test", ONECLI_ENABLED="true"):
+                reset_settings_cache()
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    get_settings().ensure_runtime_requirements()
 
     def test_production_onecli_worker_enforcement_requires_internal_egress(self) -> None:
         with patch.dict(

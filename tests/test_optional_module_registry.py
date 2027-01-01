@@ -597,55 +597,15 @@ class OptionalModuleRegistryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Duplicate optional module key 'smart_home'"):
                 optional_module_specs()
 
-    def test_configured_module_persistence_manifest_must_match_module_key(self) -> None:
-        with patch.dict(
-                os.environ,
-                {
-                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
-                            "tests.fixtures.optional_module_pack:mismatched_persistence_manifest_spec"
-                    )
-                },
-                clear=False,
+    def test_rejects_invalid_module_persistence_manifests(self) -> None:
+        for factory, reason in (
+            ("mismatched_persistence_manifest_spec", "must declare module='bad_pack'"),
+            ("unpaired_migration_manifest_spec", "pair each Alembic revision"),
+            ("invalid_migration_source_spec", "migration_source must be 'core' or 'package'"),
+            ("invalid_removal_policy_spec", "removal_policy must be"),
         ):
-            reset_settings_cache()
-
-            with self.assertRaisesRegex(RuntimeError, "must declare module='bad_pack'"):
-                optional_module_persistence_plans()
-
-    def test_configured_module_persistence_manifest_must_pair_revisions_and_paths(self) -> None:
-        with patch.dict(
-                os.environ,
-                {
-                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": (
-                            "tests.fixtures.optional_module_pack:unpaired_migration_manifest_spec"
-                    )
-                },
-                clear=False,
-        ):
-            reset_settings_cache()
-
-            with self.assertRaisesRegex(RuntimeError, "pair each Alembic revision"):
-                optional_module_persistence_plans()
-
-    def test_configured_module_persistence_manifest_must_use_known_migration_source(self) -> None:
-        with patch.dict(
-                os.environ,
-                {
-                    "AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:invalid_migration_source_spec"},
-                clear=False,
-        ):
-            reset_settings_cache()
-
-            with self.assertRaisesRegex(RuntimeError, "migration_source must be 'core' or 'package'"):
-                optional_module_persistence_plans()
-
-    def test_configured_module_persistence_manifest_must_use_known_removal_policy(self) -> None:
-        with patch.dict(
-                os.environ,
-                {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:invalid_removal_policy_spec"},
-                clear=False,
-        ):
-            reset_settings_cache()
-
-            with self.assertRaisesRegex(RuntimeError, "removal_policy must be"):
-                optional_module_persistence_plans()
+            ref = f"tests.fixtures.optional_module_pack:{factory}"
+            with self.subTest(factory=factory), patch.dict(os.environ, AGENCY_OPTIONAL_MODULE_SPEC_REFS=ref):
+                reset_settings_cache()
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    optional_module_persistence_plans()

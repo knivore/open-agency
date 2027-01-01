@@ -123,44 +123,18 @@ class OptionalModulePersistenceValidatorTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertTrue(any("duplicate migration revision 'example_0001'" in error for error in report["errors"]))
 
-    def test_build_report_flags_missing_revision_dependency(self) -> None:
-        with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:missing_dependency_module_spec"},
-            clear=False,
+    def test_report_rejects_invalid_migration_dependencies(self) -> None:
+        for factory, reason in (
+            ("missing_dependency_module_spec", "depends on unknown optional revision 'does_not_exist_0001'"),
+            ("cyclic_dependency_module_spec", "migration dependency cycle detected"),
+            ("module_order_cycle_specs", "module migration ordering cycle detected"),
         ):
-            reset_settings_cache()
-
-            report, exit_code = build_report(check_paths=False)
-
-        self.assertEqual(exit_code, 1)
-        self.assertTrue(any("depends on unknown optional revision 'does_not_exist_0001'" in error for error in report["errors"]))
-
-    def test_build_report_flags_revision_cycle(self) -> None:
-        with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:cyclic_dependency_module_spec"},
-            clear=False,
-        ):
-            reset_settings_cache()
-
-            report, exit_code = build_report(check_paths=False)
-
-        self.assertEqual(exit_code, 1)
-        self.assertTrue(any("migration dependency cycle detected" in error for error in report["errors"]))
-
-    def test_build_report_flags_module_ordering_cycle(self) -> None:
-        with patch.dict(
-            os.environ,
-            {"AGENCY_OPTIONAL_MODULE_SPEC_REFS": "tests.fixtures.optional_module_pack:module_order_cycle_specs"},
-            clear=False,
-        ):
-            reset_settings_cache()
-
-            report, exit_code = build_report(check_paths=False)
-
-        self.assertEqual(exit_code, 1)
-        self.assertTrue(any("module migration ordering cycle detected" in error for error in report["errors"]))
+            ref = f"tests.fixtures.optional_module_pack:{factory}"
+            with self.subTest(factory=factory), patch.dict(os.environ, AGENCY_OPTIONAL_MODULE_SPEC_REFS=ref):
+                reset_settings_cache()
+                report, exit_code = build_report(check_paths=False)
+                self.assertEqual(exit_code, 1)
+                self.assertTrue(any(reason in error for error in report["errors"]), report["errors"])
 
     def test_cli_outputs_json_and_checks_paths(self) -> None:
         result = subprocess.run(

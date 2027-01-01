@@ -271,44 +271,22 @@ class ConnectorInstallationsApiTests(unittest.TestCase):
         assert stored is not None
         self.assertEqual(stored.secret_ref, completed["onecli_credential_ref"])
 
-    def test_complete_setup_session_rejects_browser_supplied_onecli_ref(self) -> None:
-        body = self._create_setup_session("discord")
-        installation_id = body["installation"]["id"]
-
-        response = self.client.post(
-            f"/integrations/connectors/installations/{installation_id}/complete",
-            headers=self.owner_headers,
-            json={"onecli_credential_ref": "onecli://users/other-installations/discord-bot/installation-2"},
-        )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("do not submit a credential ref", response.json()["detail"])
-
-    def test_complete_setup_session_rejects_non_onecli_ref(self) -> None:
-        body = self._create_setup_session("discord")
-        installation_id = body["installation"]["id"]
-
-        response = self.client.post(
-            f"/integrations/connectors/installations/{installation_id}/complete",
-            headers=self.owner_headers,
-            json={"onecli_credential_ref": "env://DISCORD_BOT_TOKEN"},
-        )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("do not submit a credential ref", response.json()["detail"])
-
-    def test_complete_setup_session_rejects_runtime_secret_mirror(self) -> None:
-        body = self._create_setup_session("telegram")
-        installation_id = body["installation"]["id"]
-
-        response = self.client.post(
-            f"/integrations/connectors/installations/{installation_id}/complete",
-            headers=self.owner_headers,
-            json={"runtime_secret_value": "telegram-token"},
-        )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("do not submit a credential ref or secret", response.json()["detail"])
+    def test_complete_setup_session_rejects_browser_supplied_credentials(self) -> None:
+        for connector, payload, reason in (
+            ("discord", {"onecli_credential_ref": "onecli://users/other-installations/discord-bot/installation-2"},
+             "do not submit a credential ref"),
+            ("discord", {"onecli_credential_ref": "env://DISCORD_BOT_TOKEN"}, "do not submit a credential ref"),
+            ("telegram", {"runtime_secret_value": "telegram-token"}, "do not submit a credential ref or secret"),
+        ):
+            with self.subTest(connector=connector, payload=payload):
+                installation_id = self._create_setup_session(connector)["installation"]["id"]
+                response = self.client.post(
+                    f"/integrations/connectors/installations/{installation_id}/complete",
+                    headers=self.owner_headers,
+                    json=payload,
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(reason, response.json()["detail"])
 
     def test_complete_setup_session_rejects_expired_session(self) -> None:
         body = self._create_setup_session("discord")

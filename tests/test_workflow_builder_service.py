@@ -283,7 +283,7 @@ class WorkflowBuilderServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(implementation_task.agent_id, "coder")
         self.assertIn("agency.command.run", implementation_task.tool_ids)
 
-    async def test_recommendation_pipeline_handles_direct8000_goal_and_assigns_coder(self) -> None:
+    async def test_recommendation_pipeline_assigns_coder_for_todo_goal_variants(self) -> None:
         workflow = WorkflowDefinition(
             id="workflow-repo-ideas",
             name="Agency Repo Improvement Review",
@@ -321,60 +321,16 @@ class WorkflowBuilderServiceTests(unittest.IsolatedAsyncioTestCase):
             metadata={"visible_to_main_agent": True, "mutable_by_main_agent": True},
         )
 
-        enhanced = self.service._ensure_recommendation_to_code_pipeline(
-            workflow=workflow,
-            goal="i want to have the coder agent to work on the workflow to perform the todo direct8000",
-        )
+        for goal in (
+            "i want to have the coder agent to work on the workflow to perform the todo direct8000",
+            "i want to have the coder agent to work on the workflow to perform the todo llmfirst",
+            "i want to have the coder agent to work on the workflow to perform the todo",
+        ):
+            with self.subTest(goal=goal):
+                self._assert_coder_pipeline(workflow.model_copy(deep=True), goal)
 
-        implementation_tasks = [task for task in enhanced.task_definitions if "implement" in task.name.lower()]
-        self.assertTrue(implementation_tasks)
-        self.assertEqual(implementation_tasks[0].agent_id, "coder")
-        coder = next(agent for agent in enhanced.agent_definitions if agent.id == "coder")
-        self.assertIn("agency.command.run", coder.tool_ids)
-
-    async def test_recommendation_pipeline_handles_llmfirst_goal_and_assigns_coder(self) -> None:
-        workflow = WorkflowDefinition(
-            id="workflow-repo-ideas",
-            name="Agency Repo Improvement Review",
-            description="Looks for ideas and improvements in agency and agency-fe.",
-            entrypoint="node-1",
-            nodes=[
-                {
-                    "id": "node-1",
-                    "name": "Review recommendations",
-                    "node_type": "task",
-                    "task_id": "task-1",
-                }
-            ],
-            task_definitions=[
-                {
-                    "id": "task-1",
-                    "name": "Review recommendations",
-                    "description": "Collect improvement ideas from the repo scan.",
-                    "agent_id": "agent-1",
-                }
-            ],
-            agent_definitions=[
-                {
-                    "id": "agent-1",
-                    "name": "Recommendation Agent",
-                    "instructions": "Review the repository and propose improvements.",
-                },
-                {
-                    "id": "coder",
-                    "name": "Coder Agent",
-                    "role": "Handles repository implementation tasks.",
-                    "tool_ids": [],
-                },
-            ],
-            metadata={"visible_to_main_agent": True, "mutable_by_main_agent": True},
-        )
-
-        enhanced = self.service._ensure_recommendation_to_code_pipeline(
-            workflow=workflow,
-            goal="i want to have the coder agent to work on the workflow to perform the todo llmfirst",
-        )
-
+    def _assert_coder_pipeline(self, workflow: WorkflowDefinition, goal: str) -> None:
+        enhanced = self.service._ensure_recommendation_to_code_pipeline(workflow=workflow, goal=goal)
         implementation_tasks = [task for task in enhanced.task_definitions if "implement" in task.name.lower()]
         self.assertTrue(implementation_tasks)
         self.assertEqual(implementation_tasks[0].agent_id, "coder")
@@ -445,55 +401,6 @@ class WorkflowBuilderServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(todo_task.agent_id, "coder")
         self.assertIn("agency.command.run", todo_task.tool_ids)
 
-    async def test_recommendation_pipeline_handles_exact_coder_todo_goal_and_assigns_coder(self) -> None:
-        workflow = WorkflowDefinition(
-            id="workflow-repo-ideas",
-            name="Agency Repo Improvement Review",
-            description="Looks for ideas and improvements in agency and agency-fe.",
-            entrypoint="node-1",
-            nodes=[
-                {
-                    "id": "node-1",
-                    "name": "Review recommendations",
-                    "node_type": "task",
-                    "task_id": "task-1",
-                }
-            ],
-            task_definitions=[
-                {
-                    "id": "task-1",
-                    "name": "Review recommendations",
-                    "description": "Collect improvement ideas from the repo scan.",
-                    "agent_id": "agent-1",
-                }
-            ],
-            agent_definitions=[
-                {
-                    "id": "agent-1",
-                    "name": "Recommendation Agent",
-                    "instructions": "Review the repository and propose improvements.",
-                },
-                {
-                    "id": "coder",
-                    "name": "Coder Agent",
-                    "role": "Handles repository implementation tasks.",
-                    "tool_ids": [],
-                },
-            ],
-            metadata={"visible_to_main_agent": True, "mutable_by_main_agent": True},
-        )
-
-        enhanced = self.service._ensure_recommendation_to_code_pipeline(
-            workflow=workflow,
-            goal="i want to have the coder agent to work on the workflow to perform the todo",
-        )
-
-        implementation_tasks = [task for task in enhanced.task_definitions if "implement" in task.name.lower()]
-        self.assertTrue(implementation_tasks)
-        self.assertEqual(implementation_tasks[0].agent_id, "coder")
-        coder = next(agent for agent in enhanced.agent_definitions if agent.id == "coder")
-        self.assertIn("agency.command.run", coder.tool_ids)
-
     async def test_recommendation_pipeline_handles_exact_coder_todo_goal_without_repo_keywords(self) -> None:
         workflow = WorkflowDefinition(
             id="workflow-general",
@@ -532,16 +439,9 @@ class WorkflowBuilderServiceTests(unittest.IsolatedAsyncioTestCase):
             metadata={"visible_to_main_agent": True, "mutable_by_main_agent": True},
         )
 
-        enhanced = self.service._ensure_recommendation_to_code_pipeline(
-            workflow=workflow,
-            goal="i want to have the coder agent to work on the workflow to perform the todo",
+        self._assert_coder_pipeline(
+            workflow, "i want to have the coder agent to work on the workflow to perform the todo"
         )
-
-        implementation_tasks = [task for task in enhanced.task_definitions if "implement" in task.name.lower()]
-        self.assertTrue(implementation_tasks)
-        self.assertEqual(implementation_tasks[0].agent_id, "coder")
-        coder = next(agent for agent in enhanced.agent_definitions if agent.id == "coder")
-        self.assertIn("agency.command.run", coder.tool_ids)
 
     async def test_recommendation_pipeline_adds_fourth_coding_task_after_brief_task(self) -> None:
         workflow = WorkflowDefinition(
