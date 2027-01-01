@@ -155,6 +155,9 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
         runtime_context = runtime_context or getattr(app.state, "api_context", None) or get_default_api_context()
         if runtime_context is not None:
             app.state.api_context = runtime_context
+            if not explicit_context_supplied:
+                from app.llm.model_access import load_access
+                await load_access(runtime_context)
             await runtime_context.ensure_builtin_tool_seed_data()
             await runtime_context.ensure_builtin_mcp_servers_seed_data()
             if not explicit_context_supplied:

@@ -468,6 +468,8 @@ class ModelCatalogService:
     async def list_codex_cli_models(self) -> dict[str, Any]:
         # A new connection has no provider ID yet. Both pickers should offer
         # exactly the same account-visible IDs as the desk probe.
+        if self.context.llm_provider_registry.local_only:
+            return {"source": "unverified", "models": [], "error": "Local only disables Codex discovery."}
         catalog = await codex_catalog()
         return {
             "source": "live" if catalog.models is not None else "unverified",
@@ -481,6 +483,9 @@ class ModelCatalogService:
             return None
         provider_type = self._provider_type(provider)
         family = self._provider_family(provider)
+        registry = self.context.llm_provider_registry
+        if registry.local_only and not registry.permits(self._profile_for_provider_health(provider)):
+            return self._fallback_model_response(provider, "Local only disables remote discovery.")
         try:
             if provider_type == ModelProviderType.OPENAI_CODEX.value:
                 # The CLI's account and the public API can have different model lists.

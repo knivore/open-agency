@@ -92,13 +92,20 @@ def matches(spec, terms, text):
     return not set(words).isdisjoint(terms)
 
 
+ORIGINAL_WEATHER = "Okay, tell me what's the weather like today?"
+
+
+def positives(spec):
+    return (*spec.examples, *spec.holdout, *((ORIGINAL_WEATHER,) if spec == TARGETS["weather"] else ()))
+
+
 def review_context(spec, expression):
     # A reviewer must see the behavior of the guarded rule, including the
     # negative case outcomes, not just the inner membership expression.
     terms = compile_rule(spec, expression)
     result = {"resource": spec.resource, "area": spec.area, "examples": [
-        {"input": text, "expected": text in spec.examples, "actual": matches(spec, terms, text)}
-        for text in (*spec.examples, *NEGATIVE)
+        {"case": index, "input": text, "expected": text in positives(spec), "actual": matches(spec, terms, text)}
+        for index, text in enumerate((*positives(spec), *NEGATIVE), 1)
     ]}
     if spec == TARGETS["weather"]:
         result["implementation"] = (
@@ -119,7 +126,7 @@ def test_rule(key, expression):
     return [{"name": "No redundant matches", "passed": essential}] + [
         {"name": label, "passed": all(matches(spec, terms, text) == expected for text in texts)}
         for label, texts, expected in (
-            ("Task examples", spec.examples, True), ("Unseen examples", spec.holdout, True),
+            ("Task examples", spec.examples, True), ("Unseen examples", positives(spec)[2:], True),
             ("Unrelated requests", NEGATIVE, False),
         )
     ]

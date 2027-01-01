@@ -54,7 +54,9 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
             try:
                 if patch.improvement:
                     profile = await agent_improvements.change(context, profile, patch.improvement, user.id)
-                    if patch.improvement.action in ("start", "draft"):
+                    if patch.improvement.action == "benchmark":
+                        background.add_task(agent_improvements.benchmark, context, profile)
+                    elif patch.improvement.action in ("start", "draft"):
                         background.add_task(agent_improvements.process, context, profile)
                 elif patch.graph:
                     profile, report = await edit_graph(context.main_agent_profile_repo, profile, patch.graph)

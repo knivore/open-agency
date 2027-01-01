@@ -56,6 +56,124 @@ class ImprovementTest(IsolatedAsyncioTestCase):
                                {"decision": "approve", "reason": "All examples pass"},
                                {"decision": verdict, "reason": "Check the alternate phrasing"}])
 
+    async def test_local_only_and_explicit_profile_consent_before_review(self):
+        self.assertEqual((await self.view())["policy"]["connectivity"], "local")
+        await self.ctx.model_profile_repo.update("desk", {"provider": "openai_codex"})
+        await self.change("configure", policy=self.policy, status=422)
+        await self.change("configure", policy={**self.policy, "connectivity": "hybrid"}, status=422)
+        remote = (await self.view())["access"]["remote"][0]
+        await self.configure(connectivity="hybrid", cloud_profiles=[remote["grant"]], activate=False)
+        await self.ctx.model_profile_repo.update("desk", {"model": "substituted"})
+        await self.change("start", target="weather", status=422)
+        self.assertEqual(self.calls, [])
+
+    async def test_nvidia_requires_separate_consent_and_does_not_fall_back(self):
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": ""}):
+            hybrid = {**self.policy, "connectivity": "hybrid", "review_model": "nemotron", "activate": False}
+            await self.change("configure", policy=hybrid, status=422)
+            await self.change("configure", policy={**hybrid, "nvidia": True}, status=422)
+            await self.change("configure", policy={**hybrid, "nvidia": True, "connectivity": "local"}, status=422)
+            self.assertFalse((await self.view())["access"]["nvidia_ready"])
+            self.assertEqual(self.calls, [])
+
+    async def test_benchmark_isolated_from_graph_and_activation(self):
+        await self.configure(activate=False, review_model="gemma")
+        self.responses = [{"decision": "approve", "reason": "Matches", "failure": 0},
+                          {"decision": "reject", "reason": "Missed forecast", "failure": 2}]
+        state = await self.change("benchmark")
+        self.assertFalse(state["active"])
+        self.assertIsNone(state["latest"])
+        self.assertEqual(state["benchmark"]["results"]["gemma"]["score"], 2)
+        self.assertEqual(len(self.calls), 2)
+        self.assertNotIn("nemotron", state["benchmark"]["results"])
+        self.assertFalse(state["policy"]["activate"])
+
+    async def test_preset_cannot_activate_before_comparison(self):
+        await self.change("configure", policy={**self.policy, "review_model": "gemma"}, status=422)
+
+    async def test_reproducible_evidence_for_weather(self):
+        from app.services.improvement_rules import review_context, TARGETS
+        data = review_context(TARGETS["weather"], "'weather' in words or 'forecast' in words")
+        self.assertTrue(any(x["input"] == "Okay, tell me what's the weather like today?" and x["actual"]
+                            for x in data["examples"]))
+        self.assertTrue(any("coating" in x["input"] and not x["actual"] for x in data["examples"]))
+
+    async def test_comparison_without_real_cloud_traffic(self):
+        from app.services import review_models
+        import httpx
+        import json
+
+        valid = {"decision": "approve", "reason": "Matched", "failure": 0}
+        invalid = {"decision": "reject", "reason": "Mismatch", "failure": 2}
+        dumps = json.dumps
+        requests = []
+        async def post(client, url, *, json, headers):
+            self.assertEqual(url, review_models.NVIDIA_ENDPOINT)
+            self.assertEqual(json["model"], review_models.NEMOTRON)
+            self.assertFalse(client.follow_redirects)
+            self.assertNotIn("private", str(json))
+            requests.append(json)
+            return httpx.Response(200, request=httpx.Request("POST", url), json={"choices": [{
+                "finish_reason": "stop", "message": {"content": dumps(
+                    valid if len(requests) == 1 else invalid)}}]})
+
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "private-placeholder"}), patch.object(
+                httpx.AsyncClient, "post", post):
+            await self.ctx.agent_repo.update("idle", {"instructions": "private notes"})
+            policy = dict(activate=False, connectivity="hybrid", review_model="nemotron", nvidia=True)
+            await self.configure(**policy)
+            await self.change("draft", status=422, brief={"kind": "code", "name": "Private",
+                              "goal": "private draft", "test": "private test"})
+            self.responses = [valid, invalid]
+            state = await self.change("benchmark")
+            trial = state["benchmark"]
+            self.assertEqual(trial["status"], "completed")
+            self.assertEqual([x["score"] for x in trial["results"].values()], [2, 2])
+            self.assertFalse(state["active"])
+            self.assertFalse(state["policy"]["activate"])
+            self.assertEqual(len(requests), 2)
+            for (_, messages), body in zip(self.calls, requests):
+                self.assertEqual(json.loads(messages[1].content), json.loads(body["messages"][1]["content"]))
+            await self.configure(**{**policy, "activate": True})
+            await self.configure(**policy)
+            self.responses = [valid, invalid]
+            with patch.object(review_models, "nvidia_vote", side_effect=TimeoutError):
+                trial = (await self.change("benchmark"))["benchmark"]
+                self.assertEqual(trial["status"], "incomplete")
+                self.assertEqual(trial["results"]["nemotron"]["status"], "unavailable")
+            self.assertEqual(len(self.calls), 4)
+            await self.change("configure", policy={**self.policy, **policy, "activate": True}, status=422)
+
+    async def test_incorrect_evidence_is_escalated(self):
+        await self.configure(review_model="gemma", activate=False)
+        self.responses = [{"expression": "'weather' in words or 'forecast' in words"},
+                          {"decision": "approve", "reason": "Conflicting vote", "failure": 2},
+                          {"decision": "approve", "reason": "Matched", "failure": 0}]
+        state = await self.change("start", target="weather")
+        self.assertEqual(state["latest"]["status"], "escalated")
+        self.assertFalse(state["active"])
+        self.assertFalse(state["latest"]["rounds"][0]["reviewer"]["verified"])
+
+    def test_registry_blocks_cloud_aliases_wrong_destinations_and_remote_fallback(self):
+        from app.llm.registry import ModelProviderRegistry, LLMEnvironmentConfig
+        from app.llm.model_access import grant
+        registry = ModelProviderRegistry(LLMEnvironmentConfig(ollama_base_url="http://localhost:11434"))
+        registry.register("ollama", lambda p, env: p)
+        registry.register("openai_codex", lambda p, env: p)
+        registry.set_access("local", ())
+        offline = ModelProfileDefinition(name="local", provider="ollama", model="gemma4:12b")
+        hosted = ModelProfileDefinition(name="hosted", provider="openai_codex", model="astra")
+        self.assertTrue(registry.permits(offline))
+        for model in (hosted, offline.model_copy(update={"model": "test:cloud"}),
+                      offline.model_copy(update={"base_url": "https://example.org:11434"}),
+                      offline.model_copy(update={"base_url": "http://localhost@elsewhere.test:11434"})):
+            with self.assertRaises(ValueError):
+                registry._resolve_single(model)
+        registry.set_access("hybrid", [grant(registry, hosted)])
+        self.assertTrue(registry.permits(hosted))
+        self.assertFalse(registry.permits(hosted.model_copy(update={"base_url": "https://other.example"})))
+        self.assertFalse(registry.permits(hosted.model_copy(update={"id": "local-fallback-1"})))
+
     async def test_role_separation_permissions_and_stale_version(self):
         initial = await self.view()
         self.assertEqual(initial["policy"]["level"], "manual")

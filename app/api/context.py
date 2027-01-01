@@ -538,6 +538,7 @@ def get_default_api_context() -> ApiContext:
     execution_store = SQLExecutionStore(session_factory, graph_projection_event_repo=graph_projection_event_repo)
     env_config = LLMEnvironmentConfig.from_env(model_provider_repo=model_provider_repo)
     llm_provider_registry = ModelProviderRegistry.create_default(env_config=env_config)
+    llm_provider_registry.set_access("local", ())
     mcp_registry = MCPClientRegistry()
     approval_manager = ApprovalManager(
         execution_store=execution_store,

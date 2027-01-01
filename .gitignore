@@ -194,6 +194,7 @@ database_exports/*.json
 
 !/docs/personal-second-brain.md
 !/docs/main-agent-capability-trials.md
+!/docs/main-agent-reviewers.md
 
 !/docs/agent-harness.md
 !/docs/ollama-voice-assistant-uat.md
