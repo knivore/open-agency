@@ -22,7 +22,7 @@ from app.domain import MainAgentProfile, ModelProfileDefinition
 from app.llm.model_access import destination
 from app.llm.ollama import resolve_ollama_base_url
 from app.services.inference_environment import detect_host, fit, inference_kind, read_launcher
-from app.services import model_trials
+from app.services import agency_models, model_trials
 
 
 class DiscoveryAction(BaseModel):
@@ -34,6 +34,7 @@ class DiscoveryAction(BaseModel):
     nightly: bool | None = None
     remote: list[str] | None = Field(default=None, max_length=200)
     trials: model_trials.TrialPolicy | None = None
+    coverage: agency_models.Coverage | None = None
 
 
 def _schedule():
@@ -123,6 +124,7 @@ class ModelInventory:
         self._probe = asyncio.Lock()
         self._host = None
         self.trial_status = None
+        self.trial_target = None
 
     async def _load(self):
         if self._data is None:
@@ -180,6 +182,9 @@ class ModelInventory:
             trials = command.trials or model_trials.TrialPolicy.model_validate(data.get("trials", {}))
             if trials.public and context.llm_provider_registry.local_only:
                 raise ValueError("Public discovery requires Hybrid or Cloud enabled.")
+            if command.coverage is not None:
+                await agency_models.validate(context, profile, command.coverage)
+                data = {**data, "coverage": command.coverage.model_dump()}
             if trials.model_dump() != data.get("trials"):
                 data = {**data, "trial_scan": {}, "trial_status": "waiting"}
             await self._save({**data, "nightly": command.nightly, "version": command.version + 1,
@@ -234,7 +239,8 @@ class ModelInventory:
                     return {"error": "catalog"}
 
             trial_scan, *_ = await asyncio.gather(shortlist(), *(check(p, c) for p, c in await self._connections(context)))
-            await self._save({**data, "catalog": catalog, "trial_scan": trial_scan, "day": day,
+            verified = await agency_models.verified_results(context, profile, data)
+            await self._save({**data, "agency_results":verified, "catalog": catalog, "trial_scan": trial_scan, "day": day,
                               "last_check": utc_now().isoformat()})
 
     async def summary(self, context, profile):
@@ -266,7 +272,7 @@ class ModelInventory:
                 kind = inference_kind(registry, model)
                 permitted = registry.permits(model) and (preset != "gemma" or kind == "local")
                 assignments.append({"role": role, "model": model.model, "kind": kind, "permitted": permitted})
-        trials = await model_trials.view(self, context, profile, data)
+        trials = await model_trials.view(self, context, profile, data, primary_only=True)
         return {"host": await self._hardware(), "deployment": data["deployment"], "assignments": assignments,
                 "upgrade_review": {"enabled": trials["policy"]["enabled"], "status": trials["status"],
                                    "last": trials["last"], "capacity": trials["capacity"],
@@ -299,6 +305,7 @@ class ModelInventory:
                                               for name, item in list(models.items())[:40] if item.get("size")]})
         return {**summary, **{k: data[k] for k in ("profile_id", "version", "nightly")},
                 "trials": await model_trials.view(self, context, profile, data),
+                "coverage": await agency_models.report(self, context, profile, data),
                 "remote": [c["grant"] for c in connections if c["grant"] in data["remote"]
                            and not summary["local_only"]], "schedule": _schedule()[1], "connections": connections}
 

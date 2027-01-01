@@ -105,7 +105,7 @@ class ModelCatalogService:
     context: ApiContext
 
     async def discover_agent_models(
-            self, arguments: dict[str, Any], *, main_agent: MainAgentProfile | None = None,
+            self, arguments: dict[str, Any], *, main_agent: MainAgentProfile | None = None, owner_id: str | None = None,
     ) -> dict[str, Any]:
         """Expose selectable models to chat without including credentials or provider configuration."""
         query = str(arguments.get("query") or "").strip().casefold()
@@ -130,6 +130,11 @@ class ModelCatalogService:
         if main_agent:
             # Reuse the same bounded runtime facts as the graph, without endpoints or keys.
             result["environment"] = await self.context.model_inventory.summary(self.context, main_agent)
+            if owner_id:
+                from app.services.agency_models import advice
+                review = await advice(self.context, main_agent, owner_id, query)
+                if review:
+                    result["environment"]["agency_review"] = review
             result["main_agent"] = {
                 "agent_id": main_agent.agent_id, "name": main_agent.name,
                 "default_model_profile_id": main_agent.default_model_profile_id,

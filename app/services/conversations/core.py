@@ -12617,7 +12617,9 @@ class ConversationService:
         if tool.id == SYSTEM_AGENT_GET_TOOL_ID:
             return {"result": await self._get_agent_for_tool(arguments)}
         if tool.id == SYSTEM_AGENT_MODEL_LIST_TOOL_ID:
-            return {"result": await ModelCatalogService(self.context).discover_agent_models(arguments, main_agent=profile)}
+            conversation = await self.context.conversation_repo.get(conversation_id)
+            return {"result": await ModelCatalogService(self.context).discover_agent_models(
+                arguments, main_agent=profile, owner_id=conversation.created_by_user_id if conversation else None)}
         if tool.id == SYSTEM_AGENT_PROPOSE_UPDATE_TOOL_ID:
             request = dict(arguments)
             if not isinstance(request.get("agent_id"), str):

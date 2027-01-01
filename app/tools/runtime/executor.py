@@ -1976,7 +1976,7 @@ class ToolRuntimeExecutor:
         if self.context is None:
             return self._context_required_response(tool_name, actor=actor)
         main = await MainAgentSetupService(self.context).get_active_main_agent_profile()
-        result = await ModelCatalogService(self.context).discover_agent_models(payload, main_agent=main)
+        result = await ModelCatalogService(self.context).discover_agent_models(payload, main_agent=main, owner_id=actor)
         return build_tool_run_response(
             verdict=policy_verdict.outcome if result["status"] == "ok" else "warn",
             policy_verdict=policy_verdict,

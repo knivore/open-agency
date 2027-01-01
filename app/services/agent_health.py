@@ -27,6 +27,7 @@ class Signal:
     source: str
     status: str
     at: datetime
+    workflow_id: str | None = None
 
 
 @dataclass
@@ -144,7 +145,7 @@ class AgentScan:
         at = ensure_utc(event.timestamp)
         if isinstance(agent, str) and agent in self.monitored and at.timestamp() >= self.cutoff:
             failed = event.event_type in (Event.AGENT_STEP_FAILED, Event.SUBAGENT_STEP_FAILED)
-            self._add(Signal(agent, run.created_by, "workflow", "failed" if failed else "completed", at))
+            self._add(Signal(agent, run.created_by, "workflow", "failed" if failed else "completed", at, run.workflow_id))
 
     def observe(self, run, events, *, stale, main_workflow):
         if run.metadata.get("mode") == "conversation_audit" and run.trigger_type == "conversation":
