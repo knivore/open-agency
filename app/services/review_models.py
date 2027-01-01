@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import json
-import os
 
 import httpx
 
 from app.domain import ModelProfileDefinition
+from app.services import reviewer_key
 from app.llm.base import ModelResponse
 from app.llm.model_access import local
 from app.services.improvement_rules import TARGETS, compile_rule, review_context
@@ -17,7 +17,7 @@ NVIDIA_ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
 
 
 def nvidia_ready():
-    return bool(os.getenv("NVIDIA_API_KEY", "").strip())
+    return reviewer_key.source() in ("saved", "environment")
 
 
 def preset(context, policy, name):
@@ -52,7 +52,7 @@ def public_cases(target, expression):
     return {"goal": spec.title, "terms": terms, "cases": review_context(spec, canonical)["examples"]}
 
 
-async def nvidia_vote(target, expression):
+async def nvidia_vote(target, expression, *, api_key=None):
     from app.services.agent_improvements import Evidence
     body = {
         "model": NEMOTRON, "temperature": 0, "max_tokens": 2048,
@@ -63,7 +63,7 @@ async def nvidia_vote(target, expression):
     }
     async with httpx.AsyncClient(timeout=75, follow_redirects=False, trust_env=False) as client:
         result = await client.post(NVIDIA_ENDPOINT, json=body, headers={
-            "Authorization": "Bearer " + os.environ["NVIDIA_API_KEY"].strip()})
+            "Authorization": "Bearer " + (api_key or reviewer_key.read())})
         result.raise_for_status()
         raw = result.json()
     choice = raw["choices"][0]

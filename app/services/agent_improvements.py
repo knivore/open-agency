@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.time import utc_now
 from app.llm.base import ModelMessage
 from app.llm.model_access import allowed, apply_access, grant, local
-from app.services import review_models
+from app.services import review_models, reviewer_key
 from app.observability.redaction import Redactor
 from app.services.conversation_turn_control import run_background_inference
 from app.services.improvement_rules import KEY, TARGETS, state, test_rule
@@ -134,10 +134,11 @@ async def overview(context, profile, agents, admin):
     registry = context.llm_provider_registry
     grants = {m.id: grant(registry, m) for m in models.values() if not local(registry, m)}
     primary = next((a for a in agents if a.id == profile.agent_id), None)
+    source = reviewer_key.source()
     access = {"remote": [{"grant": value, "name": models[key].name, "model": models[key].model}
                          for key, value in grants.items()],
               "main_grant": grants.get((primary and primary.model_profile_id) or profile.default_model_profile_id),
-              "nvidia_ready": review_models.nvidia_ready(),
+              "nvidia_source": source, "nvidia_ready": source in ("saved", "environment"),
               "gemma": review_models.GEMMA, "nemotron": review_models.NEMOTRON}
     choices = [{"id": a.id, "name": a.display_name or a.name, "model": models[a.model_profile_id].model,
                 "grant": grants.get(a.model_profile_id)}
@@ -191,7 +192,7 @@ async def change(context, profile, command, actor):
             if set(policy.cloud_profiles) - {grant(registry, m) for m in models if not local(registry, m)}:
                 raise ValueError("A cloud model changed. Review the new profile.")
         if policy.nvidia and not review_models.nvidia_ready():
-            raise ValueError("Configure NVIDIA_API_KEY on the server first.")
+            raise ValueError("Connect NVIDIA in Model access first.")
         if policy.review_model == "nemotron" and not policy.nvidia:
             raise ValueError("Explicit NVIDIA consent is required.")
         if trial.get("status") == "working":

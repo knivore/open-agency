@@ -1,4 +1,6 @@
 """Exercise delegated review through the same authenticated graph surface as operators."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
@@ -10,6 +12,9 @@ from tests import test_agent_health as health
 
 class ImprovementTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.storage = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict("os.environ", {
+            "AGENCY_MODULE_DB": str(self.storage / "modules.sqlite3"), "NVIDIA_API_KEY": ""}))
         await health.AgentHealthTest.asyncSetUp(self)
         self.owner.roles = ["admin"]
         for key in ("main", "desk", "idle"):
@@ -66,6 +71,83 @@ class ImprovementTest(IsolatedAsyncioTestCase):
         await self.ctx.model_profile_repo.update("desk", {"model": "substituted"})
         await self.change("start", target="weather", status=422)
         self.assertEqual(self.calls, [])
+
+    async def connection(self, action, status, **values):
+        version = (await self.view()).get("version", 0)
+        payload = {"action": action, "version": version, "profile_id": "profile", **values}
+        response = await self.client.request("POST", "/main-agent/monitor/nvidia", json=payload)
+        self.assertNotIn("private-test", response.text)
+        self.assertEqual(response.status_code, status, response.text)
+        if status == 200:
+            self.assertEqual(response.headers["cache-control"], "private, no-store")
+            return response.json()
+
+    async def test_connect_from_graph_requires_saved_consent_and_admin(self):
+        secret = "nvapi-private-test-placeholder"
+        with patch("app.services.review_models.nvidia_vote") as vote:
+            await self.connection("connect", 409, api_key=secret)
+            await self.configure(connectivity="hybrid", activate=False)
+            await self.connection("connect", 409, api_key=secret, version=0)
+            await self.connection("connect", 422, api_key=[secret])
+            await self.connection("connect", 422, api_key=secret, endpoint="https://invalid")
+            with patch.dict("os.environ", {"NVIDIA_API_KEY": secret}):
+                self.assertEqual((await self.view())["access"]["nvidia_source"], "environment")
+                await self.connection("connect", 409, api_key=secret)
+                await self.connection("disconnect", 409)
+            self.owner.roles = []
+            await self.connection("connect", 403, api_key=secret)
+            vote.assert_not_awaited()
+
+    async def test_graph_key_is_validated_write_only_and_independent_of_policy(self):
+        import httpx
+        import json
+        from app.services import review_models
+        secret = "nvapi-private-test-placeholder"
+        state = await self.configure(connectivity="hybrid", review_model="gemma", activate=False)
+        with patch.object(review_models, "nvidia_vote", side_effect=TimeoutError(secret)):
+            await self.connection("connect", 504, api_key=secret)
+        self.assertFalse((await self.view())["access"]["nvidia_ready"])
+        calls = []
+
+        async def post(client, url, *, json, headers):
+            self.assertEqual(url, review_models.NVIDIA_ENDPOINT)
+            self.assertEqual(headers["Authorization"], "Bearer " + secret)
+            self.assertNotIn(secret, str(json))
+            calls.append(json)
+            return httpx.Response(200, request=httpx.Request("POST", url), json={"choices": [{
+                "finish_reason": "stop", "message": {"content": verdict}}]})
+
+        verdict = json.dumps({"decision": "approve", "reason": "Matches", "failure": 0})
+        with patch.object(httpx.AsyncClient, "post", post):
+            self.assertEqual(await self.connection("connect", 200, api_key=secret), {"source": "saved"})
+            self.assertEqual(await self.connection("test", 200), {"source": "saved"})
+            await review_models.nvidia_vote("weather", "'forecast' in words")
+            self.assertEqual(len(calls), 3)
+            after = await self.view()
+            self.assertTrue(after["access"]["nvidia_ready"])
+            self.assertEqual(after["policy"], state["policy"])
+            self.assertNotIn(secret, str(after))
+            files = [p.read_bytes() for p in self.storage.rglob("*") if p.is_file()]
+            self.assertTrue(files)
+            self.assertFalse(any(secret.encode() in data for data in files))
+            await self.configure(connectivity="hybrid", nvidia=True, activate=False)
+            await self.connection("disconnect", 409)
+            await self.configure(connectivity="local", activate=False)
+            await self.connection("test", 409)
+            self.assertEqual(await self.connection("disconnect", 200), {"source": "missing"})
+            self.assertFalse((await self.view())["access"]["nvidia_ready"])
+            self.assertEqual(len(calls), 3)
+
+    async def test_local_switch_during_probe_does_not_store_key(self):
+        await self.configure(connectivity="hybrid", activate=False)
+
+        async def probe(*args, **kwargs):
+            await self.configure(connectivity="local", activate=False)
+            return ModelResponse(content={"decision": "approve", "reason": "Matches", "failure": 0})
+
+        with patch("app.services.review_models.nvidia_vote", side_effect=probe):
+            await self.connection("connect", 409, api_key="nvapi-private-test-placeholder")
+        self.assertFalse((await self.view())["access"]["nvidia_ready"])
 
     async def test_nvidia_requires_separate_consent_and_does_not_fall_back(self):
         with patch.dict("os.environ", {"NVIDIA_API_KEY": ""}):

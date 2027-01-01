@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+
+import httpx
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, StrictBool
 from typing import Any, Optional
@@ -9,7 +12,7 @@ from typing import Any, Optional
 from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import resolve_current_user, resolve_current_user_if_present
 from app.core.config import get_settings
-from app.services import agent_improvements
+from app.services import agent_improvements, review_models, reviewer_key
 from app.services.agent_health import health_controls
 from app.services.main_agent_graph import GraphEdit, GraphConflict, active_checks, edit_graph, graph_view, save_metadata
 from app.services.execution_access import can_read_workflow
@@ -103,6 +106,82 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
     async def update_agents(patch: AgentMonitoringPatch, request: Request, response: Response, background: BackgroundTasks):
         user = await resolve_current_user(request, context, required_scopes=[*_MONITOR_SCOPES, "workflows:write"])
         return await agent_overview(user, response, patch, background)
+
+    @router.post("/nvidia", summary="Manage the installation's hosted reviewer connection")
+    async def reviewer_connection(request: Request, response: Response):
+        response.headers["Cache-Control"] = "private, no-store"
+        user = await resolve_current_user(request, context, required_scopes=[
+            *_MONITOR_SCOPES, "workflows:write", "models:write"])
+        if "admin" not in user.roles:
+            raise HTTPException(403, "Only an administrator can manage hosted reviewers.")
+
+        # Parse privately. FastAPI validation errors can include the submitted input.
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict) or payload.get("action") not in ("connect", "test", "disconnect"):
+                raise ValueError
+            action = payload["action"]
+            fields = {"profile_id", "version", "action"}
+            if action == "connect":
+                fields.add("api_key")
+            if set(payload) != fields or type(payload["version"]) is not int:
+                raise ValueError
+            key = payload.get("api_key")
+            if action == "connect" and (not isinstance(key, str) or not 12 <= len(key) <= 1024
+                                       or not key.startswith("nvapi-") or not key.isascii()
+                                       or not key.isprintable() or " " in key):
+                raise ValueError
+        except ValueError:
+            raise HTTPException(422, "Check the connection details.") from None
+
+        async def current_policy():
+            profile = await service._active_main_agent_profile()
+            if not profile or not can_read_workflow(await context.workflow_repo.get(profile.default_workflow_id), user):
+                raise HTTPException(404, "Main Workflow unavailable.")
+            data = agent_improvements.state(profile)
+            if payload["profile_id"] != profile.id or payload["version"] != data.get("version", 0):
+                raise HTTPException(409, "Refresh the review settings.")
+            return agent_improvements.Policy.model_validate(data.get("policy", {}))
+
+        policy = await current_policy()
+        source = reviewer_key.source()
+        if action == "disconnect":
+            if policy.nvidia or source not in ("saved", "unreadable"):
+                raise HTTPException(409, "Disable hosted reviews before removing a saved key.")
+            try:
+                reviewer_key.disconnect()
+            except OSError:
+                raise HTTPException(503, "Cannot remove the saved key.") from None
+            return {"source": "missing"}
+
+        if (policy.connectivity == "local" or (action == "connect" and source != "missing")
+                or (action == "test" and source not in ("saved", "environment"))):
+            raise HTTPException(409, "Check saved connectivity and the current connection.")
+
+        # The explicit test authorizes one fixed synthetic request. Its result
+        # never counts as benchmark evidence or changes the review policy.
+        try:
+            async with asyncio.timeout(80):
+                vote = await review_models.nvidia_vote("weather", "'weather' in words", api_key=key)
+                agent_improvements.Evidence.model_validate(vote.content)
+        except (TimeoutError, httpx.TimeoutException):
+            raise HTTPException(504, "Connection test timed out.") from None
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            status_code = 400 if code in (401, 403) else 429 if code == 429 else 502
+            raise HTTPException(status_code, "NVIDIA declined the test.") from None
+        except Exception:
+            raise HTTPException(502, "No valid test response from NVIDIA.") from None
+
+        await current_policy()
+        if source != reviewer_key.source():
+            raise HTTPException(409, "The connection changed during the test.")
+        if action == "connect":
+            try:
+                reviewer_key.connect(key)
+            except (ValueError, OSError):
+                raise HTTPException(503, "Cannot save the reviewer key.") from None
+        return {"source": reviewer_key.source()}
 
     @router.get("", summary="Get Main-Agent Monitor Command Center")
     async def get_main_agent_monitor(request: Request):
