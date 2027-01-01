@@ -213,11 +213,11 @@ class AgentScan:
 
     def publish(self, health):
         health.configure(self.profile, self.settings)
-        from app.services.agent_diagnostics import behavior_checks
+        from app.services.main_agent_graph import active_checks
 
         health.snapshot = tuple(item[-1] for item in self.signals)
         health.decisions = tuple(sorted(self.decisions, reverse=True))
         health.scanned_profile = self.profile.id if self.profile else None
-        health.scheduled_checks = behavior_checks() if self.primary in self.monitored else []
+        health.scheduled_checks = active_checks(self.profile) if self.primary in self.monitored else []
         health.checked_at = utc_now()
         return {"monitored": len(self.monitored), "checked_at": health.checked_at.isoformat()}

@@ -58,7 +58,8 @@ def decision_traces(events, primary, cutoff):
     turns = {}
     for event in events:
         kind = _RECEIPTS.get(event.event_type)
-        if not kind and event.event_type != Event.ROUTING_DECISION_RECORDED:
+        planned = event.event_type == Event.LLM_REQUEST_CREATED and event.metadata.get("audit_kind") == "agent_graph"
+        if not (planned or kind) and event.event_type != Event.ROUTING_DECISION_RECORDED:
             continue
         at = ensure_utc(event.timestamp)
         if event.agent_id not in (None, primary) or at.timestamp() < cutoff:
@@ -69,7 +70,19 @@ def decision_traces(events, primary, cutoff):
             turns[key] = {"id": event.id, "route": None, "at": at, "events": deque(maxlen=12), "count": 0}
         trace = turns[key]
         trace["at"] = max(at, trace["at"])
-        if kind:
+        if planned:
+            from app.services.main_agent_graph import AgentPlan
+            # Only replay typed settings. Never echo arbitrary request metadata.
+            try:
+                nodes = AgentPlan.model_validate(event.payload["nodes"]).model_dump()
+            except (KeyError, ValueError):
+                nodes = None
+            trace["plan"] = {
+                "revision": _metric(event.payload.get("revision")), "nodes": nodes,
+                **{k: event.payload.get(k) is True for k in (
+                    "page", "passive", "clarification", "specialist", "procedure", "compacted")},
+            }
+        elif kind:
             if kind == "message":
                 audit_kind = event.metadata.get("audit_kind")
                 if audit_kind in ("approval_revision_requested", "agent_mutation_applied", "tool_mutation_applied",

@@ -92,6 +92,8 @@ from app.services.conversations.saved_tool_results import (
     execution_receipt, recent_failed_receipt, speak_saved_tool_result,
 )
 from app.services.conversations.voice_opening import asks_for_page_overview, verified_opening
+from app.services.agent_health import health_controls
+from app.services.main_agent_graph import AgentPlan, active_plan, revision as graph_revision
 from app.services.conversations.voice_submission import (
     VOICE_FOLLOWUP_PREFIX, VOICE_INPUT_PREFIX, VOICE_REPLY_PREFIX, VOICE_STOP_FOLLOWUP, VoiceSubmission,
     queue_voice_dispatch,
@@ -1444,7 +1446,7 @@ class ConversationService:
         # The meter can run after every turn. Use only an existing, readable
         # handoff here, without writing new packs or emitting compaction events.
         context_window = resolve_model_context_window(model_profile)
-        settings = get_settings()
+        settings = active_plan(profile).context_settings(get_settings())
         planned_cut = self._planned_prompt_history_cut(history, settings=settings, context_window=context_window)
         summarized = 0
         if planned_cut and settings.memory_context_pack_prompt_limit > 0:
@@ -6526,10 +6528,17 @@ class ConversationService:
                 conversation.created_by_user_id if conversation is not None else None,
             )
         ]
+        # Pin all node decisions to the profile loaded for this turn. A graph edit
+        # cannot add tools to an in-flight request or loosen a router restriction.
+        plan = active_plan(profile)
+        available_tools = [tool for tool in available_tools if plan.allow_tool(tool.id)]
         specialists = await self._routing_specialists(
             agent,
             user_id=conversation.created_by_user_id if conversation is not None else None,
-        )
+        ) if plan.agents else {}
+        if not plan.workflows:
+            specialists = {key: (item, [t for t in grants if plan.allow_tool(t.id)], descriptor)
+                           for key, (item, grants, descriptor) in specialists.items()}
         history: list[ConversationMessage] = []
         active_turn_id = CURRENT_CONVERSATION_TURN_ID.get()
         resumed_origin = None
@@ -6600,9 +6609,10 @@ class ConversationService:
         skills = None
         if conversation is not None and not specialist_route and execution_agent and execution_agent.id == profile.agent_id:
             skills = SkillDiscovery(self.context, conversation, execution_agent, request=latest_user_text)
-            procedure_prompt, procedure = await ReviewedProcedures(self.context).for_turn(
-                execution_agent, conversation, latest_user_text,
-            )
+            if plan.skills:
+                procedure_prompt, procedure = await ReviewedProcedures(self.context).for_turn(
+                    execution_agent, conversation, latest_user_text,
+                )
         context_scope = routing_decision.context_scope if routing_authoritative else ContextScope.FULL_THREAD
         if (clarification_route or clarification) and context_scope == ContextScope.CURRENT_MESSAGE:
             context_scope = ContextScope.RECENT_TURNS
@@ -6691,8 +6701,11 @@ class ConversationService:
                     tools, terminal_first=terminal_first,
                 ).enabled,
             )
+        if plan.guidance():
+            instructions = "\n\n".join(filter(None, (instructions, plan.guidance())))
         turn_memory_prompt = None
         turn_page_prompt = None
+        attached = passive = compacted = False
         catalog_only = bool(re.match(r"^\s*/lookup(?:\s|$)", latest_user_text or "")
                             or (clarification and clarification.lookup_only))
         opening = verified_opening(origin_message)
@@ -6701,14 +6714,20 @@ class ConversationService:
             # A routed slice cannot establish coverage of the start of the conversation.
             if needs_history and context_scope == ContextScope.FULL_THREAD:
                 await self._ensure_context_pack_for_prompt(
-                    conversation=conversation,
+                    plan=plan, conversation=conversation,
                     context_window=context_window,
                     agent_id=execution_agent.id if execution_agent is not None else profile.agent_id,
                     history=history,
                 )
+            page = self._page_context_from_message(latest_user_message) or {}
+            meta = latest_user_message.metadata if latest_user_message else {}
+            explicit = bool(clarification or page.get("selection") or meta.get("assistant_providers")
+                            or meta.get("client_handled") is not None or opening or not page.get("view"))
+            passive = not AgentPlan(chat="focused").attach_page(latest_user_text, explicit=explicit)
             page_context_prompt = self._page_context_prompt(
                 latest_user_message, tool_ids=(tool.id for tool in tools) if skills and not catalog_only else (),
-            )
+            ) if plan.attach_page(latest_user_text, explicit=explicit) else None
+            attached = bool(page_context_prompt and page.get("view"))
             if page_context_prompt:
                 # A live snapshot belongs with this turn. Historical replies can describe a
                 # different view even when navigation left the URL unchanged.
@@ -6772,14 +6791,26 @@ class ConversationService:
                         status="completed",
                     )
             if context_scope == ContextScope.FULL_THREAD:
+                original_size = len(history)
                 history = await self._compact_history_for_prompt(
-                    injected_context_packs=injected_context_packs,
+                    plan=plan, injected_context_packs=injected_context_packs,
                     context_window=context_window,
                     conversation=conversation,
                     agent_id=execution_agent.id if execution_agent is not None else profile.agent_id,
                     history=history,
                 )
 
+                compacted = len(history) < original_size
+
+        if self.context.agent_health.enabled and health_controls(profile)["monitor_self"]:
+            await self._audit_conversation_event(
+                conversation_id=conversation_id, agent_id=profile.agent_id,
+                event_type=ExecutionEventType.LLM_REQUEST_CREATED,
+                metadata={"audit_kind": "agent_graph", "profile_id": profile.id},
+                payload={"revision": graph_revision(profile), "nodes": plan.model_dump(), "page": attached,
+                         "passive": passive, "clarification": bool(clarification), "specialist": specialist_route,
+                         "procedure": bool(procedure_prompt), "compacted": compacted},
+            )
         if clarification:
             # Reattach only missing dialogue, never a previous call, approval or receipt.
             visible_ids = {m.id for m in history}
@@ -9310,6 +9341,7 @@ class ConversationService:
             skills: SkillDiscovery | None = None,
             catalog_only: bool = False,
     ) -> dict[str, Any]:
+        plan = active_plan(profile)
         actual_tool_ids: list[str] = []
         conversation_record = await self.context.conversation_repo.get(conversation_id)
         conversation_owner_user_id = (
@@ -9568,7 +9600,7 @@ class ConversationService:
                                 "Read only the selected file with run_command under normal review."))
                 # Match only a new owner's request. A review continuation must not
                 # introduce fresh procedures after the user inspected an action.
-                if (skills and tool_surface.enabled and not catalog_only and not current_tool_call_ids
+                if (plan.skills and skills and tool_surface.enabled and not catalog_only and not current_tool_call_ids
                         and not followup_id and not task_guidance and latest_user_message
                         and not (routing_metadata or {}).get("reviewed_procedure")):
                     selected = skills.automatic(latest_user_message.plain_text or "", skill_grants)
@@ -9606,6 +9638,10 @@ class ConversationService:
                     self, tool_surface, conversation_id, conversation_owner_user_id,
                     profile.agent_id, CURRENT_CONVERSATION_TURN_ID.get(),
                 )
+                if not plan.code:
+                    # Discovery, schema exposure and execution share this allowlist.
+                    # Ordinary record reads keep their existing permission checks.
+                    programs.tools.clear()
                 programs.discover(named_entries)
                 if hint and not (named_entries or client_context or followup_id):
                     programs.discover(tool_surface.advertise_reads(hint.read_hint))
@@ -9979,6 +10015,9 @@ class ConversationService:
                         )
                     tool_round_limit = max(0, tool_round_limit - progress.rounds)
                     ceiling = max(0, TurnProgress.MAX_ROUNDS - progress.rounds)
+                spent = progress.rounds if progress else 0
+                tool_round_limit = plan.rounds(tool_round_limit, spent)
+                ceiling = plan.rounds(ceiling, spent)
                 meter = None
                 empty_reply_retry = False
                 retry_without_thinking = False
@@ -11759,8 +11798,9 @@ class ConversationService:
             agent_id: str,
             history: list[ConversationMessage],
             context_window: int | None = None,
+            plan: AgentPlan | None = None,
     ) -> None:
-        settings = get_settings()
+        settings = (plan or AgentPlan()).context_settings(get_settings())
         if not (
                 settings.memory_context_pack_enabled
                 and settings.memory_context_pack_auto_create_enabled
@@ -11852,6 +11892,7 @@ class ConversationService:
             history: list[ConversationMessage],
             injected_context_packs: list | None = None,
             context_window: int | None = None,
+            plan: AgentPlan | None = None,
     ) -> list[ConversationMessage]:
         # Use the exact snapshots formatted into this prompt. A fresh lookup can
         # find a newer pack that the model never received, or trim a memory-free turn.
@@ -11859,7 +11900,8 @@ class ConversationService:
         if not context_packs:
             return history
 
-        planned_cut = self._planned_prompt_history_cut(history, settings=get_settings(), context_window=context_window)
+        settings = (plan or AgentPlan()).context_settings(get_settings())
+        planned_cut = self._planned_prompt_history_cut(history, settings=settings, context_window=context_window)
         if not planned_cut:
             return history
         recent_count = len(history) - planned_cut

@@ -281,6 +281,12 @@ class MainAgentWorkflowMonitorService:
             all_executions, scan=scan, main_workflow=workflows.get(self_monitor_workflow_id), supervised=supervised,
         ))
         agent_health = scan.publish(self.context.agent_health) if scan else None
+        if scan and profile:
+            from app.services.main_agent_graph import tune
+            try:
+                await tune(self.context, profile)
+            except Exception:
+                logger.exception("Graph evaluation failed. Continuing workflow supervision.")
         self._seen_finding_keys.update(self._persisted_goal_finding_keys(active_goals))
         emitted_findings = [finding for finding in findings if self._mark_seen(finding)]
         emitted_goal_findings = []

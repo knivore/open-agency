@@ -101,6 +101,153 @@ class AgentHealthTest(IsolatedAsyncioTestCase):
         await self.monitor.run_once()
         self.assertTrue(all(row["passed"] for row in (await self.client.get(self.url)).json()["scheduled_checks"]))
 
+    async def change(self, action, revision, **nodes):
+        return await self.client.patch(self.url, json={"workflow_id": "default", "graph": {
+            "action": action, "revision": revision, "nodes": nodes,
+        }})
+
+    async def test_graph_trial_save_and_rollback_change_the_next_real_prompt(self):
+        from unittest.mock import AsyncMock
+        from app.services.conversations.core import CURRENT_CONVERSATION_TURN_ID
+        self.assertEqual((await self.change("apply", 0, chat="focused")).status_code, 403)
+        self.owner.roles = ["admin"]
+        for bad in ({"tools": -1}, {"code": "true"}, {"grant": True}, {"learning": "unrestricted"}):
+            self.assertEqual((await self.change("apply", 0, **bad)).status_code, 422)
+        trial = await self.change("test", 0, chat="focused", main="brief", tools=3)
+        self.assertEqual(trial.status_code, 200, trial.text)
+        preview = trial.json()["graph"]["trial"]
+        self.assertGreater(preview["after"], preview["before"])
+        self.assertEqual((await self.client.get(self.url)).json()["graph"]["revision"], 0)
+        await self.ctx.conversation_repo.create(Conversation(id="thread", created_by_user_id="owner",
+                                                            main_agent_profile_id="profile"))
+        service = ConversationService(self.ctx)
+
+        async def request(i, text):
+            profile = await self.ctx.main_agent_profile_repo.get("profile")
+            msg = ConversationMessage(id=str(i), conversation_id="thread", role="user", message_type="user_text",
+                                      plain_text=text, metadata={"page_context": {
+                                          "title": "Private dashboard", "view": {"activeTabs": ["Office"]}}})
+            await self.ctx.conversation_message_repo.create(msg)
+            token = CURRENT_CONVERSATION_TURN_ID.set(f"turn:{msg.id}")
+            try:
+                with patch.object(ConversationService, "_call_direct_reply_model", new=AsyncMock(return_value={"text": "Done"})) as call:
+                    await service._generate_assistant_reply(profile=profile, conversation_id="thread", origin_message=msg)
+                return call.await_args.kwargs
+            finally:
+                CURRENT_CONVERSATION_TURN_ID.reset(token)
+
+        weather = "What's the weather today?"
+        self.assertTrue((await request(1, weather))["turn_page_prompt"])
+        result = await self.change("apply", 0, chat="focused", main="brief", tools=3)
+        self.assertEqual(result.json()["graph"]["revision"], 1)
+        self.assertEqual((await self.change("apply", 0, chat="standard")).status_code, 409)
+        args = await request(2, weather)
+        self.assertFalse(args["turn_page_prompt"])
+        self.assertIn("Lead with a concise answer", args["instructions"])
+        self.assertTrue((await request(3, "What's on my screen?"))["turn_page_prompt"])
+        await self.monitor.run_once()
+        receipts = (await self.client.get(self.url)).json()["decisions"]
+        self.assertEqual([d["plan"]["revision"] for d in receipts], [1, 1, 0])
+        self.assertFalse(receipts[1]["plan"]["page"])
+        self.assertNotIn("dashboard", str(receipts))
+        restored = await self.change("rollback", 1)
+        self.assertEqual(restored.json()["graph"]["revision"], 2)
+        self.assertTrue((await request(4, weather))["turn_page_prompt"])
+
+    async def test_opt_in_tuning_needs_recent_evidence_and_improvement_and_cannot_escalate(self):
+        from app.services.conversations.audit import ConversationAuditService
+        self.owner.roles = ["admin"]
+        await self.ctx.conversation_repo.create(Conversation(id="test", created_by_user_id="owner",
+                                                            main_agent_profile_id="profile"))
+        for i in range(2):
+            await ConversationAuditService(self.ctx).emit(
+                conversation_id="test", agent_id="main", event_type=ExecutionEventType.LLM_REQUEST_CREATED,
+                metadata={"audit_kind": "agent_graph", "turn_id": f"turn:{i}"},
+                payload={"revision": 0, "page": True, "passive": True})
+        await self.monitor.run_once()
+        graph = (await self.client.get(self.url)).json()["graph"]
+        self.assertEqual(graph["revision"], 0)
+        self.assertEqual(graph["suggestion"]["nodes"], {"chat": "focused"})
+        saved = await self.change("apply", 0, learning="automatic", code=False, tools=2)
+        self.assertEqual(saved.status_code, 200)
+        await self.monitor.run_once()
+        self.assertEqual((await self.client.get(self.url)).json()["graph"]["revision"], 1)
+        for i in range(2, 4):
+            await ConversationAuditService(self.ctx).emit(
+                conversation_id="test", agent_id="main", event_type=ExecutionEventType.LLM_REQUEST_CREATED,
+                metadata={"audit_kind": "agent_graph", "turn_id": f"turn:{i}"},
+                payload={"revision": 1, "page": True, "passive": True})
+        with patch("app.services.agent_diagnostics.asks_for_page_overview", return_value=True):
+            await self.monitor.run_once()
+        self.assertEqual((await self.client.get(self.url)).json()["graph"]["revision"], 1)
+        await self.monitor.run_once()
+        await self.monitor.run_once()
+        updated = (await self.client.get(self.url)).json()["graph"]
+        self.assertEqual(updated["revision"], 2)
+        self.assertEqual(updated["nodes"]["chat"], "focused")
+        self.assertFalse(updated["nodes"]["code"])
+        self.assertEqual(updated["nodes"]["tools"], 2)
+        self.assertEqual(updated["history"][0]["source"], "automatic")
+        restored = (await self.change("rollback", 2)).json()["graph"]
+        self.assertEqual(restored["nodes"]["learning"], "review")
+        self.assertEqual(restored["nodes"]["chat"], "standard")
+
+    async def test_sql_revision_rejects_stale_writers_and_preserves_profile_controls(self):
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+        from app.db.models import MainAgentProfileORM
+        from app.db.repositories.domain_sql import SQLMainAgentProfileRepository
+        from app.services.main_agent_graph import GraphEdit, GraphConflict, edit_graph, active_plan
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.run_sync(MainAgentProfileORM.__table__.create)
+        repo = SQLMainAgentProfileRepository(async_sessionmaker(engine, expire_on_commit=False))
+        saved = await repo.create(self.profile.model_copy(update={"metadata": {
+            "main_agent_monitoring": {"monitor_agents": False}}}))
+        edit = GraphEdit(action="apply", revision=0, nodes={"code": False, "skills": False})
+        await edit_graph(repo, saved, edit)
+        with self.assertRaises(GraphConflict):
+            await edit_graph(repo, saved, GraphEdit(action="apply", revision=0, nodes={"main": "brief"}))
+        loaded = await repo.get(saved.id)
+        self.assertFalse(active_plan(loaded).code)
+        self.assertFalse(active_plan(loaded).skills)
+        self.assertEqual(active_plan(loaded).main, "balanced")
+        self.assertFalse(loaded.metadata["main_agent_monitoring"]["monitor_agents"])
+
+    async def test_current_and_scheduled_checks_exercise_the_saved_node_plan(self):
+        self.owner.roles = ["admin"]
+        result = await self.change("apply", 0, tools=2, context=8, clarify="confirm")
+        self.assertEqual(result.status_code, 200, result.text)
+        with patch("app.services.main_agent_graph.AgentPlan.rounds", return_value=7):
+            await self.monitor.run_once()
+            during = (await self.client.get(self.url)).json()
+            self.assertEqual((await self.change("apply", 1, main="brief")).status_code, 409)
+        for key in ("checks", "scheduled_checks"):
+            self.assertEqual([row["id"] for row in during[key] if not row["passed"]], ["budget"])
+        recovered = (await self.client.get(self.url)).json()
+        self.assertTrue(all(row["passed"] for row in recovered["checks"]))
+        self.assertEqual(recovered["graph"]["revision"], 1)
+
+    async def test_graph_gates_narrow_only_and_locked_checks_block_activation(self):
+        self.owner.roles = ["admin"]
+        with patch("app.services.agent_diagnostics.asks_for_page_overview", return_value=True):
+            rejected = await self.change("apply", 0, tools=2)
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual((await self.client.get(self.url)).json()["graph"]["revision"], 0)
+        result = await self.change("apply", 0, code=False, skills=False, agents=False, workflows=False, context=16)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertFalse(result.json()["code_mode"]["available"])
+        self.assertEqual(result.json()["code_mode"]["tool_ids"], [])
+        from app.services.main_agent_graph import active_plan
+        from app.core.config import get_settings
+        plan = active_plan(await self.ctx.main_agent_profile_repo.get("profile"))
+        self.assertFalse(plan.allow_tool("agency.workflow.run"))
+        self.assertTrue(plan.allow_tool("agency.workflow.list"))
+        self.assertLessEqual(plan.context_settings(get_settings()).memory_context_pack_history_min_messages, 16)
+        self.assertEqual(plan.rounds(2), 2)
+        self.assertFalse(plan.agents)
+        self.assertFalse(plan.skills)
+
     async def test_catalog_includes_idle_and_scoped_failures_and_does_not_double_count(self):
         await self.run_record("my-task")
         await self.run_record("other-task", "other", owner="different")

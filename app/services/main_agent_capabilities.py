@@ -2,6 +2,7 @@
 
 from app.domain import Conversation
 from app.services.agent_tools import AgentToolResolver
+from app.services.main_agent_graph import active_plan
 from app.services.conversations.code_mode import program_inventory
 from app.services.conversations.policy import MainAgentPolicyService
 from app.services.reviewed_procedures import ReviewedProcedures
@@ -15,7 +16,8 @@ async def capability_inventory(context, profile, main, owner: str, *, terminal_f
     # does not imply a grant, and the router may further narrow a single turn.
     policy = MainAgentPolicyService(context)
     resolved = await AgentToolResolver(context).resolve_main_agent_tools(main, owner)
-    tools = [t for t in resolved if policy.tool_is_visible_to_user(t, owner)]
+    plan = active_plan(profile)
+    tools = [t for t in resolved if policy.tool_is_visible_to_user(t, owner) and plan.allow_tool(t.id)]
     surface = TerminalToolSurface(tools, enabled=terminal_first)
     model_id = (main and main.model_profile_id) or profile.default_model_profile_id
     model = await context.model_profile_repo.get(model_id) if model_id else None
@@ -46,5 +48,6 @@ async def capability_inventory(context, profile, main, owner: str, *, terminal_f
                    "skills": sorted(bundled_skills_for([tool.id])) if main and surface.enabled else []}
                   for tool in sorted(tools, key=lambda t: (t.display_name or t.name).casefold())],
         "skills": sorted(skills, key=lambda item: item["name"].casefold()),
-        "code_mode": program_inventory(surface, model is None or model.supports_tools),
+        "code_mode": program_inventory(surface, model is None or model.supports_tools)
+        if plan.code else {"available": False, "tool_ids": []},
     }

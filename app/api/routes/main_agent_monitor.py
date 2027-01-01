@@ -10,7 +10,7 @@ from app.api.context import ApiContext, get_default_api_context
 from app.api.identity import resolve_current_user, resolve_current_user_if_present
 from app.core.config import get_settings
 from app.services.agent_health import health_controls
-from app.services.agent_diagnostics import behavior_checks
+from app.services.main_agent_graph import GraphEdit, GraphConflict, active_checks, edit_graph, graph_view, save_metadata
 from app.services.execution_access import can_read_workflow
 from app.services.main_agent_capabilities import capability_inventory
 from app.services.workflows import WorkflowService
@@ -21,6 +21,7 @@ class AgentMonitoringPatch(BaseModel):
     workflow_id: str
     monitor_agents: StrictBool | None = None
     monitor_self: StrictBool | None = None
+    graph: GraphEdit | None = None
 
 
 _MONITOR_SCOPES = ["workflows:read", "agents:read", "executions:read", "conversations:read", "tools:read"]
@@ -38,22 +39,27 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
             raise HTTPException(status_code=404, detail="Main Workflow unavailable.")
         admin = "admin" in user.roles
         settings = get_settings()
+        report = None
         if patch:
             if not admin:
                 raise HTTPException(status_code=403, detail="Only administrators can change monitoring across agents.")
             if profile.default_workflow_id != patch.workflow_id:
                 raise HTTPException(status_code=409, detail="The active Main Workflow changed. Refresh and try again.")
-            changes = patch.model_dump(exclude_none=True, exclude={"workflow_id"})
-            if not changes:
-                raise HTTPException(status_code=422, detail="Choose a monitoring setting to change.")
-            # Keep this separate from editable graph metadata and the model's
-            # proposal tools. A workflow import cannot grant itself new access.
-            metadata = dict(profile.metadata)
-            metadata["main_agent_monitoring"] = {**(metadata.get("main_agent_monitoring") or {}), **changes}
-            profile = await context.main_agent_profile_repo.update(profile.id, {"metadata": metadata})
-            if not profile:
-                raise HTTPException(status_code=409, detail="Main Agent unavailable.")
-            context.agent_health.configure(profile, settings)
+            changes = patch.model_dump(exclude_none=True, exclude={"workflow_id", "graph"})
+            if bool(changes) == bool(patch.graph):
+                raise HTTPException(status_code=422, detail="Choose monitoring settings or a graph revision.")
+            try:
+                if patch.graph:
+                    profile, report = await edit_graph(context.main_agent_profile_repo, profile, patch.graph)
+                else:
+                    metadata = dict(profile.metadata)
+                    metadata["main_agent_monitoring"] = {**(metadata.get("main_agent_monitoring") or {}), **changes}
+                    profile = await save_metadata(context.main_agent_profile_repo, profile, metadata)
+                    context.agent_health.configure(profile, settings)
+            except GraphConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="Invalid Main Agent node settings.") from exc
 
         agents = await context.agent_repo.list()
         main = next((a for a in agents if a.id == profile.agent_id), None)
@@ -63,10 +69,11 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
         observing = (settings.main_agent_workflow_monitor_enabled and health_controls(profile)["monitor_self"]
                      and main and main.metadata.get("enabled") is not False and health.scanned_profile == profile.id)
         return {
+            "graph": {**graph_view(profile, health, admin=admin, observing=observing), "trial": report},
             "decisions": health.traces_for(profile, user.id, {tool["id"] for tool in inventory["tools"]})
             if observing else [],
             "scheduled_checks": health.scheduled_checks if observing else [],
-            "checks": behavior_checks(),
+            "checks": active_checks(profile),
             "workflow_id": profile.default_workflow_id, "agent_id": profile.agent_id,
             "can_edit": admin, "enabled": settings.main_agent_workflow_monitor_enabled,
             **health_controls(profile),
@@ -82,7 +89,7 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
         user = await resolve_current_user(request, context, required_scopes=_MONITOR_SCOPES)
         return await agent_overview(user, response)
 
-    @router.patch("/agents", summary="Change Main Agent health monitoring")
+    @router.patch("/agents", summary="Test or change Main Agent behavior and monitoring")
     async def update_agents(patch: AgentMonitoringPatch, request: Request, response: Response):
         user = await resolve_current_user(request, context, required_scopes=[*_MONITOR_SCOPES, "workflows:write"])
         return await agent_overview(user, response, patch)

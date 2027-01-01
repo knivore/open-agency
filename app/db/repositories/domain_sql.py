@@ -1268,6 +1268,16 @@ class SQLMainAgentProfileRepository(SQLDomainRepositoryBase):
                 return None
             return self._to_domain(item)
 
+    async def replace_graph_metadata(self, expected: MainAgentProfile, metadata: dict) -> MainAgentProfile | None:
+        """Serialize admin edits and monitor tuning without rewriting other profile fields."""
+        async with self.session_factory() as session:
+            row = await session.get(MainAgentProfileORM, expected.id, with_for_update=True)
+            if (not row or not row.enabled or row.default_workflow_id != expected.default_workflow_id
+                    or row.agent_id != expected.agent_id or (row.metadata_json or {}) != expected.metadata):
+                return None
+            row.metadata_json = metadata
+            return self._to_domain(await self._commit_and_refresh(session, row))
+
     async def update(self, item_id: str, patch: dict[str, Any]) -> MainAgentProfile | None:
         current = await self.get(item_id, include_deleted=True)
         if current is None:
