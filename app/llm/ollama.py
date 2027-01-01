@@ -818,6 +818,10 @@ class OllamaModelClient:
                 raise TimeoutError("Local voice inference budget exhausted")
         payload = self._payload(messages, temperature=temperature, max_tokens=max_tokens,
                                 stream=False, format_schema=kwargs.get("format"), tools=kwargs.get("tools"))
+        # A bounded tool verdict or final answer must fit JSON in the same completion
+        # allowance. Preserve an explicit profile choice and normal chat defaults.
+        if kwargs.get("schema_name") in {"catalog_scope", "tool_summary"} and kwargs.get("format"):
+            payload.setdefault("think", False)
         # Use the existing empty-answer retry for the visible reply within the same output limit.
         if kwargs.get("retry_without_thinking") and payload.get("think") is True:
             payload["think"] = False

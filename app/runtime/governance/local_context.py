@@ -126,24 +126,35 @@ def limit_local_completion(health: ContextHealth, *, final: bool, observed_ratio
 
 def prepare_local_request(
         messages: list[ModelMessage], *, profile: ModelProfileDefinition, tools: list[dict[str, Any]], query: str,
-        observed_ratio: float = 1.0,
+        observed_ratio: float = 1.0, fallback_prompt_budget: int | None = None,
 ) -> tuple[list[ModelMessage], ContextHealth]:
     def measure(candidate):
         return estimate_context_health(candidate, model_profile=profile, tools=tools)
 
+    soft_limit = fallback_prompt_budget
+
     def fits(health):
-        projected = _projected_prompt(health, observed_ratio) + (health.reserved_completion_tokens or 256)
-        return projected < health.context_window * CRITICAL_CONTEXT_RATIO
+        projected = _projected_prompt(health, observed_ratio)
+        if not health.context_window:
+            return soft_limit is None or projected <= soft_limit
+        return projected + (health.reserved_completion_tokens or 256) < health.context_window * CRITICAL_CONTEXT_RATIO
 
     health = measure(messages)
     # Some Ollama chat profiles declare only the model window. A smaller explicit
     # num_ctx still wins through resolve_model_context_window.
     local = profile.provider == "ollama" or runner_context_window(profile) is not None
-    if not local or not health.context_window or fits(health):
+    if not local or fits(health):
         return messages, health
+    protected = _protected_message_indices(messages)
+    # With no declared window, budget the mutable evidence alone. Charging
+    # fixed history or protected failures here could erase the successful read.
+    if not health.context_window and soft_limit is not None:
+        fixed = measure([m for i, m in enumerate(messages) if i in protected or m.role != "tool"])
+        soft_limit += _projected_prompt(fixed, observed_ratio)
+        if fits(health):
+            return messages, health
     # Always regenerate from the full transcript, so partial evidence is never
     # nested and the next tool-free turn can reclaim the schema budget.
-    protected = _protected_message_indices(messages)
     best = messages
     if len(protected) == len(messages):
         return messages, limit_local_completion(health, final=True, observed_ratio=observed_ratio)

@@ -1728,6 +1728,95 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.observed[-1][1])
         self.assertTrue(all(tools for _, tools in self.observed[:-1]))
 
+    async def test_followup_keeps_a_tool_free_answer_after_the_last_read(self):
+        self.responses.append(ModelResponse(content="Which venue?"))
+        await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "How much is admission?",
+        })
+        key, url = "agency.browser.open", "https://example.test/prices"
+        answer = "Admission is free."
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="search", query=key),
+            self.call(CAPABILITY_NAME, action="call", tool_id=key, arguments={"url": url}),
+            ModelResponse(content={"perform": True}), ModelResponse(content={"answer": answer}),
+        ])
+        page = {"version": "agency.browser.v1", "status": "ok", "final_url": url, "extraction": {"text": answer}}
+
+        def finish_read(*args, **kwargs):
+            # Exhaust the clock on the successful read without sleeping.
+            clock.return_value = "active_time"
+            return page
+
+        with (patch.object(TurnProgress, "stop_reason", return_value=None) as clock,
+              patch.object(self.context.tool_service.tool_registry, "execute", side_effect=finish_read)):
+            result = await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": "North Pier",
+            })
+        self.assertEqual(result["assistant_message"]["plain_text"], answer)
+        self.assertFalse(self.observed[-1][1])
+        self.assertIn("North Pier", str(self.observed[-1][0]))
+
+    async def test_followup_uses_resolved_adapter_for_named_profiles(self):
+        profile = await self.context.model_profile_repo.get("local")
+        await self.context.model_profile_repo.save(profile.model_copy(update={"provider": "office-runner"}))
+        self.responses.extend([ModelResponse(content="Which venue?"), ModelResponse(content="Checking.")])
+        request = "How much is one ticket?"
+        for text in (request, "North Pier"):
+            await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+            })
+        messages, _ = self.observed[-1]
+        self.assertNotIn("Current active assistant turn:", str(messages))
+        user = next(m for m in reversed(messages) if m.role == "user")
+        self.assertEqual(json.loads(user.content), {
+            "user_request": request, "assistant_question": "Which venue?", "user_reply": "North Pier",
+        })
+        self.assertEqual((await self.context.model_profile_repo.get("local")).provider, "office-runner")
+
+    async def test_followup_preserves_the_original_no_action_limit_during_recovery(self):
+        draft = "I cannot continue because the tool interface is unavailable."
+        self.responses.extend([
+            ModelResponse(content="Which project?"), ModelResponse(content=draft),
+            self.call("run_command", command="cat Projects.txt"),
+        ])
+        for text in ("Only explain how to find project totals. Do not use tools.", "North Pier"):
+            result = await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+            })
+        self.assertEqual(len(self.observed), 2)
+        self.assertEqual(result["assistant_message"]["plain_text"], draft)
+        self.assertFalse(result.get("approval_request"))
+
+    async def test_followup_keeps_user_named_resources_and_question_separate(self):
+        request = "Use agency.workflow.list to find the requested workflow."
+        question = "I could also use agency.execution.list. Which workflow?"
+        self.responses.extend([ModelResponse(content=question), ModelResponse(content="Found no matching entry.")])
+        first = await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": request,
+        })
+        result = await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Orchard",
+            "metadata": {"input_modality": "voice"},
+        })
+        metadata = result["assistant_message"]["metadata"]
+        self.assertEqual(metadata.get("catalog_evidence", {}).get("provided"), ["agency.workflow.list"], result)
+        self.assertEqual(metadata.get("clarification_request_id"), first["message"]["id"])
+        self.assertEqual(result["message"]["plain_text"], "Orchard")
+        self.assertNotIn("clarification_request_id", first["assistant_message"]["metadata"])
+
+    async def test_followup_does_not_promote_the_passive_dashboard_to_a_task(self):
+        request = "How much is one ticket for tomorrow?"
+        self.responses.extend([ModelResponse(content="Which venue?"), ModelResponse(content="Checking.")])
+        for text in (request, "North Pier"):
+            await self.service.post_message("b", {
+                "role": "user", "message_type": "user_text", "plain_text": text,
+                "metadata": {"page_context": {"surface": "workspace", "view": {"headings": ["Runtime Floor"]}}},
+            })
+        messages, _ = self.observed[-1]
+        self.assertNotIn("Runtime Floor", str(messages))
+        self.assertIn(request, str(messages))
+        self.assertIn("North Pier", str(messages))
+
     async def test_all_tool_reviews_receive_clarifications_without_granting_access(self):
         request = "What's the weather like today?"
         for chat, key, args in (("a", "agency.browser.open", {"url": "https://example.test/Singapore"}),

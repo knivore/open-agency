@@ -98,6 +98,11 @@ class Clarification:
         return "\n".join([*(m.plain_text for m in self.turns if m.role == Role.USER), self.reply])
 
     @property
+    def query(self) -> str:
+        """Use the user's constraints for retrieval without reviving a declined task."""
+        return self.reply if self.declined else self.user_text
+
+    @property
     def lookup_only(self) -> bool:
         return any(re.match(r"^\s*/lookup(?:\s|$)", m.plain_text) for m in self.turns if m.role == Role.USER)
 

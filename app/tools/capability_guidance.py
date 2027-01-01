@@ -83,9 +83,11 @@ CLARIFICATION_REPLY = (
 )
 
 LIVE_LOOKUP = (
-    " Before looking up weather, use the user's location or saved default. If neither is known, ask 'Which city "
-    "should I check?' Verify live facts with tools. Search capabilities for a web reader. When relevant results "
-    "are available, answer directly using them."
+    " Before any live lookup, check that the target, location or date needed for the answer is known. "
+    "If a required detail is missing and no saved preference supplies it, ask for it and wait before using tools. "
+    "Once clear, prefer the granted web reader over shell commands for public information. Search capabilities "
+    "for the reader. Prefer a trusted source that accepts the given value directly and returns compact text "
+    "or JSON. Discover required identifiers and deep links instead of guessing."
 )
 
 SOLVE_REQUEST = (

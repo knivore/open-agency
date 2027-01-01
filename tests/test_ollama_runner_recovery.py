@@ -40,6 +40,26 @@ def serve(handler):
 
 
 class OllamaRunnerRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scope_verdict_reserves_output_for_json_and_respects_explicit_thinking(self):
+        from app.services.conversations.turn_progress import CatalogScope
+
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={"message": {"content": '{"perform":false}'}})
+
+        with serve(respond):
+            for params, name in (({}, "catalog_scope"), ({"think": True}, "catalog_scope"),
+                                 ({}, "tool_summary"), ({}, "other")):
+                client = OllamaModelClient(local_profile(parameters=params), LLMEnvironmentConfig())
+                reply = await client.agenerate_structured(
+                    PROMPT, schema=CatalogScope([]).schema, schema_name=name, max_tokens=80,
+                )
+                self.assertEqual(reply.content, {"perform": False})
+        self.assertEqual([request.get("think") for request in requests], [False, True, False, None])
+        self.assertEqual(requests[0]["options"]["num_predict"], 80)
+
     async def test_cold_loading_does_not_spend_the_active_tool_budget(self):
         from app.services.conversations.turn_progress import TurnProgress
 

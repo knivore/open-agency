@@ -6558,8 +6558,8 @@ class ConversationService:
                 (item for item in reversed(history) if item.role == ConversationRole.USER), None)
         latest_user_text = latest_user_message.plain_text if latest_user_message is not None else ""
         prioritize_voice = (
-            model_profile is not None and model_profile.provider == "ollama"
-            and latest_user_message is not None and latest_user_message.metadata.get("input_modality") == "voice"
+            latest_user_message is not None and latest_user_message.metadata.get("input_modality") == "voice"
+            and model_profile is not None and self.context.llm_provider_registry.resolve_provider_key(model_profile) == "ollama"
         )
         settings = get_settings()
         recent = []
@@ -6651,6 +6651,11 @@ class ConversationService:
         # Resolve against the fenced history before token limits or context packs
         # can separate a short answer from its question. Preserve the raw input.
         clarification = Clarification.from_history(history, latest_user_message)
+        # Rank evidence using user-authored context. Only the current message can
+        # invoke a command, supply a client selection or respond to an approval.
+        request_query = clarification.query if clarification else latest_user_text
+        if skills:
+            skills.request = request_query
         if routing_authoritative and not compatibility_full_agent:
             history = self._history_for_routing_scope(
                 history,
@@ -6725,13 +6730,15 @@ class ConversationService:
                 )
             page = self._page_context_from_message(latest_user_message) or {}
             meta = latest_user_message.metadata if latest_user_message else {}
-            explicit = bool(clarification or page.get("selection") or meta.get("assistant_providers")
+            explicit = bool(page.get("selection") or meta.get("assistant_providers")
                             or meta.get("client_handled") is not None or opening or not page.get("view"))
-            passive = not AgentPlan(chat="focused").attach_page(latest_user_text, explicit=explicit)
+            # A short answer alone appears ambiguous to the page filter. Evaluate
+            # the exchange as a whole before including a passive screen snapshot.
+            passive = not AgentPlan(chat="focused").attach_page(request_query, explicit=explicit)
             page_context_prompt = self._page_context_prompt(
                 latest_user_message, tool_ids=(tool.id for tool in tools) if skills and not catalog_only else (),
-            ) if (plan.attach_page(latest_user_text, explicit=explicit)
-                  and not hide_passive(profile, latest_user_text, passive)) else None
+            ) if (plan.attach_page(request_query, explicit=explicit) and not (clarification and passive)
+                  and not hide_passive(profile, request_query, passive)) else None
             attached = bool(page_context_prompt and page.get("view"))
             if page_context_prompt:
                 # A live snapshot belongs with this turn. Historical replies can describe a
@@ -6767,7 +6774,7 @@ class ConversationService:
                 memory_prompt = await self._build_memory_prompt(
                     conversation=conversation,
                     agent_id=execution_agent.id if execution_agent is not None else profile.agent_id,
-                    query=latest_user_text,
+                    query=request_query,
                     memory_char_limit=min(4800, (resolve_model_context_window(execution_model_profile) or 12000) * 4 // 10),
                     injected_context_packs=injected_context_packs,
                     include_context_pack=(
@@ -6783,7 +6790,8 @@ class ConversationService:
                         detail="Relevant memory context was added to the model prompt.",
                         status="completed",
                     )
-                    if execution_model_profile is not None and execution_model_profile.provider == "ollama":
+                    if (execution_model_profile is not None
+                            and self.context.llm_provider_registry.resolve_provider_key(execution_model_profile) == "ollama"):
                         turn_memory_prompt = memory_prompt
                     else:
                         instructions = f"{instructions or ''}\n\n{memory_prompt}".strip()
@@ -9401,6 +9409,9 @@ class ConversationService:
         async def finish(result: dict[str, Any]) -> dict[str, Any]:
             """Record one terminal routing comparison before returning any model outcome."""
             await record_routing_evaluation()
+            if clarification and "text" in result:
+                result["metadata"] = {**(result.get("metadata") or {}),
+                                      "clarification_request_id": clarification.turns[0].id}
             if project_evidence and "text" in result:
                 result["metadata"] = {**(result.get("metadata") or {}), "project_instructions": project_evidence}
             if worktree and "text" in result:
@@ -9449,6 +9460,10 @@ class ConversationService:
                 )
                 if auth_failure is not None:
                     return await finish(auth_failure)
+                # Setup stores a provider ID. Use the resolved adapter for local
+                # prompt formatting and budgets only after access and auth checks.
+                if getattr(client, "provider_key", None) == "ollama" and model_profile.provider != "ollama":
+                    model_profile = model_profile.model_copy(update={"provider": "ollama"})
                 workflow_outcomes = await self._verified_workflow_outcomes(
                     history, conversation_id=conversation_id, owner=conversation_owner_user_id,
                 )
@@ -9624,27 +9639,23 @@ class ConversationService:
                             and messages[-1].content == clarification.reply):
                         messages[-1].content = json.dumps(clarification.context(), ensure_ascii=False)
                 latest_user_text = (latest_user_message.plain_text or "") if latest_user_message else ""
-                record_request = clarification.user_text if clarification else latest_user_text
+                request_query = clarification.query if clarification else latest_user_text
                 declined = bool(clarification and clarification.declined)
                 reread = _requested_file_recheck(latest_user_text) if tool_surface.command is not None else None
                 previous_file = _previous_file_to_recheck(
                     reread, history, origin_id=latest_user_message_id, command_id=tool_surface.command.id,
                 ) if tool_surface.command is not None else None
                 client_context = self._has_client_context(latest_user_message)
-                resources = ResourceMentions.scan(latest_user_text, tool_surface.capabilities)
+                resources = ResourceMentions.scan(request_query, tool_surface.capabilities)
                 named_entries = tool_surface.named_entries(resources)
                 sources, hint = "", None
                 if skills and tool_surface.capabilities and not (routing_metadata or {}).get("reviewed_procedure"):
                     tool_ids = [tool.id for tool in tool_surface.tools]
                     sources = skills.source_hint(resources, tool_ids, catalog_only=tool_surface.lookup_only)
-                    if not sources and not current_tool_call_ids and not skills.loaded:
-                        if plan.skills and not (declined or followup_id or tool_surface.lookup_only or clarification):
+                    if not sources and not current_tool_call_ids and not skills.loaded and not declined:
+                        if plan.skills and not (followup_id or tool_surface.lookup_only or clarification):
                             hint = skill_hint(profile, latest_user_text, tool_ids)
-                        hint = hint or suggested_skill(latest_user_text, tool_ids)
-                        if not hint and clarification and not declined and not tool_surface.lookup_only:
-                            # A short answer can depend on the task. Only rank user text,
-                            # without importing suggested tools or earlier grants.
-                            hint = suggested_skill(clarification.user_text, tool_ids)
+                        hint = hint or suggested_skill(request_query, tool_ids)
                 programs = ExecutionPrograms(
                     self, tool_surface, conversation_id, conversation_owner_user_id,
                     profile.agent_id, CURRENT_CONVERSATION_TURN_ID.get(),
@@ -10041,7 +10052,7 @@ class ConversationService:
                             ))
 
                         restored_lookups = await progress.restore_lookups(
-                            tool_surface, skills, latest_user_text, messages, fits=fits_review_context,
+                            tool_surface, skills, request_query, messages, fits=fits_review_context,
                         )
                     tool_round_limit = max(0, tool_round_limit - progress.rounds)
                     ceiling = max(0, TurnProgress.MAX_ROUNDS - progress.rounds)
@@ -10127,11 +10138,11 @@ class ConversationService:
                     record_check = None
                     if (progress and not pending_scope and not pending_check and not followup_id and not client_context
                             and not terminal_command_schema and not has_streamed_text and not programs.needs_workflow_choice
-                            and hasattr(client, "agenerate_structured") and 0 < len(record_request) <= 2048
+                            and hasattr(client, "agenerate_structured") and 0 < len(request_query) <= 2048
                             and (record_sources := programs.comparison_sources(actual_tool_ids))):
                         # Definition content isn't in the numeric projection. Only use
                         # that projection to check a proposed run ID in a mixed turn.
-                        record_check = RecordCheck(record_request, record_sources,
+                        record_check = RecordCheck(request_query, record_sources,
                                                    identifier_only=SYSTEM_WORKFLOW_GET_TOOL_ID in actual_tool_ids)
                     # With only the reserved reply left, compute directly from complete
                     # receipts. Use the same access recheck and no additional round.
@@ -10182,7 +10193,7 @@ class ConversationService:
                                 and not restored_lookups and not task_guidance and not (skills and skills.loaded)
                                 and len(current_tool_call_ids) == len(terminal_results)
                                 and not terminal_calculation_unverified):
-                            evidence = EvidenceCheck.prepare(latest_user_text, terminal_results)
+                            evidence = EvidenceCheck.prepare(request_query, terminal_results)
                         elif record_check:
                             evidence = record_check
                     prepare_context = getattr(client, "prepare_context", None)
@@ -10249,7 +10260,8 @@ class ConversationService:
                         for m in generation_messages
                     ):
                         generation_messages, _ = prepare_local_request(
-                            generation_messages, profile=model_profile, tools=tool_payload or [], query=latest_user_text,
+                            generation_messages, profile=model_profile, tools=tool_payload or [], query=request_query,
+                            fallback_prompt_budget=get_settings().main_agent_router_context_token_budget,
                             # Dense, escaped JSON can overflow even below the four-characters-per-token estimate.
                             observed_ratio=1.5,
                         )
@@ -10358,18 +10370,22 @@ class ConversationService:
                             and hasattr(client, "agenerate_text")
                     )
                     terminal_command_recovery = terminal_command_schema is not None
-                    # A runner may repeat a call even when tools are absent. Constrain
-                    # only the reserved answer after a program or an unresolved lookup.
-                    program_summary = (final_answer_round and not decision
-                                       and (programs.has_result or programs.needs_workflow_choice)
-                                       and not terminal_command_recovery and hasattr(client, "agenerate_structured"))
-                    if terminal_command_recovery or decision or program_summary:
+                    # A local runner can repeat a call even without tools. Reuse
+                    # the answer-only schema when a clarified read used the last round.
+                    summary_kind = None
+                    if (final_answer_round and not decision and not terminal_command_recovery
+                            and hasattr(client, "agenerate_structured")):
+                        if programs.has_result or programs.needs_workflow_choice:
+                            summary_kind = "program_summary"
+                        elif clarification and actual_tool_ids and model_profile.provider == "ollama":
+                            summary_kind = "tool_summary"
+                    if terminal_command_recovery or decision or summary_kind:
                         report_options = {"schema": decision.schema if decision else terminal_command_schema,
                                           "temperature": model_profile.temperature,
                                           "schema_name": "discovery_decision" if decision else "terminal_calculation_command",
                                           "max_tokens": completion_budget, **voice_options}
-                        if program_summary:
-                            report_options.update(schema=programs.answer_schema(), schema_name="program_summary")
+                        if summary_kind:
+                            report_options.update(schema=programs.answer_schema(), schema_name=summary_kind)
                         elif isinstance(decision, CatalogScope):
                             report_options.update(schema_name="catalog_scope", temperature=0)
                         elif isinstance(decision, ClarificationCheck):
@@ -10395,7 +10411,7 @@ class ConversationService:
                             await require_turn_running(self.context, conversation_id, CURRENT_CONVERSATION_TURN_ID.get())
                             return await finish({"text": decision.draft or "I couldn't verify the result from the records.",
                                                  "metadata": {"evidence_check": "unavailable"}})
-                        if program_summary:
+                        if summary_kind:
                             response.content = programs.answer_text(response)
                             response.tool_calls = []
                         elif isinstance(decision, (EvidenceCheck, ClarificationCheck)):
@@ -10409,7 +10425,7 @@ class ConversationService:
                             messages, tool_payload = original_messages, original_tools
                             # Keep the original veto in force through both fresh reviews.
                             pending_scope, programs.access = narrow_read.advance(
-                                decision, record_request, None if response.output_truncated else response.content)
+                                decision, request_query, None if response.output_truncated else response.content)
                             decision_role = "narrow_read" if pending_scope else "catalog_only"
                             if programs.access:
                                 decision_role = "requested_work"
@@ -10420,7 +10436,7 @@ class ConversationService:
                             messages, tool_payload = original_messages, original_tools
                             if isinstance(decision, RecordScope):
                                 programs.access = decision.resolve(
-                                    record_request, None if response.output_truncated else response.content)
+                                    request_query, None if response.output_truncated else response.content)
                                 await programs.bind_previous_workflows(decision.previous, decision.calls)
                                 perform = programs.access is not None
                             else:
@@ -10542,7 +10558,7 @@ class ConversationService:
                         conversation_id=conversation_id,
                         event_type=ExecutionEventType.LLM_RESPONSE_CREATED,
                         payload={
-                            "response_kind": ("program_summary" if program_summary else
+                            "response_kind": (summary_kind if summary_kind else
                                               "clarification_check" if isinstance(decision, ClarificationCheck) else
                                               "evidence_check" if isinstance(decision, EvidenceCheck) else
                                               "record_scope" if isinstance(decision, RecordScope) else
@@ -11190,7 +11206,7 @@ class ConversationService:
                                     return await finish(internal_result["approval_payload"])
                                 result = internal_result.get("result", internal_result)
                                 if tool.id == SYSTEM_WORKFLOW_LIST_TOOL_ID:
-                                    result = programs.workflow_receipt(tool_call.arguments, result, record_request)
+                                    result = programs.workflow_receipt(tool_call.arguments, result, request_query)
                                 if tool.id == SYSTEM_WORKFLOW_RUN_TOOL_ID and result.get("execution_id"):
                                     workflow_launch_recorded = True
                                 display_result = self._redact_tool_value(tool, result)
@@ -11424,7 +11440,7 @@ class ConversationService:
                             and not read_progress
                         )
                         repair_reason = _unverified_tool_deferral_reason(
-                            content, tools, latest_user_text, attempted_tool_ids=actual_tool_ids,
+                            content, tools, request_query, attempted_tool_ids=actual_tool_ids,
                             attempted_call_names=attempted_call_names, current_tool_call_ids=current_tool_call_ids,
                             completed_read_count=len(read_progress),
                             only_recoverable_tool_failures=only_recoverable_tool_failures,

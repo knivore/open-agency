@@ -43,6 +43,41 @@ class LocalToolHistoryTests(unittest.TestCase):
         self.assertIn("status_short", messages[-1].content)
         self.assertEqual([m.role for m in prepared], [m.role for m in messages])
 
+    def test_setup_profile_can_bound_a_replayed_page_without_inventing_a_model_window(self):
+        from app.runtime.governance.local_context import prepare_local_request
+
+        profile = ModelProfileDefinition(name="Fresh", provider="ollama", model="local", max_tokens=400)
+        url = "https://example.test/events"
+        page = {"version": "agency.browser.v1", "status": "ok", "final_url": url,
+                "extraction": {"text": "Events and tickets " * 800}}
+        call = ModelToolCall("first", "open_browser", {"url": url})
+        messages = [ModelMessage(role="user", content="How much is one ticket?"),
+                    ModelMessage(role="assistant", content="", tool_calls=[call]),
+                    ModelMessage(role="tool", name=call.name, tool_call_id=call.id, content=json.dumps(page)),
+                    ModelMessage(role="assistant", content="Which venue?"),
+                    ModelMessage(role="user", content="North Pier")]
+        prepared, health = prepare_local_request(
+            messages, profile=profile, tools=[], query="ticket North Pier", fallback_prompt_budget=1600,
+        )
+        self.assertIsNone(health.context_window)
+        self.assertLessEqual(health.estimated_prompt_tokens, 1600)
+        self.assertEqual(prepared[:2], messages[:2])
+        self.assertEqual(prepared[3:], messages[3:])
+        self.assertEqual(json.loads(prepared[2].content)["final_url"], url)
+        self.assertTrue(json.loads(prepared[2].content)["extraction"]["truncated"])
+        self.assertEqual(json.loads(messages[2].content), page)
+        # The soft fallback cannot override a configured runner's larger window.
+        self.assertEqual(prepare_local_request(messages, profile=self.profile, tools=[], query="",
+                                               fallback_prompt_budget=1600)[0], messages)
+        # Protected failures cannot be shrunk. They must not crowd the usable
+        # evidence out of a soft excerpt budget when a second read succeeded.
+        failure = ModelMessage(role="tool", name=call.name, tool_call_id="failed",
+                               content=json.dumps({"status": "error", "detail": "unavailable " * 800}))
+        retried, _ = prepare_local_request(
+            [failure, *messages], profile=profile, tools=[], query="ticket North Pier", fallback_prompt_budget=1600,
+        )
+        self.assertEqual(retried, [failure, *prepared])
+
     def test_only_identical_pages_share_evidence_in_the_current_view(self):
         first = {"version": "agency.browser.v1", "status": "ok", "final_url": "https://test.invalid/news",
                  "extraction": {"text": "Morning edition " * 1400}}
