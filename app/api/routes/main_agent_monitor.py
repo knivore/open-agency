@@ -14,6 +14,7 @@ from app.api.identity import resolve_current_user, resolve_current_user_if_prese
 from app.core.config import get_settings
 from app.services import agent_improvements, review_models, reviewer_key
 from app.services.agent_health import health_controls
+from app.services.model_inventory import DiscoveryAction
 from app.services.main_agent_graph import GraphEdit, GraphConflict, active_checks, edit_graph, graph_view, save_metadata
 from app.services.execution_access import can_read_workflow
 from app.services.main_agent_capabilities import capability_inventory
@@ -27,6 +28,7 @@ class AgentMonitoringPatch(BaseModel):
     monitor_self: StrictBool | None = None
     graph: GraphEdit | None = None
     improvement: agent_improvements.Improvement | None = None
+    model_management: DiscoveryAction | None = None
 
 
 _MONITOR_SCOPES = ["workflows:read", "agents:read", "executions:read", "conversations:read", "tools:read"]
@@ -51,11 +53,16 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
                 raise HTTPException(status_code=403, detail="Only administrators can change monitoring across agents.")
             if profile.default_workflow_id != patch.workflow_id:
                 raise HTTPException(status_code=409, detail="The active Main Workflow changed. Refresh and try again.")
-            changes = patch.model_dump(exclude_none=True, exclude={"workflow_id", "graph", "improvement"})
-            if sum(map(bool, (changes, patch.graph, patch.improvement))) != 1:
+            changes = patch.model_dump(exclude_none=True, exclude={"workflow_id", "graph", "improvement", "model_management"})
+            if sum(map(bool, (changes, patch.graph, patch.improvement, patch.model_management))) != 1:
                 raise HTTPException(status_code=422, detail="Choose one Main Agent action.")
             try:
-                if patch.improvement:
+                if command := patch.model_management:
+                    if command.action == "configure":
+                        await context.model_inventory.configure(context, profile, command)
+                    else:
+                        await context.model_inventory.refresh(context, profile, command=command)
+                elif patch.improvement:
                     profile = await agent_improvements.change(context, profile, patch.improvement, user.id)
                     if patch.improvement.action == "benchmark":
                         background.add_task(agent_improvements.benchmark, context, profile)
@@ -81,6 +88,7 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
         observing = (settings.main_agent_workflow_monitor_enabled and health_controls(profile)["monitor_self"]
                      and main and main.metadata.get("enabled") is not False and health.scanned_profile == profile.id)
         return {
+            **({"model_management": await context.model_inventory.view(context, profile)} if admin else {}),
             "improvements": await agent_improvements.overview(context, profile, agents, admin),
             "graph": {**graph_view(profile, health, admin=admin, observing=observing), "trial": report},
             "decisions": health.traces_for(profile, user.id, {tool["id"] for tool in inventory["tools"]})
@@ -104,7 +112,10 @@ def create_main_agent_monitor_router(context: Optional[ApiContext] = None) -> AP
 
     @router.patch("/agents", summary="Test or change Main Agent behavior and monitoring")
     async def update_agents(patch: AgentMonitoringPatch, request: Request, response: Response, background: BackgroundTasks):
-        user = await resolve_current_user(request, context, required_scopes=[*_MONITOR_SCOPES, "workflows:write"])
+        scopes = [*_MONITOR_SCOPES, "workflows:write"]
+        if patch.model_management:
+            scopes.append("models:write")
+        user = await resolve_current_user(request, context, required_scopes=scopes)
         return await agent_overview(user, response, patch, background)
 
     @router.post("/nvidia", summary="Manage the installation's hosted reviewer connection")

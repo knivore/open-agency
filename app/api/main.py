@@ -146,6 +146,7 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
         connector_retention_task: asyncio.Task | None = None
         daily_summary_task: asyncio.Task | None = None
         main_agent_monitor_task: asyncio.Task | None = None
+        model_inventory_task: asyncio.Task | None = None
         main_agent_review_task: asyncio.Task | None = None
         discord_gateway_listener_task: asyncio.Task | None = None
         stale_execution_recovery_task: asyncio.Task | None = None
@@ -323,6 +324,8 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                     await asyncio.sleep(settings.main_agent_workflow_monitor_interval_seconds)
 
             main_agent_monitor_task = asyncio.create_task(main_agent_monitor_loop())
+            # A slow catalog must not delay workflow monitoring or active agents.
+            model_inventory_task = asyncio.create_task(runtime_context.model_inventory.run(runtime_context))
         if settings.main_agent_workflow_monitor_enabled and settings.main_agent_workflow_review_enabled:
             from app.services.workflow_reviews import WorkflowReviewService
             review_service = WorkflowReviewService(runtime_context)
@@ -495,6 +498,12 @@ def create_app(context: ApiContext | None = None) -> FastAPI:
                 main_agent_review_task.cancel()
                 try:
                     await main_agent_review_task
+                except asyncio.CancelledError:
+                    pass
+            if model_inventory_task is not None:
+                model_inventory_task.cancel()
+                try:
+                    await model_inventory_task
                 except asyncio.CancelledError:
                     pass
             if main_agent_monitor_task is not None:

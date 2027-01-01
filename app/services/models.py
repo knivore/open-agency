@@ -128,6 +128,8 @@ class ModelCatalogService:
             "settings_path": "/models",
         }
         if main_agent:
+            # Reuse the same bounded runtime facts as the graph, without endpoints or keys.
+            result["environment"] = await self.context.model_inventory.summary(self.context, main_agent)
             result["main_agent"] = {
                 "agent_id": main_agent.agent_id, "name": main_agent.name,
                 "default_model_profile_id": main_agent.default_model_profile_id,
@@ -279,8 +281,15 @@ class ModelCatalogService:
             response = await client.get(f"{base_url.rstrip('/')}/api/tags")
             response.raise_for_status()
         data = response.json()
+        if not isinstance(data.get("models"), list) or any(
+                not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]
+                for item in data["models"]):
+            raise ValueError("Invalid Ollama catalog.")
         models = [
-            {"id": item["name"], "name": item["name"]}
+            {"id": item["name"], "name": item["name"],
+             "digest": item.get("digest") if isinstance(item.get("digest"), str) else None,
+             "size": item.get("size") if type(item.get("size")) is int else None,
+             "quantization": (item.get("details") or {}).get("quantization_level")}
             for item in data.get("models", [])
             if isinstance(item, dict) and isinstance(item.get("name"), str)
         ]
@@ -312,51 +321,64 @@ class ModelCatalogService:
             response = await client.get(self._openai_models_url(base_url), headers=headers)
             response.raise_for_status()
         data = response.json()
-        models = [
-            {"id": item["id"], "name": item.get("id")}
-            for item in data.get("data", [])
-            if isinstance(item, dict) and isinstance(item.get("id"), str)
-        ]
+        models = self._parse_page(data, "data")
+        if data.get("has_more"):
+            raise ValueError("Incomplete compatible catalog.")
         return self._model_response(provider, source="live", models=models)
 
-    async def _list_anthropic_models(self, provider: ModelProviderDefinition) -> dict[str, Any]:
-        api_key = self._provider_api_key(provider)
-        if not api_key:
-            return self._fallback_model_response(provider, "Anthropic API key is not configured.")
-        base_url = self._provider_base_url(provider) or "https://api.anthropic.com"
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(
-                self._anthropic_models_url(base_url),
-                headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
-            )
-            response.raise_for_status()
-        data = response.json()
-        models = [
-            {"id": item["id"], "name": item.get("display_name") or item["id"]}
-            for item in data.get("data", [])
-            if isinstance(item, dict) and isinstance(item.get("id"), str)
-        ]
-        return self._model_response(provider, source="live", models=models)
-
-    async def _list_google_models(self, provider: ModelProviderDefinition) -> dict[str, Any]:
-        api_key = self._provider_api_key(provider)
-        if not api_key:
-            return self._fallback_model_response(provider, "Google API key is not configured.")
-        base_url = (self._provider_base_url(provider) or "https://generativelanguage.googleapis.com").rstrip("/")
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(f"{base_url}/v1beta/models", params={"key": api_key})
-            response.raise_for_status()
-        data = response.json()
+    @staticmethod
+    def _parse_page(data, field):
+        # A malformed or incomplete inventory must never look like retirement.
+        if not isinstance(data, dict) or not isinstance(data.get(field), list):
+            raise ValueError("Invalid model list.")
         models = []
-        for item in data.get("models", []):
-            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
-                continue
-            methods = item.get("supportedGenerationMethods")
-            if isinstance(methods, list) and "generateContent" not in methods:
-                continue
-            model_id = item["name"].removeprefix("models/")
-            models.append({"id": model_id, "name": item.get("displayName") or model_id})
-        return self._model_response(provider, source="live", models=models)
+        for item in data[field]:
+            if not isinstance(item, dict):
+                raise ValueError("Invalid model entry.")
+            google = field == "models"
+            model_id = item.get("name" if google else "id")
+            if not isinstance(model_id, str) or not model_id.strip():
+                raise ValueError("Missing model identifier.")
+            if google:
+                methods = item.get("supportedGenerationMethods")
+                if isinstance(methods, list) and "generateContent" not in methods:
+                    continue
+                model_id = model_id.removeprefix("models/")
+            label = item.get("display_name") or item.get("displayName")
+            model = {"id": model_id, "name": label if isinstance(label, str) else model_id}
+            if isinstance(item.get("version"), str):
+                model["version"] = item["version"][:100]
+            models.append(model)
+        return models
+
+    async def _paged_models(self, provider, *, google):
+        api_key = self._provider_api_key(provider)
+        if not api_key:
+            return self._fallback_model_response(provider, "Provider API key is not configured.")
+        base = self._provider_base_url(provider)
+        if google:
+            base = (base or "https://generativelanguage.googleapis.com").rstrip("/")
+            url = base + ("/models" if base.endswith("/v1beta") else "/v1beta/models")
+            headers = {"x-goog-api-key": api_key}
+        else:
+            url = self._anthropic_models_url(base or "https://api.anthropic.com")
+            headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        models, seen, params = {}, set(), {}
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False) as client:
+            for _ in range(50):
+                response = await client.get(url, headers=headers, params=params)
+                response.raise_for_status()
+                data = response.json()
+                for item in self._parse_page(data, "models" if google else "data"):
+                    models[item["id"]] = item
+                if not (data.get("nextPageToken") if google else data.get("has_more")):
+                    return self._model_response(provider, source="live", models=list(models.values()))
+                cursor = data.get("nextPageToken" if google else "last_id")
+                if not isinstance(cursor, str) or not cursor or cursor in seen:
+                    break
+                seen.add(cursor)
+                params = {"pageToken" if google else "after_id": cursor}
+        raise ValueError("Incomplete catalog pagination.")
 
     def _profile_for_provider_health(self, provider: ModelProviderDefinition) -> ModelProfileDefinition:
         config = dict(provider.config or {})
@@ -481,6 +503,10 @@ class ModelCatalogService:
         provider = await self.context.model_provider_repo.get(provider_id)
         if provider is None:
             return None
+        return await self.fetch_catalog(provider)
+
+    async def fetch_catalog(self, provider: ModelProviderDefinition) -> dict[str, Any]:
+        # Use the exact provider snapshot whose destination was checked for consent.
         provider_type = self._provider_type(provider)
         family = self._provider_family(provider)
         registry = self.context.llm_provider_registry
@@ -496,11 +522,10 @@ class ModelCatalogService:
                     return self._model_response(provider, **await self.list_codex_cli_models())
             if provider_type == ModelProviderType.OLLAMA.value:
                 return await self._list_ollama_models(provider)
-            if provider_type == ModelProviderType.GOOGLE.value:
-                return await self._list_google_models(provider)
-            if provider_type == ModelProviderType.ANTHROPIC.value:
-                return await self._list_anthropic_models(provider)
+            if provider_type in (ModelProviderType.GOOGLE.value, ModelProviderType.ANTHROPIC.value):
+                return await self._paged_models(provider, google=provider_type == ModelProviderType.GOOGLE.value)
             if provider_type in {
+                ModelProviderType.LM_STUDIO.value, ModelProviderType.VLLM.value, ModelProviderType.OPENROUTER.value,
                 ModelProviderType.OPENAI.value,
                 ModelProviderType.OPENAI_COMPATIBLE.value,
                 ModelProviderType.OPENAI_CODEX.value,
@@ -508,14 +533,16 @@ class ModelCatalogService:
                 ModelProviderType.QWEN.value,
             }:
                 return await self._list_openai_compatible_models(provider)
-        except Exception as exc:
-            return self._fallback_model_response(provider, str(exc))
-
-        if family in {"xai", "deepseek", "qwen"}:
-            try:
+            if family in {"xai", "deepseek", "qwen"}:
                 return await self._list_openai_compatible_models(provider)
-            except Exception as exc:
-                return self._fallback_model_response(provider, str(exc))
+        except (OSError, httpx.TransportError):
+            return self._fallback_model_response(provider, "Provider is offline or unreachable.")
+        except Exception as exc:
+            # Avoid echoing upstream URLs, auth headers, or raw provider messages.
+            message = ("Custom base_url is not allowed for this provider."
+                       if isinstance(exc, ValueError) and str(exc).startswith("Custom base_url is not allowed")
+                       else "Could not verify the provider catalog.")
+            return self._fallback_model_response(provider, message)
         return self._fallback_model_response(provider)
 
     async def sync_mcp_catalog(self, server_id: str | None = None) -> dict[str, Any]:

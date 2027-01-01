@@ -295,7 +295,9 @@ _OPERATION_GUIDANCE = (
     ("agency.operator.", (_OPERATOR_SETUP, _DURABLE_GOALS)),
     ("agency.tool.", (_GENERATED_TOOLS,)),
     ("agency.agent.models.list", (
-        "For model comparisons, routing tests and Ollama maintenance, search skills for the matching procedure.",
+        "For hardware and model questions, inspect environment in the model list result. Distinguish backend "
+        "resources from launcher hardware and remote inference. Unknown GPU visibility is not proof of CPU-only "
+        "inference. For model comparisons, routing tests and Ollama maintenance, search skills for the matching procedure.",
     )),
     ("agency.agent.propose-update", (
         'To grant an agent read-only access to a public GitHub repository named in the user message, '

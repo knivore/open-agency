@@ -12,6 +12,20 @@ A profile grant is shared by agents using that exact profile. Changes to a model
 
 The default applies to installations without saved connectivity settings, including upgrades. Review cloud profiles after upgrading. The model gate covers registered model clients, including fallback construction. It does not block web tools, connectors, external processes, or upstream services used by a local proxy. Use a trusted local server. Run the standard single backend process. Restart other workers after changing the policy and allow existing requests to drain.
 
+## Model management across deployments
+
+Open **Main Agent → Design → Model management** as an administrator. Choose **Check now** after a move. The backend refreshes its resource measurements and checks model lists. The Model management node shows the Main Agent, Coder and Reviewer assignments, including reviewer overrides. JARVIS can inspect the same deployment through its model list tool.
+
+- **Automatic** reports observable configuration. For a laptop, private server or cloud service, choose **Personal computer**, **Dedicated server** or **Cloud deployment** when the environment needs clarification. This label never grants network access.
+- The native backend reports OS, architecture, available memory capacity and visible NVIDIA or Apple silicon hardware. In Docker, the Windows and Unix launchers report host hardware separately at startup for a local Docker engine. Direct Compose starts and remote Docker engines may leave the host unknown. A host device does not guarantee GPU access inside a container.
+- Dedicated model servers and hosted APIs use their own hardware. The harness never probes cloud metadata endpoints or sizes those models against the backend GPU. For local Ollama models, size warnings compare the model file with one visible accelerator, or with the launcher's reported capacity for host Ollama. Allow additional memory for context and concurrent workloads. Always test before switching.
+
+Nightly discovery runs with the Main Agent monitor at the daily review time and time zone. A late start catches up once. The **Check** boxes authorize individual remote connections for these inventory checks in Hybrid or Cloud enabled. Local only blocks remote discovery. Saving discovery settings never authorizes inference. The Models page still performs its own on-demand refreshes when open.
+
+The standard single backend stores model names, sizes, revisions, last verified results and discovery preferences on the backend data volume. A failed refresh retains the last verified list. **No longer listed** can indicate a permissions change. Check the provider before retiring a preset. The initial check establishes a baseline. Later checks show changes since the preceding successful lookup. Installed models and provider listings do not imply a public release is the newest one.
+
+Open **Models → Available models** for the live catalog. Choose a saved preset deliberately and test changes. Scheduled checks never pull weights, send inference prompts, start paid benchmarks or change an assignment.
+
 ## Review choices
 
 - **Agent default** uses the assigned review agent's model.
