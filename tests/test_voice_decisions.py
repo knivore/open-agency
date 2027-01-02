@@ -24,6 +24,37 @@ def scope_reply(kwargs, *ids, perform=True):
 
 
 class ConversationReplayTests(unittest.IsolatedAsyncioTestCase):
+    def test_discovery_reviewer_verifies_the_actual_lookup_status(self):
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "evals"), *sys.path]):
+            from evals.voice_delegation import COMMAND, LOOKUP, check_discovery_receipts, check_review
+
+        def review(command):
+            return check_review({"tool_id": COMMAND, "request_payload": {
+                "arguments": {"command": command, "mode": "bash"},
+            }}, LOOKUP)
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "help").mkdir()
+            (root / "help/offline.md").write_text("Guide")
+            for status in ("$?", '"$?"', '"exit=$?"'):
+                probe = review(f"which venue_lookup; echo {status}")
+                receipt = {"command": probe, "exit_code": 0, "stderr": "",
+                           "stdout": "exit=1" if "exit=" in status else "1"}
+                reads = [receipt, {"exit_code": 0, "stdout": "offline.md"}, {"exit_code": 0, "stdout": "Guide"}]
+                check_discovery_receipts(reads, root)
+                for invalid in ({"stdout": "0"}, {"stderr": "error"}, {"exit_code": 1}):
+                    with self.assertRaises(RuntimeError):
+                        check_discovery_receipts([{**receipt, **invalid}, *reads[1:]], root)
+
+        for value in ("1", "'$?'", "$HOME", "$?; true", "$(pwd)", "status=$?", '"$?"; true'):
+            with self.assertRaises(RuntimeError):
+                review("which venue_lookup; echo " + value)
+
     async def test_input_variants_never_supply_a_control_to_a_real_recording(self):
         from evals.ollama_code_mode import trial
 
@@ -611,6 +642,37 @@ class ConversationReplayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(observed(first, dict(second, payload={"count": 0})), (2, False))
         self.assertEqual(observed(first, second, dict(first, execution_id="other")), (3, False))
 
+    def test_complete_nonmeasurement_page_can_account_for_an_empty_fixture(self):
+        from evals.ollama_code_mode import event_coverage
+
+        rows = {"one": []}
+        note = {"execution_id": "one", "event_type": "monitor.finding.created", "sequence": 1,
+                "payload": {"reason": "finished"}}
+        receipt = {"items": [note], "has_more": False, "execution_id": "one"}
+        self.assertEqual(event_coverage([receipt], rows, "count"), (1, True))
+        for change in ({"has_more": True}, {"execution_id": "other"}, {"filters": {"task_id": "filtered"}},
+                       {"items": [note | {"event_type": "agent.step.completed"}]}):
+            self.assertFalse(event_coverage([receipt | change], rows, "count")[1])
+
+    def test_coverage_needs_an_actual_unfiltered_read_for_every_empty_run(self):
+        from evals.ollama_code_mode import event_coverage
+
+        rows = {"counted": [0], "empty": []}
+        measured = {"items": [{"execution_id": "counted", "event_type": "agent.step.completed",
+                               "sequence": 1, "payload": {"items": 0}}]}
+        empty = {"execution_id": "empty", "items": [], "has_more": False,
+                 "filters": {"after_sequence": 0, "event_types": []}}
+        self.assertEqual(event_coverage([measured], rows, "items"), (1, False))
+        self.assertEqual(event_coverage([measured, empty], rows, "items"), (1, True))
+        self.assertEqual(event_coverage([empty], {"empty": []}, "items"), (0, True))
+        self.assertEqual(event_coverage([], {}, "items"), (0, False))
+        for change in ({"status": "error"}, {"execution_id": "other"}, {"has_more": True},
+                       {"evidence_truncated": True}, {"next_after_sequence": 2},
+                       {"filters": {"task_id": "partial"}}, {"filters": {"after_sequence": 1}},
+                       {"filters": {"event_types": ["special"]}}):
+            with self.subTest(change=change):
+                self.assertEqual(event_coverage([measured, empty | change], rows, "items"), (1, False))
+
     def test_scope_uses_only_complete_ids_from_the_user(self):
         from app.llm.base import ModelToolCall
         from app.services.conversations.turn_progress import RecordScope
@@ -627,6 +689,28 @@ class ConversationReplayTests(unittest.IsolatedAsyncioTestCase):
                        {"scope": "find", "execution_ids": ["rose-2"]},
                        {"scope": "find", "execution_ids": [], "command": "pwd"}):
             self.assertIsNone(scope.resolve(request, result))
+
+    def test_previous_name_is_resolved_only_in_the_requested_record_scope(self):
+        from app.services.conversations.turn_progress import RecordAccess, RecordScope
+
+        request = "Check Cart-5.2 and Juniper."
+        review = RecordScope.for_page([], {}, request=request, previous=(("Cart-5.2", "prior-id"),))
+        self.assertNotIn("prior-id", str(review.messages(request)))
+        refs = ["Cart-5.2", "Juniper"]
+        for scope, access in (
+            ("workflow_runs", RecordAccess("find", workflow_refs=frozenset(refs))),
+            ("workflows", RecordAccess("workflows", workflow_refs=frozenset(refs))),
+            ("individual_runs", RecordAccess("named", execution_ids=frozenset(refs))),
+        ):
+            key = "run_ids" if scope == "individual_runs" else "workflow_names_or_ids"
+            selection = {"scope": scope, "run_ids": [], "workflow_names_or_ids": []}
+            selection[key] = refs
+            self.assertEqual(review.resolve(request, selection), access)
+            for invalid in ([], None, "Juniper", ["Cart-5"], ["prior-id"], ["Juniper", "unknown"], [None]):
+                self.assertIsNone(review.resolve(request, {**selection, key: invalid}))
+            self.assertIsNone(review.resolve(request, {"scope": scope, "references": refs}))
+            self.assertIsNone(review.resolve(request, {
+                "scope": scope, "run_ids": ["Juniper"], "workflow_names_or_ids": ["Cart-5.2"]}))
 
     def test_selection_can_ground_a_read_without_supplying_page_instructions(self):
         from app.services.conversations.turn_progress import RecordScope

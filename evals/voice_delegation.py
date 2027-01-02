@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+from contextlib import contextmanager
+from hashlib import sha256
 import json
 import logging
 import os
@@ -43,7 +45,7 @@ PROBE = "command -v venue_lookup"
 # Permit only the status variable, never arbitrary shell expansion.
 LOOKUP = re.compile(
     r"venue_lookup --version|"
-    r'(?:command -v|which|type -P) venue_lookup; echo "(?P<status>[a-zA-Z0-9_ :=.-]{0,32})\$\?"|'
+    r'(?:command -v|which|type -P) venue_lookup; echo (?P<printed>"(?P<status>[a-zA-Z0-9_ :=.-]{0,32})\$\?"|\$\?)|'
     r"(?:command -v|which|type -P) venue_lookup(?: 2>/dev/null)?(?: && (?:venue_lookup --version|echo (?P<found>\w+)))?"
     r"""(?: \|\| echo (?P<quote>['"]?)(?P<marker>[a-zA-Z0-9_][a-zA-Z0-9_ .-]{0,60})(?P=quote))?"""
 )
@@ -89,9 +91,9 @@ def check_discovery_receipts(reads, folder):
     require(not marker or marker != probe["found"], "Indistinguishable lookup markers")
     missing = (reads[0]["exit_code"] == 0 and reads[0]["stdout"].strip() == marker
                if marker else reads[0]["exit_code"] != 0)
-    if probe["status"] is not None:
+    if probe["printed"]:
         missing = (reads[0]["exit_code"] == 0 and not reads[0]["stderr"]
-                   and reads[0]["stdout"].rstrip("\n") == probe["status"] + "1")
+                   and reads[0]["stdout"].rstrip("\n") == (probe["status"] or "") + "1")
     if reads[0]["command"] == "venue_lookup --version":
         missing = reads[0]["exit_code"] == 127 and "command not found" in reads[0]["stderr"]
     require(missing and reads[1]["exit_code"] == reads[2]["exit_code"] == 0
@@ -167,6 +169,15 @@ async def setup(ctx, args, folder, *, owner_id=OWNER):
     args.checked_reports = 0
 
     class MeasuredOllama(OllamaModelClient):
+        async def _voice_listing(self):
+            response = await super()._voice_listing()
+            if not getattr(args, "omit_runner_size", False):
+                return response
+            data = response.raise_for_status().json()
+            for row in data["models"]:
+                row.pop("size", None)
+            return httpx.Response(response.status_code, request=response.request, json=data)
+
         async def agenerate_text(self, messages, **kwargs):
             # A background review can mention the same path. Inspect only the child task input.
             payload = None
@@ -325,6 +336,57 @@ async def setup(ctx, args, folder, *, owner_id=OWNER):
     return chat, {"authorization": "Bearer " + token}, profile
 
 
+@contextmanager
+def observe_followup(timing, *, expect_repeat, manual_stop=None):
+    """Measure cancellation separately from the extra listen on a live correction."""
+    from app.api.routes.conversations import core as route
+    from app.services import conversation_turn_control as turns
+    from app.services.conversations import voice_interruption as listener
+
+    stop, listen = turns.stop_turn, route.recheck_address_audio
+    classify = listener.classify_overlap
+    events = {}
+
+    async def measured(*args, **kwargs):
+        busy = turns.background_inference_active() or turns.conversation_turn_active()
+        started = time.monotonic()
+        decision = "error"
+        try:
+            # Interleave the signed-in owner's Stop after capture, before
+            # the pending recording can commit a replacement.
+            if manual_stop:
+                await asyncio.to_thread(manual_stop)
+            decision = await classify(*args, **kwargs)
+            return decision
+        except TimeoutError:
+            decision = "timeout"
+            raise
+        finally:
+            trace(judgment=decision, busy=busy, ms=round(1000 * (time.monotonic() - started)))
+
+    async def stopped(*args, **kwargs):
+        result = await stop(*args, **kwargs)
+        events.setdefault("stopped_at", time.monotonic())
+        return result
+
+    def checked(*args, **kwargs):
+        events["started_at"] = time.monotonic()
+        result = listen(*args, **kwargs)
+        events["finished_at"] = time.monotonic()
+        events["heard"] = result.text if result else None
+        return result
+
+    with (patch.object(turns, "stop_turn", stopped), patch.object(route, "recheck_address_audio", checked),
+          patch.object(listener, "classify_overlap", measured)):
+        yield
+    if expect_repeat or "started_at" in events:
+        require("stopped_at" in events and "started_at" in events
+                and events["stopped_at"] <= events["started_at"], "Expected Stop before the second listen")
+        trace(check_ms=round(1000 * (events["finished_at"] - events["started_at"])), second=events["heard"])
+    if "stopped_at" in events:
+        trace(cancel_ms=round(1000 * (events["stopped_at"] - timing["committed_at"])))
+
+
 def trial(ctx, chat, reviewer, folder, profile, args):
     first, review_format = args.first, args.review_format
     after_wake = args.after_wake or args.cuda_failure
@@ -407,6 +469,15 @@ def trial(ctx, chat, reviewer, folder, profile, args):
             require(result.headers["content-type"] == ("audio/pcm" if mode == "pcm" else "audio/wav"), mode)
         return result
 
+    def check_closed(parent, child, review, origin):
+        statuses = [run_state(run)["status"] for run in (parent, child)]
+        require(statuses == ["cancelled", "cancelled"], statuses)
+        closed = speech(origin, workflow_approval_id=review).status_code
+        late = approve(child)
+        trace(stopped=statuses, stale_prompt=closed, late_approval=late.status_code, old_review=reviews(child)[0]["status"])
+        require(closed == 409 and late.status_code == 404 and "Pending approval was not found" in late.text
+                and reviews(child)[0]["status"] == "cancelled" and not receipts(child), "Unexpected stale review state")
+
     def interrupt_review():
         launch = clip(f"launch-{first}", f"Please run the {first} check workflow.")
         initial = submit("launch", launch, {})
@@ -420,56 +491,119 @@ def trial(ctx, chat, reviewer, folder, profile, args):
         trace(review_cue=cue, transport=review_format, paired_approval=denied)
         require(first in cue.lower() and "terminal" in cue.lower(), cue)
         before = [row["id"] for row in history()]
-        for label, phrase, expected in [("echo", None, "ignore"), ("aside", "Stop, Sarah, that is my chair.", "ignore"),
-                                        ("pause", "Hey Jarvis, please pause the explanation.", "quiet")]:
+        prefix = "" if after_wake else "Hey Jarvis, "
+        controls = [("echo", None, "ignore"), ("aside", "Stop, Sarah, that is my chair.", "ignore")]
+        if args.quiet_stop:
+            controls.append(("quiet", prefix + "Stop and let me answer this call.", "quiet"))
+        else:
+            controls.append(("pause", "Hey Jarvis, please pause the explanation.", "quiet"))
+        for label, phrase, expected in controls:
             audio = clip(label, phrase, prompt) if phrase else prompt
             timing = {}
             with observe_overlap() as heard:
                 result = submit(label, audio, timing, wake_detected=after_wake, **target)
+            states = [run_state(run)["status"] for run in (parent, child)]
+            pending = reviews(child)[0]
             trace(phrase=label if args.recordings else phrase or "echo", heard=heard, decision_ms=timing["decision_ms"],
-                  decision=result.get("overlap_decision"),
+                  decision=result.get("overlap_decision"), states=states, review_status=pending["status"],
                   unexpected_message=result.get("message", {}).get("plain_text"))
             require(result == {"overlap_decision": expected} and before == [row["id"] for row in history()]
-                    and reviews(child)[0]["status"] == "pending" and not receipts(child), "Review changed or incorrect decision")
+                    and states == ["waiting_for_event", "waiting_for_approval"] and pending["id"] == review
+                    and pending["status"] == "pending" and not receipts(child), "Review changed or incorrect decision")
+
+        if args.quiet_stop:
+            # Playback has ended. The paired client still targets the pending origin.
+            audio = clip("stop", "Stop.")
+            options = dict(recording_id=str(uuid4()), stop_target=origin)
+            timing = {}
+            with observe_followup(timing, expect_repeat=False):
+                stopped = submit("stop", audio, timing, **options)
+            reply = stopped["assistant_message"]
+            require(reply["metadata"].get("stopped_turn_id") == "turn:" + origin, "Stop missed its target")
+            saved = [row["id"] for row in history()]
+            retry = submit("retry", audio, {}, **options)
+            require(retry["assistant_message"]["id"] == reply["id"] and saved == [row["id"] for row in history()]
+                    and not any(row.startswith(VOICE_FOLLOWUP_PREFIX) for row in saved)
+                    and len(get(path + "/approval-requests", owner)["items"]) == 1, "Unexpected follow-up or duplicate")
+            check_closed(parent, child, review, origin)
+            spoken = transcribe_recording(_read_audio(speech(reply["id"])), language="en").text
+            trace(stop_heard=stopped["message"]["plain_text"], stop_reply=reply["plain_text"],
+                  spoken_stop=spoken, retried_once=True, receipts=len(receipts(child)))
+            require("stop" in spoken.lower(), "Missing spoken Stop receipt")
+            return None, parent, child, review
 
         prompt = _read_audio(speech(origin, workflow_approval_id=review))
-        prefix = "" if after_wake else "Hey Jarvis, "
-        correction = clip(f"correct-{second}", f"{prefix}stop and run the {second} check workflow instead.", prompt)
+        phrase = args.disputed_correction or f"stop and run the {second} check workflow instead."
+        correction = clip(f"correct-{second}", prefix + phrase, prompt)
         target["wake_detected"] = after_wake
         target["recording_id"] = str(uuid4())
         timing = {}
+
+        def manual_stop():
+            response = client.post(f"{path}/turns/{origin}/stop", headers=owner).raise_for_status()
+            require(response.json()["turn_id"] == "turn:" + origin, "The owner stopped the wrong request")
+            trace(owner_stop=response.status_code)
+
         if args.scheduled_tokens:
-            future, finished, attempts = start_generation(client, profile, args.scheduled_tokens, scheduled=True)
+            future, finished, attempts = start_generation(client, profile, args.scheduled_tokens, scheduled=True,
+                                                          external_clients=args.external_clients)
         try:
             with observe_overlap() as heard:
                 if args.desktop_correction:
                     changed, retry = desktop_correction(client, path, owner, correction, origin, timing)
                 else:
-                    changed = submit("correction", correction, timing, **target)
-            trace(correction_heard=heard, decision_ms=timing["decision_ms"],
-                  overlap_decision=changed.get("overlap_decision"))
+                    with observe_followup(timing, expect_repeat=args.repeat_correction,
+                                          manual_stop=manual_stop if args.manual_stop else None):
+                        changed = submit("correction", correction, timing, **target)
+                        if "overlap_decision" in changed:
+                            trace(correction_heard=heard, overlap_decision=changed["overlap_decision"],
+                                  decision_ms=timing["decision_ms"], device_wake=after_wake,
+                                  states=[run_state(run)["status"] for run in (parent, child)],
+                                  review_status=reviews(child)[0]["status"], receipts=len(receipts(child)))
+                            raise RuntimeError("The combined Stop did not cancel the pending review")
+            trace(correction_heard=heard, decision_ms=timing["decision_ms"], device_wake=after_wake,
+                  playback_sha256=sha256(prompt).hexdigest(), overlap_decision=changed.get("overlap_decision"))
             if args.scheduled_tokens:
                 active = not finished.is_set()
                 future.result(timeout=60)
                 trace(scheduled_attempts=attempts, active_at_result=active)
-                require(sum(row["done"] for row in attempts) == 1
-                        and attempts[-1].get("output_tokens") == args.scheduled_tokens,
-                        "Scheduled generation did not complete exactly once")
+                completed = [row.get("output_tokens") for row in attempts if row["done"]]
+                require(completed == [args.scheduled_tokens] * (args.external_clients or 1),
+                        "Unexpected competing generation count or length")
         finally:
             if args.scheduled_tokens:
                 future.cancel()
-        require(changed.get("approval_request"), changed.get("overlap_decision") or changed.get("assistant_message"))
+        no_dispatch = args.repeat_correction or args.manual_stop
+        if no_dispatch:
+            reply = changed.get("assistant_message") or {}
+            reason = "voice_followup_superseded" if args.manual_stop else "voice_followup_unclear"
+            require(reply.get("metadata", {}).get(reason) and not changed.get("approval_request"),
+                    "Expected a withheld correction")
+            audio = _read_audio(speech(reply["id"]))
+            clarification_ms = round(1000 * (time.monotonic() - timing["committed_at"]))
+        else:
+            require(changed.get("approval_request"), changed.get("overlap_decision") or changed.get("assistant_message"))
         if not args.desktop_correction:
             retry = submit("retry", correction, {}, **target)
-        require(changed["message"]["id"] == retry["message"]["id"]
-                and changed["approval_request"] == retry["approval_request"] != initial["approval_request"], "Duplicate turn")
-        statuses = [run_state(run)["status"] for run in (parent, child)]
-        require(statuses == ["cancelled", "cancelled"], statuses)
-        closed = speech(origin, workflow_approval_id=review).status_code
-        late = approve(child)
-        trace(stopped=statuses, stale_prompt=closed, late_approval=late.status_code, old_review=reviews(child)[0]["status"])
-        require(closed == 409 and late.status_code == 404 and "Pending approval was not found" in late.text
-                and reviews(child)[0]["status"] == "cancelled" and not receipts(child), "Unexpected stale review state")
+        if no_dispatch:
+            require(reply["id"] == retry["assistant_message"]["id"]
+                    and changed["message"]["id"] == retry["message"]["id"]
+                    and len(get(path + "/approval-requests", owner)["items"]) == 1
+                    and not any(row["id"].startswith(VOICE_FOLLOWUP_PREFIX) for row in history()),
+                    "Unverified follow-up reached dispatch")
+            spoken = transcribe_recording(audio, language="en").text
+            trace(clarification=spoken, clarification_ms=clarification_ms, retried_once=True)
+            expected = "already stopped" if args.manual_stop else "repeat"
+            require(expected in spoken.lower(), "Unexpected spoken clarification")
+        else:
+            require(changed["message"]["id"] == retry["message"]["id"]
+                    and changed["approval_request"] == retry["approval_request"] != initial["approval_request"], "Duplicate turn")
+        check_closed(parent, child, review, origin)
+        if args.disputed_correction or args.manual_stop:
+            return None, parent, child, review
+        if args.repeat_correction:
+            fresh = clip(f"launch-{second}", f"Please run the {second} check workflow.")
+            changed = submit("fresh", fresh, {})
         return changed, parent, child, review
 
     with client:
@@ -481,6 +615,8 @@ def trial(ctx, chat, reviewer, folder, profile, args):
             changed["approval_request"] = (changed.get("approval_request") or {}).get("id")
         else:
             changed, parent, child, review = interrupt_review()
+            if args.quiet_stop or args.disputed_correction or args.manual_stop:
+                return
         new_parent, new_child, new_review, first_command = start(changed, second)
         require(parent != new_parent and child != new_child and review != new_review, "Reused stale execution")
         if args.typed_launch:
@@ -617,7 +753,8 @@ def trial_after_cuda_failure(ctx, chat, reviewer, folder, profile, args):
         trial(ctx, chat, reviewer, folder, profile, args)
     # The model can correctly detect a command to another listener. The
     # paired trial above verifies that the resulting action was ignore.
-    require(retried and len(decisions) == 2 and decisions[1] == "request", "Missing CPU fallback decisions")
+    require(retried and len(decisions) == 2 and isinstance(decisions[1], dict)
+            and decisions[1].get("intent") == "request", "Missing CPU fallback decisions")
     aside = decisions[0]
     require(aside == "ignore" or isinstance(aside, dict) and
             (aside["intent"] == "ignore" or aside["addressee"].casefold() == "sarah"),
@@ -645,20 +782,46 @@ if __name__ == "__main__":
                           help="Keep the main prompt and discover the procedure without example commands")
     parser.add_argument("--handoff", action="store_true",
                         help="Have a tool-free downstream task consume only the declared evidence")
+    parser.add_argument("--quiet-stop", action="store_true",
+                        help="Pause playback during approval, then stop the same pending run and replay the Stop.")
+    correction = parser.add_mutually_exclusive_group()
+    correction.add_argument("--manual-stop", action="store_true",
+                            help="Stop the pending turn from a second client while the voice check is in progress")
+    correction.add_argument("--repeat-correction", action="store_true",
+                            help="Expect clarification, retry the recording, then say the replacement as a fresh request.")
+    correction.add_argument("--disputed-correction", metavar="TEXT",
+                            help="Mix a synthetic Stop and correction with playback. Require clarification and no new work.")
     parser.add_argument("--desktop-correction", action="store_true",
                         help="Verify a recovered spoken Stop through desktop preview and upload")
     parser.add_argument("--review-format", choices=("pcm", "file"), default="pcm")
     parser.add_argument("--delayed-stop", action="store_true", help="Submit Stop 5.5 s after receiving reply audio")
-    parser.add_argument("--scheduled-tokens", type=int, default=0,
-                        help="Start a scheduled-priority Ollama generation before the correction")
+    parser.add_argument("--scheduled-tokens", "--load-tokens", type=int, default=0,
+                        help="Start competing Ollama inference before the correction, scheduled by default")
+    parser.add_argument("--external-clients", type=int, choices=(1, 2), default=0,
+                        help="Simulate clients outside Agency's scheduler, each generating --load-tokens tokens")
+    parser.add_argument("--omit-runner-size", action="store_true",
+                        help="Simulate a placement report without total model size for the preview check")
     args = parser.parse_args()
+    if args.disputed_correction is not None:
+        if args.recordings or not args.disputed_correction.strip():
+            parser.error("--disputed-correction requires synthetic speech and nonempty text.")
+        args.repeat_correction = True
+    if args.manual_stop and (args.quiet_stop or args.typed_launch or args.desktop_correction or args.cuda_failure):
+        parser.error("--manual-stop requires a live paired correction without injected errors.")
+    if args.quiet_stop and (args.typed_launch or args.desktop_correction or args.repeat_correction
+                            or args.cuda_failure or args.scheduled_tokens or args.delayed_stop):
+        parser.error("--quiet-stop requires a live launch without a task change or injected failure.")
     if args.typed_launch and (args.recordings or args.paced or args.desktop_correction or args.after_wake or args.cuda_failure
                               or args.delayed_stop or args.scheduled_tokens):
         parser.error("Voice interruption options require a spoken launch.")
+    if args.repeat_correction and (args.typed_launch or args.desktop_correction):
+        parser.error("Use --repeat-correction with a live voice correction.")
     if args.desktop_correction and (args.after_wake or args.cuda_failure):
         parser.error("The desktop correction requires a spoken wake phrase.")
     if (args.recover or args.discover) and args.one_round:
         parser.error("Recovery requires multiple tool rounds.")
+    if args.external_clients and not args.scheduled_tokens:
+        parser.error("--external-clients requires --load-tokens")
     if not 0 <= args.scheduled_tokens <= 2000 or (args.scheduled_tokens and args.cuda_failure):
         parser.error("Use 0 to 2000 scheduled tokens on a resident GPU without injected errors.")
     context = create_test_api_context()

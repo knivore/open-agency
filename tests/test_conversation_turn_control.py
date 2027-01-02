@@ -480,6 +480,110 @@ class TurnControlTests(unittest.IsolatedAsyncioTestCase):
         await self.context.workflow_repo.save(workflow.model_copy(update={"metadata": metadata}))
         self.assertEqual(await service._spoken_review_choices(request), [])
 
+    async def test_disputed_followup_stops_before_recognition_and_replay_cannot_dispatch_it(self):
+        from uuid import uuid4
+        from app.services.conversations.voice_submission import VoiceSubmission
+
+        service = ConversationService(self.context)
+        submission = VoiceSubmission.from_recording(
+            "chat", uuid4(), b"recorded", language="en", stop_target="origin",
+        )
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def recheck():
+            self.assertTrue(await turn_stopped(self.context, "chat", "turn:origin"))
+            entered.set()
+            await release.wait()
+            return "Do not send the note."
+
+        message = {"role": "user", "message_type": "user_text", "plain_text": "Stop.",
+                   "metadata": {"input_modality": "voice", "voice_stop_followup": "Send the note."}}
+        with patch.object(ConversationService, "_schedule_queued_voice_response") as dispatch:
+            task = asyncio.create_task(service.post_voice_stop(
+                "chat", "origin", message, voice_submission=submission, recheck=recheck,
+            ))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=1)
+                during = await service.replay_voice_submission("chat", submission)
+            finally:
+                release.set()
+                first = await task
+            replay = await service.replay_voice_submission("chat", submission)
+            self.assertEqual(first, during)
+            self.assertEqual(first, replay)
+            self.assertEqual(first["stopped_turn_id"], "turn:origin")
+            self.assertTrue(first["assistant_message"]["metadata"]["voice_followup_unclear"])
+            self.assertNotIn("Send the note", first["assistant_message"]["plain_text"])
+            self.assertFalse(await self.context.conversation_message_repo.list_queued_voice_dispatches())
+            dispatch.assert_not_called()
+
+    async def test_already_stopped_turn_cannot_dispatch_a_late_voice_correction(self):
+        from uuid import uuid4
+        from app.services.conversations.voice_submission import VoiceSubmission
+
+        service = ConversationService(self.context)
+        submission = VoiceSubmission.from_recording(
+            "chat", uuid4(), b"delayed", language="en", stop_target="origin",
+        )
+        # A separate Stop reached the server during speech recognition.
+        await stop_turn(self.context, conversation_id="chat", origin_message_id="origin")
+        message = {"role": "user", "message_type": "user_text", "plain_text": "Stop.",
+                   "metadata": {"input_modality": "voice", "voice_stop_followup": "Read the other note."}}
+        with patch.object(ConversationService, "_schedule_queued_voice_response") as dispatch:
+            result = await service.post_voice_stop("chat", "origin", message, voice_submission=submission)
+            self.assertEqual(await service.replay_voice_submission("chat", submission), result)
+            self.assertFalse(await self.context.conversation_message_repo.list_queued_voice_dispatches())
+            self.assertEqual(result["stopped_turn_id"], "turn:origin")
+            self.assertIn("already stopped", result["assistant_message"]["plain_text"].lower())
+            dispatch.assert_not_called()
+
+    async def test_only_one_recording_can_replace_a_turn_even_with_two_live_clients(self):
+        await self._assert_single_replacement()
+
+    async def test_two_sql_recordings_retain_one_replacement_across_reconnect(self):
+        factory = await self._sql_messages()
+        await self._assert_single_replacement(factory)
+
+    async def _assert_single_replacement(self, factory=None):
+        from uuid import uuid4
+        from app.services.conversations.voice_submission import VoiceSubmission
+
+        service = ConversationService(self.context)
+
+        async def correct(word):
+            submission = VoiceSubmission.from_recording(
+                "chat", uuid4(), word.encode(), language="en", stop_target="origin",
+            )
+            message = {"role": "user", "message_type": "user_text", "plain_text": "Stop.",
+                       "metadata": {"input_modality": "voice", "voice_stop_followup": word}}
+            return submission, await service.post_voice_stop("chat", "origin", message, voice_submission=submission)
+
+        with patch.object(ConversationService, "_schedule_queued_voice_response"):
+            attempts = await asyncio.gather(correct("Read the guide."), correct("Read the map."))
+            if factory:
+                self.context.conversation_message_repo = SQLConversationMessageRepository(factory)
+                service = ConversationService(self.context)
+            for submission, result in attempts:
+                replay = await service.replay_voice_submission("chat", submission)
+                self.assertEqual(replay["message"]["id"], result["message"]["id"])
+        results = [result for _, result in attempts]
+        queued = await self.context.conversation_message_repo.list_queued_voice_dispatches()
+        self.assertEqual(len(queued), 1)
+        self.assertEqual([r["message"]["plain_text"] for r in results if r.get("stream_url")], [queued[0].plain_text])
+
+    async def test_confirmed_followup_still_dispatches_original_words(self):
+        service = ConversationService(self.context)
+        original = "Calculate 17 times 23."
+        message = {"role": "user", "message_type": "user_text", "plain_text": "Stop.",
+                   "metadata": {"input_modality": "voice", "voice_stop_followup": original}}
+        recheck = AsyncMock(return_value="calculate 17 times 23")
+        with patch.object(ConversationService, "_schedule_queued_voice_response"):
+            result = await service.post_voice_stop("chat", "origin", message, recheck=recheck)
+        recheck.assert_awaited_once()
+        self.assertEqual(result["message"]["plain_text"], original)
+        self.assertNotIn("voice_workflow_recheck", result["message"]["metadata"])
+        self.assertTrue(result["stream_url"])
+
     async def test_weak_spoken_title_is_rechecked_after_stop_and_only_hints_at_a_review(self):
         service = ConversationService(self.context)
         original = "run for inventory, Keck workflow instead."
@@ -793,23 +897,30 @@ class TurnControlTests(unittest.IsolatedAsyncioTestCase):
                                                                           "role": "system",
                                                                           "message_type": "system_note", "content": {}})
 
+    async def _sql_messages(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        # Use separate connections for racing requests.
+        folder = self.enterContext(TemporaryDirectory())
+        engine = create_async_engine(f"sqlite+aiosqlite:///{Path(folder).as_posix()}/messages.db")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as conn:
+            await conn.run_sync(ConversationORM.__table__.create)
+            await conn.run_sync(ConversationMessageORM.__table__.create)
+            await conn.execute(
+                ConversationORM.__table__.insert().values(id="chat", status="open", channel_type="api",
+                                                          metadata_json={}))
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        self.context.conversation_message_repo = SQLConversationMessageRepository(factory)
+        await self.context.conversation_message_repo.create(self.origin)
+        return factory
+
     async def test_sql_stop_survives_fresh_repository(self):
-        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-        try:
-            async with engine.begin() as conn:
-                await conn.run_sync(ConversationORM.__table__.create)
-                await conn.run_sync(ConversationMessageORM.__table__.create)
-                await conn.execute(
-                    ConversationORM.__table__.insert().values(id="chat", status="open", channel_type="api",
-                                                              metadata_json={}))
-            factory = async_sessionmaker(engine, expire_on_commit=False)
-            self.context.conversation_message_repo = SQLConversationMessageRepository(factory)
-            await self.context.conversation_message_repo.create(self.origin)
-            await stop_turn(self.context, conversation_id="chat", origin_message_id="origin")
-            self.context.conversation_message_repo = SQLConversationMessageRepository(factory)
-            self.assertTrue(await turn_stopped(self.context, "chat", "turn:origin"))
-        finally:
-            await engine.dispose()
+        factory = await self._sql_messages()
+        await stop_turn(self.context, conversation_id="chat", origin_message_id="origin")
+        self.context.conversation_message_repo = SQLConversationMessageRepository(factory)
+        self.assertTrue(await turn_stopped(self.context, "chat", "turn:origin"))
 
 
 class TurnControlRouteTests(unittest.TestCase):

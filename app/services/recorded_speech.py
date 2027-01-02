@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import wave
 from array import array
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -18,7 +19,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore, Lock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
@@ -56,6 +57,10 @@ _WHOLE_DOLLARS = re.compile(
 _ZONED_TIME = re.compile(
     r"(?<![^\s(])(?:\d{4}-\d\d-\d\dT)?\d\d:\d\d:\d\d(?:\.\d{1,6})?"
     r"(?:Z|[+-]\d\d:[0-5]\d)(?=$|\s|[.,!?;:)](?!\w))"
+)
+_MERIDIEM_TIME = re.compile(
+    r"(?<!\S)(0?[1-9]|1[0-2])(?:\.|:(?=0))([0-5][0-9])[ \t]*([ap])\.?m(?=$|\s|[.,!?;:)”](?!\w))",
+    re.IGNORECASE,
 )
 _DUPLICATE_CLOCK_TIME = re.compile(
     r"\b([01]?\d|2[0-3]):([0-5]\d)\s*\((0?[1-9]|1[0-2]):\2\s*([ap])\.?m\.?\)(?:\.(?!\.))?",
@@ -143,12 +148,33 @@ class RecordingTranscript:
     recovered_address: bool = False
 
 
+def _cpu_quota() -> int | None:
+    """CPU affinity can include the entire host even inside a limited container."""
+    if sys.platform != "linux":
+        return None
+    root = Path("/sys/fs/cgroup")
+    try:
+        try:
+            quota, period = (root / "cpu.max").read_text().split()
+        except FileNotFoundError:
+            quota = (root / "cpu/cpu.cfs_quota_us").read_text()
+            period = (root / "cpu/cpu.cfs_period_us").read_text()
+        if quota == "max":
+            return None
+        limit, window = int(quota), int(period)
+        if limit > 0 and window > 0:
+            return max(1, limit // window)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def _available_cpus() -> int:
     try:
         count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
         if hasattr(os, "sched_getaffinity"):
             count = min(count, len(os.sched_getaffinity(0)))
-        return count
+        return min(count, _cpu_quota() or count)
     except OSError:
         return 0
 
@@ -162,8 +188,39 @@ def _address_threads() -> int:
     return min(8, count // 2) if count >= 10 else 0
 
 
+class _AcceleratedWhisper:
+    """Keep the CPU decoder cold unless a CUDA inference actually fails."""
+
+    def __init__(self, gpu: WhisperModel, load_cpu: Callable[[], WhisperModel]):
+        self._gpu = gpu
+        self._load_cpu = load_cpu
+        self._cpu = None
+        self._lock = Lock()
+
+    def transcribe(self, audio: BytesIO, **options):
+        from av.error import FFmpegError
+
+        gpu = self._gpu
+        if gpu is not None:
+            try:
+                segments, info = gpu.transcribe(audio, **options)
+                # Whisper does the actual work during iteration. Discard any
+                # partial GPU output before replaying the same input once.
+                return list(segments), info
+            except FFmpegError:
+                raise
+            except (OSError, RuntimeError, MemoryError):
+                self._gpu = None
+                logger.warning("Speech acceleration failed. Retrying locally on CPU.")
+                audio.seek(0)
+        with self._lock:
+            if self._cpu is None:
+                self._cpu = self._load_cpu()
+        return self._cpu.transcribe(audio, **options)
+
+
 @lru_cache(maxsize=2)
-def _load_transcription_model(directory: Path, *, address_check: bool = False) -> WhisperModel:
+def _load_transcription_model(directory: Path, *, address_check: bool = False) -> WhisperModel | _AcceleratedWhisper:
     # Faster Whisper can fetch a tokenizer when it is absent from local weights.
     # A configured offline recognizer must have all of its assets on disk.
     if not (directory / "tokenizer.json").is_file():
@@ -174,16 +231,36 @@ def _load_transcription_model(directory: Path, *, address_check: bool = False) -
         raise TranscriptionUnavailable(
             "Install requirements-local-speech.txt or rebuild the Docker backend with AGENCY_INSTALL_LOCAL_SPEECH=true."
         ) from exc
-    try:
-        # The address slot admits one request. Only the primary has a simultaneous
-        # live draft and interruption, so a second worker is redundant here.
+    # Only the primary handles a simultaneous live draft and interruption.
+    workers = 1 if address_check else 2
+
+    def load_cpu():
         return WhisperModel(str(directory), device="cpu", compute_type="int8", local_files_only=True,
-                            num_workers=1 if address_check else 2, cpu_threads=_address_threads() if address_check else 0)
+                            num_workers=workers, cpu_threads=_address_threads() if address_check else 0)
+
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() and "int8_float32" in ctranslate2.get_supported_compute_types("cuda"):
+            import numpy as np
+
+            gpu = WhisperModel(str(directory), device="cuda", compute_type="int8_float32",
+                               local_files_only=True, num_workers=workers)
+            # The CUDA libraries load on first encode. Check them at startup
+            # with a silent window using the configured encoder's dimensions.
+            shape = (gpu.model.n_mels, gpu.feature_extractor.nb_max_frames)
+            gpu.encode(np.zeros(shape, dtype=np.float32))
+            logger.info("Local speech acceleration ready for %s.", "recheck" if address_check else "transcription")
+            return _AcceleratedWhisper(gpu, load_cpu)
+    except (ImportError, OSError, RuntimeError, ValueError, MemoryError):
+        logger.warning("Speech acceleration unavailable. Using local CPU recognition.")
+    try:
+        return load_cpu()
     except (OSError, RuntimeError, ValueError) as exc:
         raise TranscriptionUnavailable("The configured local transcription model could not be loaded.") from exc
 
 
-def _local_transcription_model(directory: Path) -> WhisperModel:
+def _local_transcription_model(directory: Path) -> WhisperModel | _AcceleratedWhisper:
     # A startup warm-up and concurrent recordings share one initialized model.
     with _MODEL_LOAD_LOCK:
         return _load_transcription_model(directory)
@@ -203,6 +280,11 @@ def _address_model_directory() -> Path | None:
             or directory.resolve() == Path(primary).expanduser().resolve()):
         return None
     return directory
+
+
+def independent_transcription_available() -> bool:
+    """A distinct local recognizer is installed for cross-checks."""
+    return _address_model_directory() is not None
 
 
 def _check_reserved_address(directory: Path, recording: bytes | None, language: str | None,
@@ -427,7 +509,7 @@ def transcribe_recording(recording: bytes, *, language: str | None = None,
 
 def _transcribe_local(
         recording: bytes, directory: Path, *, language: str | None, beam_size: int, hotwords: str | None = None,
-        model: WhisperModel | None = None,
+        model: WhisperModel | _AcceleratedWhisper | None = None,
 ) -> RecordingTranscript:
     if model is None:
         model = _local_transcription_model(directory)
@@ -565,6 +647,17 @@ def _speak_timestamp(match: re.Match[str]) -> str:
     return f"{date}{clock} {zone}"
 
 
+def _speak_meridiem_time(match: re.Match[str]) -> str:
+    # Piper reads dotted minutes as decimal digits and :00 as two zeroes.
+    hour, minute, period = match.groups()
+    parts = [str(int(hour))]
+    if minute != "00":
+        parts.append(f"oh {minute[1]}" if minute.startswith("0") else minute)
+    # In English the isolated letter A can sound like the indefinite article.
+    parts.append("AM" if period.lower() == "a" else "P M")
+    return " ".join(parts)
+
+
 def _speak_clock_once(match: re.Match[str]) -> str:
     hour, minute, twelve_hour, period = match.groups()
     period = period.lower()
@@ -614,8 +707,10 @@ def spell_saved_reply(text: str) -> str | None:
 
 _EXPRESSION = r"[0-9]+(?:\.[0-9]+)?(?: +[+×÷*/−-] +[0-9]+(?:\.[0-9]+)?)+"
 _AMOUNT = r"[0-9]+(?:\.[0-9]+)?(?: [A-Za-z]+){0,3}"
+_MEASUREMENT_LABEL = r"(?P<label>[A-Za-z][A-Za-z '’-]{0,39}): +"
+_INLINE_FIELD = re.compile(_MEASUREMENT_LABEL + r"(?:(?P<count>0|[1-9][0-9]*)|(?P<status>[A-Za-z]+))")
 _LABELED_CALCULATION = re.compile(
-    r"(?P<label>[A-Za-z][A-Za-z '’-]{0,39}): +"
+    _MEASUREMENT_LABEL +
     rf"(?:(?P<expression>{_EXPRESSION}) += +(?P<result>{_AMOUNT})"
     rf"|(?P<amount>{_AMOUNT}) +(?P<aside>\({_EXPRESSION}\))"
     r"|(?P<measurement>[0-9]+(?:\.[0-9]+)? [A-Za-z]+))(?P<end>[.!]?)"
@@ -629,17 +724,25 @@ def _paced_measurements(line: str) -> str | None:
         return None
     phrases = []
     units = set()
+    measured = 0
     for field in fields:
         # Leave zero-padded identifiers and English ordinals intact.
         if re.search(r": +(?:0[0-9]|[0-9]+(?:st|nd|rd|th)$)", field):
             return None
         spaced = re.sub(r"(?<=\d)([a-z]+)$", r" \1", field)
-        match = _LABELED_CALCULATION.fullmatch(spaced)
-        if not match or match["end"] or not (amount := match["measurement"]):
-            return None
-        units.add(amount.rsplit(" ", 1)[1])
+        if match := _INLINE_FIELD.fullmatch(spaced):
+            amount = match["count"] or match["status"]
+            if match["count"]:
+                units.add("")
+                measured += 1
+        else:
+            match = _LABELED_CALCULATION.fullmatch(spaced)
+            if not match or match["end"] or not (amount := match["measurement"]):
+                return None
+            units.add(amount.rsplit(" ", 1)[1])
+            measured += 1
         phrases.append(f"For {match['label']}, {amount}.")
-    return " ".join(phrases) if len(units) == 1 else None
+    return " ".join(phrases) if measured >= 2 and len(units) == 1 else None
 
 
 def spoken_file_separators(text: str) -> str:
@@ -653,6 +756,9 @@ def speakable_reply(
     html = MarkdownIt("commonmark", {"html": False}).enable("table").render(text)
     document = BeautifulSoup(html, "html.parser")
     if speak_times:
+        for node in document.find_all(string=_MERIDIEM_TIME):
+            if not node.find_parent(("pre", "code", "a")):
+                node.replace_with(_MERIDIEM_TIME.sub(_speak_meridiem_time, node))
         for node in document.find_all(string=_ZONED_TIME):
             if node.find_parent(("pre", "a")) or (node.parent.name == "code" and not _ZONED_TIME.fullmatch(node)):
                 continue

@@ -190,6 +190,32 @@ class RecordedSpeechTests(unittest.TestCase):
                 self.assertFalse(_echo(replay + " Read the first.", reply))
                 self.assertFalse(_echo(replay.replace("time dash north", "plan dash west"), reply))
 
+    def test_followup_confirmation_requires_the_same_words_or_a_stronger_proposal(self):
+        from app.services.conversations import voice_interruption as voice
+
+        original = RecordingTranscript("Stop and run the garden check.", "en", "test", -0.6)
+        strong = RecordingTranscript(original.text, "en", "test", -0.25)
+        recovered = RecordingTranscript(original.text, "en", "test", -0.7, recovered_address=True)
+        with patch.object(voice, "independent_transcription_available", return_value=False):
+            self.assertTrue(voice.needs_followup_check(original))
+            self.assertFalse(voice.needs_followup_check(strong))
+        with patch.object(voice, "independent_transcription_available", return_value=True):
+            self.assertTrue(voice.needs_followup_check(strong))
+            self.assertFalse(voice.needs_followup_check(recovered))
+        for second, expected in (
+            (RecordingTranscript("Stop. Run the garden check!", "en", "test", -0.7), "run the garden check."),
+            (RecordingTranscript("Stop and run the garage check.", "en", "test", -0.59), None),
+            (RecordingTranscript("Stop and run the garage check.", "en", "test", -0.5), "run the garage check."),
+            (RecordingTranscript("Stop and run the garden check.", "fr", "test", -0.35), None),
+            (RecordingTranscript("Stop and run the garden check.", "en", "test", -0.35,
+                                 uncertain_addressee=True), None),
+            (RecordingTranscript("Sam, stop and run the garden check.", "en", "test", -0.35), None),
+            (RecordingTranscript("Stop.", "en", "test", -0.35), None),
+            (None, None),
+        ):
+            with self.subTest(second=second):
+                self.assertEqual(voice.rechecked_followup(original, second, name="Kite"), expected)
+
     def test_overlap_recheck_keeps_commands_and_requires_a_better_matching_word(self):
         from app.services.conversations.voice_interruption import recognize_overlap
 
@@ -370,8 +396,14 @@ class RecordedSpeechTests(unittest.TestCase):
             independent.assert_called_once_with(clip, language="en")
             self.assertEqual(asyncio.run(voice.classify_overlap(
                 None, text=recovered.text, name=name, reply="", recovered_address=True)), "ignore")
+            # A clear address still needs a local decision for a second
+            # clause during active work. A standalone Stop remains immediate.
             self.assertEqual(asyncio.run(voice.classify_overlap(
-                None, text=candidate.text, name=name, reply="")), "stop")
+                None, text=candidate.text, name=name, reply="")), "ignore")
+            self.assertEqual(asyncio.run(voice.classify_overlap(
+                None, text="Hey Blue Jay, stop.", name=name, reply="")), "stop")
+            self.assertEqual(asyncio.run(voice.classify_overlap(
+                None, text=candidate.text, name=name, reply="", completed=True)), "request")
 
             independent.reset_mock()
             self.assertIs(recognize(reference=None), original)
@@ -508,6 +540,124 @@ class RecordedSpeechTests(unittest.TestCase):
             decode.assert_called_once_with(b"next", Path(directory), language=None, beam_size=5,
                                            hotwords=None, model=load.return_value)
 
+    def test_cpu_quota_prevents_parallel_recognition_even_with_full_host_affinity(self):
+        from app.services import recorded_speech as speech
+
+        # A two-CPU container can still see all 24 host processors.
+        for quota, period in ((200000, 100000), (999999, 100000), (12500, 100000)):
+            with (self.subTest(quota=quota), patch.object(sys, "platform", "linux"),
+                  patch.object(speech, "os", SimpleNamespace(environ={"OMP_NUM_THREADS": "2"},
+                                                            cpu_count=lambda: 24)),
+                  patch.object(Path, "read_text", return_value=f"{quota} {period}\n"),
+                  patch.object(speech, "_address_model_directory", return_value=Path("model")),
+                  patch.object(speech, "_ADDRESS_WORKER") as pool,
+                  patch.object(speech, "_ADDRESS_SLOT")):
+                self.assertIsNone(speech.begin_address_recheck(b"retry", "en"))
+                pool.submit.assert_not_called()
+
+    def test_speech_cpu_budget_honors_affinity_unlimited_and_legacy_cpu_limits(self):
+        from app.services import recorded_speech as speech
+
+        for fields, expected, threads in (
+            ({"cpu.max": "max 100000"}, 16, 8),
+            ({"cpu.max": "2000000 100000"}, 16, 8),
+            ({"cpu.max": "1100000 100000"}, 11, 5),
+            ({"cpu.max": "15000 100000"}, 1, 0),
+            ({"cpu.max": "bad"}, 16, 8),
+            ({"cpu.max": "100000 0"}, 16, 8),
+            ({"cpu.cfs_quota_us": "250000", "cpu.cfs_period_us": "100000"}, 2, 0),
+            ({"cpu.cfs_quota_us": "-1", "cpu.cfs_period_us": "100000"}, 16, 8),
+            ({}, 16, 8),
+        ):
+            def read(path):
+                if path.name not in fields:
+                    raise FileNotFoundError
+                return fields[path.name]
+
+            with (self.subTest(fields=fields), patch.object(sys, "platform", "linux"),
+                  patch.object(speech, "os", SimpleNamespace(environ={}, cpu_count=lambda: 32,
+                                                            sched_getaffinity=lambda _: range(16))),
+                  patch.object(Path, "read_text", read)):
+                self.assertEqual(speech._available_cpus(), expected)
+                self.assertEqual(speech._address_threads(), threads)
+
+    def test_local_recognition_warms_the_visible_gpu_and_retries_a_failed_stream_once_on_cpu(self):
+        from app.services import recorded_speech as speech
+
+        events = []
+        capabilities = SimpleNamespace(get_cuda_device_count=lambda: 1,
+                                       get_supported_compute_types=lambda device: {"int8_float32"})
+
+        class Recognizer:
+            def __init__(self, directory, *, device, local_files_only, **options):
+                self.device = device
+                self.model = SimpleNamespace(n_mels=80)
+                self.feature_extractor = SimpleNamespace(nb_max_frames=3000)
+                events.append((device, local_files_only))
+
+            def encode(self, features):
+                events.append(("ready", features.shape))
+
+            def transcribe(self, stream, **options):
+                clip = stream.read()
+
+                def segments():
+                    events.append((self.device, clip, options["beam_size"], options["hotwords"]))
+                    if clip == b"invalid":
+                        raise ValueError("invalid input")
+                    if clip == b"lost" and self.device == "cuda":
+                        yield SimpleNamespace(text="partial")
+                        raise RuntimeError("device allocation failed")
+                    yield SimpleNamespace(text=clip.decode())
+
+                return segments(), SimpleNamespace(language="en")
+
+        _load_transcription_model.cache_clear()
+        self.addCleanup(_load_transcription_model.cache_clear)
+        with (TemporaryDirectory() as directory, patch.object(speech, "get_settings", return_value=SimpleNamespace(
+                agency_local_transcription_model_dir=directory)),
+              patch.dict(sys.modules, {"faster_whisper": SimpleNamespace(WhisperModel=Recognizer),
+                                       "ctranslate2": capabilities,
+                                       "av.error": SimpleNamespace(FFmpegError=ValueError)})):
+            (Path(directory) / "tokenizer.json").touch()
+            warm_local_transcription_model()
+            self.assertEqual(events, [("cuda", True), ("ready", (80, 3000))])
+            with self.assertRaises(speech.InvalidRecording):
+                transcribe_recording(b"invalid", hotwords="Blue.")
+            for audio in (b"valid", b"lost", b"later"):
+                self.assertEqual(transcribe_recording(audio, hotwords="Blue.").text, audio.decode())
+            self.assertEqual(events[2:], [
+                ("cuda", b"invalid", 5, "Blue."), ("cuda", b"valid", 5, "Blue."),
+                ("cuda", b"lost", 5, "Blue."), ("cpu", True),
+                ("cpu", b"lost", 5, "Blue."), ("cpu", b"later", 5, "Blue."),
+            ])
+
+    def test_secondary_missing_cuda_library_during_warmup_keeps_one_cpu_worker(self):
+        from app.services import recorded_speech as speech
+
+        loads = []
+
+        def create(directory, *, device, num_workers, **kwargs):
+            loads.append((device, num_workers))
+            return SimpleNamespace(model=SimpleNamespace(n_mels=128),
+                                   feature_extractor=SimpleNamespace(nb_max_frames=3000),
+                                   encode=Mock(side_effect=RuntimeError("missing CUDA library")),
+                                   transcribe=lambda *a, **kw: ([SimpleNamespace(text="Hello")],
+                                                                SimpleNamespace(language="en")))
+
+        _load_transcription_model.cache_clear()
+        self.addCleanup(_load_transcription_model.cache_clear)
+        with (TemporaryDirectory() as directory, patch.object(speech, "get_settings", return_value=SimpleNamespace(
+                agency_local_transcription_model_dir=".", agency_local_transcription_recheck_dir=directory)),
+              patch.dict(sys.modules, {"faster_whisper": SimpleNamespace(WhisperModel=create),
+                                       "ctranslate2": SimpleNamespace(get_cuda_device_count=lambda: 1,
+                                            get_supported_compute_types=lambda device: {"int8_float32"}),
+                                       "av.error": SimpleNamespace(FFmpegError=ValueError)})):
+            (Path(directory) / "tokenizer.json").touch()
+            speech.recheck_address_audio()
+            self.assertEqual(speech.recheck_address_audio(b"hello").text, "Hello")
+            self.assertEqual(loads, [("cuda", 1), ("cpu", 1)])
+
     def test_only_the_serial_address_check_uses_extra_threads_on_larger_hosts(self):
         from app.services import recorded_speech as speech
 
@@ -516,6 +666,7 @@ class RecordedSpeechTests(unittest.TestCase):
         self.addCleanup(_load_transcription_model.cache_clear)
         with (TemporaryDirectory() as directory,
               patch.dict(sys.modules, {"faster_whisper": SimpleNamespace(WhisperModel=constructor)}),
+              patch.object(sys, "platform", "darwin"),
               patch.object(speech, "os", SimpleNamespace(environ={}, cpu_count=lambda: 64,
                                                         sched_getaffinity=Mock(return_value=range(24))))):
             path = Path(directory)
@@ -805,6 +956,28 @@ class RecordedSpeechTests(unittest.TestCase):
                 Path(f"{model}.json").write_text(json.dumps(config), encoding="utf-8")
                 self.assertEqual(configured_piper_voice(), PiperReplyVoice(("/custom/piper", "--model", str(model)), 22050))
 
+    def test_english_piper_reads_explicit_clock_minutes_instead_of_decimal_digits(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        for text, expected in (
+            ("11.45am", "11 45 AM"),
+            ("Open at **09.05 a.m.**", "Open at 9 oh 5 AM."),
+            ("From 7:00pm to 10.20 PM.", "From 7 P M to 10 20 P M."),
+            ("At 12:01 AM, start.", "At 12 oh 1 AM, start."),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(piper_reply_text(text, pace_english=True), expected)
+                self.assertEqual(piper_reply_text(text, pace_english=False), speakable_reply(text))
+
+    def test_english_piper_leaves_ambiguous_numbers_and_literal_times_alone(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        for text in ("Pass 1740", "11.45", "9:15", "11.45 kg", "0.45am", "13:45pm", "9:60pm", "2.30 amp",
+                     "file-9.15am", "9.15am.log", "https://example.org/9.15pm", "[9.15pm](#target)",
+                     "`9.15pm`", "```\n9.15pm\n```", "Arrive at 14:15 (2:15 p.m.) in Cedar Hall."):
+            with self.subTest(text=text):
+                self.assertEqual(piper_reply_text(text, pace_english=True), speakable_reply(text))
+
     def test_english_piper_speaks_zoned_times_without_changing_literals(self):
         from app.services.recorded_speech import piper_reply_text
 
@@ -879,6 +1052,21 @@ class RecordedSpeechTests(unittest.TestCase):
                      "Version: 2.4, patch: 1.5", "A: 08:30, B: 09:15", "A: 08Z, B: 19Z",
                      "Blue: 1st, Red: 21st", "Lane: 04b, Track: 02b",
                      "[East](#x): 8 kg, West: 0 kg", "East: `8 kg`, West: 9 kg", "East: 8 kg, West: 9 kg?"):
+            self.assertEqual(piper_reply_text(text, pace_english=True), speakable_reply(text))
+
+    def test_inline_counts_and_statuses_keep_each_label_attached_to_its_value(self):
+        from app.services.recorded_speech import piper_reply_text
+
+        for text, expected in (
+            ("April: 4, May: pending, June: 0", "For April, 4. For May, pending. For June, 0."),
+            ("North: 9, South: 12.", "For North, 9. For South, 12."),
+            ("**Day**: 13 hours, Night: 0 hours, Other: unknown",
+             "For Day, 13 hours. For Night, 0 hours. For Other, unknown."),
+        ):
+            self.assertEqual(piper_reply_text(text, pace_english=True), expected)
+            self.assertEqual(piper_reply_text(text, pace_english=False), speakable_reply(text))
+        for text in ("ID: 001, Slot: 007", "Note: later, status: open", "Day: 4, Night: 5 hours",
+                     "Name: Sam, Age: 24", "Left: 4, Right: 5, Note: ask later", "Left: `4`, Right: 5"):
             self.assertEqual(piper_reply_text(text, pace_english=True), speakable_reply(text))
 
     def test_english_piper_separates_names_and_plain_measurements_in_lists(self):

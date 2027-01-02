@@ -1,0 +1,73 @@
+{
+  "question": "Which run of the Library workflow put the most books back on the shelves? Add up the books across each run's events. Give the winning run ID and total.",
+  "responses": [
+    {
+      "calls": [
+        {
+          "action": "call",
+          "tool_id": "agency.workflow.list",
+          "arguments": {
+            "name": "Library"
+          }
+        }
+      ]
+    },
+    {
+      "content": {
+        "perform": true
+      }
+    },
+    {
+      "content": {
+        "scope": "find",
+        "execution_ids": []
+      }
+    },
+    {
+      "calls": [
+        {
+          "action": "call",
+          "tool_id": "agency.execution.list",
+          "arguments": {
+            "workflow_id": "wf-823",
+            "limit": 200
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "action": "call",
+          "tool_id": "agency.execution.events",
+          "arguments": {
+            "execution_id": "amber"
+          }
+        },
+        {
+          "action": "call",
+          "tool_id": "agency.execution.events",
+          "arguments": {
+            "execution_id": "green"
+          }
+        },
+        {
+          "action": "call",
+          "tool_id": "agency.execution.events",
+          "arguments": {
+            "execution_id": "blue"
+          }
+        }
+      ]
+    },
+    {
+      "content": "amber"
+    },
+    {
+      "content": {
+        "independent_calculation": "8 + 9 > 0 + 13",
+        "correction": "blue"
+      }
+    }
+  ]
+}

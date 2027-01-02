@@ -24,14 +24,20 @@ _STOP_PREFIX = re.compile(
 )
 
 
-def split_spoken_stop(text: str, *, wake_name: str = "") -> tuple[str, str | None] | None:
-    """Recognize a Stop command followed by a separate instruction."""
+def strip_spoken_address(text: str, wake_name: str) -> str:
+    """Remove only a leading address to the configured listener."""
     text = text.strip()
     # A recognizer can insert punctuation around the configured wake name.
     # Never strip an arbitrary addressee from someone else's command.
     if wake_name.strip():
         name = re.escape(wake_name.strip())
         text = re.sub(rf"^(?:hey[\s,.!?]+)?{name}[\s,.:;!?–—-]+", "", text, count=1, flags=re.I)
+    return text
+
+
+def split_spoken_stop(text: str, *, wake_name: str = "") -> tuple[str, str | None] | None:
+    """Recognize a Stop command followed by a separate instruction."""
+    text = strip_spoken_address(text, wake_name)
     # Only called for a targeted interruption. Speech recognition can split
     # repeated Stops or a trailing "please" into separate sentences.
     pos = 0
@@ -44,6 +50,15 @@ def split_spoken_stop(text: str, *, wake_name: str = "") -> tuple[str, str | Non
     if first:
         return f"{first}.", text[pos:]
     return None
+
+
+def same_spoken_followup(first: str, second: str) -> bool:
+    """Ignore sentence formatting while preserving word order, signs and internal punctuation."""
+    def normalize(text: str) -> str:
+        return " ".join(text.casefold().split()).rstrip(".!?")
+
+    words = normalize(first)
+    return bool(words) and words == normalize(second)
 
 
 def queue_voice_dispatch(message: ConversationMessage, response_mode: str = "async") -> ConversationMessage:

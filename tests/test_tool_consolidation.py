@@ -425,6 +425,31 @@ class TerminalSurfaceTests(unittest.TestCase):
         self.assertIsInstance(search, dict)
         self.assertEqual(search["tool_id"], safe.id)
 
+    def test_repair_does_not_reinterpret_inputs_batches_or_protected_operations(self):
+        safe = operation("inventory")
+        blocked = [operation("edit", read_only=False), operation("gated", approval=True),
+                   operation("custom", schema={"type": "object"}),
+                   operation("filter", schema={"type": "object", "additionalProperties": False,
+                                              "properties": {"query": {"type": "string"}}})]
+        surface = TerminalToolSurface([safe, *blocked], enabled=True)
+        def proposal(**fields):
+            return ModelToolCall("request", CAPABILITY_NAME, {"action": "call", "arguments": fields})
+
+        read = proposal(tool_id=safe.id)
+        for calls in ([read, read], [proposal(tool_id="unknown")], [proposal(tool_id=[safe.id])],
+                      [proposal(tool_id=safe.id, query="keep me")],
+                      [ModelToolCall("search", CAPABILITY_NAME, {"action": "search", "arguments": read.arguments["arguments"]})],
+                      [ModelToolCall("other", "another_tool", read.arguments)],
+                      [ModelToolCall("double", CAPABILITY_NAME, dict(read.arguments, tool_id=safe.id))],
+                      *([proposal(tool_id=t.id)] for t in blocked)):
+            with self.subTest(calls=calls):
+                self.assertIsNone(surface.repair_read(calls))
+        with self.assertRaises(ValidationError):
+            surface.resolve(CAPABILITY_NAME, read.arguments)
+        self.assertEqual(surface.repair_read([read]), {"action": "call", "tool_id": safe.id, "arguments": {}})
+        surface.lookup_only = True
+        self.assertIsNone(surface.repair_read([read]))
+
     def test_invalid_gateway_envelope_explains_how_to_retry(self):
         surface = TerminalToolSurface(builtin_tool_definitions(), enabled=True)
         bad_request = {"action": "call", "tool_id": "agency.browser.open", "url": "https://example.com/"}
@@ -884,6 +909,15 @@ class MainAgentCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("compose", gateway["parameters"]["properties"]["action"]["enum"])
         self.assertNotIn("agency.workflow.propose-create", gateway["description"])
         self.assertFalse(any(row["message_type"] in {"tool_call", "tool_result", "approval_request"} for row in history))
+
+    async def test_workflow_event_question_offers_the_granted_read_chain_before_search(self):
+        _, history = await self._chat([], request="List the returns per run ID using the Corner workflow events.")
+        tools = _FakeModelClient.seen_tools[0]
+        self.assertEqual({t["function"]["name"] for t in tools}, {CAPABILITY_NAME, "run_command"})
+        gateway = next(t["function"] for t in tools if t["function"]["name"] == CAPABILITY_NAME)
+        self.assertIn("agency.execution.events", gateway["description"])
+        self.assertIn("compose", gateway["parameters"]["properties"]["action"]["enum"])
+        self.assertFalse(any(m["message_type"] in {"tool_call", "tool_result"} for m in history))
 
     async def test_read_shortcuts_require_every_reference_to_be_granted_and_safe(self):
         tools = {t.id: t for t in builtin_tool_definitions()}

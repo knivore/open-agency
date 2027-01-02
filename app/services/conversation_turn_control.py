@@ -182,11 +182,13 @@ async def require_stop_origin(context, conversation_id: str, origin_message_id: 
     return origin
 
 
-async def stop_turn(context, *, conversation_id: str, origin_message_id: str) -> dict:
+async def stop_turn(context, *, conversation_id: str, origin_message_id: str,
+                    voice_stop_request_id: str | None = None) -> dict:
     origin = await require_stop_origin(context, conversation_id, origin_message_id)
     turn_id = f"turn:{origin.id}"
     key = marker_id(conversation_id, turn_id)
-    if await context.conversation_message_repo.get(key) is None:
+    marker = await context.conversation_message_repo.get(key)
+    if marker is None:
         marker = ConversationMessage(id=key, conversation_id=conversation_id,
                                      role=ConversationRole.SYSTEM, message_type=ConversationMessageType.SYSTEM_NOTE,
                                      plain_text="Stop requested for this assistant turn. Completed actions are retained.",
@@ -194,6 +196,10 @@ async def stop_turn(context, *, conversation_id: str, origin_message_id: str) ->
                                          "text": "Stop requested for this assistant turn. Completed actions are retained."},
                                      metadata={"turn_id": turn_id, "assistant_turn_control": "stop_requested",
                                                "origin_message_id": origin.id})
+        # The existing unique Stop marker arbitrates delayed audio and
+        # simultaneous devices across workers. A retry keeps its request ID.
+        if voice_stop_request_id:
+            marker.metadata["voice_stop_request_id"] = voice_stop_request_id
         marker, inserted = await context.conversation_message_repo.create_once(marker)
         if inserted:
             await context.conversation_event_broker.publish(conversation_id,
@@ -215,9 +221,12 @@ async def stop_turn(context, *, conversation_id: str, origin_message_id: str) ->
         for execution in executions:
             await context.control_plane.cancel(execution.id)
             stopped_executions.append(execution.id)
-    return {"status": "stop_requested", "turn_id": turn_id,
-            "local_tasks_signalled": signalled, "workflow_execution_ids": stopped_executions,
-            "completed_actions_retained": True}
+    result = {"status": "stop_requested", "turn_id": turn_id,
+              "local_tasks_signalled": signalled, "workflow_execution_ids": stopped_executions,
+              "completed_actions_retained": True}
+    if voice_stop_request_id:
+        result["voice_followup_allowed"] = marker.metadata.get("voice_stop_request_id") == voice_stop_request_id
+    return result
 
 
 async def run_stoppable(context, conversation_id: str, turn_id: str, operation, *, foreground: bool = False):

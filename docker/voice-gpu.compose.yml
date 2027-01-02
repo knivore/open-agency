@@ -1,0 +1,22 @@
+# Add to an existing Compose deployment with the local CUDA libraries installed.
+# Mount only the NVIDIA library directory from the local voice runtime.
+services:
+  backend:
+    gpus:
+      - driver: nvidia
+        count: 1
+    environment:
+      LD_LIBRARY_PATH: /opt/agency-cuda/cudnn/lib:/opt/agency-cuda/cublas/lib:/opt/agency-cuda/cuda_runtime/lib:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
+    volumes:
+      - type: volume
+        source: speech_cuda
+        target: /opt/agency-cuda
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: ${AGENCY_CUDA_RUNTIME_SUBPATH:-venv/lib/python3.12/site-packages/nvidia}
+
+volumes:
+  speech_cuda:
+    external: true
+    name: ${AGENCY_CUDA_RUNTIME_VOLUME:-agency-live-runtime}

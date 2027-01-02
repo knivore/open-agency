@@ -1,6 +1,7 @@
 """Short-lived Python programs over the current conversation's permitted reads."""
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import re
@@ -53,8 +54,20 @@ async def run_program(code, allowed, read):
                 raise ProgramError("Print only a short result.")
             output += text
 
-    # Treat the supplied text as a function body. Host Python never compiles it.
-    source = "def solve():\n" + textwrap.indent(textwrap.dedent(code), "    ") + "\nsolve()"
+    body = textwrap.dedent(code)
+    source = "def solve():\n" + textwrap.indent(body, "    ") + "\nsolve()"
+    if body.lstrip().startswith("def "):
+        # A model may supply the whole function instead of its body. Never
+        # infer a read from a declaration. Only Monty executes the source.
+        try:
+            statements = ast.parse(body).body
+        except (SyntaxError, ValueError, RecursionError):
+            statements = []
+        if len(statements) == 1 and isinstance(statements[0], ast.FunctionDef):
+            fn = statements[0]
+            if not fn.decorator_list and not any(ast.iter_child_nodes(fn.args)):
+                source = f"{body}\n{fn.name}()"
+                allowed = ()
     try:
         async with asyncio.timeout(12), monty.AsyncMonty(
             max_processes=1, max_checkouts_per_worker=1, request_timeout=4,
@@ -95,10 +108,10 @@ async def run_program(code, allowed, read):
     return value
 
 
-async def check_equation(text: str) -> bool | None:
-    """Check explicit integer comparisons in one worker without any read bindings."""
+def integer_comparisons(text: str) -> list[str]:
+    """Return only the expressions the isolated worker can check."""
     if len(text) > 512:
-        return None
+        return []
     # Accept complete expressions, optionally labelled. Never run a label,
     # parse fragments of prose or infer precision for rounded measurements.
     comparisons = []
@@ -108,12 +121,53 @@ async def check_equation(text: str) -> bool | None:
         if (len(parts) > 1 and len(expression) <= 256 and "**" not in expression
                 and all(re.fullmatch(r"[0-9 ()+*-]+", s) and s.strip() for s in parts[::2])):
             comparisons.append("(" + "".join("==" if s == "=" else s for s in parts) + ")")
+    return comparisons
+
+
+def _intermediate_terms(comparisons, reported):
+    """Only a reported total can vouch for intermediate steps of its own equality."""
+    terms = set()
+    for expression in comparisons:
+        # Parse only the bounded numeric grammar above. All arithmetic stays in Monty.
+        comparison = ast.parse(expression, mode="eval").body
+        if not isinstance(comparison, ast.Compare):
+            return []
+        sides = [comparison.left, *comparison.comparators]
+        if not any(isinstance(side, ast.Constant) and str(side.value) in reported for side in sides):
+            continue
+        for side in sides:
+            for part in ast.walk(side):
+                if part is not side and isinstance(part, ast.BinOp):
+                    terms.add(ast.unparse(part))
+    return sorted(terms)
+
+
+async def check_equation(text: str, *, reported: set[str] | None = None) -> bool | None:
+    """Verify comparisons and any intermediate claims together, without read bindings."""
+    comparisons = integer_comparisons(text)
     if not comparisons:
         return None
+    # An inequality may check a constraint without reporting a result.
+    missing = set()
+    if reported and all("==" in expr for expr in comparisons):
+        missing = reported - set(re.findall(r"[0-9]+", " ".join(comparisons)))
+    expression = " and ".join(comparisons)
+    if missing:
+        try:
+            terms = _intermediate_terms(comparisons, reported)
+        except (SyntaxError, RecursionError):
+            return False
+        if not terms:
+            return False
+        # Never pass draft text to the worker. Include only the reviewer's terms.
+        expression = "[" + ", ".join([expression, *terms]) + "]"
     try:
-        result = await run_program("return " + " and ".join(comparisons), (), None)
+        result = await run_program("return " + expression, (), None)
     except ProgramError:
-        return None
+        # Never bless extra quantities if the bounded worker could not verify them.
+        return False if missing else None
+    if missing:
+        return result[0] is True and missing.issubset(map(str, result[1:]))
     return result if isinstance(result, bool) else None
 
 
@@ -197,36 +251,45 @@ def _event_observations(code, events):
 
 
 def _join_event_pages(run, pages):
-    """Require a chain from the first page through a terminal cursor, without another read."""
+    """Return all rows (possibly zero), or None for a partial or inconsistent chain."""
     chain = {}
+    empty = False
     for _, args, result in pages:
         start = args.get("after_sequence", 0)
         if (set(args) - {"execution_id", "after_sequence", "limit"} or result.get("evidence_truncated")
-                or not result["items"] or type(start) is not int or type(result.get("has_more")) is not bool):
-            return []
+                or not isinstance(result.get("items"), list)
+                or type(start) is not int or type(result.get("has_more")) is not bool):
+            return None
         items, more, following = result["items"], result["has_more"], result.get("next_after_sequence")
+        if not items:
+            # Only an unfiltered read from the beginning can establish an empty run.
+            if start or more or following is not None or result.get("execution_id") != run:
+                return None
+            empty = True
         cursor = start
         for index, item in enumerate(items):
             seq = item["sequence"]
             if item["execution_id"] != run or type(seq) is not int or seq <= cursor:
-                return []
+                return None
             # A reread can change the page size. Each cursor must still lead
             # to the same event and agree on whether another event follows.
             link = (item, index + 1 < len(items) or more)
             if chain.setdefault(cursor, link) != link:
-                return []
+                return None
             cursor = seq
         if (more and (type(following) is not int or following != cursor)) or (not more and following is not None):
-            return []
+            return None
 
+    if empty:
+        return None if chain else []
     cursor, rows = 0, []
     for start in sorted(chain):
         if start != cursor:
-            return []
+            return None
         item, more = chain[start]
         rows.append(item)
         cursor = item["sequence"] if more else None
-    return rows if cursor is None else []
+    return rows if cursor is None else None
 
 
 def _event_chains(cache, selected=None):
@@ -271,9 +334,12 @@ def _measurement_sources(listed, logs):
                     or any(v is not None and type(v) not in (int, float) for v in payload.values())):
                 return ()
             measurements.setdefault(key, {})[seq] = {k: payload.get(k) for k in sorted(fields)}
-        if measurements.keys() != groups.keys():
+        # A complete log can contain only unrelated events with no measured series.
+        if not measurements:
+            record = {"run": run, "events": {}, "missing_measurements": sorted(set().union(*groups.values()))}
+        elif measurements.keys() != groups.keys():
             return ()
-        if len(groups) == 1:
+        elif len(groups) == 1:
             record = {"run": run, "events": next(iter(measurements.values()))}
         else:
             record = {"run": run, "series": [
@@ -515,7 +581,7 @@ class ExecutionPrograms:
         if (report.get("status") == "ok" and not report.get("incomplete_sources")
                 and set(report["sources"]) == {receipt for receipt, _, _ in self.cache.values()}
                 and (rows := self.comparison_sources(self.used))):
-            evidence = {k: view[k] for k in ("sources", "observed_payloads") if k in view}
+            evidence = {k: view[k] for k in ("sources", "observed_payloads", "empty_event_pages") if k in view}
             measurements = {}
             for row in map(json.loads, rows):
                 run = row.pop("run")
@@ -523,8 +589,8 @@ class ExecutionPrograms:
             replacement = {"measurements_by_run": measurements}
             if (len(json.dumps(replacement, separators=(",", ":")))
                     <= len(json.dumps(evidence, separators=(",", ":")))):
-                del view["sources"]
-                view.pop("observed_payloads", None)
+                for key in evidence:
+                    del view[key]
                 view.update(replacement)
         return view
 
@@ -601,7 +667,7 @@ class ExecutionPrograms:
             listed = [row["id"] for row in rows]
         logs, _ = _event_chains(self.cache)
         if (not listed or len(listed) != len(logs) or set(listed) != logs.keys()
-                or any(len(run) > 128 or not 1 <= len(rows) <= 32 for run, rows in logs.items())):
+                or any(len(run) > 128 or rows is None or len(rows) > 32 for run, rows in logs.items())):
             return ()
         return _measurement_sources(listed, logs)
 
@@ -640,7 +706,7 @@ class ExecutionPrograms:
             if not await can_read_execution(context, record, self.owner):
                 raise ProgramError("A previous read is no longer accessible.")
 
-    async def _read(self, name, args, kwargs, sources, limited):
+    async def _read(self, name, args, kwargs, report, limited):
         if self.remaining <= 0:
             raise ProgramError("Read budget exhausted.")
         self.remaining -= 1
@@ -675,10 +741,13 @@ class ExecutionPrograms:
             )
             self.remember(tool, arguments, receipt, result)
             size = self.cache[key][2] if key in self.cache else len(json.dumps(result, default=str).encode())
-        if receipt not in sources:
-            sources.append(receipt)
+        if receipt not in report["sources"]:
+            report["sources"].append(receipt)
         if result.get("status") != "ok":
             raise ProgramError(f"{name} could not verify this record.")
+        if tool.id == SYSTEM_EXECUTION_EVENTS_TOOL_ID and not result["items"]:
+            # A program can compute zero without seeing any measurements.
+            report.setdefault("empty_event_pages", {})[receipt] = arguments["execution_id"]
         at_limit = (tool.id == SYSTEM_EXECUTION_LIST_TOOL_ID
                     and result["count"] >= result["filters"]["limit"])
         tail = tool.id == SYSTEM_EXECUTION_EVENTS_TOOL_ID and arguments.get("after_sequence")
@@ -696,7 +765,7 @@ class ExecutionPrograms:
         events = {}
 
         async def read(name, args, kwargs):
-            result = await self._read(name, args, kwargs, sources, limited)
+            result = await self._read(name, args, kwargs, report, limited)
             if self.tools[name].id == SYSTEM_EXECUTION_EVENTS_TOOL_ID:
                 for row in result["items"]:
                     if isinstance(row.get("payload"), dict) and len(row["execution_id"]) <= 128:

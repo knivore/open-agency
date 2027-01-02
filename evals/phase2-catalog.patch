@@ -59,7 +59,7 @@ diff --git a/app/tools/skills/execution-evidence/SKILL.md b/app/tools/skills/exe
 +++ b/app/tools/skills/execution-evidence/SKILL.md
 @@ -2,6 +2,10 @@
  name: execution-evidence
- description: Inspect workflow run history, event payload fields and events for each run. Compare execution records, diagnose failed runs, duplicate launches and check ownership or the captured revision.
+ description: Inspect workflow events for each run and compare total counts. Check run history, event payload fields, failed runs, duplicate launches, ownership and captured revisions.
  metadata:
 +  search-labels:
 +    agency.execution.get: [workflow run status, execution status, workflow run details]

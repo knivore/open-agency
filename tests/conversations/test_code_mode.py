@@ -31,6 +31,11 @@ class ReadProgramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code_mode._join_event_pages("x", pages), expected)
         reread = page(0, *expected)
         self.assertEqual(code_mode._join_event_pages("x", [reread, *reversed(pages)]), expected)
+        empty = ("empty", {"execution_id": "x"}, {"execution_id": "x", "items": [], "has_more": False})
+        self.assertEqual(code_mode._join_event_pages("x", [empty, empty]), [])
+        self.assertIsNone(code_mode._join_event_pages("x", [empty, *pages]))
+        self.assertIsNone(code_mode._join_event_pages("x", [*pages, empty]))
+        self.assertIsNone(code_mode._join_event_pages("x", [(empty[0], empty[1], empty[2] | {"items": None})]))
         for conflict in (
             page(0, first, {**middle, "payload": {"count": 0}}, last),
             page(0, first, last), page(1, middle), page(3, last, more=True),
@@ -67,7 +72,7 @@ class ReadProgramTests(unittest.IsolatedAsyncioTestCase):
             ModelResponse(content="", tool_calls=[ModelToolCall("fresh", "list_executions", {"workflow_id": "wf-617"})]),
             ModelResponse(content='{"perform":true}'),
             ModelResponse(content='{"scope":"workflow_runs","run_ids":[],"workflow_names_or_ids":["Reception"]}'),
-            ModelResponse(content="Finished."),
+            ModelResponse(content="2026-12-30T12:00:00Z"),
         ]
 
         async def local_reply(client, messages, **kwargs):
@@ -80,19 +85,54 @@ class ReadProgramTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bench.OllamaModelClient, "agenerate_text", local_reply), redirect_stdout(output):
             await bench.trial("fixture", "http://127.0.0.1:11434", "voluntary", False, "text", case="reception",
                               workflow_id="wf-617", append_run="after-90", prior_turn=fixture,
-                              follow_up=["Refresh Reception."])
+                              follow_up=["Refresh Reception."], expect_prior=("noon", "run", "created_at"))
         first, last = [json.loads(line) for line in output.getvalue().splitlines() if line.startswith("{")]
         self.assertTrue(first["scripted"])
         self.assertFalse(last["scripted"])
         self.assertEqual((first["tokens"], last["tokens"]), (0, 24))
         self.assertEqual(first["record_checks"][0]["status"], "check_inconclusive")
         self.assertEqual(len(last["reads"]), 1)
+        # A correct value obtained after a fresh read cannot pass a recall-only check.
+        self.assertEqual(last["answer"], last["prior_field"]["expected"])
+        self.assertFalse(last["prior_field"]["match"])
         self.assertNotIn("after-90", str(observed[:-1]))
         self.assertEqual(observed[-1][-1][0], "tool")
         fresh = json.loads(observed[-1][-1][1])
         self.assertEqual(fresh["columns"][0], "id")
         self.assertEqual({r[0] for r in fresh["visible_runs"]}, {"after-90", "dawn", "noon", "dusk"})
         self.assertFalse(replies)
+
+    async def test_prior_field_grades_the_original_receipt_without_prompting_or_rereading(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from pathlib import Path
+        from unittest.mock import patch
+        from app.llm.base import ModelResponse
+        from evals import ollama_code_mode as bench
+
+        path = Path(bench.__file__).parent / "replays" / "receipt-disagreement.json"
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+
+        async def reply(client, messages, **kwargs):
+            self.assertNotIn("prior_field", str(messages))
+            rows = [item for m in messages if m.role == "tool" and m.name == "list_execution_events"
+                    for item in json.loads(m.content)["items"]]
+            event = next(row for row in rows if row["execution_id"] == "noon" and row["sequence"] == 2)
+            return ModelResponse(content=event["id"], usage={"prompt_tokens": 7, "completion_tokens": 2})
+
+        for field, correct in ((("noon", "2", "id"), True), (("noon", "run", "created_at"), False)):
+            output = io.StringIO()
+            with patch.object(bench.OllamaModelClient, "agenerate_text", reply), redirect_stdout(output):
+                await bench.trial("fixture", "http://127.0.0.1:11434", "voluntary", False, "text",
+                                  case="reception", workflow_id="wf-617", prior_turn=fixture,
+                                  follow_up=["What value was in the saved record?"], expect_prior=field)
+            first, last = [json.loads(line) for line in output.getvalue().splitlines() if line.startswith("{")]
+            self.assertFalse(first.get("prior_field"))
+            self.assertEqual(last["prior_field"]["match"], correct)
+            self.assertEqual(last["prior_field"]["expected"], last["answer"] if correct else "2026-12-30T12:00:00Z")
+            self.assertEqual((last["tokens"], last["reads"]), (9, []))
+            self.assertGreater(last["turns"][0]["history_tool_chars"], 0)
 
     async def test_threshold_program_returns_measured_totals_or_only_matches(self):
         from evals.code_mode_fixtures import evidence_program
@@ -123,6 +163,22 @@ class ReadProgramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, 14)
         self.assertEqual([args["id"] for _, _, args in self.calls], ["a", "b"])
 
+    async def test_a_single_pure_function_is_a_complete_calculation(self):
+        self.assertEqual(await self.run_code("def total():\n    return 6 * 14 + 7"), 91)
+        self.assertEqual(await self.run_code("def count():\n    return 5 - 5"), 0)
+        self.assertEqual(await self.run_code("def show():\n    print('done')"), "done")
+        self.assertEqual(self.calls, [])
+
+    async def test_implicit_entry_does_not_invoke_reads_or_guess_between_helpers(self):
+        for code in ('def total():\n    return lookup(id="a")',
+                     'def total(key):\n    return key',
+                     'def first():\n    return 3\ndef second():\n    return 4',
+                     'def blocked():\n    return open("/etc/hostname").read()',
+                     'def broken(:\n    return 2'):
+            with self.subTest(code=code), self.assertRaises(code_mode.ProgramError):
+                await self.run_code(code)
+        self.assertEqual(self.calls, [])
+
     async def test_print_fallback_and_explicit_falsy_result(self):
         self.assertEqual(await self.run_code('print("report.csv")'), "report.csv")
         self.assertEqual(await self.run_code('print("intermediate")\nreturn 0'), 0)
@@ -151,9 +207,83 @@ class ReadProgramTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("100", answer)
         good = {"independent_calculation": "(44 + 57) = 101", "correction": "blue 101"}
         self.assertEqual(await review.verify(good), ("computed", "blue 101"))
+        # Repeating the unsupported draft must not leak it through the inconclusive fallback.
+        repeated = {**good, "correction": "blue 100"}
+        status, answer = await review.proposed("blue 100").verify(repeated)
+        self.assertEqual(status, "check_inconclusive")
+        self.assertNotIn("100", answer)
         self.assertEqual(await review.proposed("blue 100").verify(good), ("corrected", "blue 101"))
         self.assertEqual(await review.proposed("blue 101").verify(good), ("checked", "blue 101"))
         self.assertEqual(await review.verify(None), review.resolve(None))
+
+    async def test_true_equation_must_support_the_reported_quantity(self):
+        from app.services.conversations.turn_progress import EvidenceCheck
+
+        if code_mode.monty is None:
+            self.skipTest("requires Monty")
+        receipt = {"command": "cat stock.txt", "exit_code": 0, "stdout": "initial 71, pickups 18 and 12"}
+        for request, receipts in (("How many left?", [receipt]), ("Start with 71 and remove 18 and 12.", [])):
+            check = EvidenceCheck.prepare(request, receipts)
+            equation = {"independent_calculation": "71 - 18 - 12 = 41"}
+            for correction in ("", "48 left.", "From 71, there are 48 left."):
+                with self.subTest(request=request, correction=correction):
+                    result, answer = await check.proposed("48 left.").verify({**equation, "correction": correction})
+                    self.assertEqual(result, "check_inconclusive")
+                    self.assertNotIn("48", answer)
+            good = "From 71, there are 41 left."
+            self.assertEqual(await check.proposed("48 left.").verify({**equation, "correction": good}),
+                             ("corrected", good))
+            self.assertEqual(await check.proposed(good).verify({**equation, "correction": ""}), ("checked", good))
+
+    async def test_checked_totals_support_only_their_actual_intermediate_values(self):
+        from app.services.conversations.turn_progress import EvidenceCheck
+
+        if code_mode.monty is None:
+            self.skipTest("requires Monty")
+        check = EvidenceCheck.prepare("Work out 8 lots of 15 with a fee of 6. Also 3 lots of 19.", [])
+        review = {"independent_calculation": "A: 8 * 15 + 6 = 126; B: 3 * 19 = 57", "correction": ""}
+        good = "A costs 120 plus the fee for 126. B costs 57."
+        self.assertEqual(await check.proposed(good).verify(review), ("checked", good))
+        self.assertEqual(await check.proposed("A costs 127").verify({**review, "correction": good}),
+                         ("corrected", good))
+        for draft in ("120", "120 and 57", "121 and 126", "120 and 126 and 121"):
+            with self.subTest(draft=draft):
+                status, answer = await check.proposed(draft).verify(review)
+                self.assertEqual(status, "check_inconclusive")
+                self.assertNotIn("12", answer)
+
+    async def test_subtotal_check_respects_grouping_and_never_uses_unchecked_prose(self):
+        from app.services.conversations.turn_progress import EvidenceCheck
+
+        if code_mode.monty is None:
+            self.skipTest("requires Monty")
+        check = EvidenceCheck.prepare("Use 6, 14 and 2 for the adjusted count.", [])
+        review = {"independent_calculation": "batch 84: 72 = 6 * (14 - 2); also 84", "correction": ""}
+        good = "12 for each, 72 in all"
+        self.assertEqual(await check.proposed(good).verify(review), ("checked", good))
+        for draft in ("84 and 72", "12 and 71", "12 and 72 and 84"):
+            self.assertEqual((await check.proposed(draft).verify(review))[0], "check_inconclusive")
+
+    async def test_only_an_explicit_equality_links_the_result_to_a_checked_number(self):
+        from app.services.conversations.turn_progress import EvidenceCheck
+
+        if code_mode.monty is None:
+            self.skipTest("requires Monty")
+        check = EvidenceCheck.prepare("Will 71 minus 18 and 12 cover 35?", [])
+        proposal = check.proposed("Yes, 41 remain.")
+        # A comparison can establish a constraint without spelling out the total.
+        comparison = {"independent_calculation": "71 - 18 - 12 > 35", "correction": ""}
+        self.assertEqual(await proposal.verify(comparison), ("checked", proposal.draft))
+        # Labels and unexecuted prose are not part of a verified equation.
+        for basis in ("batch 48: 71 - 18 - 12 = 41", "71 - 18 - 12 = 41; I agree with 48"):
+            result, answer = await check.proposed("48").verify({"independent_calculation": basis, "correction": ""})
+            self.assertEqual(result, "check_inconclusive")
+            self.assertNotIn("48", answer)
+
+    async def test_intermediate_check_rejects_malformed_comparisons_and_unbounded_expansion(self):
+        # A comparison nested inside arithmetic is not a top-level equation.
+        self.assertIs(await code_mode.check_equation("3 * (5 = 5)", reported={"15"}), False)
+        self.assertIs(await code_mode.check_equation("1 + " * 58 + "1 = 59", reported={"2", "59"}), False)
 
     async def test_equation_check_never_runs_arbitrary_text_or_requests_data(self):
         from unittest.mock import AsyncMock, patch
@@ -390,8 +520,9 @@ class ProgramGrantTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(session.access)
         session.check_read(self.tool, {})
 
-    async def event_worker(self, rows):
+    async def event_worker(self, rows, *, compare=False):
         from app.domain import ExecutionEvent, ExecutionEventType
+        from app.services.conversations.turn_progress import RecordAccess
         from app.tools.terminal_surface import TerminalToolSurface
 
         for seq, (run, task, kind, payload) in enumerate(rows, 1):
@@ -399,11 +530,14 @@ class ProgramGrantTests(unittest.IsolatedAsyncioTestCase):
                 execution_id=run, workflow_id="desk", task_id=task, event_type=ExecutionEventType(kind),
                 sequence=seq, payload=payload))
         tool = await self.context.tool_repo.get("agency.execution.events")
-        self.surface = TerminalToolSurface([tool], enabled=True)
+        self.surface = TerminalToolSurface([self.tool, tool] if compare else [tool], enabled=True)
         self.session = code_mode.ExecutionPrograms(
             self.service, self.surface, self.session.conversation_id, "owner", self.session.agent_id, None)
-        self.session.discover([tool.id])
+        self.session.discover([self.tool.id if compare else tool.id])
         self.session.equip(self.surface.payload())
+        if compare:
+            self.session.access = RecordAccess("find")
+        return self.session, tool
 
     async def test_a_tail_page_does_not_disqualify_full_coverage_of_another_run(self):
         kind = "agent.step.completed"
@@ -419,25 +553,16 @@ class ProgramGrantTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_complete_cursor_chain_reuses_multiple_measurements_but_never_joins_partial_pages(self):
         import json
-        from app.services.conversations.turn_progress import RecordAccess
-        from app.tools.terminal_surface import TerminalToolSurface
 
         kind = "agent.step.completed"
-        await self.event_worker([
+        session, event_tool = await self.event_worker([
             ("alpha", "in", kind, {"amount": 0, "fee": 5}),
             ("alpha", "out", kind, {"amount": 1}),
             ("alpha", "in", kind, {"amount": 6}),
             ("beta", "in", kind, {"amount": 7, "fee": 0}),
             ("beta", "out", kind, {"amount": 2}),
             ("beta", "in", kind, {"amount": 3, "fee": 2}),
-        ])
-        event_tool = self.surface.tools[0]
-        surface = TerminalToolSurface([self.tool, event_tool], enabled=True)
-        session = self.session = code_mode.ExecutionPrograms(
-            self.service, surface, self.session.conversation_id, "owner", self.session.agent_id, None)
-        session.discover([self.tool.id])
-        session.equip(surface.payload())
-        session.access = RecordAccess("find")
+        ], compare=True)
         ids = [self.tool.id, event_tool.id]
         short = await self.run_code("list_executions(workflow_id='desk')\n"
                                     "return list_execution_events('alpha',limit=1)['has_more']")
@@ -475,20 +600,11 @@ class ProgramGrantTests(unittest.IsolatedAsyncioTestCase):
     async def test_model_report_uses_only_current_measurements_that_fit_in_receipt_space(self):
         from copy import deepcopy
         from app.services.conversations.core import _json_dump
-        from app.services.conversations.turn_progress import RecordAccess
-        from app.tools.terminal_surface import TerminalToolSurface
 
-        await self.event_worker([
+        session, _ = await self.event_worker([
             ("alpha", "step", "agent.step.completed", {"load": 0}),
             ("beta", "step", "agent.step.completed", {"load": 9}),
-        ])
-        event_tool = self.surface.tools[0]
-        surface = TerminalToolSurface([self.tool, event_tool], enabled=True)
-        session = self.session = code_mode.ExecutionPrograms(
-            self.service, surface, self.session.conversation_id, "owner", self.session.agent_id, None)
-        session.discover([self.tool.id])
-        session.equip(surface.payload())
-        session.access = RecordAccess("find")
+        ], compare=True)
         report = await self.run_code(
             "runs = list_executions(workflow_id='desk')['items']\n"
             "total = 0\n"
@@ -524,21 +640,13 @@ class ProgramGrantTests(unittest.IsolatedAsyncioTestCase):
     async def test_comparison_uses_only_complete_current_measurements_and_rechecks_grants(self):
         import json
         from app.services.conversations.turn_progress import RecordAccess
-        from app.tools.terminal_surface import TerminalToolSurface
 
-        await self.event_worker([
+        session, event_tool = await self.event_worker([
             ("alpha", "step", "agent.step.completed", {"load": 0}),
             ("alpha", "step", "agent.step.completed", {}),
             ("alpha", "audit", "monitor.finding.created", {"reason": "private note", "evidence": {"fee": 99}}),
             ("beta", "step", "agent.step.completed", {"load": 8}),
-        ])
-        event_tool = self.surface.tools[0]
-        surface = TerminalToolSurface([self.tool, event_tool], enabled=True)
-        session = self.session = code_mode.ExecutionPrograms(
-            self.service, surface, self.session.conversation_id, "owner", self.session.agent_id, None)
-        session.discover([self.tool.id])
-        session.equip(surface.payload())
-        session.access = RecordAccess("find")
+        ], compare=True)
         ids = [self.tool.id, event_tool.id]
         first = await self.run_code("list_executions(workflow_id='desk')\nreturn len(list_execution_events('alpha')['items'])")
         self.assertEqual(first["status"], "ok")
@@ -569,6 +677,79 @@ class ProgramGrantTests(unittest.IsolatedAsyncioTestCase):
         agent = await self.context.agent_repo.get(session.agent_id)
         await self.context.agent_repo.save(agent.model_copy(update={"tool_ids": [self.tool.id]}))
         self.assertFalse(await session.comparison_still_allowed())
+
+    async def test_unrelated_status_events_cannot_turn_missing_measurements_into_zero(self):
+        import json
+
+        session, event_tool = await self.event_worker([
+            ("alpha", "step", "agent.step.completed", {"load": 0}),
+            ("beta", "audit", "monitor.finding.created", {"reason": "private", "evidence": {"load": 8}}),
+        ], compare=True)
+        report = await self.run_code(
+            "return {r['id']: sum(e['payload'].get('load', 0) for e in list_execution_events(r['id'])['items']) "
+            "for r in list_executions(workflow_id='desk')['items']}")
+        self.assertEqual(report["value"], {"alpha": 0, "beta": 0})
+        self.assertNotIn("empty_event_pages", report)
+        records = session.comparison_sources([self.tool.id, event_tool.id])
+        by_run = {r["run"]: r for r in map(json.loads, records)}
+        self.assertEqual(by_run.get("beta"), {"run": "beta", "events": {}, "missing_measurements": ["load"]})
+        self.assertEqual(by_run["alpha"]["events"], {"1": {"load": 0}})
+        self.assertNotIn("private", str(records))
+        self.assertEqual(session.model_report(report)["measurements_by_run"]["beta"]["missing_measurements"], ["load"])
+
+    async def test_comparison_distinguishes_complete_empty_reads_from_incomplete_or_filtered_reads(self):
+        import json
+
+        session, event_tool = await self.event_worker([
+            ("alpha", "step", "agent.step.completed", {"load": 0}),
+        ], compare=True)
+        ids = [self.tool.id, event_tool.id]
+        result = await self.run_code(
+            "return {r['id']: sum(e['payload']['load'] for e in list_execution_events(r['id'])['items']) "
+            "for r in list_executions(workflow_id='desk')['items']}")
+        self.assertEqual(result.get("value"), {"alpha": 0, "beta": 0})
+        sources = session.comparison_sources(ids)
+        rows = {row["run"]: row for row in map(json.loads, sources)}
+        self.assertEqual(rows.get("beta"), {"run": "beta", "events": {}, "missing_measurements": ["load"]})
+        self.assertEqual(rows["alpha"]["events"], {"1": {"load": 0}})
+        view = session.model_report(result)
+        self.assertEqual(view["measurements_by_run"]["beta"]["missing_measurements"], ["load"])
+        self.assertNotIn("empty_event_pages", view)
+        self.assertIn("empty_event_pages", result)
+        self.assertTrue(await session.comparison_still_allowed())
+
+        key = next(k for k in session.cache if json.loads(k[1]).get("execution_id") == "beta")
+        receipt, page, size = session.cache.pop(key)
+        for args, changes in (
+            ({"task_id": "step"}, {}), ({"after_sequence": 1}, {}), ({}, {"has_more": True}),
+            ({}, {"evidence_truncated": True}), ({}, {"execution_id": "alpha"}),
+            ({}, {"next_after_sequence": 4}),
+        ):
+            with self.subTest(args=args, changes=changes):
+                other = key[0], json.dumps(json.loads(key[1]) | args)
+                session.cache[other] = receipt, page | changes, size
+                self.assertFalse(session.comparison_sources(ids))
+                session.cache.pop(other)
+        self.assertFalse(session.comparison_sources(ids))
+
+    async def test_empty_event_pages_remain_distinct_from_measured_zero_in_a_program(self):
+        await self.event_worker([("alpha", "step", "agent.step.completed", {"amount": 0})])
+        report = await self.run_code(
+            "return sum(e['payload']['amount'] for key in ['alpha','beta','beta'] "
+            "for e in list_execution_events(key)['items'])")
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["value"], 0)
+        self.assertEqual(len(report["sources"]), 2)
+        empty = {report["sources"][1]: "beta"}
+        self.assertEqual(report.get("empty_event_pages"), empty)
+        self.assertNotIn("incomplete_sources", report)
+        self.assertEqual(self.session.model_report(report)["empty_event_pages"], empty)
+
+        # Reuse the recorded zero without inheriting an earlier program's empty page.
+        measured = await self.run_code("return list_execution_events('alpha')['items'][0]['payload']['amount']")
+        self.assertEqual(measured["value"], 0)
+        self.assertEqual(measured["sources"], report["sources"][:1])
+        self.assertNotIn("empty_event_pages", measured)
 
     async def test_unmatched_payload_fields_show_counts_without_values_or_another_read(self):
         kind = "agent.step.completed"

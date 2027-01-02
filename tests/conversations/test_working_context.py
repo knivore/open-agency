@@ -506,6 +506,60 @@ class EvidenceCheckTests(unittest.TestCase):
         self.assertIsNone(check.proposed("Unable to tell."))
         self.assertIsNone(check.proposed("4" * 1601))
 
+    def test_review_distinguishes_partial_measurements_without_increasing_the_request_budget(self):
+        import json
+        from app.services.conversations.turn_progress import RecordCheck
+
+        measured = '{"run":"a","events":{"1":{"v":0}}}'
+        other = '{"run":"b","events":{"1":{"v":5}}}'
+        gap = '{"run":"a","events":{},"missing_measurements":["v"]}'
+        for defer in (False, True):
+            def review(*sources):
+                return RecordCheck("Compare", sources, can_defer=defer).messages()
+
+            complete = review(measured, other)
+            partial = review(gap, other)
+            self.assertIn("missing measurements unknown", partial[0].content)
+            self.assertNotEqual(complete[0].content, partial[0].content)
+            self.assertLessEqual(len(partial[0].content), len(complete[0].content))
+            self.assertEqual(partial[0].content, review(other, gap)[0].content)
+            self.assertEqual(json.loads(partial[1].content)["records"], [json.loads(gap), json.loads(other)])
+
+    def test_inconclusive_record_review_never_releases_an_unverified_partial_total(self):
+        from app.services.conversations.turn_progress import RecordCheck
+
+        read = RecordCheck("Which measurements met the threshold?", (
+            '{"run":"a","events":{"1":{"v":3},"2":{"v":4}}}',
+            '{"run":"b","events":{},"missing_measurements":["v"]}',
+            '{"run":"c","events":{"1":{"v":0}}}',
+        ))
+        draft = read.proposed("a 7, b 0, c 0")
+        for verdict in (None, {"independent_calculation": "3 + 4 = 7", "correction": "a"}):
+            status, answer = draft.resolve(verdict)
+            self.assertEqual(status, "check_inconclusive")
+            self.assertNotIn("b 0", answer)
+        corrected = {"independent_calculation": "3 + 4 = 7", "correction": "a 7, b unknown, c 0"}
+        self.assertEqual(draft.resolve(corrected), ("corrected", corrected["correction"]))
+
+    def test_partial_numeric_result_discloses_a_run_without_measurements(self):
+        from app.services.conversations.turn_progress import RecordCheck
+
+        check = RecordCheck("Compare the measurements.", (
+            '{"run":"east","events":{"1":{"v":3},"2":{"v":4}}}',
+            '{"run":"west","events":{},"missing_measurements":["v"]}',
+        ))
+        data = {"independent_calculation": "3 + 4 = 7", "correction": "east 7"}
+        for proposed in (check, check.proposed("east 7"), check.proposed("east 3")):
+            status, answer = proposed.resolve(data)
+            self.assertIn("east 7", answer)
+            self.assertIn("only runs with measurements", answer)
+            self.assertNotEqual(status, "check_inconclusive")
+        # Already accounted for, even when formatted. A substring is not a cited run.
+        complete = "east 7, **west** unknown"
+        self.assertEqual(check.resolve({**data, "correction": complete}), ("computed", complete))
+        self.assertIn("only runs with measurements",
+                      check.resolve({**data, "correction": "northwest 7"})[1])
+
     def test_independent_conflicting_run_ids_cannot_confirm_the_draft(self):
         from app.services.conversations.turn_progress import RecordCheck
 
@@ -588,10 +642,15 @@ class EvidenceCheckTests(unittest.TestCase):
         self.assertIsNotNone(draft)
         self.assertNotIn(draft.draft, draft.messages()[-1].content)
         for answer in ("", "9 recorded. Final 55.", "9" * 1601):
-            self.assertEqual(draft.resolve({"independent_calculation": "9 + unknown", "correction": answer}),
-                             ("check_inconclusive", draft.draft))
+            status, result = draft.resolve({"independent_calculation": "9 + unknown", "correction": answer})
+            self.assertEqual(status, "check_inconclusive")
+            self.assertNotIn(draft.draft, result)
         self.assertEqual(draft.resolve({"independent_calculation": "9 + unknown", "correction": "Only 9 known."}),
                          ("corrected", "Only 9 known."))
+        grouped = RecordCheck("What is the final value?", (
+            '{"run":"y","series":[{"events":{"1":{"n":9}}},{"events":{"2":{"n": null}}}]}',
+        ))
+        self.assertNotIn("Exactly 9.", grouped.proposed("Exactly 9.").resolve(None)[1])
         complete = RecordCheck("Report x.", ('{"run":"x","events":{"1":{"n":9}}}',))
         self.assertIsNone(complete.proposed("9"))
 
@@ -836,14 +895,43 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.responses)
         self.assertEqual(len(self.observed), 7)
 
-    async def _compare_events(self, request, *, clarified=False, reserved=False, recovery=None,
-                              contradiction=False, draft="The larger total is east at 9."):
+    async def test_exhausted_review_rechecks_access_before_releasing_a_draft(self):
+        from app.services.conversations.code_mode import ExecutionPrograms
+
+        def stop_at_review(*args, **kwargs):
+            return "budget" if len(self.observed) == 6 and kwargs.get("finishing_selection") else None
+
+        with (patch.object(TurnProgress, "stop_reason", stop_at_review),
+              patch.object(ExecutionPrograms, "comparison_still_allowed", return_value=False) as access):
+            answer = await self._run_comparison("Which run cost more?")
+        self.assertNotIn("east at 9", answer["plain_text"])
+        self.assertEqual(answer["metadata"]["evidence_check"], "unavailable")
+        access.assert_awaited_once()
+        self.assertEqual(len(self.observed), 6)
+
+    async def test_missing_measurement_draft_does_not_survive_a_review_timeout(self):
+        structured = OllamaModelClient.agenerate_structured
+
+        async def expire_review(client, *args, **kwargs):
+            if kwargs.get("schema_name") == "evidence_check":
+                raise TimeoutError
+            return await structured(client, *args, **kwargs)
+
+        with patch.object(OllamaModelClient, "agenerate_structured", expire_review):
+            answer = await self._run_comparison("Compare both costs.", east=(), draft="east at 0, west at 7")
+        self.assertEqual(answer["metadata"]["evidence_check"], "unavailable")
+        self.assertIn("missing", answer["plain_text"])
+        self.assertNotIn("east at 0", str(await self.service.list_messages("a")))
+        self.assertEqual(len(self.observed), 6)
+
+    async def _run_comparison(self, request, *, clarified=False, reserved=False, recovery=None,
+                              contradiction=False, draft="The larger total is east at 9.", east=(2, 4)):
         from app.domain import Execution, ExecutionEvent, ExecutionEventType, ExecutionStatus
         from app.services.conversations.code_mode import monty
 
         if monty is None:
             self.skipTest("requires Monty")
-        for run, values in (("west", [0, 7]), ("east", [2, 4])):
+        for run, values in (("west", [0, 7]), ("east", east)):
             await self.context.execution_store.save_execution(Execution(
                 id=run, workflow_id="desk", runtime_adapter_id="native", created_by="a",
                 status=ExecutionStatus.COMPLETED))
@@ -883,7 +971,11 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
                 "role": "user", "message_type": "user_text",
                 "plain_text": request,
             })
-        answer = response["assistant_message"]
+        return response["assistant_message"]
+
+    async def _compare_events(self, request, *, reserved=False, recovery=None, contradiction=False, **options):
+        answer = await self._run_comparison(request, reserved=reserved, recovery=recovery,
+                                            contradiction=contradiction, **options)
         if contradiction:
             self.assertIn("couldn't verify", answer["plain_text"])
             self.assertEqual(answer["metadata"]["turn_usage"]["calls"][-1]["decision"], "check_inconclusive")
@@ -918,6 +1010,26 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.observed[-1][1])
         self.assertEqual(len(self.observed), 4)
 
+    async def test_true_equation_does_not_publish_an_unrelated_total(self):
+        from app.services.conversations.code_mode import monty
+
+        if monty is None:
+            self.skipTest("requires Monty")
+        self.responses.extend([
+            ModelResponse(content="113 seats are free."),
+            ModelResponse(content={"independent_calculation": "9 * 14 - 23 = 103", "correction": ""}),
+        ])
+        result = await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text",
+            "plain_text": "How many seats are free across 9 rows of 14 with 23 reserved?",
+        })
+        answer = result["assistant_message"]
+        self.assertEqual(answer["metadata"]["turn_usage"]["calls"][-1]["decision"], "check_inconclusive")
+        self.assertIn("couldn't verify", answer["plain_text"])
+        self.assertNotIn("113 seats", str((await self.service.list_messages("a"))["items"]))
+        self.assertEqual(len(self.observed), 2)
+        self.assertFalse(self.observed[-1][1])
+
     async def test_repeating_a_supplied_value_uses_only_one_inference(self):
         self.responses.append(ModelResponse(content="12"))
         await self.service.post_message("a", {"role": "user", "message_type": "user_text",
@@ -950,6 +1062,45 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("report.csv", str(local))
         local[0]["function"]["description"] = default[0]["function"]["description"]
         self.assertEqual(local, default)
+
+    async def test_review_length_stop_does_not_mark_a_complete_spoken_reply_unfinished(self):
+        self.responses.extend([
+            ModelResponse(content="41 remaining.", raw_response={"done_reason": "stop"}),
+            ModelResponse(content={"independent_calculation": "71 - 18 - 12 = 41", "correction": "partial"},
+                          raw_response={"done_reason": "length"}),
+        ])
+        answer = (await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Start at 71, remove 18 and 12. How many left?",
+        }))["assistant_message"]
+        self.assertEqual(answer["plain_text"], "41 remaining.")
+        self.assertFalse(answer["metadata"].get("output_truncated"))
+        self.assertEqual(answer["metadata"]["evidence_check"], "truncated")
+        self.assertEqual(answer["metadata"]["turn_usage"]["calls"][-1]["decision"], "check_inconclusive")
+        self.assertEqual(len(self.observed), 2)
+
+    async def test_draft_length_stop_still_marks_the_visible_answer_unfinished(self):
+        self.responses.append(ModelResponse(content="41 remaining and", raw_response={"done_reason": "length"}))
+        answer = (await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Start at 71, remove 18 and 12. How many left?",
+        }))["assistant_message"]
+        self.assertTrue(answer["metadata"]["output_truncated"])
+        self.assertNotIn("evidence_check", answer["metadata"])
+        self.assertEqual(len(self.observed), 1)
+
+    async def test_clarification_length_stop_preserves_the_complete_question(self):
+        self.responses.extend([
+            ModelResponse(content="Okay."),
+            ModelResponse(content="Which station?"),
+            ModelResponse(content={"candidates": ["Oak"]}, raw_response={"done_reason": "length"}),
+        ])
+        for request in ("We discussed Oak station.", "What is the address?"):
+            answer = (await self.service.post_message("a", {
+                "role": "user", "message_type": "user_text", "plain_text": request,
+            }))["assistant_message"]
+        self.assertEqual(answer["plain_text"], "Which station?")
+        self.assertEqual(len(self.observed), 3)
+        self.assertFalse(answer["metadata"].get("output_truncated"))
+        self.assertEqual(answer["metadata"]["clarification_check"], "truncated")
 
     async def test_evidence_check_timeout_keeps_the_draft_and_records_the_gap(self):
         self.responses.append(ModelResponse(content="41 remaining."))
@@ -1227,7 +1378,13 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("input_schema", messages[-1].content)
         self.assertIn("Show the catalog entry only.", messages[-1].content)
         self.assertEqual(answer["metadata"]["turn_usage"]["calls"][2]["decision"], "catalog_only")
-        self.assertEqual(sum("Catalog-only" in str(m.content) for m in self.observed[-1][0] if m.role == "tool"), 2)
+        receipts = [json.loads(m.content) for m in self.observed[-1][0] if m.role == "tool"]
+        denials = [r for r in receipts if r.get("status") == "error"]
+        self.assertEqual(len(denials), 2)
+        for denied in denials:
+            self.assertFalse(denied["executed"])
+            self.assertFalse(denied["approval_created"])
+            self.assertIn("catalog cannot verify", denied["error"])
         self.assertFalse(any(row["message_type"] in {"approval_request", "tool_call"}
                              for row in (await self.service.list_messages("a"))["items"]))
 
@@ -1893,24 +2050,94 @@ class WorkingContextConversationTests(unittest.IsolatedAsyncioTestCase):
                              (["agency.execution.list"] if chat == "a" else []))
             self.assertFalse(self.responses)
 
+    async def test_nested_read_id_passes_both_reviews_before_using_the_declared_default(self):
+        target = "agency.workflow.list"
+        proposal = {"action": "call", "arguments": {"tool_id": target}}
+        for owner, allow in (("a", True), ("b", False)):
+            self.observed.clear()
+            self.responses.extend([
+                self.call(CAPABILITY_NAME, **proposal),
+                ModelResponse(content={"perform": True}),
+                ModelResponse(content={"scope": "workflows" if allow else "none", "execution_ids": []}),
+                ModelResponse(content="Done."),
+            ])
+            await self.service.post_message(owner, {
+                "role": "user", "message_type": "user_text", "plain_text": "List my workflows." if allow
+                else "Show me how to list workflows without reading mine.",
+            })
+            self.assertEqual(len(self.observed), 4)
+            review, tools = self.observed[1]
+            self.assertFalse(tools)
+            self.assertEqual(json.loads(review[-1].content)["proposals"][0]["arguments"],
+                             {"action": "call", "tool_id": target, "arguments": {}})
+            self.assertNotIn(target, self.observed[2][0][-1].content)
+            history = (await self.service.list_messages(owner))["items"]
+            executed = [m["content"]["tool_id"] for m in history if m["message_type"] == "tool_call"]
+            self.assertEqual(executed, [target] if allow else [])
+            self.assertFalse(any(m["message_type"] == "approval_request" for m in history))
+            self.assertEqual(proposal, {"action": "call", "arguments": {"tool_id": target}})
+
+    async def test_no_records_requested_keeps_catalog_search_available(self):
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.execution.list",
+                      arguments={"workflow_id": "wf-44"}),
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content={"scope": "none", "execution_ids": []}),
+            self.call(CAPABILITY_NAME, action="search", query="agency.execution.list"),
+            ModelResponse(content="The catalog describes a list operation."),
+        ])
+        await self.service.post_message("a", {"role": "user", "message_type": "user_text",
+                                              "plain_text": "Show how to list runs without reading any."})
+        _, tools = self.observed[-2]
+        self.assertEqual([tool["function"]["name"] for tool in tools], [CAPABILITY_NAME])
+        results = [json.loads(m.content) for m in self.observed[-1][0] if m.role == "tool"]
+        self.assertEqual(results[-1]["tool_id"], "agency.execution.list")
+        history = (await self.service.list_messages("a"))["items"]
+        self.assertFalse(any(m["message_type"] in ("tool_call", "approval_request") for m in history))
+
     async def test_inconclusive_target_review_reports_the_missing_read(self):
         self.responses.extend([
             self.call(CAPABILITY_NAME, action="call", tool_id="agency.execution.list",
                       arguments={"workflow_id": "wf-44"}),
             ModelResponse(content={"perform": True}),
             ModelResponse(content={"scope": "named", "execution_ids": []}),
-            ModelResponse(content="I could not confirm the current state."),
+            ModelResponse(content={"answer": "No matching records exist."}),
         ])
-        await self.service.post_message("a", {"role": "user", "message_type": "user_text",
-                                              "plain_text": "Which runs were added to wf-44?"})
-        messages, _ = self.observed[-1]
-        failure, = [json.loads(m.content) for m in messages if m.role == "tool"]
+        question = "Which runs were added to wf-44?"
+        result = await self.service.post_message("a", {"role": "user", "message_type": "user_text",
+                                                        "plain_text": question})
+        reply = result["assistant_message"]
+        self.assertIn("didn't read", reply["plain_text"])
+        self.assertTrue(reply["plain_text"].endswith("?"))
+        self.assertTrue(reply["metadata"].get("clarification_required"))
+        self.assertEqual(len(self.observed), 3)
+        self.assertEqual(len(self.responses), 1, "There is no lookup result to summarize")
+        history = (await self.service.list_messages("a"))["items"]
+        failure, = [m["content"]["result"] for m in history if m["message_type"] == "tool_result"]
         self.assertEqual(failure["status"], "error")
+        self.assertIs(failure.get("executed"), False)
+        self.assertNotIn("items", failure)
         self.assertIn("No records were read", failure["error"])
         self.assertIn("current state", failure["error"])
         self.assertFalse(failure["approval_created"])
-        history = (await self.service.list_messages("a"))["items"]
         self.assertFalse(any(m["message_type"] in ("tool_call", "approval_request") for m in history))
+
+    async def test_conflicting_record_selection_does_not_retry(self):
+        self.responses.extend([
+            self.call(CAPABILITY_NAME, action="call", tool_id="agency.execution.list",
+                      arguments={"workflow_id": "wf-81"}),
+            ModelResponse(content={"perform": True}),
+            ModelResponse(content={"scope": "find", "execution_ids": ["wf-81"]}),
+            ModelResponse(content={"answer": ""}),
+            ModelResponse(content="An unnecessary retry."),
+        ])
+        reply = (await self.service.post_message("a", {
+            "role": "user", "message_type": "user_text", "plain_text": "Has wf-81 changed?",
+        }))["assistant_message"]
+        self.assertEqual(len(self.observed), 3)
+        self.assertTrue(reply["metadata"].get("clarification_required"))
+        self.assertTrue(reply["plain_text"].endswith("?"))
+        self.assertNotIn("tool_budget_exhausted", reply["metadata"])
 
     async def test_record_followup_distinguishes_a_request_for_guidance_from_data(self):
         from app.services.conversations.turn_progress import CatalogScope

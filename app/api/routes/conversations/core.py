@@ -70,7 +70,9 @@ from app.services.main_agent_setup.service import (
     MainAgentSetupService,
 )
 from app.services.memory import MemoryPolicyError
-from app.services.conversations.voice_interruption import recognize_overlap, recheck_directed_request
+from app.services.conversations.voice_interruption import (
+    needs_followup_check, recognize_overlap, recheck_directed_request, rechecked_followup,
+)
 from app.services.recorded_speech import (
     InvalidRecording, MAX_RECORDING_BYTES, NoSpeechDetected, TranscriptionUnavailable, local_transcript_preview_available,
     RecordingTranscript, is_overlap_dictation, preview_recording, spell_saved_reply, synthesize_reply,
@@ -510,11 +512,12 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
         if overlap_message_id is not None:
             decision = await screen_overlap(profile, source, transcript, wake_detected, spoken_cue)
             result = {"decision": decision}
-            # Carry verified words across desktop upload. A recovered correction
-            # also needs an explicit Stop target bound to the reviewed turn.
+            # Reuse the screened mix even when the wake phrase was clear
+            # on the first listen. Bind corrections to the reviewed turn.
+            # Reuse the same follow-up checks after cancellation as live input.
             command = split_spoken_stop(transcript.text, wake_name=name)
             target = None
-            if decision == "stop" and transcript.recovered_address and command and command[1]:
+            if decision == "stop" and command and command[1]:
                 turn = source.metadata.get("turn_id")
                 if source.role == ConversationRole.USER:
                     target = source.id
@@ -712,20 +715,16 @@ def create_conversations_router(context: Optional[ApiContext] = None) -> APIRout
 
                 async def recheck_followup():
                     candidate = await run_in_threadpool(
-                        recheck_address_audio, recording, language=transcript.language, hotwords=hotwords,
+                        recheck_address_audio, recording, language=transcript.language,
                     )
                     if authorize is not None:
                         await authorize()
-                    if (not candidate or candidate.language != transcript.language or candidate.uncertain_addressee
-                            or candidate.avg_logprob is None or candidate.avg_logprob < transcript.avg_logprob + 0.04):
-                        return None
-                    revised = split_spoken_stop(candidate.text, wake_name=profile.name if profile else "")
-                    return revised[1] if revised else None
+                    return rechecked_followup(transcript, candidate, name=profile.name if profile else "")
 
                 try:
-                    weak = transcript.avg_logprob is not None and transcript.avg_logprob <= -0.5
+                    check = recheck_followup if followup and needs_followup_check(transcript) else None
                     return await service.post_voice_stop(conversation_id, stop_target, message, voice_submission=submission,
-                                                         recheck=recheck_followup if weak and followup else None)
+                                                         recheck=check)
                 except VoiceSubmissionConflict as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
                 except ValueError as exc:

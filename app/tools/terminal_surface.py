@@ -238,7 +238,7 @@ class TerminalToolSurface:
         if self.lookup_only and (name != CAPABILITY_NAME or not self.capabilities
                                  or arguments.get("action", "search") != "search"
                                  or "query" not in arguments):
-            raise ValueError("Catalog-only turn. No operation ran. Answer from catalog evidence or inspect another entry.")
+            raise ValueError("Catalog-only turn. No operation ran. Explain what the catalog cannot verify.")
         if self.command is not None and tool_matches_call_name(self.command, name):
             command = arguments.get("command")
             if (self.capabilities and isinstance(command, str)
@@ -305,6 +305,18 @@ class TerminalToolSurface:
         except (ValueError, ValidationError) as exc:
             return exc
         return None
+
+    def repair_read(self, calls) -> dict[str, Any] | None:
+        """Recover a misplaced routing key only for review of a single explicit read."""
+        if self.lookup_only or len(calls) != 1 or calls[0].name != CAPABILITY_NAME:
+            return None
+        envelope = calls[0].arguments
+        nested = envelope.get("arguments")
+        if (envelope.get("action") != "call" or set(envelope) != {"action", "arguments"}
+                or not isinstance(nested, dict) or set(nested) != {"tool_id"}):
+            return None
+        candidate = self.with_read_default({"action": "call", **nested})
+        return candidate if "arguments" in candidate else None
 
     def with_read_default(self, arguments):
         """Use the same declared empty input for review and dispatch, without mutating the proposal."""

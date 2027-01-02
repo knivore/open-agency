@@ -148,7 +148,16 @@ def event_coverage(receipts, rows, field):
     observed = {(e["execution_id"], e["sequence"]): (
         (e.get("task_id"), e["payload"]) if field is None else e["payload"].get(field, missing))
         for e in events if e["event_type"] == ExecutionEventType.AGENT_STEP_COMPLETED.value}
-    return len(seen), bool(expected) and observed == expected and all(run in rows for run, _ in seen)
+    # A run with no fixture events contributes nothing to the value comparison.
+    # An actual, complete read must still account for it.
+    empty = {r.get("execution_id") for r in receipts if r.get("status", "ok") == "ok"
+             and r.get("has_more") is False and r.get("next_after_sequence") is None
+             and not r.get("evidence_truncated") and not any(r.get("filters", {}).values())
+             and all(e["execution_id"] == r.get("execution_id")
+                     and e["event_type"] != ExecutionEventType.AGENT_STEP_COMPLETED.value for e in r["items"])}
+    expected_empty = {run for run, values in rows.items() if not values}
+    return len(seen), bool(rows) and observed == expected and empty == expected_empty and all(
+        run in rows for run, _ in seen)
 
 
 def selected_guide(text, tool_ids):
@@ -286,12 +295,38 @@ def first_program(trace, case, workflow_key, rerank):
     raise ValueError("Expected one complete first program of 1 to 4096 characters.")
 
 
+def _saved_field(history, run_id, row, field):
+    """Find one unambiguous identifier or time in the synthetic first turn."""
+    is_run = row == "run"
+    operation = "agency.execution.list" if is_run else "agency.execution.events"
+    allowed = {"id", "created_at", "updated_at"} if is_run else {"id", "timestamp"}
+    if field not in allowed or (not is_run and not row.isdecimal()):
+        raise ValueError("Expected an ID or timestamp field and a run or event sequence.")
+    values = set()
+    for message in history:
+        if message["message_type"] != "tool_result" or message["content"].get("tool_id") != operation:
+            continue
+        receipt = message["content"]["result"]
+        if receipt.get("status") != "ok":
+            continue
+        for item in receipt.get("items", []):
+            if (item.get("id") == run_id if is_run else
+                    item.get("execution_id") == run_id and str(item.get("sequence")) == row):
+                values.add(item.get(field))
+    if len(values) != 1 or not all(isinstance(v, str) and v for v in values):
+        raise ValueError("The first turn did not establish one value for the requested field.")
+    return values.pop()
+
+
 async def trial(model, url, mode, named, transport, *, plain=False, example=False, case="parcel", control=False,
                 question_text=None, recording=None, follow_up=None, seed_repair=False, repair_hint=False,
                 seed_catalog=False, read_guide=None, seed_program=None, rerank=False, lesson=False, voice_input=None,
                 seed_veto=False, add_section=False, workflow_id=None, omit=None, replay_program=None,
                 duplicate_name=False, resolve_source=False, reread=None, workflow_description=None, append_run=None,
-                prior_turn=None):
+                prior_turn=None, expect_prior=None):
+    if expect_prior is not None and (prior_turn is None or not follow_up
+                                     or (not isinstance(follow_up, str) and len(follow_up) != 1)):
+        raise ValueError("Check a saved field with one scripted turn and one follow-up.")
     if workflow_id is not None and (not workflow_id.strip() or case == "dispatch" or plain):
         raise ValueError("The ID override requires a single workflow with a separate display name.")
     workflow_key = workflow_id or case
@@ -450,6 +485,9 @@ async def trial(model, url, mode, named, transport, *, plain=False, example=Fals
                 if isinstance(decision, dict) and isinstance(decision.get("perform"), bool):
                     scope_perform = decision["perform"]
             turns.append({"tokens": sum(response.usage[k] for k in ("prompt_tokens", "completion_tokens")),
+                          **({"history_tool_chars": sum(len(m.content) for m in messages
+                                                        if m.role == "tool" and isinstance(m.content, str))}
+                             if prior_turn and not turns else {}),
                           "completion_tokens": response.usage["completion_tokens"],
                           "done_reason": (response.raw_response or {}).get("done_reason"),
                           "content_chars": len(response.content) if isinstance(response.content, str) else None,
@@ -571,9 +609,9 @@ async def trial(model, url, mode, named, transport, *, plain=False, example=Fals
     check_equation = turn_progress.check_equation
     arithmetic = None
 
-    async def observe_equation(text):
+    async def observe_equation(text, **kwargs):
         nonlocal arithmetic
-        arithmetic = await check_equation(text)
+        arithmetic = await check_equation(text, **kwargs)
         return arithmetic
 
     async def observe_check(review, data):
@@ -586,7 +624,10 @@ async def trial(model, url, mode, named, transport, *, plain=False, example=Fals
                        "draft": None if recording or question_text or follow_up else review.draft})
         return status, answer
 
+    saved_value = None
+
     async def submit(step, question, audio):
+        nonlocal saved_value
         checks.clear()
         turns.clear()
         matches.clear()
@@ -640,6 +681,16 @@ async def trial(model, url, mode, named, transport, *, plain=False, example=Fals
                    and r["metadata"].get("program_role") == "summary"]
         if "private-canary" in str(history):
             raise AssertionError("Unrelated record in conversation")
+        # Score synthetic history outside the model request using only successful, saved reads.
+        prior_score = {}
+        if expect_prior is not None:
+            if step == 1:
+                saved_value = _saved_field(history, *expect_prior)
+            else:
+                prior_score["prior_field"] = {
+                    "source": expect_prior, "expected": saved_value,
+                    "match": answer.strip() == saved_value and not (record_trace or blocked),
+                }
         evidence = {r["tool_call_id"] for r in history if r["message_type"] == "tool_result"
                     and r["content"].get("tool_id") in READS and r["content"]["result"].get("status") == "ok"}
         for report in reports:
@@ -666,9 +717,21 @@ async def trial(model, url, mode, named, transport, *, plain=False, example=Fals
             program_seed_result = next((r["content"]["result"].get("status", "error") for r in history
                                         if r["message_type"] == "tool_result" and r.get("tool_call_id") == program_id
                                         and r["content"].get("tool_name") == CAPABILITY_NAME), "no_receipt")
-        event_receipts = [r["content"]["result"] for r in history if r["message_type"] == "tool_result"
-                          and r["content"].get("tool_id") == "agency.execution.events"
-                          and r["content"]["result"].get("status") == "ok"]
+        # Populated pages can contain only unrelated status events. Match their
+        # actual request so a filtered page cannot stand in for the whole log.
+        event_requests = {r["tool_call_id"]: r["content"]["arguments"] for r in history
+                          if r["message_type"] == "tool_call" and r["content"].get("tool_id") == "agency.execution.events"}
+        event_receipts = []
+        for r in history:
+            if (r["message_type"] != "tool_result" or r["content"].get("tool_id") != "agency.execution.events"
+                    or r["content"]["result"].get("status") != "ok"):
+                continue
+            page = r["content"]["result"]
+            if page["items"]:
+                args = event_requests[r["tool_call_id"]]
+                filters = {k: v for k, v in args.items() if k not in ("execution_id", "limit")}
+                page = {"execution_id": args["execution_id"], "filters": filters, **page}
+            event_receipts.append(page)
         events_seen, complete = event_coverage(event_receipts, rows, field)
         detail_ids = [r["content"]["result"]["execution"]["id"] for r in history
                       if r["message_type"] == "tool_result" and r["content"].get("tool_id") == "agency.execution.get"
@@ -704,7 +767,7 @@ async def trial(model, url, mode, named, transport, *, plain=False, example=Fals
                               replay_sha256=hashlib.sha256(saved_code.encode()).hexdigest() if saved_code else None,
                               lesson_variant="workflow" if lesson is True else lesson or None,
                               workflow_name_matches=matches, omitted=omit,
-                              expected=expected if step == 1 else None)), flush=True)
+                              expected=expected if step == 1 else None, **prior_score)), flush=True)
 
     with (patch.object(RecordCheck, "verify", observe_check),
           patch.object(turn_progress, "check_equation", observe_equation),
@@ -780,6 +843,8 @@ if __name__ == "__main__":
     source.add_argument("--prior-turn", type=Path, help="Replay JSON model outputs for turn one, then use live inference")
     parser.add_argument("--follow-up", action="append", help="Add a measured turn in this chat. Repeat for corrections.")
     parser.add_argument("--append-run", help="Insert a new completed run between the first answer and the follow-up.")
+    parser.add_argument("--expect-prior", nargs=3, metavar=("RUN", "ROW", "FIELD"),
+                        help="Grade exact recall with no new record reads. ROW is run or an event sequence.")
     args = parser.parse_args()
     recording = args.wav.read_bytes() if args.wav else None
     replay = None
@@ -803,6 +868,7 @@ if __name__ == "__main__":
                           plain=args.plain, example=args.example, case=args.case, control=args.control,
                           question_text=args.question, recording=recording, follow_up=args.follow_up,
                           prior_turn=json.loads(args.prior_turn.read_text("utf-8-sig")) if args.prior_turn else None,
+                          expect_prior=args.expect_prior,
                           seed_repair=args.seed_repair, repair_hint=args.repair_hint, seed_catalog=args.seed_catalog,
                           read_guide=args.read_guide, seed_program=args.seed_program, rerank=args.rerank,
                           replay_program=replay, workflow_description=args.workflow_description, append_run=args.append_run,

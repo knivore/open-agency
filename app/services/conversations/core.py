@@ -97,7 +97,7 @@ from app.services.improvement_rules import hide_passive, read_hint, skill_hint
 from app.services.main_agent_graph import AgentPlan, active_plan, revision as graph_revision
 from app.services.conversations.voice_submission import (
     VOICE_FOLLOWUP_PREFIX, VOICE_INPUT_PREFIX, VOICE_REPLY_PREFIX, VOICE_STOP_FOLLOWUP, VoiceSubmission,
-    queue_voice_dispatch,
+    queue_voice_dispatch, same_spoken_followup,
 )
 from app.runtime.governance.recorder import record_context_health_snapshot, record_token_usage_snapshot
 from app.runtime.governance.token_usage import normalize_token_usage
@@ -981,6 +981,8 @@ class ConversationService:
 
         await require_stop_origin(self.context, conversation_id, origin_message_id)
         request = ConversationMessage.model_validate({**message, "conversation_id": conversation_id})
+        if recheck and request.metadata.get(VOICE_STOP_FOLLOWUP):
+            request.metadata["voice_followup_check"] = True
         receipt_id = None
         if voice_submission is not None:
             request, inserted = await self.context.conversation_message_repo.create_once(
@@ -1001,32 +1003,40 @@ class ConversationService:
     ) -> dict[str, Any]:
         from app.services.conversation_turn_control import stop_turn
 
+        followup = request.metadata.get(VOICE_STOP_FOLLOWUP)
         receipt = await self.context.conversation_message_repo.get(receipt_id) if receipt_id else None
         if receipt is None:
             result = await stop_turn(
                 self.context, conversation_id=request.conversation_id, origin_message_id=origin_message_id,
+                voice_stop_request_id=request.id if followup else None,
             )
+            # Stop and close reviews before any second listen. Bind the decision
+            # to the same create-once receipt, including a retry without audio.
+            metadata = {
+                "turn_id": f"turn:{request.id}", "stopped_turn_id": result["turn_id"],
+                "stopped_workflow_execution_ids": result["workflow_execution_ids"],
+            }
+            text = "Stop requested. Completed actions are retained."
+            if followup and not result["voice_followup_allowed"]:
+                metadata["voice_followup_superseded"] = True
+                text = "That request was already stopped. Please give the new instruction separately."
+            elif followup and request.metadata.get("voice_followup_check"):
+                alternate = await recheck() if recheck else None
+                if not alternate or not same_spoken_followup(followup, alternate):
+                    if (alternate and not await self._workflow_launch_hint(followup, spoken=True)
+                            and await self._reviewed_voice_hint(followup, alternate)):
+                        metadata["voice_workflow_recheck"] = alternate
+                    else:
+                        metadata["voice_followup_unclear"] = True
+                        text += " I couldn't confirm the next instruction. Please repeat it."
             receipt = await self._append_assistant_text_message(
-                conversation_id=request.conversation_id,
-                text="Stop requested. Completed actions are retained.",
-                metadata={
-                    "turn_id": f"turn:{request.id}", "stopped_turn_id": result["turn_id"],
-                    "stopped_workflow_execution_ids": result["workflow_execution_ids"],
-                },
-                message_id=receipt_id,
+                conversation_id=request.conversation_id, text=text, metadata=metadata, message_id=receipt_id,
             )
         stopped_turn_id = receipt.metadata["stopped_turn_id"]
-        if followup := request.metadata.get(VOICE_STOP_FOLLOWUP):
-            # Reuse the child origin on a retry. Dispatch only after the original
-            # turn has been stopped and its pending reviews have been closed.
+        if (followup and not receipt.metadata.get("voice_followup_unclear")
+                and not receipt.metadata.get("voice_followup_superseded")):
             followup_id = VOICE_FOLLOWUP_PREFIX + request.id.removeprefix(VOICE_INPUT_PREFIX)
-            # Stop and close old reviews before any extra recognition. The
-            # accepted words stay intact even if the optional recheck fails.
-            alternate = None
-            if recheck and self._spoken_launch(followup) and not await self._workflow_launch_hint(followup, spoken=True):
-                alternate = await recheck()
-                if alternate and not self._corroborated_title(followup, alternate):
-                    alternate = None
+            alternate = receipt.metadata.get("voice_workflow_recheck")
             followup_message = ConversationMessage(
                 id=followup_id, conversation_id=request.conversation_id, role=ConversationRole.USER,
                 message_type=ConversationMessageType.USER_TEXT, plain_text=followup, content={"text": followup},
@@ -10062,6 +10072,7 @@ class ConversationService:
                 meter = None
                 empty_reply_retry = False
                 retry_without_thinking = False
+                missing_target = False
                 for round_index in range(ceiling + 1):
                     await require_turn_running(self.context, conversation_id, CURRENT_CONVERSATION_TURN_ID.get())
                     tool_payload = [] if declined else programs.equip(tool_payload)
@@ -10126,18 +10137,22 @@ class ConversationService:
                         budget_stop = budget_stop or "repeated_failure"
                     if catalog.searches >= 3 and catalog.stale_rounds >= 2:
                         budget_stop = budget_stop or "no_new_evidence"
-                    # An unresolved exact match needs user input. Preserve the receipt for the reply.
-                    if budget_stop or (narrow_read and programs.access) or programs.needs_workflow_choice:
+                    # A rejected selection with no prior execution leaves nothing to summarize.
+                    if missing_target and not actual_tool_ids:
+                        return await finish({
+                            "text": "I didn't read any records. Which record name or ID should I check?",
+                            "metadata": {"clarification_required": True},
+                        })
+                    needs_choice = missing_target or programs.needs_workflow_choice
+                    if budget_stop or (narrow_read and programs.access) or needs_choice:
                         tool_round_limit = round_index
                     final_answer_round = round_index == tool_round_limit
                     decision = None
                     decision_role = None
                     evidence = None
-                    if pending_check and final_answer_round and pending_check.draft:
-                        return await finish({"text": pending_check.draft})
                     record_check = None
                     if (progress and not pending_scope and not pending_check and not followup_id and not client_context
-                            and not terminal_command_schema and not has_streamed_text and not programs.needs_workflow_choice
+                            and not terminal_command_schema and not has_streamed_text and not needs_choice
                             and hasattr(client, "agenerate_structured") and 0 < len(request_query) <= 2048
                             and (record_sources := programs.comparison_sources(actual_tool_ids))):
                         # Definition content isn't in the numeric projection. Only use
@@ -10154,6 +10169,8 @@ class ConversationService:
                         messages.append(ModelMessage(
                             role="system",
                             content=(
+                                "Ask one short question to identify the record. A skipped lookup gives no result."
+                                if needs_choice else
                                 "Answer the latest user request using relevant evidence. If an essential input is "
                                 "unclear, ask one short follow-up question. Catalog searches describe options, not "
                                 "completed actions. State what is incomplete. Do not call tools or claim unverified success."
@@ -10163,6 +10180,8 @@ class ConversationService:
                         if isinstance(pending_check, RecordCheck) and not await programs.comparison_still_allowed():
                             return await finish({"text": "I can no longer verify access to the requested records.",
                                                  "metadata": {"evidence_check": "unavailable"}})
+                        if final_answer_round and pending_check.draft:
+                            return await finish({"text": pending_check.resolve(None)[1]})
                         decision, pending_check = pending_check, None
                         original_messages, original_tools = messages, tool_payload
                         messages, tool_payload = decision.messages(), []
@@ -10375,7 +10394,7 @@ class ConversationService:
                     summary_kind = None
                     if (final_answer_round and not decision and not terminal_command_recovery
                             and hasattr(client, "agenerate_structured")):
-                        if programs.has_result or programs.needs_workflow_choice:
+                        if programs.has_result or needs_choice:
                             summary_kind = "program_summary"
                         elif clarification and actual_tool_ids and model_profile.provider == "ollama":
                             summary_kind = "tool_summary"
@@ -10409,7 +10428,7 @@ class ConversationService:
                             if not isinstance(decision, EvidenceCheck):
                                 raise
                             await require_turn_running(self.context, conversation_id, CURRENT_CONVERSATION_TURN_ID.get())
-                            return await finish({"text": decision.draft or "I couldn't verify the result from the records.",
+                            return await finish({"text": decision.resolve(None)[1],
                                                  "metadata": {"evidence_check": "unavailable"}})
                         if summary_kind:
                             response.content = programs.answer_text(response)
@@ -10450,6 +10469,10 @@ class ConversationService:
                                         and (reads := programs.narrower_reads(decision.calls))):
                                     pending_scope = narrow_read = NarrowRead([], reads)
                                 tool_surface.lookup_only = True
+                                # A declined read may still be a catalog question.
+                                missing_target = (isinstance(decision, RecordScope)
+                                                  and isinstance(response.content, dict)
+                                                  and response.content.get("scope") not in (None, "none"))
                                 tool_payload = tool_surface.payload()
                             # The scope reply can only veto the exact pending proposal. It
                             # cannot supply an operation, modify arguments or bypass review.
@@ -10703,8 +10726,10 @@ class ConversationService:
                                 "text": "I couldn’t find that detail in the saved information I can access. Can you share it or point me to its source?",
                                 "metadata": {"tool_budget_exhausted": True, "memory_lookup_empty": True},
                             })
-                        if programs.needs_workflow_choice:
-                            return await finish({"text": "Which workflow ID should I use?"})
+                        if needs_choice:
+                            question = ("Which record name or ID should I check?" if missing_target
+                                        else "Which workflow ID should I use?")
+                            return await finish({"text": question, "metadata": {"clarification_required": True}})
                         if narrow_read and programs.access and not budget_stop:
                             return await finish({"text": "I couldn't verify a final answer from the selected records."})
                         # Capability searches can fill the context without ever
@@ -10729,10 +10754,15 @@ class ConversationService:
                             # The request may need fresh data even though the target
                             # check failed. A catalog entry cannot answer that question.
                             proposal_error = ValueError(
-                                "No records were read. Target unclear. Prior results cannot confirm current state.")
+                                "No records were read. Target and current state unclear.")
                         reviewable = (not tool_surface.lookup_only and tool_surface.capabilities
                                       and hasattr(client, "agenerate_structured"))
+                        repaired = None
                         if reviewable and not decision:
+                            repaired = tool_surface.repair_read(response.tool_calls)
+                            if repaired:
+                                # Review and dispatch the same validated target, even on the first call.
+                                response.tool_calls = [replace(response.tool_calls[0], arguments=repaired)]
                             proposal_error = tool_surface.proposal_error(response.tool_calls)
                         if reviewable and proposal_error is None:
                             record_batch = programs.proposes_records(response.tool_calls)
@@ -10757,7 +10787,7 @@ class ConversationService:
                                     continue
                                 if not actual_tool_ids and tool_surface.needs_scope_check(
                                     response.tool_calls,
-                                    discovered=bool(catalog.searches or named_entries or tool_surface.read_hint),
+                                    discovered=bool(repaired or catalog.searches or named_entries or tool_surface.read_hint),
                                 ):
                                     pending_scope = CatalogScope.after_discovery(
                                         response.tool_calls, tool_surface, clarified=clarification is not None)
@@ -10839,9 +10869,10 @@ class ConversationService:
                                     if isinstance(target, str) and tool_matches_call_name(workflow_launch_tool, target):
                                         workflow_launch_validation_failed = True
                                         rejected_tool_id = workflow_launch_tool.id
-                                invalid_result = {"status": "error", "error": exc.message if isinstance(exc,
-                                                                                                        ToolInputValidationError) else str(
-                                    exc), "approval_created": False}
+                                invalid_result = {
+                                    "status": "error", "executed": False, "approval_created": False,
+                                    "error": exc.message if isinstance(exc, ToolInputValidationError) else str(exc),
+                                }
                                 await self._append_tool_result_message(
                                     conversation_id=conversation_id, tool_name=tool_call.name,
                                     tool_id=rejected_tool_id, tool_call_id=call_id, result=invalid_result,
@@ -11653,13 +11684,18 @@ class ConversationService:
                         # Keep partial text and its provenance without replaying a
                         # tool turn. Only the provider can confirm a length stop.
                         metadata = {"token_streamed": has_streamed_text}
-                        if programs.needs_workflow_choice:
+                        if needs_choice:
                             metadata["clarification_required"] = True
                         if decision_role == "confirm_candidate":
                             # The inferred name was copied from this exact earlier message.
                             metadata["clarification_source_id"] = history[-3].id
                         if response.output_truncated:
-                            metadata["output_truncated"] = True
+                            # A cut-off internal check is discarded. Its length stop
+                            # belongs to the check, not the complete reply kept above.
+                            if isinstance(decision, (EvidenceCheck, ClarificationCheck)):
+                                metadata[report_options["schema_name"]] = "truncated"
+                            else:
+                                metadata["output_truncated"] = True
                         return await finish({"text": content.strip(), "metadata": metadata})
             except Exception as exc:
                 if isinstance(exc, ModelFallbackExhaustedError):
@@ -12953,6 +12989,10 @@ class ConversationService:
             accessible = (await can_read_execution(self.context, owned_execution, owner_user_id)
                           if tool.id in read_only_ids else owned_execution is not None and owned_execution.created_by == owner_user_id)
             if not accessible:
+                if tool.id in read_only_ids:
+                    # Neither a missing nor a hidden run proves anything about other records.
+                    return {"result": {"status": "error", "scope": "access-filtered",
+                                       "execution_id": execution_id, "error": "No visible run matched this ID."}}
                 return {"result": {"status": "error", "error": f"Execution '{execution_id}' was not found."}}
             if tool.id == SYSTEM_EXECUTION_GET_TOOL_ID:
                 detail = await service.get_execution(execution_id, viewer_id=owner_user_id,
@@ -12966,17 +13006,19 @@ class ConversationService:
                                                      maximum=1_000_000),
                     event_types=event_types if isinstance(event_types, list) else None,
                 )
-                agent_id = arguments.get("agent_id") if isinstance(arguments.get("agent_id"), str) else None
-                task_id = arguments.get("task_id") if isinstance(arguments.get("task_id"), str) else None
                 limit = self._bounded_int(arguments.get("limit"), default=200, minimum=1, maximum=1000)
                 items = result.get("items") if isinstance(result.get("items"), list) else []
-                if agent_id:
-                    items = [item for item in items if isinstance(item, dict) and item.get("agent_id") == agent_id]
-                if task_id:
-                    items = [item for item in items if isinstance(item, dict) and item.get("task_id") == task_id]
+                for key in ("agent_id", "task_id"):
+                    value = arguments.get(key)
+                    if isinstance(value, str) and value:
+                        result["filters"][key] = value
+                        items = [item for item in items if isinstance(item, dict) and item.get(key) == value]
                 # The cursor follows the filtered page, even if the model sees
                 # just a summary of its failures. Payload size is independent.
                 page = {"has_more": len(items) > limit}
+                if not items:
+                    # Empty pages have no row carrying the ID or any measured value.
+                    page.update(execution_id=execution_id, payload_values="unknown")
                 if page["has_more"]:
                     page["next_after_sequence"] = items[limit - 1]["sequence"]
                 result["items"] = items[:limit]

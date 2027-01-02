@@ -37,6 +37,27 @@ class ExecutionReadAccessTests(unittest.IsolatedAsyncioTestCase):
         await self.context.user_repo.update("admin", {"status": "disabled"})
         self.assertFalse(await can_read_execution(self.context, self.run, "admin"))
 
+    async def test_exact_read_reports_only_the_requested_id_and_its_visibility(self):
+        service = ConversationService(self.context)
+        store = self.context.execution_store
+        key = "case-7B.2"
+        for tool_id in (SYSTEM_EXECUTION_GET_TOOL_ID, SYSTEM_EXECUTION_EVENTS_TOOL_ID, "agency.execution.artifacts"):
+            with self.subTest(tool=tool_id):
+                requested = f"{key}-{tool_id.rsplit('.', 1)[-1]}"
+
+                async def lookup():
+                    result = await service._execute_conversation_execution_tool(
+                        tool=SimpleNamespace(id=tool_id), arguments={"execution_id": requested},
+                        owner_user_id="foreign", named_only=True)
+                    return result["result"]
+
+                missing = await lookup()
+                await store.save_execution(self.run.model_copy(update={"id": requested}))
+                hidden = await lookup()
+                self.assertEqual(hidden, missing)
+                self.assertEqual(hidden, {"status": "error", "scope": "access-filtered",
+                                          "execution_id": requested, "error": "No visible run matched this ID."})
+
     async def test_chat_read_succeeds_without_expanding_mutation_or_foreign_access(self):
         service = ConversationService(self.context)
         read = await service._execute_conversation_execution_tool(tool=SimpleNamespace(id=SYSTEM_EXECUTION_GET_TOOL_ID),
@@ -379,6 +400,34 @@ class ExecutionReadAccessTests(unittest.IsolatedAsyncioTestCase):
             "items": [{"id": "now", "status": "running", "stale_classification": timing, "worker_id": None}]})
         self.assertEqual(receipt["visible_runs"][0]["stale_classification"], timing)
         self.assertNotIn("worker_id", receipt["visible_runs"][0])
+
+    async def test_empty_event_read_preserves_scope_without_implying_zero_measurements(self):
+        service = ConversationService(self.context)
+
+        async def read(**filters):
+            result = await service._execute_conversation_execution_tool(
+                tool=SimpleNamespace(id=SYSTEM_EXECUTION_EVENTS_TOOL_ID), owner_user_id="owner",
+                arguments={"execution_id": self.run.id, **filters})
+            return bounded_execution_evidence("list_execution_events", result["result"])
+
+        empty = await read()
+        self.assertEqual(empty["items"], [])
+        self.assertEqual(empty.get("execution_id"), self.run.id)
+        self.assertEqual(empty.get("payload_values"), "unknown")
+        await self.context.execution_store.save_event(ExecutionEvent(
+            execution_id=self.run.id, workflow_id=self.workflow.id, agent_id="desk", task_id="count",
+            sequence=1, event_type=ExecutionEventType.AGENT_STEP_COMPLETED, payload={"quantity": 0}))
+        for filters in ({"task_id": "other"}, {"agent_id": "other"}, {"after_sequence": 1}):
+            scoped = await read(**filters)
+            self.assertEqual(scoped["items"], [])
+            self.assertEqual(scoped["execution_id"], self.run.id)
+            self.assertEqual(scoped["payload_values"], "unknown")
+            self.assertLessEqual(filters.items(), scoped["filters"].items())
+        measured = await read(agent_id="desk", task_id="count")
+        self.assertEqual(measured["items"][0]["payload"]["quantity"], 0)
+        self.assertNotIn("payload_values", measured)
+        self.assertEqual(measured["filters"]["agent_id"], "desk")
+        self.assertEqual(measured["filters"]["task_id"], "count")
 
     async def test_event_excerpt_distinguishes_shortened_fields_from_another_page(self):
         service = ConversationService(self.context)

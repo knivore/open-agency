@@ -120,10 +120,7 @@ def align_overlap_silence(recording: bytes) -> bytes:
 
 def remove_playback_echo(recording: bytes, playback: tuple[int, bytes], *, dictation_retry: bool = False) -> bytes:
     """Filter a copy of a live mono PCM WAV only when playback delay and level agree."""
-    # Changing longer speech before screening can obscure who was addressed.
-    # Keep the original for screening. Explicit retries must verify that
-    # interrupting speech was addressed to this assistant.
-    if (len(recording) > 44 + _BRIEF_SECONDS * _RATE * 2) != dictation_retry:
+    if dictation_retry and len(recording) <= 44 + _BRIEF_SECONDS * _RATE * 2:
         return recording
     if not _live_pcm(recording):
         return recording
@@ -133,17 +130,34 @@ def remove_playback_echo(recording: bytes, playback: tuple[int, bytes], *, dicta
     if not _FILTER_SLOTS.acquire(blocking=False):
         return recording
     try:
-        return _subtract(recording, raw, rate)
+        return _subtract(recording, raw, rate, dictation_retry=dictation_retry)
     finally:
         _FILTER_SLOTS.release()
 
 
-def _subtract(recording: bytes, raw: bytes, rate: int) -> bytes:
+def _subtract(recording: bytes, raw: bytes, rate: int, *, dictation_retry: bool) -> bytes:
     import numpy as np
 
     source = np.frombuffer(raw, dtype="<i2", count=len(raw) // 2)
-    ref = np.interp(np.arange(0, len(source), rate / _RATE), np.arange(len(source)), source)
     mic = np.frombuffer(recording, dtype="<i2", offset=44).astype(np.float64)
+    screening_long = not dictation_retry and len(mic) > _BRIEF_SECONDS * _RATE
+    if rate == _RATE:
+        ref = source.astype(np.float64)
+    elif screening_long:
+        # Match the capture rate with the local speech stack's band-limited
+        # resampler. Only the reference changes, never the microphone timing.
+        try:
+            from av import AudioFrame, AudioResampler
+
+            frame = AudioFrame.from_ndarray(source.reshape(1, -1), format="s16", layout="mono")
+            frame.sample_rate = rate
+            convert = AudioResampler(format="s16", layout="mono", rate=_RATE)
+            chunks = convert.resample(frame) + convert.resample(None)
+            ref = np.concatenate([chunk.to_ndarray()[0] for chunk in chunks]).astype(np.float64)
+        except (ImportError, OSError, ValueError):
+            return recording
+    else:
+        ref = np.interp(np.arange(0, len(source), rate / _RATE), np.arange(len(source)), source)
     # Phase-weighted cross-correlation estimates the offset even when a
     # louder foreground voice masks some of the reply (GCC-PHAT).
     n = 1 << (len(ref) + len(mic) - 1).bit_length()
@@ -164,16 +178,24 @@ def _subtract(recording: bytes, raw: bytes, rate: int) -> bytes:
     y = mic[start:start + size].reshape(-1, frame)
     power = (x * x).sum(axis=1)
     dot = (x * y).sum(axis=1)
-    matches = (power > frame * 300**2) & (dot**2 > 0.75**2 * power * (y * y).sum(axis=1))
+    # A brief coincidence is insufficient to change a longer first pass.
+    correlation = 0.99 if screening_long else 0.75
+    matches = (power > frame * 300**2) & (dot**2 > correlation**2 * power * (y * y).sum(axis=1))
     gains = dot[matches] / power[matches]
     if len(gains) < 6:
         return recording
     gain = np.median(gains)
-    if not 0.005 < abs(gain) < 1 or (np.abs(gains - gain) < 0.25 * abs(gain)).sum() < 6:
+    tolerance = 0.1 if screening_long else 0.25
+    stable = np.abs(gains - gain) < tolerance * abs(gain)
+    if not 0.005 < abs(gain) < 1 or stable.sum() < 6:
         return recording
+    if screening_long:
+        positions = np.flatnonzero(matches)[stable]
+        if stable.mean() < 0.9 or (positions[-1] - positions[0]) * frame < len(mic) // 2:
+            return recording
     mic[start:end] -= gain * ref[start + lag:end + lag]
     header = bytearray(recording[:44])
-    if len(mic) > _BRIEF_SECONDS * _RATE:
+    if dictation_retry:
         # Give the dictation retry a distinct acoustic alignment at 90% speed.
         mic = np.interp(np.arange(0, (len(mic) - 1) * 10, 9) / 10, np.arange(len(mic)), mic)
         struct.pack_into("<I", header, 4, 36 + 2 * len(mic))

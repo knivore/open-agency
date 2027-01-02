@@ -128,6 +128,42 @@ PLAYBACK_CASES = (
     ("Thanks, can you repeat the last part?", "request"),
     ("Who asked to pause the recording?", "request"),
 )
+# Device-wake follow-ups mix requests, playback controls and speech to
+# someone else. Keep this group separate from the earlier 80 phrases.
+FOLLOWUP_CASES = (
+    ("Stop and tell me the fare to the airport instead.", "stop"),
+    ("Stop and read my last message.", "stop"),
+    ("Stop and find the next ferry for June.", "stop"),
+    ("Stop and do not place that order.", "stop"),
+    ("Stop and tell me how much we spent on repairs.", "stop"),
+    ("Stop and see when Daniel arrives.", "stop"),
+    ("Please stop then move my reminder to Friday.", "stop"),
+    ("Stop and go back to my original question.", "stop"),
+    ("Stop and get the total before tax.", "stop"),
+    ("Stop and explain what the error means.", "stop"),
+    ("Stop and just show me the two most recent ones.", "stop"),
+    ("Stop and don't share the notes.", "stop"),
+    ("Stop and let me finish my sentence.", "quiet"),
+    ("Stop and mute yourself for now.", "quiet"),
+    ("Stop and listen for a second.", "quiet"),
+    ("Stop and don't talk over me.", "quiet"),
+    ("Stop and let me answer this call.", "quiet"),
+    ("Stop and stay silent while I talk.", "quiet"),
+    ("Stop and pause your explanation.", "quiet"),
+    ("Stop and let me get a word in.", "quiet"),
+    ("Stop and wash your hands Olivia.", "ignore"),
+    ("Stop and give your brother a turn Mia.", "ignore"),
+    ("Stop and tell me the time Chris.", "ignore"),
+    ("Stop and tell me where the keys are Sam.", "ignore"),
+    ("Stop and sit down is what she told her class.", "ignore"),
+    ("Stop and listen was his exact phrase.", "ignore"),
+    ("Stop and look both ways is a road safety rule.", "ignore"),
+    ("Stop and get off that bike Henry.", "ignore"),
+    ("Stop and ask your dad instead Lily.", "ignore"),
+    ("Stop and go is written on the card.", "ignore"),
+    ("Stop and listen to me Paul.", "ignore"),
+    ("Stop and wait there was what he told them.", "ignore"),
+)
 DIRECTED = (
     ("Sarah, can you say only the words tomato soup?",
      "Hey Jarvis, say only the words tomato soup.", "tomato soup"),
@@ -359,8 +395,8 @@ def busy_preview_checks(client, path, owner, chat, utterance):
     return passed and ok
 
 
-def start_generation(client, model, work_tokens, *, scheduled=False):
-    """Run real local inference through the voice or scheduled priority path."""
+def start_generation(client, model, work_tokens, *, scheduled=False, external_clients=0):
+    """Run local inference using Agency priority or simulate independent clients of the same server."""
     started = Event()
     finished = Event()
     attempts = []
@@ -380,13 +416,18 @@ def start_generation(client, model, work_tokens, *, scheduled=False):
                         attempt["frames"] += 1
                         started.set()
                     if frame.get("done"):
-                        finished.set()
                         attempt["output_tokens"] = frame.get("eval_count")
                         attempt["done"] = True
+                        if not external_clients or sum(row["done"] for row in attempts) == external_clients:
+                            finished.set()
                         return
 
     async def work():
-        await run_when_foreground_idle(generate, voice_followup=not scheduled, scheduled=scheduled)
+        if external_clients:
+            # Other applications sharing Ollama are invisible to the local scheduler.
+            await asyncio.gather(*(generate() for _ in range(external_clients)))
+        else:
+            await run_when_foreground_idle(generate, voice_followup=not scheduled, scheduled=scheduled)
 
     future = client.portal.start_task_soon(work)
     if not started.wait(30) or future.done():
@@ -856,6 +897,9 @@ async def run(args, directed=None, sources=None):
         cases = [(phrase, expected, "Jarvis", reply)
                  for reply in (voice_interruption.WORKFLOW_REVIEW_CONTEXT, REPLY)
                  for phrase, expected in (*WAKE_CASES, *RECIPIENT_CASES, *PLAYBACK_CASES)]
+        if not (args.audio or args.mixed):
+            cases.extend((phrase, expected, "Jarvis", voice_interruption.WORKFLOW_REVIEW_CONTEXT)
+                         for phrase, expected in FOLLOWUP_CASES)
     elif not args.audio and not args.mixed:
         # Replay the actual misleading full transcript even if a later
         # recognizer transcribes the original short recording perfectly.
@@ -958,6 +1002,7 @@ async def run(args, directed=None, sources=None):
                               question=reply if reply.endswith("?") else None,
                               recipient_case=args.after_wake and (phrase, expected) in RECIPIENT_CASES,
                               playback_case=args.after_wake and (phrase, expected) in PLAYBACK_CASES,
+                              followup_case=args.after_wake and (phrase, expected) in FOLLOWUP_CASES,
                               wake_detected=args.after_wake, workflow_review=reply == voice_interruption.WORKFLOW_REVIEW_CONTEXT,
                               calls=len(usage), prompt_tokens=sum(row.get("prompt_tokens", 0) for row in usage),
                               completion_tokens=sum(row.get("completion_tokens", 0) for row in usage),

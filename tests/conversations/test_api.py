@@ -801,6 +801,18 @@ class ConversationsApiTests(unittest.TestCase):
                 self.assertEqual(preview(), {"decision": decision})
 
     def test_desktop_recovered_correction_requires_the_same_target(self):
+        self._check_desktop_correction(recovered=True)
+
+    def test_desktop_first_listen_retains_the_screened_correction_for_the_same_target(self):
+        self._check_desktop_correction(recovered=False)
+
+    def test_desktop_weak_correction_still_needs_a_second_listen_after_stop(self):
+        self._check_desktop_correction(recovered=False, weak=True)
+
+    def test_desktop_strong_correction_uses_independent_recognizer_when_installed(self):
+        self._check_desktop_correction(recovered=False, independent=True)
+
+    def _check_desktop_correction(self, *, recovered: bool, weak: bool = False, independent: bool = False):
         from app.api.routes.conversations.live_voice import pcm_recording
 
         headers, _ = self._voice_client_headers()
@@ -812,12 +824,14 @@ class ConversationsApiTests(unittest.TestCase):
         self._run(self.context.conversation_message_repo.create(source))
         pcm = b"00" * 48000
         name = self._run(self.context.main_agent_profile_repo.get("main-agent-profile")).name
-        recovered = RecordingTranscript(f"Hey {name}, stop and read the other file.", "en", "fixture",
-                                        recovered_address=True)
+        heard = RecordingTranscript(f"Hey {name}, stop and read the other file.", "en", "fixture",
+                                    avg_logprob=-0.8 if weak else -0.2, recovered_address=recovered)
         with (patch("app.api.routes.conversations.core.local_transcript_preview_available", return_value=True),
-              patch("app.api.routes.conversations.core.recognize_overlap", return_value=recovered),
+              patch("app.api.routes.conversations.core.recognize_overlap", return_value=heard),
               patch("app.api.routes.conversations.core.transcribe_recording") as decode,
               patch("app.services.conversations.voice_interruption.overlap_decision", return_value="stop"),
+              patch("app.services.conversations.voice_interruption.independent_transcription_available",
+                    return_value=independent),
               patch("app.services.conversations.core.ConversationService.post_voice_stop",
                     return_value={"stopped_turn_id": "turn:original"}) as stop):
             result = self.client.post("/conversations/voice/preview", content=pcm,
@@ -835,6 +849,7 @@ class ConversationsApiTests(unittest.TestCase):
             stop.assert_not_called()
             self.assertEqual(upload("original").json()["stopped_turn_id"], "turn:original")
             stop.assert_awaited_once()
+            self.assertEqual(callable(stop.await_args.kwargs["recheck"]), weak or independent)
             decode.assert_not_called()
 
     def test_device_wake_hint_alone_cannot_admit_ambient_audio(self):
@@ -875,20 +890,62 @@ class ConversationsApiTests(unittest.TestCase):
                 ("Please pause the explanation.", "Please pause the explanation.", "quiet", "quiet"),
                 ("She asked me to pause.", "She asked me to pause.", "ignore", "ignore"),
                 ("Stop signs are red.", "Stop signs are red.", "ignore", "ignore"),
-                ("Stop and listen to me, Mark.", "Stop and listen to me, Mark.", "ignore", "ignore"),
+                ("Stop and listen to me, Mark.", "listen to me, Mark.", "ignore", "ignore"),
             ):
                 for wake in (False, True):
                     with self.subTest(phrase=phrase, wake=wake):
                         judge.reset_mock()
-                        extract_listener = wake and phrase == "Stop. Nina, put it back."
+                        linked = phrase.startswith(("Stop and ", "Stop, then "))
+                        extract_listener = wake and (linked or phrase == "Stop. Nina, put it back.")
                         content = {"addressee": "", "intent": intent} if extract_listener else intent
                         judge.return_value = ModelResponse(content=content, provider="ollama", model="fixture")
                         self.assertEqual(self._run(classify_overlap(
                             client, text=phrase, name="Jarvis", reply="", wake_detected=wake)), expected)
                         judge.assert_awaited_once()
                         self.assertNotIn("tools", judge.await_args.kwargs)
-                        self.assertEqual(json.loads(judge.await_args.args[0][-1].content)["heard"], heard)
+                        expected_text = phrase if linked and not wake else heard
+                        self.assertEqual(json.loads(judge.await_args.args[0][-1].content)["heard"], expected_text)
                         self.assertEqual(judge.await_args.kwargs["schema"]["type"], "object" if extract_listener else "string")
+
+    def test_spoken_name_cannot_turn_a_pause_or_aside_into_a_cancellation(self):
+        from app.llm.ollama import OllamaModelClient
+        from app.services.conversations.voice_interruption import WORKFLOW_REVIEW_CONTEXT, classify_overlap
+
+        profile = ModelProfileDefinition(name="Local", provider="ollama", model="fixture",
+                                         base_url="http://localhost:11434")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+
+        def decide(phrase, wake=False):
+            return self._run(classify_overlap(client, text=phrase, name="Blue Jay",
+                                              reply=WORKFLOW_REVIEW_CONTEXT, wake_detected=wake))
+
+        with (patch.object(client, "resident_voice_runner", return_value=client) as resident,
+              patch.object(OllamaModelClient, "agenerate_structured") as judge):
+            self.assertEqual(decide("Hey Blue Jay, stop."), "stop")
+            resident.assert_not_called()
+            for phrase, listener, intent, expected in (
+                ("Stop and give me time to talk.", "", "quiet", "quiet"),
+                ("Stop and ask Dana instead.", "Blue Jay", "request", "stop"),
+                ("Stop and put it down Eli.", "Eli", "request", "ignore"),
+            ):
+                judge.return_value = ModelResponse(content={"addressee": listener, "intent": intent},
+                                                   provider="ollama", model="fixture")
+                for prefix, wake in (("", True), ("Hey, Blue Jay! ", False), ("Blue Jay, ", True)):
+                    with self.subTest(phrase=phrase, prefix=prefix):
+                        judge.reset_mock()
+                        self.assertEqual(decide(prefix + phrase, wake), expected)
+                        judge.assert_awaited_once()
+                        self.assertNotIn("tools", judge.await_args.kwargs)
+                        self.assertEqual(json.loads(judge.await_args.args[0][-1].content)["heard"], phrase)
+                        if not prefix:
+                            device_call = judge.await_args
+                        else:
+                            self.assertEqual(judge.await_args, device_call)
+
+            resident.return_value = None
+            judge.reset_mock()
+            self.assertEqual(decide("Hey Blue Jay, stop and give me time to talk."), "ignore")
+            judge.assert_not_called()
 
     def test_device_wake_checks_listener_before_quiet_or_work(self):
         from app.llm.ollama import OllamaModelClient
@@ -900,6 +957,12 @@ class ConversationsApiTests(unittest.TestCase):
         with (patch.object(client, "resident_voice_runner", return_value=client),
               patch.object(OllamaModelClient, "agenerate_structured") as judge):
             for phrase, output, expected in (
+                ("Stop and give me a hand Kay.", {"addressee": "Kay", "intent": "request"}, "ignore"),
+                ("Stop and listen to Kay.", {"addressee": "", "intent": "request"}, "stop"),
+                ("Stop, then check my bookings.", {"addressee": "Blue Jay", "intent": "request"}, "stop"),
+                ("Stop and stay quiet.", {"addressee": "", "intent": "quiet"}, "quiet"),
+                ("Stop and wait for Kay.", {"intent": "request"}, "ignore"),
+                ("Stop and open it.", "request", "ignore"),
                 ("Pause, Kay.", {"addressee": "Kay", "intent": "quiet"}, "ignore"),
                 ("Stop. Read this, Kay.", {"addressee": "Kay", "intent": "request"}, "ignore"),
                 ("When is Kay leaving?", {"addressee": "", "intent": "request"}, "request"),
@@ -916,7 +979,24 @@ class ConversationsApiTests(unittest.TestCase):
                         client, text=phrase, name="Blue Jay", reply="", wake_detected=True)), expected)
                     judge.assert_awaited_once()
                     self.assertNotIn("tools", judge.await_args.kwargs)
-                    self.assertEqual(judge.await_args.kwargs["schema"]["required"], ["addressee", "intent"])
+                    self.assertEqual(judge.await_args.kwargs["schema"].get("required"), ["addressee", "intent"])
+
+    def test_device_wake_preserves_the_listener_check_for_a_separate_address(self):
+        from app.llm.ollama import OllamaModelClient
+        from app.services.conversations.voice_interruption import classify_overlap
+
+        profile = ModelProfileDefinition(name="Local", provider="ollama", model="fixture",
+                                         base_url="http://localhost:11434")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+        response = ModelResponse(content={"addressee": "Jo", "intent": "request"}, provider="ollama", model="fixture")
+        with (patch.object(client, "resident_voice_runner", return_value=client),
+              patch.object(OllamaModelClient, "agenerate_structured", return_value=response) as judge):
+            for prefix in ("", "Stop and "):
+                self.assertEqual(self._run(classify_overlap(
+                    client, text=prefix + "please help me, Jo.", name="Blue Jay", reply="", wake_detected=True,
+                )), "ignore")
+            first, second = judge.await_args_list
+            self.assertEqual(first, second)
 
     def test_overlap_judge_sees_final_question_but_echo_checks_the_full_reply(self):
         from app.llm.ollama import OllamaModelClient
@@ -1024,6 +1104,40 @@ class ConversationsApiTests(unittest.TestCase):
                 client, text="Stop.", name="Jarvis", reply="", wake_detected=True,
             )), "stop")
             self.assertEqual(judge.await_count, 4)
+
+    def test_addressed_stop_can_wait_for_shared_inference_without_extending_ambient_checks(self):
+        from app.llm.ollama import OllamaModelClient
+        from app.services.conversations import voice_interruption as voice
+
+        profile = ModelProfileDefinition(id="local", name="Local", provider="ollama", model="fixture",
+                                         base_url="http://localhost:11434")
+        client = OllamaModelClient(profile, LLMEnvironmentConfig())
+
+        async def checks():
+            # A different process occupies the resident runner. No local
+            # background job or foreground turn is visible to this worker.
+            async def queued(*args, **kwargs):
+                await asyncio.sleep(2.2)
+                return ModelResponse(content={"addressee": "", "intent": "request"},
+                                     provider="ollama", model="fixture")
+
+            async def decide(text, *, wake=False, completed=False):
+                try:
+                    return await voice.classify_overlap(client, text=text, name="Jarvis", reply="Review pending.",
+                                                        wake_detected=wake, completed=completed)
+                except TimeoutError:
+                    return "timeout"
+
+            with (patch.object(client, "resident_voice_runner", return_value=client),
+                  patch.object(OllamaModelClient, "agenerate_structured", side_effect=queued) as judge):
+                words = "Stop and read the earlier one."
+                named = "Jarvis, " + words
+                results = await asyncio.gather(decide(named), decide("Hey " + named), decide(words, wake=True),
+                                               decide(words), decide(named, completed=True))
+                self.assertEqual(results, ["stop", "stop", "stop", "timeout", "timeout"])
+                self.assertEqual(judge.await_count, 5)
+
+        self._run(checks())
 
     def test_overlap_rejects_tool_calls_even_with_an_affirmative_decision(self):
         from app.llm.ollama import OllamaModelClient
@@ -1784,6 +1898,58 @@ class ConversationsApiTests(unittest.TestCase):
             self.assertIsNone(split_spoken_stop(phrase, wake_name="Jarvis"))
         self.assertIsNone(split_spoken_stop("RX2 stop.", wake_name="R.2"))
 
+    def test_confident_stop_correction_cannot_dispatch_when_local_recognizers_disagree(self):
+        self._check_disputed_correction([
+            ("Stop and send a thing until I confirm.", "Stop and send nothing until I confirm."),
+            ("Stop and use bay four.", "Stop and use bay five."),
+            ("Stop and check the invoice.", None),
+        ], score=-0.28, secondary=Path("independent"))
+
+    def test_weak_stop_correction_asks_for_clarification_before_a_disputed_action(self):
+        self._check_disputed_correction([
+            ("Stop and send the draft.", "Stop and do not send the draft."),
+            ("Stop. Don't archive the invoice.", "Stop. Archive the invoice."),
+            ("Stop. Call the courier.", "Stop. Sarah, call the courier."),
+            ("Stop and add 15 to the list.", "Stop and add 50 to the list."),
+        ], score=-0.49, secondary=None)
+
+    def _check_disputed_correction(self, cases, *, score, secondary):
+        headers, _ = self._voice_client_headers()
+        path = "/conversations/voice-clarify"
+        created = self.client.post("/conversations", json={"id": "voice-clarify"}, headers=headers)
+        self.assertEqual(created.status_code, 200, created.text)
+        for index, (first, second) in enumerate(cases):
+            with self.subTest(first=first):
+                origin = f"under-review-{index}"
+                _FakeModelClient.responses = [ModelResponse(
+                    content=None, provider="fake", model="fake-model",
+                    tool_calls=[ModelToolCall(id=origin, name="run_command", arguments=_READ_SCORES)],
+                )]
+                initial = self.client.post(path + "/messages", headers=headers, json={"message": {
+                    "id": origin, "role": "user", "message_type": "user_text", "plain_text": "Read the file.",
+                }})
+                review = initial.json()["approval_request"]["id"]
+                before = len(_FakeModelClient.seen_profile_ids)
+                data = {"stop_target": origin, "recording_id": str(uuid4())}
+                audio = {"audio": ("change.wav", b"test fixture", "audio/wav")}
+                other = RecordingTranscript(second, "en", "fixture", -0.35) if second else None
+                with (patch("app.services.recorded_speech._address_model_directory", return_value=secondary),
+                      patch("app.api.routes.conversations.core.transcribe_recording",
+                            return_value=RecordingTranscript(first, "en", "fixture", score)),
+                      patch("app.api.routes.conversations.core.recheck_address_audio", return_value=other) as checked):
+                    result = self.client.post(path + "/messages/audio", headers=headers, files=audio, data=data)
+                    replay = self.client.post(path + "/messages/audio", headers=headers, files=audio, data=data)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json(), replay.json())
+                checked.assert_called_once()
+                self.assertEqual(result.json()["stopped_turn_id"], f"turn:{origin}")
+                reply = result.json()["assistant_message"]
+                self.assertTrue(reply["metadata"]["voice_followup_unclear"])
+                self.assertEqual(len(_FakeModelClient.seen_profile_ids), before)
+                reviews = self.client.get(path + "/approval-requests", headers=headers).json()["items"]
+                self.assertEqual(next(r["status"] for r in reviews if r["id"] == review), "cancelled")
+                self.assertFalse(any(r["status"] == "pending" for r in reviews))
+
     def test_voice_input_stop_closes_only_the_target_review(self):
         headers, _ = self._voice_client_headers()
         path = "/conversations/device-voice-stop"
@@ -1831,8 +1997,9 @@ class ConversationsApiTests(unittest.TestCase):
         self.assertEqual({r["id"] for r in self.client.get(path + "/approval-requests", headers=headers).json()["items"]
                           if r["status"] == "pending"}, set(reviews))
         commit["overlap_message_id"] = prompt["id"]
-        with patch("app.api.routes.conversations.core.transcribe_recording",
-                   return_value=RecordingTranscript("Stop. Stop, please.", "en", "fixture")) as transcribe:
+        with (patch("app.api.routes.conversations.core.transcribe_recording",
+                    return_value=RecordingTranscript("Stop. Stop, please.", "en", "fixture", -0.7)) as transcribe,
+              patch("app.api.routes.conversations.core.recheck_address_audio") as recheck):
             with self.client.websocket_connect(path + "/voice/input", headers=headers) as socket:
                 self.assertEqual(socket.receive_json()["type"], "ready")
                 socket.send_bytes(b"\x02\x09")
@@ -1846,6 +2013,7 @@ class ConversationsApiTests(unittest.TestCase):
                 socket.send_json(commit)
                 self.assertEqual(socket.receive_json(), stopped)
         transcribe.assert_called_once()
+        recheck.assert_not_called()
         self.assertEqual(len(_FakeModelClient.seen_profile_ids), calls_before)
         self.assertEqual(self.client.get(speech_path, headers=headers).status_code, 409)
         late = self.client.post(f"/conversations/approval-requests/{reviews[0]}/approve", headers=headers,

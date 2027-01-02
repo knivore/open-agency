@@ -1,6 +1,6 @@
 ---
 name: execution-evidence
-description: Inspect workflow run history, event payload fields and events for each run. Compare execution records, diagnose failed runs, duplicate launches and check ownership or the captured revision.
+description: Inspect workflow events for each run and compare total counts. Check run history, event payload fields, failed runs, duplicate launches, ownership and captured revisions.
 metadata:
   read-hint: >-
     agency.workflow.list(name) -> id. agency.execution.list(workflow_id) -> items[].id.

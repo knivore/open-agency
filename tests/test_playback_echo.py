@@ -1,4 +1,5 @@
 import asyncio
+import importlib.util
 import io
 import unittest
 import wave
@@ -149,17 +150,70 @@ class PlaybackFilterTests(unittest.TestCase):
     def test_no_match_and_brief_coincidence_leave_the_samples_alone(self):
         brief = self.voice.copy()
         brief[:640] = self.signal[:640]
-        for raw in (self.voice.tobytes(), brief.tobytes(), bytes(32000), self.signal.tobytes(), b""):
+        for raw in (self.voice.tobytes(), brief.tobytes(), bytes(32000), self.signal[::-1].tobytes(), b""):
             wav = pcm_recording(raw)
             self.assertIs(remove_playback_echo(wav, self.playback), wav)
         self.assertEqual(remove_playback_echo(b"not a wav", self.playback), b"not a wav")
 
-    def test_matched_dictation_slows_only_the_recognition_copy(self):
+    def test_long_screening_requires_a_stable_match_across_the_clip(self):
+        # A short coincidence or a change in volume must not affect a longer utterance.
+        partial = np.zeros_like(self.signal)
+        partial[:6400] = self.signal[:6400]
+        shifted = self.signal.copy()
+        shifted[24000:] *= 2
+        for audio in (partial, shifted):
+            clip = pcm_recording(audio.tobytes())
+            self.assertIs(remove_playback_echo(clip, self.playback), clip)
+
+        # A consistent delayed, inverted reference leaves the voice intact.
+        speech = np.zeros_like(self.signal)
+        speech[100:3200] = 90
+        speech[20000:30000] = 2200
+        mixed = speech.copy()
+        mixed[1536:] -= self.signal[:-1536]
+        clip = pcm_recording(mixed.tobytes())
+        self.assertEqual(remove_playback_echo(clip, self.playback), pcm_recording(speech.tobytes()))
+        self.assertEqual(clip[44:], mixed.tobytes())
+        echo = pcm_recording(self.signal.tobytes())
+        self.assertEqual(remove_playback_echo(echo, self.playback), pcm_recording(bytes(len(echo) - 44)))
+
+    @unittest.skipUnless(importlib.util.find_spec("av"), "local speech resampler unavailable")
+    def test_long_screening_resamples_only_the_playback_reference(self):
+        # Synthesize the same three seconds below 5 kHz at two sample rates.
+        spectrum = np.fft.rfft(self.signal)
+        spectrum[3 * 5000:] = 0
+        echo = np.rint(np.fft.irfft(spectrum)).astype("<i2")
+        reference = np.fft.irfft(spectrum, n=3 * 22050) * (8 * 22050 / 16000)
+        playback = (22050, np.rint(reference).astype("<i2").tobytes())
+        speech = np.zeros_like(echo)
+        speech[16000:26000] = 3000
+        clip = pcm_recording((speech + echo).tobytes())
+        with patch.dict("sys.modules", {"av": None}):
+            self.assertIs(remove_playback_echo(clip, playback), clip)
+        result = remove_playback_echo(clip, playback)
+        self.assertEqual(result[:44], clip[:44])
+        samples = np.frombuffer(result, dtype="<i2", offset=44)
+        self.assertLess(np.mean(np.abs(samples - speech)), 2)
+
+    def test_filtered_question_checks_the_original_for_a_disputed_listener(self):
+        voice = np.zeros_like(self.signal)
+        voice[600:15000] = 2300
+        capture = pcm_recording((voice + self.signal).tobytes())
+        first = RecordingTranscript("Turn it north please", "en", "test", -0.3)
+        other = RecordingTranscript("Sam, north please", "en", "test", -0.4)
+        decoder = Mock(side_effect=[first, other])
+        result = recognize_overlap(decoder, capture, name="Sky", reply="North or south?", playback=self.playback)
+        self.assertEqual([c.args[0] for c in decoder.call_args_list], [pcm_recording(voice.tobytes()), capture])
+        self.assertTrue(result.uncertain_addressee)
+        self.assertEqual(result.text, first.text)
+
+    def test_matched_dictation_slows_only_the_retry_copy(self):
         foreground = np.zeros_like(self.signal)
         foreground[9000:18000] = 2400
         mixed = (self.signal + foreground).tobytes()
         clip = pcm_recording(mixed)
-        self.assertIs(remove_playback_echo(clip, self.playback), clip)
+        screened = remove_playback_echo(clip, self.playback)
+        self.assertEqual(screened, pcm_recording(foreground.tobytes()))
         filtered = remove_playback_echo(clip, self.playback, dictation_retry=True)
         samples = np.frombuffer(filtered, dtype="<i2", offset=44)
         self.assertEqual(len(samples), 53333)
@@ -172,7 +226,7 @@ class PlaybackFilterTests(unittest.TestCase):
         corrected = RecordingTranscript("Hey Main, add a note about the sunflower seeds.", "en", "test", -0.4)
         decoder = Mock(side_effect=[heard, corrected])
         first = recognize_overlap(decoder, clip, reply="Your route.", name="Main", playback=self.playback)
-        decoder.assert_called_once_with(clip)
+        decoder.assert_called_once_with(align_overlap_silence(screened))
         result = recheck_directed_request(decoder, clip, first, name="Main", playback=self.playback)
         self.assertIs(result, corrected)
         self.assertEqual(decoder.call_count, 2)
