@@ -2984,9 +2984,12 @@ class ToolRuntimeExecutor:
         self._publish_policy_event(tool_name, policy_verdict, actor=actor)
         if self.context is None:
             return self._context_required_response(tool_name, actor=actor)
+        viewer = await self._current_user(actor)
         try:
             result = await ObservabilityService(self.context).get_execution_timeline(
-                str(payload.get("execution_id") or ""))
+                str(payload.get("execution_id") or ""),
+                viewer_id=viewer.id if viewer else None,
+            )
         except ExecutionNotFoundError as exc:
             return build_tool_run_response(
                 verdict="warn",

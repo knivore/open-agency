@@ -18,7 +18,7 @@ from app.api.routes.users import create_users_router
 from app.core.config import reset_settings_cache
 from app.core.time import utc_now
 from app.domain import CredentialDefinition, Execution, ExecutionEvent, ExecutionEventType, \
-    ExecutionStatus, ModelProfileDefinition
+    ExecutionStatus, ModelProfileDefinition, UserDefinition, WorkflowDefinition
 from app.graph.neo4j_read import GraphReadDocument, GraphReadEdge, GraphReadNode
 from app.graph.service import GRAPH_NEIGHBORHOOD_PRESETS, GraphReadUnavailableError
 from app.llm.base import ModelResponse
@@ -400,6 +400,7 @@ class ObservabilityApiTests(unittest.TestCase):
 
         execution = Execution(
             id="exec-metrics",
+            created_by="user-1",
             workflow_id="workflow-obs",
             runtime_adapter_id="native",
             status="completed",
@@ -563,8 +564,73 @@ class ObservabilityApiTests(unittest.TestCase):
 
         return asyncio.run(awaitable)
 
+    def test_run_views_preserve_access_for_current_historical_and_standalone_runs(self):
+        visitor = {"id": "visitor", "email": "visitor@example.com", "display_name": "Visitor"}
+        self.client.post("/users/sync", json=visitor).raise_for_status()
+        headers = {"x-agency-user-id": visitor["id"], "x-agency-user-email": visitor["email"]}
+        graph = _FakeObservabilityGraphReadService()
+        self.context.graph_read_service = graph
+        store = self.context.execution_store
+        current = self._run(store.get_execution("exec-metrics"))
+        historical = current.model_copy(update={"id": "older", "workflow_version_id": "rev-1"})
+        desk = current.model_copy(update={"id": "desk", "workflow_id": None})
+        for run in (historical, desk):
+            self._run(store.save_execution(run))
+        for run in (current, historical, desk):
+            for view in ("timeline", "graph"):
+                with self.subTest(run=run.id, view=view):
+                    url = f"/observability/executions/{run.id}/{view}"
+                    allowed = self.client.get(url, headers=self.owner_headers)
+                    self.assertEqual(allowed.status_code, 200)
+                    if view == "graph":
+                        self.assertTrue(allowed.json()["available"])
+                    graph.calls.clear()
+                    with patch.object(store, "list_events") as events:
+                        denied = self.client.get(url, headers=headers)
+                        missing = self.client.get(f"/observability/executions/missing/{view}", headers=headers)
+                        self.assertEqual(denied.status_code, 404)
+                        self.assertEqual(missing.status_code, 404)
+                        self.assertEqual(denied.json()["detail"].replace(run.id, "missing"), missing.json()["detail"])
+                        events.assert_not_called()
+                    self.assertEqual(graph.calls, [])
+
+    def test_run_views_allow_workflow_owner_for_scheduled_run(self):
+        workflow = WorkflowDefinition(id="scheduled", name="Scheduled", entrypoint="entry",
+                                      nodes=[], edges=[], metadata={"owner_ids": ["user-1"]})
+        self._run(self.context.workflow_repo.create(workflow))
+        run = Execution(id="scheduled-run", workflow_id=workflow.id, created_by="scheduler",
+                        runtime_adapter_id="native", status="completed")
+        self._run(self.context.execution_store.save_execution(run))
+        self.context.graph_read_service = _FakeObservabilityGraphReadService()
+        for view in ("timeline", "graph"):
+            with self.subTest(view=view):
+                response = self.client.get(f"/observability/executions/{run.id}/{view}", headers=self.owner_headers)
+                self.assertEqual(response.status_code, 200)
+
+    def test_timeline_tool_enforces_run_access(self):
+        from app.tools.runtime.executor import ToolRuntimeExecutor
+
+        executor = ToolRuntimeExecutor(context=self.context)
+        for user in (
+            UserDefinition(id="admin", email="admin@example.test", roles=["admin"]),
+            UserDefinition(id="other", email="other@example.test"),
+            UserDefinition(id="disabled", email="disabled@example.test", roles=["admin"], status="disabled"),
+        ):
+            self._run(self.context.user_repo.save(user))
+        for actor in ("user-1", "admin", "other", "disabled", "unknown", None):
+            with self.subTest(actor=actor):
+                response = self._run(executor.run_async(
+                    "agency.observability.execution.timeline", {"execution_id": "exec-metrics"}, actor=actor,
+                ))
+                if actor in ("user-1", "admin"):
+                    self.assertEqual(response.result["status"], "ok")
+                    self.assertIn("timeline", response.result)
+                else:
+                    self.assertEqual(response.result["status"], "error")
+                    self.assertNotIn("timeline", response.result)
+
     def test_timeline_and_metrics_endpoints(self):
-        timeline = self.client.get("/observability/executions/exec-metrics/timeline")
+        timeline = self.client.get("/observability/executions/exec-metrics/timeline", headers=self.owner_headers)
         self.assertEqual(timeline.status_code, 200)
         self.assertEqual(len(timeline.json()["events"]), 6)
 
@@ -720,13 +786,14 @@ class ObservabilityApiTests(unittest.TestCase):
             ),
         )
 
-    def test_projection_graph_endpoint_requires_execution_read_scope_before_traversal(self):
+    def test_run_views_require_execution_read_scope_before_traversal(self):
         fake_graph = _FakeObservabilityGraphReadService()
         self.context.graph_read_service = fake_graph
 
-        response = self.client.get("/observability/executions/exec-metrics/graph")
-
-        self.assertEqual(response.status_code, 401)
+        for view in ("timeline", "graph"):
+            with self.subTest(view=view):
+                response = self.client.get(f"/observability/executions/exec-metrics/{view}")
+                self.assertEqual(response.status_code, 401)
         self.assertEqual(fake_graph.calls, [])
 
     def test_workflow_projection_graph_endpoint_reports_projection_unavailable(self):

@@ -9,6 +9,7 @@ from app.domain import ConnectorHealthHistoryPayload, ConnectorHealthRetentionSt
 from app.runtime.native.errors import ExecutionNotFoundError
 from app.services.connector_retention import ConnectorRetentionService
 from app.services.connectors import ConnectorService
+from app.services.execution_access import can_read_execution
 from .metrics import (aggregate_agent_metrics, aggregate_model_usage, aggregate_workflow_metrics,
                       build_timeline, collect_system_metrics_async)
 
@@ -48,10 +49,15 @@ class ObservabilityService:
             return items
         return []
 
-    async def get_execution_timeline(self, execution_id: str):
+    async def require_readable_execution(self, execution_id: str, *, viewer_id: str | None) -> Execution:
         execution = await self.context.execution_store.get_execution(execution_id)
-        if execution is None:
+        # Treat missing and inaccessible runs alike before reading events or traversing the graph.
+        if execution is None or not await can_read_execution(self.context, execution, viewer_id):
             raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found")
+        return execution
+
+    async def get_execution_timeline(self, execution_id: str, *, viewer_id: str | None):
+        execution = await self.require_readable_execution(execution_id, viewer_id=viewer_id)
         events = await self.context.execution_store.list_events(execution_id)
         return build_timeline(execution, events)
 

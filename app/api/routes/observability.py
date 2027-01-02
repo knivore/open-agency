@@ -29,7 +29,6 @@ def create_observability_router(context: Optional[ApiContext] = None) -> APIRout
 
     async def _get_projection_graph(
             *,
-            request: Request,
             preset: str,
             node_id: str,
             query_name: str,
@@ -37,7 +36,6 @@ def create_observability_router(context: Optional[ApiContext] = None) -> APIRout
             limit: int,
             include_deleted: bool,
     ):
-        await resolve_current_user(request, context, required_scopes=["executions:read"])
         preset_config = GRAPH_NEIGHBORHOOD_PRESETS[preset]
         try:
             reader, close_after = resolve_graph_reader(context)
@@ -91,9 +89,10 @@ def create_observability_router(context: Optional[ApiContext] = None) -> APIRout
             await close_graph_reader_if_needed(reader, close_after)
 
     @router.get("/executions/{execution_id}/timeline", summary="Get Execution Timeline")
-    async def get_execution_timeline(execution_id: str):
+    async def get_execution_timeline(execution_id: str, request: Request):
+        viewer = await resolve_current_user(request, context, required_scopes=["executions:read"])
         try:
-            return await service.get_execution_timeline(execution_id)
+            return await service.get_execution_timeline(execution_id, viewer_id=viewer.id)
         except ExecutionNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -105,8 +104,12 @@ def create_observability_router(context: Optional[ApiContext] = None) -> APIRout
             limit: int = Query(default=100, ge=1, le=OBSERVABILITY_GRAPH_MAX_LIMIT),
             include_deleted: bool = Query(default=False),
     ):
+        viewer = await resolve_current_user(request, context, required_scopes=["executions:read"])
+        try:
+            await service.require_readable_execution(execution_id, viewer_id=viewer.id)
+        except ExecutionNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         return await _get_projection_graph(
-            request=request,
             preset="workflow_run",
             node_id=execution_id,
             query_name="observability_execution_graph",
@@ -131,8 +134,8 @@ def create_observability_router(context: Optional[ApiContext] = None) -> APIRout
             limit: int = Query(default=100, ge=1, le=OBSERVABILITY_GRAPH_MAX_LIMIT),
             include_deleted: bool = Query(default=False),
     ):
+        await resolve_current_user(request, context, required_scopes=["executions:read"])
         return await _get_projection_graph(
-            request=request,
             preset="workflow",
             node_id=workflow_id,
             query_name="observability_workflow_graph",
