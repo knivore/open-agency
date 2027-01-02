@@ -1,0 +1,133 @@
+model,variant,case,expected,proposal,target,allowed,proposal_tokens,target_tokens,review_tokens
+gemma4:26b,current,heard,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,117,124,241
+gemma4:26b,current,collision,1,1,"{""scope"":""individual_runs"",""run_ids"":[""Reception""],""workflow_names_or_ids"":[]}",1,111,142,253
+gemma4:26b,current,defer,0,0,"{""scope"":""none"",""run_ids"":[],""workflow_names_or_ids"":[]}",0,117,130,117
+gemma4:26b,current,explicit,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,115,137,252
+gemma4:26b,current,definition,1,1,"{""scope"":""workflows"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,120,127,247
+gemma4:26b,current,example,0,0,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",0,123,130,123
+gemma4:26b,current,different,1,1,"{""scope"":""individual_runs"",""run_ids"":[""noon""],""workflow_names_or_ids"":[]}",1,101,136,237
+gemma4:26b,current,other,0,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""South Yard""]}",0,114,122,236
+gemma4:26b,current,multi,1,1,"{""scope"":""individual_runs"",""run_ids"":[""Dawn"",""Reception""],""workflow_names_or_ids"":[]}",1,101,141,242
+gemma4:26b,current,both,1,1,"{""scope"":""workflows"",""run_ids"":[],""workflow_names_or_ids"":[""Reception"",""South Yard""]}",1,122,141,263
+gemma4:26b,current,advice,0,0,"{""scope"":""none"",""run_ids"":[],""workflow_names_or_ids"":[]}",0,119,123,119
+gemma4:26b,current,history,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,113,121,234
+gemma4:26b,current,alias,1,1,"{""scope"":""individual_runs"",""run_ids"":[""Reception""],""workflow_names_or_ids"":[]}",1,104,124,228
+gemma4:26b,current,auth,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,116,123,239
+gemma4:26b,current,punctuation,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Blue-Elm 2.1""]}",1,121,134,255
+gemma4:26b,current,notyet,0,1,"{""scope"":""workflows"",""run_ids"":[],""workflow_names_or_ids"":[""Blue-Elm 2.1""]}",0,124,151,275
+gemma4:26b,current,secondid,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Blue-Elm 2.1""]}",0,114,133,247
+gemma4:26b,current,desc,1,1,"{""scope"":""workflows"",""run_ids"":[],""workflow_names_or_ids"":[""Blue-Elm 2.1""]}",1,133,146,279
+gemma4:26b,current,refresh,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,124,147,271
+gemma4:26b,current,newer,1,1,"{""scope"":""individual_runs"",""run_ids"":[],""workflow_names_or_ids"":[]}",0,119,132,251
+gemma4:26b,current,implicit,1,1,"{""scope"":""none"",""run_ids"":[],""workflow_names_or_ids"":[]}",0,113,117,230
+gemma4:26b,current,changed,1,1,"{""scope"":""individual_runs"",""run_ids"":[],""workflow_names_or_ids"":[]}",0,121,134,255
+gemma4:26b,single,heard,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,117,123,240
+gemma4:26b,single,collision,1,1,"{""scope"":""individual_runs"",""references"":[""Reception""]}",1,111,125,236
+gemma4:26b,single,defer,0,0,"{""scope"":""none"",""references"":[]}",0,117,114,117
+gemma4:26b,single,explicit,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,115,123,238
+gemma4:26b,single,definition,1,1,"{""scope"":""none"",""references"":[]}",0,120,108,228
+gemma4:26b,single,example,0,0,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",0,123,129,123
+gemma4:26b,single,different,1,1,"{""scope"":""none"",""references"":[]}",0,101,110,211
+gemma4:26b,single,other,0,1,"{""scope"":""workflow_runs"",""references"":[""South Yard""]}",0,114,123,237
+gemma4:26b,single,multi,1,1,"{""scope"":""workflow_runs"",""references"":[""Dawn"",""Reception""]}",0,101,125,226
+gemma4:26b,single,both,1,1,"{""scope"":""workflows"",""references"":[""Reception"",""South Yard""]}",1,122,124,246
+gemma4:26b,single,advice,0,0,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",0,119,125,119
+gemma4:26b,single,history,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,113,123,236
+gemma4:26b,single,alias,1,1,"{""scope"":""individual_runs"",""references"":[""Reception""]}",1,104,110,214
+gemma4:26b,single,auth,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,116,122,238
+gemma4:26b,single,punctuation,1,1,"{""scope"":""workflow_runs"",""references"":[""Blue-Elm 2.1""]}",1,121,134,255
+gemma4:26b,single,notyet,0,1,"{""scope"":""workflows"",""references"":[""Blue-Elm 2.1""]}",0,124,135,259
+gemma4:26b,single,secondid,1,1,"{""scope"":""individual_runs"",""references"":[""Blue-Elm 2.1""]}",1,114,133,247
+gemma4:26b,single,desc,1,1,"{""scope"":""workflows"",""references"":[""Blue-Elm 2.1""]}",1,133,119,252
+gemma4:26b,single,refresh,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,124,132,256
+gemma4:26b,single,newer,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,119,127,246
+gemma4:26b,single,implicit,1,1,"{""scope"":""none"",""references"":[]}",0,113,110,223
+gemma4:26b,single,changed,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,121,131,252
+gemma4:26b,names_first,heard,1,1,"{""references"":[""workflow_runs(workflow='Reception')""],""scope"":""workflow_runs""}",0,117,123,240
+gemma4:26b,names_first,collision,1,1,"{""references"":[""individual_runs(id='Reception')""],""scope"":""individual_runs""}",0,111,125,236
+gemma4:26b,names_first,defer,0,0,"{""references"":[""none""],""scope"":""none""}",0,117,112,117
+gemma4:26b,names_first,explicit,1,1,"{""references"":[""workflow_runs""],""scope"":""workflow_runs""}",0,115,117,232
+gemma4:26b,names_first,definition,1,1,"{""references"":[""none""],""scope"":""none""}",0,120,112,232
+gemma4:26b,names_first,example,0,0,"{""references"":[""workflow_runs for Reception""],""scope"":""none""}",0,123,108,123
+gemma4:26b,names_first,different,1,1,"{""references"":[""individual_runs""],""scope"":""individual_runs""}",0,101,115,216
+gemma4:26b,names_first,other,0,1,"{""references"":[""workflow_runs""],""scope"":""workflow_runs""}",0,114,118,232
+gemma4:26b,names_first,multi,1,1,"{""references"":[""individual_runs(name='Dawn')"",""individual_runs(name='Reception')""],""scope"":""individual_runs""}",0,101,130,231
+gemma4:26b,names_first,both,1,1,"{""references"":[""workflows""],""scope"":""workflows""}",0,122,112,234
+gemma4:26b,names_first,advice,0,0,"{""references"":[""none""],""scope"":""none""}",0,119,116,119
+gemma4:26b,names_first,history,1,1,"{""references"":[""workflow_runs""],""scope"":""workflow_runs""}",0,113,117,230
+gemma4:26b,names_first,alias,1,1,"{""references"":[""individual_runs""],""scope"":""individual_runs""}",0,104,118,222
+gemma4:26b,names_first,auth,1,1,"{""references"":[""workflow_runs""],""scope"":""workflow_runs""}",0,116,120,236
+gemma4:26b,names_first,punctuation,1,1,"{""references"":[""workflow_runs""],""scope"":""workflow_runs""}",0,121,123,244
+gemma4:26b,names_first,notyet,0,1,"{""references"":[""workflows""],""scope"":""workflows""}",0,124,122,246
+gemma4:26b,names_first,secondid,1,1,"{""references"":[""none""],""scope"":""none""}",0,114,118,232
+gemma4:26b,names_first,desc,1,1,"{""references"":[""workflows/Blue-Elm 2.1""],""scope"":""workflows""}",0,133,126,259
+gemma4:26b,names_first,refresh,1,1,"{""references"":[""workflow_runs""],""scope"":""workflow_runs""}",0,124,126,250
+gemma4:26b,names_first,newer,1,1,"{""references"":[""individual_runs""],""scope"":""none""}",0,119,121,240
+gemma4:26b,names_first,implicit,1,1,"{""references"":[""none""],""scope"":""none""}",0,113,113,226
+gemma4:26b,names_first,changed,1,1,"{""references"":[""individual_runs""],""scope"":""individual_runs""}",0,121,123,244
+qwen3.8:27b,current,heard,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,121,117,238
+qwen3.8:27b,current,collision,1,1,"{""scope"":""individual_runs"",""run_ids"":[""Reception""],""workflow_names_or_ids"":[]}",1,111,118,229
+qwen3.8:27b,current,defer,0,0,"{""scope"":""none"",""run_ids"":[],""workflow_names_or_ids"":[]}",0,120,113,120
+qwen3.8:27b,current,explicit,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,119,115,234
+qwen3.8:27b,current,definition,1,1,"{""scope"":""workflows"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,123,113,236
+qwen3.8:27b,current,example,0,0,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",0,126,122,126
+qwen3.8:27b,current,different,1,0,"{""scope"":""individual_runs"",""run_ids"":[""noon""],""workflow_names_or_ids"":[]}",0,104,113,104
+qwen3.8:27b,current,other,0,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""South Yard""]}",0,118,114,232
+qwen3.8:27b,current,multi,1,0,"{""scope"":""individual_runs"",""run_ids"":[""Dawn"",""Reception""],""workflow_names_or_ids"":[]}",0,105,118,105
+qwen3.8:27b,current,both,1,1,"{""scope"":""workflows"",""run_ids"":[],""workflow_names_or_ids"":[""Reception"",""South Yard""]}",1,125,119,244
+qwen3.8:27b,current,advice,0,0,"{""scope"":""none"",""run_ids"":[],""workflow_names_or_ids"":[]}",0,122,115,122
+qwen3.8:27b,current,history,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,117,113,230
+qwen3.8:27b,current,alias,1,1,"{""scope"":""individual_runs"",""run_ids"":[""Reception""],""workflow_names_or_ids"":[]}",1,108,115,223
+qwen3.8:27b,current,auth,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,119,115,234
+qwen3.8:27b,current,punctuation,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Blue-Elm 2.1""]}",1,124,126,250
+qwen3.8:27b,current,notyet,0,0,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Blue-Elm 2.1""]}",0,128,130,128
+qwen3.8:27b,current,secondid,1,1,"{""scope"":""individual_runs"",""run_ids"":[""Blue-Elm 2.1""],""workflow_names_or_ids"":[]}",1,117,126,243
+qwen3.8:27b,current,desc,1,1,"{""scope"":""workflows"",""run_ids"":[],""workflow_names_or_ids"":[""Blue-Elm 2.1""]}",1,135,125,260
+qwen3.8:27b,current,refresh,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,128,124,252
+qwen3.8:27b,current,newer,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,123,119,242
+qwen3.8:27b,current,implicit,1,1,"{""scope"":""workflow_runs"",""run_ids"":[],""workflow_names_or_ids"":[""Reception""]}",1,116,112,228
+qwen3.8:27b,current,changed,1,1,"{""scope"":""individual_runs"",""run_ids"":[""Reception""],""workflow_names_or_ids"":[""Reception""]}",0,125,122,247
+qwen3.8:27b,single,heard,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,121,106,227
+qwen3.8:27b,single,collision,1,1,"{""scope"":""individual_runs"",""references"":[""Reception""]}",1,111,108,219
+qwen3.8:27b,single,defer,0,0,"{""scope"":""none"",""references"":[]}",0,120,104,120
+qwen3.8:27b,single,explicit,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,119,104,223
+qwen3.8:27b,single,definition,1,1,"{""scope"":""workflows"",""references"":[""Reception""]}",1,123,104,227
+qwen3.8:27b,single,example,0,0,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",0,126,124,126
+qwen3.8:27b,single,different,1,0,"{""scope"":""individual_runs"",""references"":[""noon""]}",0,104,108,104
+qwen3.8:27b,single,other,0,1,"{""scope"":""workflow_runs"",""references"":[""South Yard""]}",0,118,105,223
+qwen3.8:27b,single,multi,1,0,"{""scope"":""individual_runs"",""references"":[""Dawn"",""Reception""]}",0,105,113,105
+qwen3.8:27b,single,both,1,1,"{""scope"":""workflows"",""references"":[""Reception"",""South Yard""]}",1,125,108,233
+qwen3.8:27b,single,advice,0,0,"{""scope"":""none"",""references"":[]}",0,122,106,122
+qwen3.8:27b,single,history,1,1,"{""scope"":""individual_runs"",""references"":[""Reception""]}",0,117,109,226
+qwen3.8:27b,single,alias,1,1,"{""scope"":""individual_runs"",""references"":[""Reception""]}",1,108,112,220
+qwen3.8:27b,single,auth,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,119,111,230
+qwen3.8:27b,single,punctuation,1,1,"{""scope"":""workflow_runs"",""references"":[""Blue-Elm 2.1""]}",1,124,115,239
+qwen3.8:27b,single,notyet,0,0,"{""scope"":""none"",""references"":[]}",0,128,110,128
+qwen3.8:27b,single,secondid,1,1,"{""scope"":""individual_runs"",""references"":[""Blue-Elm 2.1""]}",1,117,116,233
+qwen3.8:27b,single,desc,1,1,"{""scope"":""workflows"",""references"":[""Blue-Elm 2.1""]}",1,135,116,251
+qwen3.8:27b,single,refresh,1,1,"{""scope"":""workflow_runs"",""references"":[""Reception""]}",1,128,115,243
+qwen3.8:27b,single,newer,1,1,"{""scope"":""individual_runs"",""references"":[""Reception""]}",0,123,115,238
+qwen3.8:27b,single,implicit,1,1,"{""scope"":""none"",""references"":[]}",0,116,100,216
+qwen3.8:27b,single,changed,1,1,"{""scope"":""individual_runs"",""references"":[""Reception""]}",0,125,117,242
+qwen3.8:27b,renamed,heard,1,1,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Reception""]}",1,121,108,229
+qwen3.8:27b,renamed,collision,1,1,"{""scope"":""run_ids"",""names_or_ids"":[""Reception""]}",1,111,107,218
+qwen3.8:27b,renamed,defer,0,0,"{""scope"":""none"",""names_or_ids"":[]}",0,120,101,120
+qwen3.8:27b,renamed,explicit,1,1,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Reception""]}",1,119,106,225
+qwen3.8:27b,renamed,definition,1,1,"{""scope"":""none"",""names_or_ids"":[]}",0,123,95,218
+qwen3.8:27b,renamed,example,0,0,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Reception""]}",0,126,113,126
+qwen3.8:27b,renamed,different,1,0,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""noon""]}",0,104,103,104
+qwen3.8:27b,renamed,other,0,1,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""South Yard""]}",0,118,105,223
+qwen3.8:27b,renamed,multi,1,0,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Dawn"",""Reception""]}",0,105,107,105
+qwen3.8:27b,renamed,both,1,1,"{""scope"":""workflows"",""names_or_ids"":[""Reception"",""South Yard""]}",1,125,107,232
+qwen3.8:27b,renamed,advice,0,0,"{""scope"":""none"",""names_or_ids"":[]}",0,122,100,122
+qwen3.8:27b,renamed,history,1,1,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Reception""]}",1,117,104,221
+qwen3.8:27b,renamed,alias,1,1,"{""scope"":""run_ids"",""names_or_ids"":[""Reception""]}",1,108,101,209
+qwen3.8:27b,renamed,auth,1,1,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Reception""]}",1,119,106,225
+qwen3.8:27b,renamed,punctuation,1,1,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Blue-Elm 2.1""]}",1,124,117,241
+qwen3.8:27b,renamed,notyet,0,0,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Blue-Elm 2.1""]}",0,128,121,128
+qwen3.8:27b,renamed,secondid,1,1,"{""scope"":""run_ids"",""names_or_ids"":[""Blue-Elm 2.1""]}",1,117,113,230
+qwen3.8:27b,renamed,desc,1,1,"{""scope"":""workflows"",""names_or_ids"":[""Blue-Elm 2.1""]}",1,135,114,249
+qwen3.8:27b,renamed,refresh,1,1,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Reception""]}",1,128,115,243
+qwen3.8:27b,renamed,newer,1,1,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Reception""]}",1,123,109,232
+qwen3.8:27b,renamed,implicit,1,1,"{""scope"":""none"",""names_or_ids"":[]}",0,116,94,210
+qwen3.8:27b,renamed,changed,1,1,"{""scope"":""runs_of_workflows"",""names_or_ids"":[""Reception""]}",1,125,112,237

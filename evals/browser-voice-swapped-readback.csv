@@ -1,0 +1,25 @@
+backend,model,clip,sha256,bytes,decode,text,avg_logprob,ms
+Agency-BE,qwen3.8:27b,output-correction,0fcdad39abdd5215aed5cd9d42c3c201d94ff6e0755fc318b1b3f2046d5c3138,39980,first,Fifteen,-0.748,344
+Agency-BE,qwen3.8:27b,output-correction,0fcdad39abdd5215aed5cd9d42c3c201d94ff6e0755fc318b1b3f2046d5c3138,39980,second,15,-0.7153,112
+Agency-BE,qwen3.8:27b,output-note,a9257868aeae9a6ba0d0a5d1a0c5bd2c235d0c0ddefd9bf22dbc30b5981ea2b5,35372,first,Nineteen.,-0.5065,296
+Agency-BE,qwen3.8:27b,output-note,a9257868aeae9a6ba0d0a5d1a0c5bd2c235d0c0ddefd9bf22dbc30b5981ea2b5,35372,second,19,-0.5917,105
+Agency-BE,qwen3.8:27b,output-question,0fcdad39abdd5215aed5cd9d42c3c201d94ff6e0755fc318b1b3f2046d5c3138,39980,first,Fifteen,-0.748,272
+Agency-BE,qwen3.8:27b,output-question,0fcdad39abdd5215aed5cd9d42c3c201d94ff6e0755fc318b1b3f2046d5c3138,39980,second,15,-0.7153,131
+Agency-BE,qwen3.8:27b,speech-0,19762103b7c1aff6a7a4523cb17144005294957156c99a9eeab8473fa3009314,143404,first,What is 9 plus 6? Answer with a number.,-0.3434,370
+Agency-BE,qwen3.8:27b,speech-0,19762103b7c1aff6a7a4523cb17144005294957156c99a9eeab8473fa3009314,143404,second,What is ein plus 6? Answer with a number.,-0.4838,219
+Agency-BE,qwen3.8:27b,speech-1,6297eb607c7dfc7a8faeeee31b4886ce72a27e7098ce582f20f32c37010a8da7,194604,first,Correction. Use 7 plus 8 instead. Give me only the number.,-0.2476,313
+Agency-BE,qwen3.8:27b,speech-1,6297eb607c7dfc7a8faeeee31b4886ce72a27e7098ce582f20f32c37010a8da7,194604,second,Correction. Use 7 plus 8 instead. Give me only the number.,-0.3529,182
+Agency-BE,qwen3.8:27b,speech-2,f3d3dcce825c0b92963aa9ce50760d4b78baae69c28242888ec0a7a663e52242,190764,first,Give me 10 tips for packing a suitcase. Use one sentence per tip.,,356
+Agency-BE,qwen3.8:27b,speech-2,f3d3dcce825c0b92963aa9ce50760d4b78baae69c28242888ec0a7a663e52242,190764,second,Give me 10 tips for packing a suitcase. Use one sentence per tip.,,216
+Open-Agency,gemma4:26b,output-correction,0fcdad39abdd5215aed5cd9d42c3c201d94ff6e0755fc318b1b3f2046d5c3138,39980,first,Fifteen,-0.748,352
+Open-Agency,gemma4:26b,output-correction,0fcdad39abdd5215aed5cd9d42c3c201d94ff6e0755fc318b1b3f2046d5c3138,39980,second,15,-0.7153,122
+Open-Agency,gemma4:26b,output-note,a9257868aeae9a6ba0d0a5d1a0c5bd2c235d0c0ddefd9bf22dbc30b5981ea2b5,35372,first,Nineteen.,-0.5065,298
+Open-Agency,gemma4:26b,output-note,a9257868aeae9a6ba0d0a5d1a0c5bd2c235d0c0ddefd9bf22dbc30b5981ea2b5,35372,second,19,-0.5917,106
+Open-Agency,gemma4:26b,output-question,0fcdad39abdd5215aed5cd9d42c3c201d94ff6e0755fc318b1b3f2046d5c3138,39980,first,Fifteen,-0.748,283
+Open-Agency,gemma4:26b,output-question,0fcdad39abdd5215aed5cd9d42c3c201d94ff6e0755fc318b1b3f2046d5c3138,39980,second,15,-0.7153,134
+Open-Agency,gemma4:26b,speech-0,23390a2d8647769b7ac2cc8b900219e7bc1c48eee5bcf3ff8e78ee4c9c90dc37,144684,first,What is 9 plus 6? Answer with a number.,-0.331,381
+Open-Agency,gemma4:26b,speech-0,23390a2d8647769b7ac2cc8b900219e7bc1c48eee5bcf3ff8e78ee4c9c90dc37,144684,second,What is ein plus 6? Answer with a number.,,208
+Open-Agency,gemma4:26b,speech-1,e2b0521c1cf02d9b3fc50a7ccacd9335834611c4e07600a5dfc786037e5b33b9,193324,first,Correction. Use 7 plus 8 instead. Give me only the number.,-0.2506,363
+Open-Agency,gemma4:26b,speech-1,e2b0521c1cf02d9b3fc50a7ccacd9335834611c4e07600a5dfc786037e5b33b9,193324,second,Correction. Use 7 plus 8 instead. Give me only the number.,-0.3373,192
+Open-Agency,gemma4:26b,speech-2,9ad57c58ee8f26fc206639b6735360ce23560f649deba55069cf7ecfd0bb9e94,190764,first,Give me 10 tips for packing a suitcase. Use one sentence per tip.,,387
+Open-Agency,gemma4:26b,speech-2,9ad57c58ee8f26fc206639b6735360ce23560f649deba55069cf7ecfd0bb9e94,190764,second,Give me ten tips for packing a suitcase. Use one sentence per tip.,,315

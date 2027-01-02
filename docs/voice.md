@@ -2,6 +2,16 @@
 
 The examples use a main agent named Atlas. Substitute the wake phrase shown by your paired device.
 
+## Send an existing recording
+
+In the browser Assistant, end live voice if the microphone is active.
+Open **Voice options**, choose **Type a message** and select **Attach
+document or audio** beside the text field. Pick the recording, check
+the filename and press **Send**. Selecting the file alone leaves it
+unsent. Use **Remove audio attachment** to discard the selection.
+If the transcript changes an important detail, verify the words before
+approving work. You can type the correction or use different wording.
+
 ## Approvals during live voice
 
 In the signed-in Workspace, let the assistant finish describing the action. While the microphone is
@@ -165,18 +175,46 @@ the correction. The replacement goes through its usual approvals. “Stop, Sarah
 my chair” should leave the current request alone. If the assistant misses a correction,
 say the name and repeat it, or select **Stop** for the relevant request.
 
-When a spoken correction names an unknown workflow and the first transcript
-is weak, Agency can listen to the recording again locally after stopping the
-original task. A clearer second reading can help propose a visible workflow
-that requires approval. Both readings must agree on the action and constraints,
-with only a small difference in the title. The original stays in chat. Check
-the proposed name before approving. This check grants no additional tools.
+Once Agency accepts a Stop, it stops the targeted work and closes the
+pending reviews before checking any new instruction in the same recording.
+A plain Stop needs no follow-up check. If a second local recognizer is
+installed, Agency checks the next instruction even when the first
+recognizer was confident. This can take several seconds. A correction
+already corroborated while recovering the wake name skips that extra
+check. When the two readings agree, Agency uses your original words.
+
+On a host with one recognizer, a confident reading can still go through
+on its own. Low-confidence corrections still need confirmation. For
+important changes, say “Stop” separately and check the receipt first.
+
+If the readings disagree about what to do or who you addressed, Agency
+asks you to repeat the instruction. It does the same when it needs a
+second reading and cannot get one. Say the new request on its own.
+Resending the same recording ID replays the receipt without starting
+new work. If you only hear playback go quiet, check whether the task
+is still running. Use **Stop** to cancel it.
+
+Only the first accepted Stop for a turn can carry a replacement.
+If you press **Stop** before a delayed voice correction is accepted,
+Agency leaves that correction out of the queue and asks for a separate
+request. The same applies when two devices try to replace the same
+turn. To stop an already accepted replacement, select that new request.
+
+If only an unknown workflow title differs slightly, a clearer reading
+can help propose a visible workflow that requires approval. The original
+stays in chat. Check the proposed name before approving. This check
+grants no additional tools.
+
+If the microphone picks up the assistant's own reply, Agency can remove
+matching playback from a copy before listening. For speech over two seconds
+and up to eight seconds, the echo must match closely at a steady level
+across the recording. The first listen stays at the original speed.
 
 During a choice question, two recognition passes can agree on an option but
-disagree about the name spoken just before it. For longer clips, the second
-pass can subtract matching playback to check the listener. That filtered
-recording cannot supply a different selection. In case of disagreement Agency can leave
-the question playing and wait for a clearer answer. For example, “Sarah,
+disagree about the name spoken just before it. For longer answers, Agency
+can compare the filtered copy with the original to check who was addressed.
+The second listen cannot choose a different option. If the listener is
+unclear, Agency can leave the question playing and wait. For example, “Sarah,
 Friday, please” could be directed at a person in the room. To make your own
 selection clear, say “Hey Atlas, the Friday one.”
 
@@ -305,10 +343,14 @@ it. The check has no tools. If a preview encounters a worker exit or CUDA error,
 it skips retries and avoids that worker for five seconds while Ollama updates its
 list. Actual requests can still recover immediately.
 
-After transcription the check waits up to two seconds on an idle, fully GPU
-resident model. When Agency is busy or the model runs partly or entirely on
-the CPU, the limit is five seconds, or eight with a spoken address or device
-wake hint. The hint alone cannot stop work or submit a request.
+After transcription the listener normally waits up to two seconds on a
+fully GPU resident model. When Agency is busy or the model runs partly
+or entirely on the CPU, the limit is five seconds, or eight with a
+spoken address or device wake hint. For a combined Stop and follow-up
+addressed by name or preceded by a wake hint during active work, the
+listener allows up to eight seconds even when this backend appears idle.
+Another client may be using the same model. The hint alone cannot stop
+work or submit a request.
 A timeout leaves playback running. A standalone
 “Stop” skips the model decision. Use the playback or Stop control if a spoken
 interruption is missed or you need an immediate response.
@@ -324,6 +366,19 @@ can return the intended listener and the action together. For example,
 “When is Maya arriving?” can start a new turn. If the model identifies a
 different listener, Agency ignores the request even if it sounds like a
 command. The name is used for that decision only.
+
+When you say “Stop and …” during playback, the assistant checks
+whether you want it to pause speaking or change tasks. It uses the same
+local check whether you say its name or your device detects the
+wake phrase. A standalone “Stop” still works without a running model.
+If the local model is unavailable, a combined instruction during
+playback can be ignored. Say “Stop” on its own, verify the task
+status and then give the new instruction.
+
+A name inside a request can still be mistaken for a listener.
+Quoted speech and requests for time can also be misunderstood.
+Check the task status before relying on a cancellation.
+
 If you say “Stop, Sarah, that is my chair,” Agency checks who the rest
 of the sentence addresses before interrupting. To pause a reply and keep the task
 running, say “Hey Atlas, pause the explanation.” A standalone “Stop”
@@ -335,6 +390,55 @@ authorize an interruption. Brief, explicitly addressed playback controls
 such as “Hey Atlas, pause” still work when those words are in the
 recording. On devices that consume the wake phrase, repeat the name
 after the cue or use the playback control.
+
+### Local speech acceleration
+
+The backend checks for a visible CUDA device with support for
+`int8_float32` when loading each local recognizer. It runs a full
+silent encoder window during warm-up. This catches missing CUDA
+libraries before the first request. Each model can fall back to CPU
+independently. If inference fails partway through a recording, Agency
+discards the partial text and retries the original recording once on
+CPU. That recognizer stays on CPU until it reloads. A malformed audio
+file follows the usual recording error path.
+
+On Docker, a GPU on the host alone is insufficient. The backend needs
+access to a GPU and compatible libraries. For deployments with the
+local live voice runtime already installed, add
+[`docker/voice-gpu.compose.yml`](../docker/voice-gpu.compose.yml) to
+the existing Compose file list. It requests one NVIDIA device for
+the backend and mounts only the NVIDIA library directory read-only.
+The tested volume is `agency-live-runtime`. Set
+`AGENCY_CUDA_RUNTIME_VOLUME` and `AGENCY_CUDA_RUNTIME_SUBPATH` if the
+volume or directory differs. The directory must contain the CUDA 12
+cuBLAS and runtime libraries and cuDNN 9 under their package subdirectories.
+A missing volume or subdirectory prevents Docker from starting the
+service. Use the normal Compose configuration on hosts without it.
+
+Keep every existing override, environment value and project name.
+For a base-only deployment, validate the combined configuration first.
+
+```sh
+docker compose -f docker-compose.yml -f docker/voice-gpu.compose.yml config --quiet
+```
+
+Adding or removing a GPU requires recreating the backend. Preserve
+container-local changes first and wait for active work to finish.
+To return to the earlier deployment, omit this override when recreating
+the backend. After startup check the backend log for acceleration
+readiness for both transcription and recheck. Verify that Ollama still
+has enough memory while speaking and listening together.
+
+If you kept the original container for rollback, check for duplicate
+Compose service labels before running a project-wide update or cleanup.
+A stopped container can still match the project. The two containers may
+share writable volumes. Keep only one running. To restore the original,
+wait for active work to finish, preserve any newer local state, check
+database compatibility and stop the replacement. Give the replacement
+a spare name, restore the original name and start the original. Verify
+`/setup/status` through the matching frontend network, preview a short
+recording and check Code Mode before accepting work. See the
+[local deployment record](main-agent-capability-trials.md#installation-and-rollback).
 
 ### Recovering a missed wake phrase
 
@@ -353,6 +457,13 @@ and improve on the initial confidence. The local model then judges whether
 the request was directed at the assistant. This can add several seconds.
 If you need an immediate stop, say “Stop” on its own or use the Stop button.
 
+On Linux, Agency uses the smaller of the process CPU allocation and
+any readable container CPU limit at the cgroup root. A fractional limit
+counts as whole CPUs rounded down, with a minimum of one. This keeps
+a small container from starting two correction checks at once just
+because it can see all the host's processors. If no quota is available,
+Agency uses the host count and any process affinity limits.
+
 The second recognizer runs one check at a time. The main recognizer keeps
 two workers so that a live draft can run alongside an interruption. On hosts
 with at least ten available logical CPUs, the second recognizer uses up to
@@ -368,9 +479,10 @@ seconds for that load. Decoding and the intent decision take additional time.
 Other recordings never queue behind a speech check. A standalone Stop uses the
 primary recognizer and can still proceed.
 
-If removing playback reveals a stronger wake phrase and correction that differs
-from the first pass, Agency needs independent confirmation. If the second
-recognizer is unavailable or disagrees, neither disputed transcript enters chat.
+While deciding whether to accept a Stop, Agency can remove playback to
+recover a missed wake phrase. If this changes the correction, Agency needs
+independent confirmation. If the second recognizer is unavailable or
+disagrees, neither disputed transcript enters chat.
 The current task and any pending review stay in place. Say “Stop” on its own
 to end the task, then give the new request.
 

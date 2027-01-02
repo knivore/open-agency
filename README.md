@@ -55,7 +55,7 @@ Keep a useful method in a reviewed skill or workflow. Improve the existing opera
 when its contract is the problem. Add a tool only for a demonstrated gap.
 [Choosing what to keep](docs/jarvis-learning.md#choosing-between-an-existing-capability-a-skill-and-a-tool)
 [Main Agent goal and acceptance checklist](docs/ollama-voice-assistant-uat.md) ·
-[Five-phase harness goal](docs/ollama-voice-assistant-uat.md#five-phase-harness-goal) ·
+[Five outcome milestones](docs/ollama-voice-assistant-uat.md#five-outcome-milestones) ·
 [Local Ollama comparison](evals/README.md#local-ollama-harness-comparison)
 
 The [implementation plan](docs/ollama-voice-assistant-uat.md#implementation-order-across-both-products)

@@ -1,0 +1,49 @@
+pass_index,cpu_threads,case,wav_sha256,seconds,transcript
+1,default,change_spoken,b3748b77bfa9ecf528e1a0902561c88692ff9758b3dd6e31021d3d40168c94e1,2.442,"The meeting was at 10.15am but is now at 11.45am, repeat only the new time."
+1,default,pickup_spoken,70ece8fa6b0b8ef9eb8a8a08c950bf63b47f6ee544d51c8d830d3ed98c416ab3,2.836,I need to be at the nursery by 5.40pm. Walking to the bus takes 8 minutes. The bus takes 23 and I want a 12 minute cushion. What's the latest I can leave home.
+1,default,calendar_digits,310cc0a757c7229fe7c0a8d88b694c3bf1927e3137a71f46c2be0d631c49ac09,2.974,Find the earliest 35-minute swap for a call between 9-0-0 and noon. I'm busy 9-15 to 9-50 and 10-25 to 11-40. Meetings can touch. Give me start and end.
+1,default,midnight_spoken,d4fe01bbb2021c2239920dee97af744107e8b2a20d28f60c3c6e472463310d04,2.531,A stream starts Friday at 11 40 a.m. and runs 49 minutes after a seven-minute break. I will call Sam What day and time is that?
+1,default,bus_digits,de655b7b0ef536858a89bf3a5fbafb7fcab8401325a0ea564aa74ce10b2004cb,2.255,Please read this bus pass number exactly. There are four digits. 1740.
+1,default,weight_digits,b5163e99f0b94b8f28038373a176065cbdb67feb97a67d98673886bfcbecc848,2.336,"One empty crate weighs 4kg, we added 6 boxes of 3kg each, whilst it's loaded weight."
+2,6,change_spoken,b3748b77bfa9ecf528e1a0902561c88692ff9758b3dd6e31021d3d40168c94e1,2.423,"The meeting was at 10.15am but is now at 11.45am, repeat only the new time."
+2,6,pickup_spoken,70ece8fa6b0b8ef9eb8a8a08c950bf63b47f6ee544d51c8d830d3ed98c416ab3,2.982,I need to be at the nursery by 5.40pm. Walking to the bus takes 8 minutes. The bus takes 23 and I want a 12 minute cushion. What's the latest I can leave home.
+2,6,calendar_digits,310cc0a757c7229fe7c0a8d88b694c3bf1927e3137a71f46c2be0d631c49ac09,3.187,Find the earliest 35-minute swap for a call between 9-0-0 and noon. I'm busy 9-15 to 9-50 and 10-25 to 11-40. Meetings can touch. Give me start and end.
+2,6,midnight_spoken,d4fe01bbb2021c2239920dee97af744107e8b2a20d28f60c3c6e472463310d04,2.719,A stream starts Friday at 11 40 a.m. and runs 49 minutes after a seven-minute break. I will call Sam What day and time is that?
+2,6,bus_digits,de655b7b0ef536858a89bf3a5fbafb7fcab8401325a0ea564aa74ce10b2004cb,2.411,Please read this bus pass number exactly. There are four digits. 1740.
+2,6,weight_digits,b5163e99f0b94b8f28038373a176065cbdb67feb97a67d98673886bfcbecc848,2.504,"One empty crate weighs 4kg, we added 6 boxes of 3kg each, whilst it's loaded weight."
+3,8,change_spoken,b3748b77bfa9ecf528e1a0902561c88692ff9758b3dd6e31021d3d40168c94e1,2.402,"The meeting was at 10.15am but is now at 11.45am, repeat only the new time."
+3,8,pickup_spoken,70ece8fa6b0b8ef9eb8a8a08c950bf63b47f6ee544d51c8d830d3ed98c416ab3,2.875,I need to be at the nursery by 5.40pm. Walking to the bus takes 8 minutes. The bus takes 23 and I want a 12 minute cushion. What's the latest I can leave home.
+3,8,calendar_digits,310cc0a757c7229fe7c0a8d88b694c3bf1927e3137a71f46c2be0d631c49ac09,3.032,Find the earliest 35-minute swap for a call between 9-0-0 and noon. I'm busy 9-15 to 9-50 and 10-25 to 11-40. Meetings can touch. Give me start and end.
+3,8,midnight_spoken,d4fe01bbb2021c2239920dee97af744107e8b2a20d28f60c3c6e472463310d04,2.582,A stream starts Friday at 11 40 a.m. and runs 49 minutes after a seven-minute break. I will call Sam What day and time is that?
+3,8,bus_digits,de655b7b0ef536858a89bf3a5fbafb7fcab8401325a0ea564aa74ce10b2004cb,2.275,Please read this bus pass number exactly. There are four digits. 1740.
+3,8,weight_digits,b5163e99f0b94b8f28038373a176065cbdb67feb97a67d98673886bfcbecc848,2.388,"One empty crate weighs 4kg, we added 6 boxes of 3kg each, whilst it's loaded weight."
+4,12,change_spoken,b3748b77bfa9ecf528e1a0902561c88692ff9758b3dd6e31021d3d40168c94e1,3.202,"The meeting was at 10.15am but is now at 11.45am, repeat only the new time."
+4,12,pickup_spoken,70ece8fa6b0b8ef9eb8a8a08c950bf63b47f6ee544d51c8d830d3ed98c416ab3,4.217,I need to be at the nursery by 5.40pm. Walking to the bus takes 8 minutes. The bus takes 23 and I want a 12 minute cushion. What's the latest I can leave home.
+4,12,calendar_digits,310cc0a757c7229fe7c0a8d88b694c3bf1927e3137a71f46c2be0d631c49ac09,4.494,Find the earliest 35-minute swap for a call between 9-0-0 and noon. I'm busy 9-15 to 9-50 and 10-25 to 11-40. Meetings can touch. Give me start and end.
+4,12,midnight_spoken,d4fe01bbb2021c2239920dee97af744107e8b2a20d28f60c3c6e472463310d04,3.657,A stream starts Friday at 11 40 a.m. and runs 49 minutes after a seven-minute break. I will call Sam What day and time is that?
+4,12,bus_digits,de655b7b0ef536858a89bf3a5fbafb7fcab8401325a0ea564aa74ce10b2004cb,2.881,Please read this bus pass number exactly. There are four digits. 1740.
+4,12,weight_digits,b5163e99f0b94b8f28038373a176065cbdb67feb97a67d98673886bfcbecc848,3.034,"One empty crate weighs 4kg, we added 6 boxes of 3kg each, whilst it's loaded weight."
+5,12,weight_digits,b5163e99f0b94b8f28038373a176065cbdb67feb97a67d98673886bfcbecc848,3.231,"One empty crate weighs 4kg, we added 6 boxes of 3kg each, whilst it's loaded weight."
+5,12,bus_digits,de655b7b0ef536858a89bf3a5fbafb7fcab8401325a0ea564aa74ce10b2004cb,2.867,Please read this bus pass number exactly. There are four digits. 1740.
+5,12,midnight_spoken,d4fe01bbb2021c2239920dee97af744107e8b2a20d28f60c3c6e472463310d04,3.546,A stream starts Friday at 11 40 a.m. and runs 49 minutes after a seven-minute break. I will call Sam What day and time is that?
+5,12,calendar_digits,310cc0a757c7229fe7c0a8d88b694c3bf1927e3137a71f46c2be0d631c49ac09,4.573,Find the earliest 35-minute swap for a call between 9-0-0 and noon. I'm busy 9-15 to 9-50 and 10-25 to 11-40. Meetings can touch. Give me start and end.
+5,12,pickup_spoken,70ece8fa6b0b8ef9eb8a8a08c950bf63b47f6ee544d51c8d830d3ed98c416ab3,4.214,I need to be at the nursery by 5.40pm. Walking to the bus takes 8 minutes. The bus takes 23 and I want a 12 minute cushion. What's the latest I can leave home.
+5,12,change_spoken,b3748b77bfa9ecf528e1a0902561c88692ff9758b3dd6e31021d3d40168c94e1,3.131,"The meeting was at 10.15am but is now at 11.45am, repeat only the new time."
+6,8,weight_digits,b5163e99f0b94b8f28038373a176065cbdb67feb97a67d98673886bfcbecc848,2.432,"One empty crate weighs 4kg, we added 6 boxes of 3kg each, whilst it's loaded weight."
+6,8,bus_digits,de655b7b0ef536858a89bf3a5fbafb7fcab8401325a0ea564aa74ce10b2004cb,2.326,Please read this bus pass number exactly. There are four digits. 1740.
+6,8,midnight_spoken,d4fe01bbb2021c2239920dee97af744107e8b2a20d28f60c3c6e472463310d04,2.714,A stream starts Friday at 11 40 a.m. and runs 49 minutes after a seven-minute break. I will call Sam What day and time is that?
+6,8,calendar_digits,310cc0a757c7229fe7c0a8d88b694c3bf1927e3137a71f46c2be0d631c49ac09,3.149,Find the earliest 35-minute swap for a call between 9-0-0 and noon. I'm busy 9-15 to 9-50 and 10-25 to 11-40. Meetings can touch. Give me start and end.
+6,8,pickup_spoken,70ece8fa6b0b8ef9eb8a8a08c950bf63b47f6ee544d51c8d830d3ed98c416ab3,2.939,I need to be at the nursery by 5.40pm. Walking to the bus takes 8 minutes. The bus takes 23 and I want a 12 minute cushion. What's the latest I can leave home.
+6,8,change_spoken,b3748b77bfa9ecf528e1a0902561c88692ff9758b3dd6e31021d3d40168c94e1,2.474,"The meeting was at 10.15am but is now at 11.45am, repeat only the new time."
+7,6,weight_digits,b5163e99f0b94b8f28038373a176065cbdb67feb97a67d98673886bfcbecc848,2.386,"One empty crate weighs 4kg, we added 6 boxes of 3kg each, whilst it's loaded weight."
+7,6,bus_digits,de655b7b0ef536858a89bf3a5fbafb7fcab8401325a0ea564aa74ce10b2004cb,2.332,Please read this bus pass number exactly. There are four digits. 1740.
+7,6,midnight_spoken,d4fe01bbb2021c2239920dee97af744107e8b2a20d28f60c3c6e472463310d04,2.653,A stream starts Friday at 11 40 a.m. and runs 49 minutes after a seven-minute break. I will call Sam What day and time is that?
+7,6,calendar_digits,310cc0a757c7229fe7c0a8d88b694c3bf1927e3137a71f46c2be0d631c49ac09,3.124,Find the earliest 35-minute swap for a call between 9-0-0 and noon. I'm busy 9-15 to 9-50 and 10-25 to 11-40. Meetings can touch. Give me start and end.
+7,6,pickup_spoken,70ece8fa6b0b8ef9eb8a8a08c950bf63b47f6ee544d51c8d830d3ed98c416ab3,2.982,I need to be at the nursery by 5.40pm. Walking to the bus takes 8 minutes. The bus takes 23 and I want a 12 minute cushion. What's the latest I can leave home.
+7,6,change_spoken,b3748b77bfa9ecf528e1a0902561c88692ff9758b3dd6e31021d3d40168c94e1,2.478,"The meeting was at 10.15am but is now at 11.45am, repeat only the new time."
+8,default,weight_digits,b5163e99f0b94b8f28038373a176065cbdb67feb97a67d98673886bfcbecc848,2.458,"One empty crate weighs 4kg, we added 6 boxes of 3kg each, whilst it's loaded weight."
+8,default,bus_digits,de655b7b0ef536858a89bf3a5fbafb7fcab8401325a0ea564aa74ce10b2004cb,2.295,Please read this bus pass number exactly. There are four digits. 1740.
+8,default,midnight_spoken,d4fe01bbb2021c2239920dee97af744107e8b2a20d28f60c3c6e472463310d04,2.665,A stream starts Friday at 11 40 a.m. and runs 49 minutes after a seven-minute break. I will call Sam What day and time is that?
+8,default,calendar_digits,310cc0a757c7229fe7c0a8d88b694c3bf1927e3137a71f46c2be0d631c49ac09,3.102,Find the earliest 35-minute swap for a call between 9-0-0 and noon. I'm busy 9-15 to 9-50 and 10-25 to 11-40. Meetings can touch. Give me start and end.
+8,default,pickup_spoken,70ece8fa6b0b8ef9eb8a8a08c950bf63b47f6ee544d51c8d830d3ed98c416ab3,2.961,I need to be at the nursery by 5.40pm. Walking to the bus takes 8 minutes. The bus takes 23 and I want a 12 minute cushion. What's the latest I can leave home.
+8,default,change_spoken,b3748b77bfa9ecf528e1a0902561c88692ff9758b3dd6e31021d3d40168c94e1,2.467,"The meeting was at 10.15am but is now at 11.45am, repeat only the new time."

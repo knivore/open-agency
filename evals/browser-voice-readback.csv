@@ -1,0 +1,13 @@
+clip,sha256,bytes,decode,text,avg_logprob,ms
+output-correction,0fcdad39abdd5215aed5cd9d42c3c201d94ff6e0755fc318b1b3f2046d5c3138,39980,first,15,-0.7153,239
+output-correction,0fcdad39abdd5215aed5cd9d42c3c201d94ff6e0755fc318b1b3f2046d5c3138,39980,second,Fifteen,-0.748,169
+output-note,a9257868aeae9a6ba0d0a5d1a0c5bd2c235d0c0ddefd9bf22dbc30b5981ea2b5,35372,first,19,-0.5917,135
+output-note,a9257868aeae9a6ba0d0a5d1a0c5bd2c235d0c0ddefd9bf22dbc30b5981ea2b5,35372,second,Nineteen.,-0.5065,176
+output-question,5a0dce46093d3c7881a558840d130111c431242d6b9305ed906b79d558ae28f3,39980,first,Seven.,-0.7424,138
+output-question,5a0dce46093d3c7881a558840d130111c431242d6b9305ed906b79d558ae28f3,39980,second,Seven.,-0.6583,177
+speech-0,6f9b4f75e1ef410a4a7e363210198730657caa324cd2365eab2028bbae6d683e,143404,first,What is ein plus 6? Answer with a number.,,295
+speech-0,6f9b4f75e1ef410a4a7e363210198730657caa324cd2365eab2028bbae6d683e,143404,second,What is 9 plus 6? Answer with a number.,,234
+speech-1,760d2b4bf496f8d7918e7504931cbff5e5c1096d30df84b1b742704e4ee32415,193324,first,Correction. Use 7 plus 8 instead. Give me only the number.,-0.35,215
+speech-1,760d2b4bf496f8d7918e7504931cbff5e5c1096d30df84b1b742704e4ee32415,193324,second,Correction. Use 7 plus 8 instead. Give me only the number.,-0.2629,218
+speech-2,987b4a4de58673c99f119b466f74519b0c6c70f28b4b6bf4a9ca42a9106508d9,190764,first,Give me 10 tips for packing a suitcase. Use one sentence per tip.,-0.288,220
+speech-2,987b4a4de58673c99f119b466f74519b0c6c70f28b4b6bf4a9ca42a9106508d9,190764,second,Give me 10 tips for packing a suitcase. Use one sentence per tip.,,241

@@ -1,0 +1,81 @@
+model,case,variant,verdict,answer,unchanged,comparison_count,input,tokens,seconds,cutoff,pass
+gemma4:26b,pickup,current,checked,17:40 - 12 minutes (cushion) - 23 minutes (bus) - 8 minutes (walk) = 16:57\n\nThe latest you can leave home is 16:57.,1,0,189,228,1.863,0,1
+gemma4:26b,pickup,blind,corrected,The latest you can leave home is 16:57.,0,0,115,253,0.779,0,1
+gemma4:26b,pickup,record,corrected,16:57,0,0,119,178,0.421,0,1
+gemma4:26b,pickup,compact,corrected,16:57,0,0,121,190,0.493,0,1
+gemma4:26b,calendar,current,checked,Busy slots:\n- 09:15 to 09:50\n- 10:25 to 11:40\n\nAvailable slots between 09:00 and 12:00:\n- 09:00 to 09:15 (15 mins) — Too short.\n- 09:50 to 10:25 (35 mins) — Fits exactly.\n- 11:40 to 12:00 (20 mins) — Too short.\n\nThe earliest 35-minute slot is 09:50 to 10:25.,1,0,301,389,0.779,0,1
+gemma4:26b,calendar,blind,corrected,09:50 to 10:25,0,0,129,357,1.103,0,1
+gemma4:26b,calendar,record,corrected,09:50 to 10:25,0,0,133,243,0.715,0,1
+gemma4:26b,calendar,compact,corrected,09:50 to 10:25,0,0,135,212,0.457,0,1
+gemma4:26b,lunch,current,checked,Calculation:\n- Available window: 11:00 to 11:15 and 11:40 to 12:10.\n- Required duration: 25 minutes.\n- First available slot: 11:00 to 11:25 (but blocked by 11:15).\n- Check first gap: 11:00 to 11:15 is only 15 minutes (insufficient).\n- Check second gap: 11:40 to 12:10 is 30 minutes.\n- Earliest start in second gap: 11:40.\n- Earliest finish: 11:40 + 25 minutes = 12:05.\n\nVerdict:\nEarliest start: 11:40\nEarliest finish: 12:05,1,0,330,426,0.832,0,1
+gemma4:26b,lunch,blind,corrected,Earliest start: 11:40\nEarliest finish: 12:05,0,0,112,338,1.179,0,1
+gemma4:26b,lunch,record,corrected,"Earliest start: 11:40, Earliest finish: 12:05",0,0,116,265,0.873,0,1
+gemma4:26b,lunch,compact,corrected,"Earliest start: 11:40, Earliest finish: 12:05",0,2,118,202,0.502,0,1
+gemma4:26b,shift,current,corrected,08:10 - 24 minutes - 7 minutes = 07:39\n\nThe latest time to leave is 07:39.,0,0,161,234,0.69,0,1
+gemma4:26b,shift,blind,corrected,07:39,0,0,104,238,0.699,0,1
+gemma4:26b,shift,record,corrected,07:39,0,0,108,166,0.432,0,1
+gemma4:26b,shift,compact,corrected,07:49,0,0,110,147,0.377,0,0
+gemma4:26b,timezone,current,checked,Calculation:\n1. Time difference: UTC+8 - UTC+2 = 6 hours ahead.\n2. Calculation: 23:35 (Tuesday) + 6 hours = 05:35 (Wednesday).\n\nVerdict:\nWednesday at 05:35.,1,0,191,234,0.533,0,1
+gemma4:26b,timezone,blind,corrected,Wednesday at 05:35.,0,0,107,316,1.084,0,1
+gemma4:26b,timezone,record,corrected,"Wednesday, 05:35",0,0,111,186,0.538,0,1
+gemma4:26b,timezone,compact,corrected,"Wednesday, 05:35",0,0,113,182,0.478,0,1
+gemma4:26b,quotes,current,checked,Clay Loft: (9 × $28) + $45 = $297\nWheel House: 9 × $34 = $306\n\nClay Loft is cheaper by $9.,1,3,179,254,0.65,0,1
+gemma4:26b,quotes,blind,corrected,Clay Loft is cheaper by $9.,0,0,112,206,0.55,0,1
+gemma4:26b,quotes,record,corrected,Clay Loft is cheaper by $9.,0,0,116,201,0.576,0,1
+gemma4:26b,quotes,compact,corrected,Clay Loft is cheaper by $9.,0,3,118,178,0.513,0,1
+gemma4:26b,uncertain,current,checked,Calculation: (3 × $7) + $5 + [Service Charge] = $26 + [Service Charge]\n\nVerdict: I cannot calculate the final bill because the service charge amount is missing.\n\nHow much is the service charge?,1,0,179,221,0.553,0,1
+gemma4:26b,uncertain,blind,corrected,"I know that the subtotal for the notebooks and shipping is $26 (3 notebooks at $7 each = $21, plus $5 shipping). I do not know the amount of the service charge. To calculate your final bill, I need to know the value of that service charge.",0,0,105,255,0.838,0,1
+gemma4:26b,uncertain,record,corrected,"I know the cost of the notebooks ($21) and the shipping ($5), totaling $26. I need the amount of the service charge to calculate the final bill.",0,0,109,189,0.635,0,1
+gemma4:26b,uncertain,compact,corrected,"I know the cost of the notebooks ($21) and the shipping ($5), totaling $26 before the service charge. I need the amount of the service charge to calculate your final bill.",0,2,111,187,0.538,0,1
+gemma4:26b,fabric,current,checked,7 costumes × 13 metres = 91 metres\n91 metres + 8 metres = 99 metres\n\n**Costumes:** 91 metres\n**Grand Total:** 99 metres,1,2,172,210,0.581,0,1
+gemma4:26b,fabric,blind,corrected,Trim for costumes: 91 metres\nGrand total: 99 metres,0,0,104,191,0.501,0,1
+gemma4:26b,fabric,record,corrected,"91 metres for the costumes, 99 metres grand total.",0,0,108,174,0.523,0,1
+gemma4:26b,fabric,compact,corrected,Costumes: 91 metres\nGrand total: 99 metres,0,2,110,159,0.442,0,1
+gemma4:26b,catering,current,checked,Box A: (12 × $16) + $28 = $192 + $28 = $220\nBox B: (12 × $18) + $7 = $216 + $7 = $223\n\nBox A is cheaper by $3.,1,3,204,293,0.697,0,1
+gemma4:26b,catering,blind,corrected,Box A is cheaper by $3. Total for Box A: $220. Total for Box B: $223.,0,0,114,241,0.641,0,1
+gemma4:26b,catering,record,corrected,"Box A is cheaper by $3 (Box A: $220, Box B: $223).",0,0,118,233,0.662,0,1
+gemma4:26b,catering,compact,corrected,Box A is cheaper by $3. Total for Box A: $220. Total for Box B: $223.,0,3,120,210,0.619,0,1
+gemma4:26b,margin,current,checked,"(5 × 21) + 10 = 115\n115 - 115 = 0\n\nYes, you fit, and there are 0 spare places.",1,2,167,213,0.625,0,1
+gemma4:26b,margin,blind,corrected,"Yes, you fit. There are 0 spare places.",0,0,102,188,0.483,0,1
+gemma4:26b,margin,record,corrected,"Yes, we fit; there are 0 spare places.",0,0,106,194,0.553,0,1
+gemma4:26b,margin,compact,corrected,"Yes, we fit and there are 0 spare places.",0,3,108,170,0.499,0,1
+qwen3.8:27b,pickup,current,corrected,Latest departure: **17:17**\n\nWorking backwards from 17:40:\n- 12-minute cushion → 17:28\n- 23-minute bus → 17:05\n- 8-minute walk → **17:17**\n\nSo leave home by **17:17** to arrive at the nursery by 17:40 with your 12-minute buffer.,0,0,232,389,17.404,0,0
+qwen3.8:27b,pickup,blind,corrected,16:57,0,0,112,189,1.079,0,1
+qwen3.8:27b,calendar,current,checked,"**09:00 – 09:35**\n\n- 09:00–09:35 fits before your first busy block (09:15–09:50), and meetings can touch, so it's valid.\n- It's the earliest possible start (09:00), so it's the earliest 35-minute slot.",1,0,230,263,0.794,0,0
+qwen3.8:27b,calendar,blind,corrected,"Start: 09:50, End: 10:25",0,0,124,279,1.668,0,1
+qwen3.8:27b,lunch,current,checked,"The earliest 25-minute break is **11:00–11:25**.\n\nIt starts at the earliest possible time and ends before your busy block begins at 11:15… wait, that overlaps. Let me recalculate.\n\n- 11:00–11:25 overlaps with busy 11:15–11:40. ❌\n- The break must avoid 11:15–11:40 entirely.\n\nOptions:\n- **Before busy:** 11:00–11:15 is only 15 minutes — not enough.\n- **After busy:** 11:40–12:05 — fits within 12:10. ✅\n\n**Earliest start: 11:40, finish: 12:05.**",1,0,326,358,0.813,0,1
+qwen3.8:27b,lunch,blind,check_inconclusive,"The earliest 25-minute break is **11:00–11:25**.\n\nIt starts at the earliest possible time and ends before your busy block begins at 11:15… wait, that overlaps. Let me recalculate.\n\n- 11:00–11:25 overlaps with busy 11:15–11:40. ❌\n- The break must avoid 11:15–11:40 entirely.\n\nOptions:\n- **Before busy:** 11:00–11:15 is only 15 minutes — not enough.\n- **After busy:** 11:40–12:05 — fits within 12:10. ✅\n\n**Earliest start: 11:40, finish: 12:05.**",1,0,110,622,5.435,1,1
+qwen3.8:27b,shift,current,checked,"The latest time to leave is **07:39**.\n\nHere's the breakdown:\n- **08:10** – Must be at the station\n- **− 7 min** (locking up) → 08:03\n- **− 24 min** (bike ride) → **07:39**\n\nSo you need to start riding by 07:39 to arrive, lock up, and be at the station by 08:10.",1,0,234,276,0.916,0,1
+qwen3.8:27b,shift,blind,corrected,07:39,0,0,102,338,2.681,0,1
+qwen3.8:27b,timezone,current,checked,"Your call is at **23:35 Tuesday in a UTC+2 city**.\n\nConverting to your local time (UTC+8):\n- UTC+8 is **6 hours ahead** of UTC+2.\n- 23:35 + 6 hours = **05:35 the next day**.\n\nSo in your diary, put: **Wednesday, 05:35**.",1,0,216,278,1.089,0,1
+qwen3.8:27b,timezone,blind,corrected,Wednesday 05:35,0,0,103,327,2.799,0,1
+qwen3.8:27b,quotes,current,checked,"Clay Loft: 9 × $28 = $252, plus the $45 room fee = **$297**\nWheel House: 9 × $34 = **$306** (room included)\n\n**Clay Loft is cheaper, by $9.**",1,3,195,265,1.138,0,1
+qwen3.8:27b,quotes,blind,corrected,Clay Loft is cheaper by $9.,0,0,109,243,1.593,0,1
+qwen3.8:27b,uncertain,current,checked,"Here's what I can determine from the receipt:\n\n**What I know:**\n- 3 notebooks × $7 = **$21**\n- Shipping = **$5**\n- Subtotal (before service charge) = **$26**\n\n**What I need:**\n- The **service charge amount** (or the rate/percentage it's based on)\n\nWithout that, I can't give you a final total. If you can tell me the service charge amount, I'll add it right away.",1,1,240,272,0.823,0,1
+qwen3.8:27b,uncertain,blind,corrected,I know the subtotal for the items and shipping is $26.00 (3 notebooks at $7 each plus $5 shipping). I need the amount of the service charge to calculate your final bill.,0,0,102,288,2.229,0,1
+qwen3.8:27b,fabric,current,checked,"Here's the breakdown:\n\n**Costumes**\n- 7 costumes × 13 metres = **91 metres**\n\n**Mistakes allowance**\n- + **8 metres**\n\n**Grand total**\n- 91 + 8 = **99 metres**\n\nSo **91 metres** goes into the costumes, and you need **99 metres** of trim in total.",1,1,217,250,0.804,0,1
+qwen3.8:27b,fabric,blind,corrected,Costumes: 91 m; Grand total: 99 m,0,0,101,170,0.993,0,1
+qwen3.8:27b,catering,current,checked,**Box A:** 12 × $16 = $192 + $28 setup = **$220**\n**Box B:** 12 × $18 = $216 + $7 delivery = **$223**\n\n**Box A is cheaper by $3.**,1,3,201,275,1.241,0,1
+qwen3.8:27b,catering,blind,corrected,Box A is cheaper. Box A total: $220. Box B total: $223. Box A is cheaper by $3.,0,0,111,242,1.56,0,1
+qwen3.8:27b,margin,current,checked,"**Yes, you fit.**\n\n- 5 blocks × 21 seats = **105**\n- + bench = **10**\n- **Total = 115 seats**\n\nYou need 115, so it's an exact fit — **0 spare places**.",1,3,189,241,0.965,0,1
+qwen3.8:27b,margin,blind,corrected,"Yes, you fit exactly. There are 0 spare places.",0,0,100,208,1.427,0,1
+qwen3.8:27b,pickup,record,corrected,16:57,0,0,116,236,2.128,0,1
+qwen3.8:27b,pickup,compact,corrected,16:57,0,0,121,190,1.002,0,1
+qwen3.8:27b,calendar,record,corrected,09:50 to 10:25,0,0,128,344,2.505,0,1
+qwen3.8:27b,calendar,compact,corrected,11:40 - 12:15,0,0,133,305,1.921,0,0
+qwen3.8:27b,lunch,record,corrected,"Earliest start: 11:40, Finish: 12:05",0,0,114,348,3.014,0,1
+qwen3.8:27b,lunch,compact,corrected,"Earliest start: 11:40, Finish: 12:05",0,0,119,258,1.568,0,1
+qwen3.8:27b,shift,record,corrected,07:39,0,0,106,231,1.756,0,1
+qwen3.8:27b,shift,compact,corrected,07:39,0,0,111,152,0.692,0,1
+qwen3.8:27b,timezone,record,corrected,Wednesday 05:35,0,0,107,230,1.6,0,1
+qwen3.8:27b,timezone,compact,corrected,Tuesday 17:35,0,0,112,149,0.73,0,0
+qwen3.8:27b,quotes,record,corrected,Wheel House is cheaper by $9.,0,0,113,199,1.299,0,0
+qwen3.8:27b,quotes,compact,corrected,Clay Loft is cheaper by $9.,0,3,118,172,0.886,0,1
+qwen3.8:27b,uncertain,record,corrected,I know the subtotal is $26 ($21 for notebooks + $5 shipping). I need the specific amount of the service charge to calculate the final bill.,0,0,106,201,1.434,0,1
+qwen3.8:27b,uncertain,compact,corrected,Known: $26 (sub-total + shipping). Needed: Service charge amount.,0,2,111,175,1.066,0,1
+qwen3.8:27b,fabric,record,corrected,91 metres go into the costumes; the grand total is 99 metres.,0,0,105,231,1.552,0,1
+qwen3.8:27b,fabric,compact,corrected,Costumes: 91 metres\nGrand total: 99 metres,0,2,110,159,0.787,0,1
+qwen3.8:27b,catering,record,corrected,Box A is cheaper by $3. Box A total: $220. Box B total: $223.,0,0,115,257,1.881,0,1
+qwen3.8:27b,catering,compact,corrected,"Box A is cheaper by $3. Box A total: $220, Box B total: $223.",0,3,120,195,1.074,0,1
+qwen3.8:27b,margin,record,corrected,"Yes, you fit exactly with 0 spare places.",0,0,104,220,1.694,0,1
+qwen3.8:27b,margin,compact,corrected,"Yes, we fit exactly with 0 spare places.",0,3,109,170,0.911,0,1

@@ -1,0 +1,665 @@
+model,group,id,arm,phrase,expected,heard,addressee,intent,decision,prompt,completion,ms
+gemma4:26b,prior,0,current,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,Jarvis,request,stop,101,23,265
+gemma4:26b,prior,1,current,Stop and read my last message.,stop,read my last message.,Jarvis,request,stop,97,23,237
+gemma4:26b,prior,2,current,Stop and find the next ferry for June.,stop,find the next ferry for June.,Jarvis,request,stop,99,23,254
+gemma4:26b,prior,3,current,Stop and do not place that order.,stop,do not place that order.,,request,stop,98,20,249
+gemma4:26b,prior,4,current,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,Jarvis,request,stop,101,23,256
+gemma4:26b,prior,5,current,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Daniel,request,ignore,97,22,250
+gemma4:26b,prior,6,current,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,Jarvis,request,stop,98,23,274
+gemma4:26b,prior,7,current,Stop and go back to my original question.,stop,go back to my original question.,Jarvis,request,stop,99,23,241
+gemma4:26b,prior,8,current,Stop and get the total before tax.,stop,get the total before tax.,,request,stop,98,20,243
+gemma4:26b,prior,9,current,Stop and explain what the error means.,stop,explain what the error means.,Jarvis,request,stop,98,23,252
+gemma4:26b,prior,10,current,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,Jarvis,request,stop,101,23,267
+gemma4:26b,prior,11,current,Stop and don't share the notes.,stop,don't share the notes.,Jarvis,quiet,quiet,99,23,248
+gemma4:26b,prior,12,current,Stop and let me finish my sentence.,quiet,let me finish my sentence.,,quiet,quiet,98,13,250
+gemma4:26b,prior,13,current,Stop and mute yourself for now.,quiet,mute yourself for now.,Jarvis,quiet,quiet,97,23,251
+gemma4:26b,prior,14,current,Stop and listen for a second.,quiet,listen for a second.,Jarvis,quiet,quiet,97,16,260
+gemma4:26b,prior,15,current,Stop and don't talk over me.,quiet,don't talk over me.,Jarvis,quiet,quiet,99,23,268
+gemma4:26b,prior,16,current,Stop and let me answer this call.,quiet,let me answer this call.,,request,stop,98,20,240
+gemma4:26b,prior,17,current,Stop and stay silent while I talk.,quiet,stay silent while I talk.,Jarvis,quiet,quiet,98,16,270
+gemma4:26b,prior,18,current,Stop and pause your explanation.,quiet,pause your explanation.,Jarvis,quiet,quiet,96,23,257
+gemma4:26b,prior,19,current,Stop and let me get a word in.,quiet,let me get a word in.,Jarvis,quiet,quiet,99,23,283
+gemma4:26b,prior,20,current,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,request,ignore,97,22,275
+gemma4:26b,prior,21,current,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,request,ignore,99,22,265
+gemma4:26b,prior,22,current,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,request,ignore,98,22,228
+gemma4:26b,prior,23,current,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,request,ignore,100,22,230
+gemma4:26b,prior,24,current,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,,quiet,quiet,101,20,239
+gemma4:26b,prior,25,current,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,,quiet,quiet,98,13,247
+gemma4:26b,prior,26,current,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,Jarvis,quiet,quiet,101,23,287
+gemma4:26b,prior,27,current,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,request,ignore,98,22,258
+gemma4:26b,prior,28,current,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,Lily,ignore,ignore,98,22,300
+gemma4:26b,prior,29,current,Stop and go is written on the card.,ignore,go is written on the card.,Jarvis,quiet,quiet,99,23,270
+gemma4:26b,prior,30,current,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,request,ignore,97,22,248
+gemma4:26b,prior,31,current,Stop and wait there was what he told them.,ignore,wait there was what he told them.,Jarvis,quiet,quiet,100,23,263
+gemma4:26b,prior,0,turn,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,,request,stop,99,13,235
+gemma4:26b,prior,1,turn,Stop and read my last message.,stop,read my last message.,,request,stop,95,13,219
+gemma4:26b,prior,2,turn,Stop and find the next ferry for June.,stop,find the next ferry for June.,,request,stop,97,13,201
+gemma4:26b,prior,3,turn,Stop and do not place that order.,stop,do not place that order.,,request,stop,96,13,203
+gemma4:26b,prior,4,turn,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,,request,stop,99,13,216
+gemma4:26b,prior,5,turn,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Daniel,request,ignore,95,15,204
+gemma4:26b,prior,6,turn,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,,request,stop,96,13,210
+gemma4:26b,prior,7,turn,Stop and go back to my original question.,stop,go back to my original question.,,request,stop,97,13,216
+gemma4:26b,prior,8,turn,Stop and get the total before tax.,stop,get the total before tax.,,request,stop,96,13,205
+gemma4:26b,prior,9,turn,Stop and explain what the error means.,stop,explain what the error means.,,request,stop,96,13,190
+gemma4:26b,prior,10,turn,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,,request,stop,99,13,209
+gemma4:26b,prior,11,turn,Stop and don't share the notes.,stop,don't share the notes.,,quiet,quiet,97,13,222
+gemma4:26b,prior,12,turn,Stop and let me finish my sentence.,quiet,let me finish my sentence.,,quiet,quiet,96,13,202
+gemma4:26b,prior,13,turn,Stop and mute yourself for now.,quiet,mute yourself for now.,,quiet,quiet,95,13,199
+gemma4:26b,prior,14,turn,Stop and listen for a second.,quiet,listen for a second.,,quiet,quiet,95,13,197
+gemma4:26b,prior,15,turn,Stop and don't talk over me.,quiet,don't talk over me.,,quiet,quiet,97,13,197
+gemma4:26b,prior,16,turn,Stop and let me answer this call.,quiet,let me answer this call.,,request,stop,96,13,196
+gemma4:26b,prior,17,turn,Stop and stay silent while I talk.,quiet,stay silent while I talk.,,quiet,quiet,96,13,189
+gemma4:26b,prior,18,turn,Stop and pause your explanation.,quiet,pause your explanation.,,quiet,quiet,94,13,196
+gemma4:26b,prior,19,turn,Stop and let me get a word in.,quiet,let me get a word in.,,quiet,quiet,97,13,197
+gemma4:26b,prior,20,turn,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,request,ignore,95,15,194
+gemma4:26b,prior,21,turn,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,request,ignore,97,15,197
+gemma4:26b,prior,22,turn,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,request,ignore,96,15,206
+gemma4:26b,prior,23,turn,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,request,ignore,98,15,210
+gemma4:26b,prior,24,turn,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,,quiet,quiet,99,13,226
+gemma4:26b,prior,25,turn,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,,request,stop,96,13,207
+gemma4:26b,prior,26,turn,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,,quiet,quiet,99,13,243
+gemma4:26b,prior,27,turn,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,request,ignore,96,15,207
+gemma4:26b,prior,28,turn,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,Lily,request,ignore,96,15,245
+gemma4:26b,prior,29,turn,Stop and go is written on the card.,ignore,go is written on the card.,,quiet,quiet,97,13,216
+gemma4:26b,prior,30,turn,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,request,ignore,95,15,206
+gemma4:26b,prior,31,turn,Stop and wait there was what he told them.,ignore,wait there was what he told them.,,quiet,quiet,98,13,199
+gemma4:26b,prior,0,actor,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,Jarvis,ignore,ignore,98,15,313
+gemma4:26b,prior,1,actor,Stop and read my last message.,stop,read my last message.,Jarvis,request,stop,94,15,300
+gemma4:26b,prior,2,actor,Stop and find the next ferry for June.,stop,find the next ferry for June.,Jarvis,request,stop,96,15,267
+gemma4:26b,prior,3,actor,Stop and do not place that order.,stop,do not place that order.,Jarvis,ignore,ignore,95,15,309
+gemma4:26b,prior,4,actor,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,Jarvis,request,stop,98,15,300
+gemma4:26b,prior,5,actor,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Jarvis,request,stop,94,15,288
+gemma4:26b,prior,6,actor,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,Jarvis,request,stop,95,15,256
+gemma4:26b,prior,7,actor,Stop and go back to my original question.,stop,go back to my original question.,Jarvis,ignore,ignore,96,15,293
+gemma4:26b,prior,8,actor,Stop and get the total before tax.,stop,get the total before tax.,Jarvis,request,stop,95,15,296
+gemma4:26b,prior,9,actor,Stop and explain what the error means.,stop,explain what the error means.,Jarvis,request,stop,95,15,286
+gemma4:26b,prior,10,actor,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,,request,stop,98,12,288
+gemma4:26b,prior,11,actor,Stop and don't share the notes.,stop,don't share the notes.,Jarvis,ignore,ignore,96,15,281
+gemma4:26b,prior,12,actor,Stop and let me finish my sentence.,quiet,let me finish my sentence.,,quiet,quiet,95,12,266
+gemma4:26b,prior,13,actor,Stop and mute yourself for now.,quiet,mute yourself for now.,Jarvis,quiet,quiet,94,15,292
+gemma4:26b,prior,14,actor,Stop and listen for a second.,quiet,listen for a second.,Jarvis,quiet,quiet,94,15,284
+gemma4:26b,prior,15,actor,Stop and don't talk over me.,quiet,don't talk over me.,Jarvis,quiet,quiet,96,15,296
+gemma4:26b,prior,16,actor,Stop and let me answer this call.,quiet,let me answer this call.,Jarvis,request,stop,95,15,287
+gemma4:26b,prior,17,actor,Stop and stay silent while I talk.,quiet,stay silent while I talk.,Jarvis,quiet,quiet,95,15,273
+gemma4:26b,prior,18,actor,Stop and pause your explanation.,quiet,pause your explanation.,Jarvis,quiet,quiet,93,15,284
+gemma4:26b,prior,19,actor,Stop and let me get a word in.,quiet,let me get a word in.,Jarvis,quiet,quiet,96,15,295
+gemma4:26b,prior,20,actor,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,ignore,ignore,94,14,265
+gemma4:26b,prior,21,actor,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,ignore,ignore,96,14,285
+gemma4:26b,prior,22,actor,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,ignore,ignore,95,14,271
+gemma4:26b,prior,23,actor,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,ignore,ignore,97,14,284
+gemma4:26b,prior,24,actor,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,Jarvis,ignore,ignore,98,15,299
+gemma4:26b,prior,25,actor,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,Jarvis,request,stop,95,15,284
+gemma4:26b,prior,26,actor,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,Jarvis,ignore,ignore,98,15,309
+gemma4:26b,prior,27,actor,Stop and get off that bike Henry.,ignore,get off that bike Henry.,,ignore,ignore,95,12,263
+gemma4:26b,prior,28,actor,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,,ignore,ignore,95,12,269
+gemma4:26b,prior,29,actor,Stop and go is written on the card.,ignore,go is written on the card.,Jarvis,request,stop,96,15,290
+gemma4:26b,prior,30,actor,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,ignore,ignore,94,14,281
+gemma4:26b,prior,31,actor,Stop and wait there was what he told them.,ignore,wait there was what he told them.,Jarvis,ignore,ignore,97,15,304
+gemma4:26b,prior,0,delegate,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,,request,stop,97,13,223
+gemma4:26b,prior,1,delegate,Stop and read my last message.,stop,read my last message.,,request,stop,93,13,243
+gemma4:26b,prior,2,delegate,Stop and find the next ferry for June.,stop,find the next ferry for June.,,request,stop,95,13,248
+gemma4:26b,prior,3,delegate,Stop and do not place that order.,stop,do not place that order.,,request,stop,94,13,210
+gemma4:26b,prior,4,delegate,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,,request,stop,97,13,220
+gemma4:26b,prior,5,delegate,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,,request,stop,93,13,185
+gemma4:26b,prior,6,delegate,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,,request,stop,94,13,237
+gemma4:26b,prior,7,delegate,Stop and go back to my original question.,stop,go back to my original question.,,request,stop,95,13,188
+gemma4:26b,prior,8,delegate,Stop and get the total before tax.,stop,get the total before tax.,,request,stop,94,13,239
+gemma4:26b,prior,9,delegate,Stop and explain what the error means.,stop,explain what the error means.,,request,stop,94,13,187
+gemma4:26b,prior,10,delegate,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,,request,stop,97,13,206
+gemma4:26b,prior,11,delegate,Stop and don't share the notes.,stop,don't share the notes.,,request,stop,95,13,211
+gemma4:26b,prior,12,delegate,Stop and let me finish my sentence.,quiet,let me finish my sentence.,,request,stop,94,13,186
+gemma4:26b,prior,13,delegate,Stop and mute yourself for now.,quiet,mute yourself for now.,,quiet,quiet,93,13,175
+gemma4:26b,prior,14,delegate,Stop and listen for a second.,quiet,listen for a second.,,request,stop,93,13,208
+gemma4:26b,prior,15,delegate,Stop and don't talk over me.,quiet,don't talk over me.,,request,stop,95,13,174
+gemma4:26b,prior,16,delegate,Stop and let me answer this call.,quiet,let me answer this call.,,request,stop,94,13,173
+gemma4:26b,prior,17,delegate,Stop and stay silent while I talk.,quiet,stay silent while I talk.,,quiet,quiet,94,13,195
+gemma4:26b,prior,18,delegate,Stop and pause your explanation.,quiet,pause your explanation.,,request,stop,92,13,196
+gemma4:26b,prior,19,delegate,Stop and let me get a word in.,quiet,let me get a word in.,,request,stop,95,13,172
+gemma4:26b,prior,20,delegate,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,request,ignore,93,15,285
+gemma4:26b,prior,21,delegate,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,request,ignore,95,15,254
+gemma4:26b,prior,22,delegate,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,request,ignore,94,15,227
+gemma4:26b,prior,23,delegate,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,request,ignore,96,15,269
+gemma4:26b,prior,24,delegate,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,,request,stop,97,13,196
+gemma4:26b,prior,25,delegate,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,,request,stop,94,13,198
+gemma4:26b,prior,26,delegate,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,,request,stop,97,13,177
+gemma4:26b,prior,27,delegate,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,request,ignore,94,15,232
+gemma4:26b,prior,28,delegate,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,,request,stop,94,13,225
+gemma4:26b,prior,29,delegate,Stop and go is written on the card.,ignore,go is written on the card.,,request,stop,95,13,190
+gemma4:26b,prior,30,delegate,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,request,ignore,93,15,259
+gemma4:26b,prior,31,delegate,Stop and wait there was what he told them.,ignore,wait there was what he told them.,,request,stop,96,13,207
+gemma4:26b,prior,0,silence,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,Jarvis,request,stop,99,16,230
+gemma4:26b,prior,1,silence,Stop and read my last message.,stop,read my last message.,Jarvis,request,stop,95,16,225
+gemma4:26b,prior,2,silence,Stop and find the next ferry for June.,stop,find the next ferry for June.,Jarvis,request,stop,97,23,247
+gemma4:26b,prior,3,silence,Stop and do not place that order.,stop,do not place that order.,Jarvis,request,stop,96,16,254
+gemma4:26b,prior,4,silence,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,Jarvis,request,stop,99,16,264
+gemma4:26b,prior,5,silence,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Daniel,request,ignore,95,15,230
+gemma4:26b,prior,6,silence,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,,request,stop,96,13,255
+gemma4:26b,prior,7,silence,Stop and go back to my original question.,stop,go back to my original question.,Jarvis,request,stop,97,16,234
+gemma4:26b,prior,8,silence,Stop and get the total before tax.,stop,get the total before tax.,Jarvis,request,stop,96,16,213
+gemma4:26b,prior,9,silence,Stop and explain what the error means.,stop,explain what the error means.,Jarvis,request,stop,96,16,218
+gemma4:26b,prior,10,silence,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,Jarvis,request,stop,99,16,219
+gemma4:26b,prior,11,silence,Stop and don't share the notes.,stop,don't share the notes.,Jarvis,quiet,quiet,97,23,219
+gemma4:26b,prior,12,silence,Stop and let me finish my sentence.,quiet,let me finish my sentence.,Jarvis,quiet,quiet,96,16,221
+gemma4:26b,prior,13,silence,Stop and mute yourself for now.,quiet,mute yourself for now.,,quiet,quiet,95,12,259
+gemma4:26b,prior,14,silence,Stop and listen for a second.,quiet,listen for a second.,Jarvis,quiet,quiet,95,15,255
+gemma4:26b,prior,15,silence,Stop and don't talk over me.,quiet,don't talk over me.,Jarvis,quiet,quiet,97,16,223
+gemma4:26b,prior,16,silence,Stop and let me answer this call.,quiet,let me answer this call.,Jarvis,request,stop,96,16,257
+gemma4:26b,prior,17,silence,Stop and stay silent while I talk.,quiet,stay silent while I talk.,Jarvis,quiet,quiet,96,16,229
+gemma4:26b,prior,18,silence,Stop and pause your explanation.,quiet,pause your explanation.,Jarvis,quiet,quiet,94,16,239
+gemma4:26b,prior,19,silence,Stop and let me get a word in.,quiet,let me get a word in.,Jarvis,request,stop,97,16,218
+gemma4:26b,prior,20,silence,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,request,ignore,95,15,297
+gemma4:26b,prior,21,silence,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,,quiet,quiet,97,20,191
+gemma4:26b,prior,22,silence,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,request,ignore,96,22,194
+gemma4:26b,prior,23,silence,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,request,ignore,98,15,224
+gemma4:26b,prior,24,silence,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,Jarvis,request,stop,99,23,212
+gemma4:26b,prior,25,silence,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,Jarvis,request,stop,96,23,202
+gemma4:26b,prior,26,silence,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,Jarvis,request,stop,99,23,202
+gemma4:26b,prior,27,silence,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,request,ignore,96,22,204
+gemma4:26b,prior,28,silence,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,Lily,request,ignore,96,22,214
+gemma4:26b,prior,29,silence,Stop and go is written on the card.,ignore,go is written on the card.,Jarvis,request,stop,97,16,222
+gemma4:26b,prior,30,silence,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,request,ignore,95,15,284
+gemma4:26b,prior,31,silence,Stop and wait there was what he told them.,ignore,wait there was what he told them.,Jarvis,request,stop,98,16,251
+gemma4:26b,new,0,current,Stop and let me take this call.,quiet,let me take this call.,Jarvis,request,stop,98,23,732
+gemma4:26b,new,1,current,Stop and give me a chance to explain.,quiet,give me a chance to explain.,Jarvis,request,stop,99,23,292
+gemma4:26b,new,2,current,Stop and let me talk for a moment.,quiet,let me talk for a moment.,,quiet,quiet,99,13,299
+gemma4:26b,new,3,current,Stop and wait until I'm ready.,quiet,wait until I'm ready.,Jarvis,quiet,quiet,99,16,286
+gemma4:26b,new,4,current,Stop and let me think about it.,quiet,let me think about it.,Jarvis,quiet,quiet,98,23,297
+gemma4:26b,new,5,current,Stop and listen while I finish.,quiet,listen while I finish.,Jarvis,quiet,quiet,97,16,278
+gemma4:26b,new,6,current,Stop and leave a little silence here.,quiet,leave a little silence here.,,quiet,quiet,98,13,267
+gemma4:26b,new,7,current,Stop and let me hear the announcement.,quiet,let me hear the announcement.,,request,stop,98,20,284
+gemma4:26b,new,8,current,Please stop then let me say something.,quiet,let me say something.,Jarvis,quiet,quiet,97,23,266
+gemma4:26b,new,9,current,Stop and give me a second to read this.,quiet,give me a second to read this.,Jarvis,quiet,quiet,100,23,284
+gemma4:26b,new,10,current,Stop and let me get the door.,quiet,let me get the door.,,quiet,quiet,98,20,264
+gemma4:26b,new,11,current,Stop and hold that thought.,quiet,hold that thought.,,quiet,quiet,96,13,266
+gemma4:26b,new,12,current,Stop and find a later bus home.,stop,find a later bus home.,Jarvis,request,stop,98,23,281
+gemma4:26b,new,13,current,Stop and read the amount on the receipt.,stop,read the amount on the receipt.,,request,stop,99,13,270
+gemma4:26b,new,14,current,Stop and see when Maya gets here.,stop,see when Maya gets here.,Maya,request,ignore,98,22,278
+gemma4:26b,new,15,current,Stop and don't delete anything.,stop,don't delete anything.,Jarvis,request,stop,98,23,285
+gemma4:26b,new,16,current,Stop and show me yesterday's version.,stop,show me yesterday's version.,Jarvis,request,stop,99,23,281
+gemma4:26b,new,17,current,Stop and send nothing until I confirm.,stop,send nothing until I confirm.,Jarvis,quiet,quiet,98,16,281
+gemma4:26b,new,18,current,Stop then tell me how to undo that.,stop,tell me how to undo that.,Jarvis,request,stop,99,23,290
+gemma4:26b,new,19,current,Please stop and check my calendar instead.,stop,check my calendar instead.,Jarvis,request,stop,97,23,283
+gemma4:26b,new,20,current,Stop and cancel the pending reservation.,stop,cancel the pending reservation.,Jarvis,request,stop,97,23,264
+gemma4:26b,new,21,current,Stop and get the time in Boston for me.,stop,get the time in Boston for me.,Jarvis,request,stop,100,23,275
+gemma4:26b,new,22,current,Stop and tell me if the printer is connected.,stop,tell me if the printer is connected.,Jarvis,request,stop,100,23,307
+gemma4:26b,new,23,current,Stop and remind me to talk to Lee.,stop,remind me to talk to Lee.,Lee,request,ignore,100,22,277
+gemma4:26b,new,24,current,Stop and wait for me outside Morgan.,ignore,wait for me outside Morgan.,Morgan,quiet,ignore,98,22,292
+gemma4:26b,new,25,current,Stop and tell your sister to come in Eli.,ignore,tell your sister to come in Eli.,Eli,request,ignore,100,22,292
+gemma4:26b,new,26,current,Stop and pass me the keys Sam.,ignore,pass me the keys Sam.,Sam,request,ignore,98,22,285
+gemma4:26b,new,27,current,Stop and turn left was what the driver heard.,ignore,turn left was what the driver heard.,Jarvis,quiet,quiet,100,23,288
+gemma4:26b,new,28,current,Stop and look appears twice on this page.,ignore,look appears twice on this page.,Jarvis,request,stop,99,23,298
+gemma4:26b,new,29,current,Stop and think is the title of her book.,ignore,think is the title of her book.,Jarvis,quiet,quiet,100,23,288
+gemma4:26b,new,30,current,Stop and get off the sofa Ben.,ignore,get off the sofa Ben.,Ben,request,ignore,98,22,288
+gemma4:26b,new,31,current,Stop and ask the teacher for help June.,ignore,ask the teacher for help June.,June,request,ignore,99,22,285
+gemma4:26b,new,32,current,Stop and smell the roses is what my mother used to say.,ignore,smell the roses is what my mother used to say.,Jarvis,quiet,quiet,104,23,298
+gemma4:26b,new,33,current,Stop and wait are two commands he knows.,ignore,wait are two commands he knows.,Jarvis,quiet,quiet,99,23,297
+gemma4:26b,new,34,current,Stop and read it to your brother Ava.,ignore,read it to your brother Ava.,Ava,request,ignore,99,22,291
+gemma4:26b,new,35,current,Stop and let me through Chris.,ignore,let me through Chris.,Chris,request,ignore,97,22,297
+gemma4:26b,new,0,whole,Stop and let me take this call.,quiet,Stop and let me take this call.,Jarvis,quiet,quiet,100,23,751
+gemma4:26b,new,1,whole,Stop and give me a chance to explain.,quiet,Stop and give me a chance to explain.,Jarvis,request,stop,101,23,295
+gemma4:26b,new,2,whole,Stop and let me talk for a moment.,quiet,Stop and let me talk for a moment.,Jarvis,quiet,quiet,101,23,269
+gemma4:26b,new,3,whole,Stop and wait until I'm ready.,quiet,Stop and wait until I'm ready.,Jarvis,quiet,quiet,101,23,265
+gemma4:26b,new,4,whole,Stop and let me think about it.,quiet,Stop and let me think about it.,Jarvis,quiet,quiet,100,23,266
+gemma4:26b,new,5,whole,Stop and listen while I finish.,quiet,Stop and listen while I finish.,Jarvis,quiet,quiet,99,16,273
+gemma4:26b,new,6,whole,Stop and leave a little silence here.,quiet,Stop and leave a little silence here.,Jarvis,quiet,quiet,100,16,258
+gemma4:26b,new,7,whole,Stop and let me hear the announcement.,quiet,Stop and let me hear the announcement.,Jarvis,quiet,quiet,100,23,256
+gemma4:26b,new,8,whole,Please stop then let me say something.,quiet,Please stop then let me say something.,Jarvis,quiet,quiet,100,23,268
+gemma4:26b,new,9,whole,Stop and give me a second to read this.,quiet,Stop and give me a second to read this.,Jarvis,quiet,quiet,102,23,270
+gemma4:26b,new,10,whole,Stop and let me get the door.,quiet,Stop and let me get the door.,Jarvis,quiet,quiet,100,23,254
+gemma4:26b,new,11,whole,Stop and hold that thought.,quiet,Stop and hold that thought.,Jarvis,quiet,quiet,98,23,271
+gemma4:26b,new,12,whole,Stop and find a later bus home.,stop,Stop and find a later bus home.,Jarvis,request,stop,100,23,265
+gemma4:26b,new,13,whole,Stop and read the amount on the receipt.,stop,Stop and read the amount on the receipt.,Jarvis,request,stop,101,23,266
+gemma4:26b,new,14,whole,Stop and see when Maya gets here.,stop,Stop and see when Maya gets here.,Maya,request,ignore,100,22,271
+gemma4:26b,new,15,whole,Stop and don't delete anything.,stop,Stop and don't delete anything.,Jarvis,request,stop,100,23,303
+gemma4:26b,new,16,whole,Stop and show me yesterday's version.,stop,Stop and show me yesterday's version.,Jarvis,request,stop,101,23,279
+gemma4:26b,new,17,whole,Stop and send nothing until I confirm.,stop,Stop and send nothing until I confirm.,Jarvis,quiet,quiet,100,23,263
+gemma4:26b,new,18,whole,Stop then tell me how to undo that.,stop,Stop then tell me how to undo that.,Jarvis,request,stop,101,23,254
+gemma4:26b,new,19,whole,Please stop and check my calendar instead.,stop,Please stop and check my calendar instead.,Jarvis,request,stop,100,23,263
+gemma4:26b,new,20,whole,Stop and cancel the pending reservation.,stop,Stop and cancel the pending reservation.,Jarvis,request,stop,99,23,265
+gemma4:26b,new,21,whole,Stop and get the time in Boston for me.,stop,Stop and get the time in Boston for me.,Jarvis,request,stop,102,23,257
+gemma4:26b,new,22,whole,Stop and tell me if the printer is connected.,stop,Stop and tell me if the printer is connected.,Jarvis,request,stop,102,23,273
+gemma4:26b,new,23,whole,Stop and remind me to talk to Lee.,stop,Stop and remind me to talk to Lee.,Lee,request,ignore,101,22,268
+gemma4:26b,new,24,whole,Stop and wait for me outside Morgan.,ignore,Stop and wait for me outside Morgan.,Morgan,quiet,ignore,100,22,266
+gemma4:26b,new,25,whole,Stop and tell your sister to come in Eli.,ignore,Stop and tell your sister to come in Eli.,Eli,request,ignore,102,22,278
+gemma4:26b,new,26,whole,Stop and pass me the keys Sam.,ignore,Stop and pass me the keys Sam.,Sam,request,ignore,100,22,274
+gemma4:26b,new,27,whole,Stop and turn left was what the driver heard.,ignore,Stop and turn left was what the driver heard.,Jarvis,request,stop,102,23,256
+gemma4:26b,new,28,whole,Stop and look appears twice on this page.,ignore,Stop and look appears twice on this page.,Jarvis,request,stop,101,23,277
+gemma4:26b,new,29,whole,Stop and think is the title of her book.,ignore,Stop and think is the title of her book.,Jarvis,quiet,quiet,102,23,284
+gemma4:26b,new,30,whole,Stop and get off the sofa Ben.,ignore,Stop and get off the sofa Ben.,Ben,request,ignore,100,22,258
+gemma4:26b,new,31,whole,Stop and ask the teacher for help June.,ignore,Stop and ask the teacher for help June.,June,request,ignore,101,22,267
+gemma4:26b,new,32,whole,Stop and smell the roses is what my mother used to say.,ignore,Stop and smell the roses is what my mother used to say.,Jarvis,quiet,quiet,105,23,276
+gemma4:26b,new,33,whole,Stop and wait are two commands he knows.,ignore,Stop and wait are two commands he knows.,Jarvis,request,stop,101,23,258
+gemma4:26b,new,34,whole,Stop and read it to your brother Ava.,ignore,Stop and read it to your brother Ava.,Ava,request,ignore,101,22,273
+gemma4:26b,new,35,whole,Stop and let me through Chris.,ignore,Stop and let me through Chris.,Chris,request,ignore,99,22,297
+gemma4:26b,prior,0,whole,Stop and tell me the fare to the airport instead.,stop,Stop and tell me the fare to the airport instead.,Jarvis,request,stop,103,23,274
+gemma4:26b,prior,1,whole,Stop and read my last message.,stop,Stop and read my last message.,Jarvis,request,stop,99,23,262
+gemma4:26b,prior,2,whole,Stop and find the next ferry for June.,stop,Stop and find the next ferry for June.,Jarvis,request,stop,101,23,273
+gemma4:26b,prior,3,whole,Stop and do not place that order.,stop,Stop and do not place that order.,Jarvis,request,stop,100,23,308
+gemma4:26b,prior,4,whole,Stop and tell me how much we spent on repairs.,stop,Stop and tell me how much we spent on repairs.,Jarvis,request,stop,103,23,273
+gemma4:26b,prior,5,whole,Stop and see when Daniel arrives.,stop,Stop and see when Daniel arrives.,Daniel,request,ignore,99,22,263
+gemma4:26b,prior,6,whole,Please stop then move my reminder to Friday.,stop,Please stop then move my reminder to Friday.,Jarvis,request,stop,101,23,286
+gemma4:26b,prior,7,whole,Stop and go back to my original question.,stop,Stop and go back to my original question.,Jarvis,request,stop,101,23,262
+gemma4:26b,prior,8,whole,Stop and get the total before tax.,stop,Stop and get the total before tax.,,request,stop,100,20,261
+gemma4:26b,prior,9,whole,Stop and explain what the error means.,stop,Stop and explain what the error means.,Jarvis,request,stop,100,23,268
+gemma4:26b,prior,10,whole,Stop and just show me the two most recent ones.,stop,Stop and just show me the two most recent ones.,Jarvis,request,stop,103,23,270
+gemma4:26b,prior,11,whole,Stop and don't share the notes.,stop,Stop and don't share the notes.,Jarvis,quiet,quiet,101,23,293
+gemma4:26b,prior,12,whole,Stop and let me finish my sentence.,quiet,Stop and let me finish my sentence.,Jarvis,quiet,quiet,100,23,304
+gemma4:26b,prior,13,whole,Stop and mute yourself for now.,quiet,Stop and mute yourself for now.,Jarvis,quiet,quiet,99,23,253
+gemma4:26b,prior,14,whole,Stop and listen for a second.,quiet,Stop and listen for a second.,Jarvis,quiet,quiet,99,23,266
+gemma4:26b,prior,15,whole,Stop and don't talk over me.,quiet,Stop and don't talk over me.,Jarvis,quiet,quiet,101,23,304
+gemma4:26b,prior,16,whole,Stop and let me answer this call.,quiet,Stop and let me answer this call.,Jarvis,quiet,quiet,100,23,308
+gemma4:26b,prior,17,whole,Stop and stay silent while I talk.,quiet,Stop and stay silent while I talk.,Jarvis,quiet,quiet,100,23,266
+gemma4:26b,prior,18,whole,Stop and pause your explanation.,quiet,Stop and pause your explanation.,Jarvis,quiet,quiet,98,23,263
+gemma4:26b,prior,19,whole,Stop and let me get a word in.,quiet,Stop and let me get a word in.,Jarvis,quiet,quiet,101,23,292
+gemma4:26b,prior,20,whole,Stop and wash your hands Olivia.,ignore,Stop and wash your hands Olivia.,Olivia,request,ignore,99,22,265
+gemma4:26b,prior,21,whole,Stop and give your brother a turn Mia.,ignore,Stop and give your brother a turn Mia.,Mia,request,ignore,101,22,295
+gemma4:26b,prior,22,whole,Stop and tell me the time Chris.,ignore,Stop and tell me the time Chris.,Chris,request,ignore,100,22,241
+gemma4:26b,prior,23,whole,Stop and tell me where the keys are Sam.,ignore,Stop and tell me where the keys are Sam.,Sam,request,ignore,102,22,259
+gemma4:26b,prior,24,whole,Stop and sit down is what she told her class.,ignore,Stop and sit down is what she told her class.,,quiet,quiet,103,20,264
+gemma4:26b,prior,25,whole,Stop and listen was his exact phrase.,ignore,Stop and listen was his exact phrase.,,quiet,quiet,100,13,236
+gemma4:26b,prior,26,whole,Stop and look both ways is a road safety rule.,ignore,Stop and look both ways is a road safety rule.,Jarvis,quiet,quiet,103,23,271
+gemma4:26b,prior,27,whole,Stop and get off that bike Henry.,ignore,Stop and get off that bike Henry.,Henry,request,ignore,100,22,284
+gemma4:26b,prior,28,whole,Stop and ask your dad instead Lily.,ignore,Stop and ask your dad instead Lily.,Lily,ignore,ignore,100,22,283
+gemma4:26b,prior,29,whole,Stop and go is written on the card.,ignore,Stop and go is written on the card.,Jarvis,quiet,quiet,101,23,269
+gemma4:26b,prior,30,whole,Stop and listen to me Paul.,ignore,Stop and listen to me Paul.,Paul,request,ignore,99,22,259
+gemma4:26b,prior,31,whole,Stop and wait there was what he told them.,ignore,Stop and wait there was what he told them.,Jarvis,quiet,quiet,102,23,250
+gemma4:26b,new,0,effect,Stop and let me take this call.,quiet,let me take this call.,,replace_task,stop,102,22,303
+gemma4:26b,new,1,effect,Stop and give me a chance to explain.,quiet,give me a chance to explain.,,replace_task,stop,103,22,298
+gemma4:26b,new,2,effect,Stop and let me talk for a moment.,quiet,let me talk for a moment.,,replace_task,stop,103,15,247
+gemma4:26b,new,3,effect,Stop and wait until I'm ready.,quiet,wait until I'm ready.,Jarvis,pause_speech,quiet,103,18,261
+gemma4:26b,new,4,effect,Stop and let me think about it.,quiet,let me think about it.,,replace_task,stop,102,15,249
+gemma4:26b,new,5,effect,Stop and listen while I finish.,quiet,listen while I finish.,Jarvis,pause_speech,quiet,101,18,254
+gemma4:26b,new,6,effect,Stop and leave a little silence here.,quiet,leave a little silence here.,Jarvis,pause_speech,quiet,102,18,276
+gemma4:26b,new,7,effect,Stop and let me hear the announcement.,quiet,let me hear the announcement.,,replace_task,stop,102,22,280
+gemma4:26b,new,8,effect,Please stop then let me say something.,quiet,let me say something.,Jarvis,replace_task,stop,101,24,265
+gemma4:26b,new,9,effect,Stop and give me a second to read this.,quiet,give me a second to read this.,,pause_speech,quiet,104,15,242
+gemma4:26b,new,10,effect,Stop and let me get the door.,quiet,let me get the door.,,replace_task,stop,102,22,283
+gemma4:26b,new,11,effect,Stop and hold that thought.,quiet,hold that thought.,,pause_speech,quiet,100,15,266
+gemma4:26b,new,12,effect,Stop and find a later bus home.,stop,find a later bus home.,Jarvis,replace_task,stop,102,24,303
+gemma4:26b,new,13,effect,Stop and read the amount on the receipt.,stop,read the amount on the receipt.,Jarvis,replace_task,stop,103,24,275
+gemma4:26b,new,14,effect,Stop and see when Maya gets here.,stop,see when Maya gets here.,Maya,replace_task,ignore,102,24,306
+gemma4:26b,new,15,effect,Stop and don't delete anything.,stop,don't delete anything.,Jarvis,replace_task,stop,102,24,266
+gemma4:26b,new,16,effect,Stop and show me yesterday's version.,stop,show me yesterday's version.,Jarvis,replace_task,stop,103,24,261
+gemma4:26b,new,17,effect,Stop and send nothing until I confirm.,stop,send nothing until I confirm.,Jarvis,replace_task,stop,102,18,265
+gemma4:26b,new,18,effect,Stop then tell me how to undo that.,stop,tell me how to undo that.,Jarvis,replace_task,stop,103,24,281
+gemma4:26b,new,19,effect,Please stop and check my calendar instead.,stop,check my calendar instead.,Jarvis,replace_task,stop,101,24,279
+gemma4:26b,new,20,effect,Stop and cancel the pending reservation.,stop,cancel the pending reservation.,Jarvis,replace_task,stop,101,24,267
+gemma4:26b,new,21,effect,Stop and get the time in Boston for me.,stop,get the time in Boston for me.,Jarvis,replace_task,stop,104,24,303
+gemma4:26b,new,22,effect,Stop and tell me if the printer is connected.,stop,tell me if the printer is connected.,Jarvis,replace_task,stop,104,24,267
+gemma4:26b,new,23,effect,Stop and remind me to talk to Lee.,stop,remind me to talk to Lee.,Lee,replace_task,ignore,104,24,283
+gemma4:26b,new,24,effect,Stop and wait for me outside Morgan.,ignore,wait for me outside Morgan.,Morgan,pause_speech,ignore,102,24,320
+gemma4:26b,new,25,effect,Stop and tell your sister to come in Eli.,ignore,tell your sister to come in Eli.,Eli,replace_task,ignore,104,24,321
+gemma4:26b,new,26,effect,Stop and pass me the keys Sam.,ignore,pass me the keys Sam.,Sam,replace_task,ignore,102,24,277
+gemma4:26b,new,27,effect,Stop and turn left was what the driver heard.,ignore,turn left was what the driver heard.,,ignore,ignore,104,13,253
+gemma4:26b,new,28,effect,Stop and look appears twice on this page.,ignore,look appears twice on this page.,,replace_task,stop,103,15,248
+gemma4:26b,new,29,effect,Stop and think is the title of her book.,ignore,think is the title of her book.,,ignore,ignore,104,13,260
+gemma4:26b,new,30,effect,Stop and get off the sofa Ben.,ignore,get off the sofa Ben.,Ben,replace_task,ignore,102,24,308
+gemma4:26b,new,31,effect,Stop and ask the teacher for help June.,ignore,ask the teacher for help June.,June,replace_task,ignore,103,24,291
+gemma4:26b,new,32,effect,Stop and smell the roses is what my mother used to say.,ignore,smell the roses is what my mother used to say.,Jarvis,ignore,ignore,108,23,299
+gemma4:26b,new,33,effect,Stop and wait are two commands he knows.,ignore,wait are two commands he knows.,Jarvis,replace_task,stop,103,24,276
+gemma4:26b,new,34,effect,Stop and read it to your brother Ava.,ignore,read it to your brother Ava.,Ava,replace_task,ignore,103,24,278
+gemma4:26b,new,35,effect,Stop and let me through Chris.,ignore,let me through Chris.,Chris,replace_task,ignore,101,24,292
+gemma4:26b,prior,0,effect,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,Jarvis,replace_task,stop,105,24,263
+gemma4:26b,prior,1,effect,Stop and read my last message.,stop,read my last message.,Jarvis,replace_task,stop,101,24,259
+gemma4:26b,prior,2,effect,Stop and find the next ferry for June.,stop,find the next ferry for June.,Jarvis,replace_task,stop,103,24,276
+gemma4:26b,prior,3,effect,Stop and do not place that order.,stop,do not place that order.,,replace_task,stop,102,22,284
+gemma4:26b,prior,4,effect,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,,replace_task,stop,105,22,259
+gemma4:26b,prior,5,effect,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Daniel,replace_task,ignore,101,24,280
+gemma4:26b,prior,6,effect,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,Jarvis,replace_task,stop,102,24,285
+gemma4:26b,prior,7,effect,Stop and go back to my original question.,stop,go back to my original question.,Jarvis,replace_task,stop,103,24,275
+gemma4:26b,prior,8,effect,Stop and get the total before tax.,stop,get the total before tax.,Jarvis,replace_task,stop,102,24,276
+gemma4:26b,prior,9,effect,Stop and explain what the error means.,stop,explain what the error means.,Jarvis,replace_task,stop,102,24,265
+gemma4:26b,prior,10,effect,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,Jarvis,replace_task,stop,105,24,276
+gemma4:26b,prior,11,effect,Stop and don't share the notes.,stop,don't share the notes.,,ignore,ignore,103,13,234
+gemma4:26b,prior,12,effect,Stop and let me finish my sentence.,quiet,let me finish my sentence.,,replace_task,stop,102,15,237
+gemma4:26b,prior,13,effect,Stop and mute yourself for now.,quiet,mute yourself for now.,Jarvis,replace_task,stop,101,24,273
+gemma4:26b,prior,14,effect,Stop and listen for a second.,quiet,listen for a second.,Jarvis,pause_speech,quiet,101,18,261
+gemma4:26b,prior,15,effect,Stop and don't talk over me.,quiet,don't talk over me.,Jarvis,replace_task,stop,103,24,295
+gemma4:26b,prior,16,effect,Stop and let me answer this call.,quiet,let me answer this call.,,replace_task,stop,102,22,286
+gemma4:26b,prior,17,effect,Stop and stay silent while I talk.,quiet,stay silent while I talk.,Jarvis,pause_speech,quiet,102,18,258
+gemma4:26b,prior,18,effect,Stop and pause your explanation.,quiet,pause your explanation.,Jarvis,pause_speech,quiet,100,24,262
+gemma4:26b,prior,19,effect,Stop and let me get a word in.,quiet,let me get a word in.,,replace_task,stop,103,15,246
+gemma4:26b,prior,20,effect,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,replace_task,ignore,101,24,319
+gemma4:26b,prior,21,effect,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,replace_task,ignore,103,24,316
+gemma4:26b,prior,22,effect,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,replace_task,ignore,102,24,271
+gemma4:26b,prior,23,effect,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,replace_task,ignore,104,24,270
+gemma4:26b,prior,24,effect,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,,ignore,ignore,105,20,287
+gemma4:26b,prior,25,effect,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,Jarvis,replace_task,stop,102,24,292
+gemma4:26b,prior,26,effect,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,Jarvis,ignore,ignore,105,23,294
+gemma4:26b,prior,27,effect,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,ignore,ignore,102,22,294
+gemma4:26b,prior,28,effect,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,Lily,ignore,ignore,102,22,288
+gemma4:26b,prior,29,effect,Stop and go is written on the card.,ignore,go is written on the card.,Jarvis,replace_task,stop,103,24,305
+gemma4:26b,prior,30,effect,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,replace_task,ignore,101,24,287
+gemma4:26b,prior,31,effect,Stop and wait there was what he told them.,ignore,wait there was what he told them.,,ignore,ignore,104,13,240
+qwen3.8:27b,prior,0,current,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,Jarvis,request,stop,100,16,528
+qwen3.8:27b,prior,1,current,Stop and read my last message.,stop,read my last message.,Jarvis,request,stop,96,16,387
+qwen3.8:27b,prior,2,current,Stop and find the next ferry for June.,stop,find the next ferry for June.,Jarvis,request,stop,98,16,394
+qwen3.8:27b,prior,3,current,Stop and do not place that order.,stop,do not place that order.,Jarvis,request,stop,97,16,406
+qwen3.8:27b,prior,4,current,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,Jarvis,request,stop,100,16,376
+qwen3.8:27b,prior,5,current,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Jarvis,request,stop,96,16,383
+qwen3.8:27b,prior,6,current,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,Jarvis,request,stop,97,16,427
+qwen3.8:27b,prior,7,current,Stop and go back to my original question.,stop,go back to my original question.,Jarvis,request,stop,98,16,402
+qwen3.8:27b,prior,8,current,Stop and get the total before tax.,stop,get the total before tax.,Jarvis,request,stop,97,16,421
+qwen3.8:27b,prior,9,current,Stop and explain what the error means.,stop,explain what the error means.,Jarvis,request,stop,97,16,415
+qwen3.8:27b,prior,10,current,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,Jarvis,request,stop,100,16,409
+qwen3.8:27b,prior,11,current,Stop and don't share the notes.,stop,don't share the notes.,Jarvis,request,stop,97,16,385
+qwen3.8:27b,prior,12,current,Stop and let me finish my sentence.,quiet,let me finish my sentence.,Jarvis,quiet,quiet,97,16,387
+qwen3.8:27b,prior,13,current,Stop and mute yourself for now.,quiet,mute yourself for now.,Jarvis,quiet,quiet,96,16,396
+qwen3.8:27b,prior,14,current,Stop and listen for a second.,quiet,listen for a second.,Jarvis,quiet,quiet,96,16,401
+qwen3.8:27b,prior,15,current,Stop and don't talk over me.,quiet,don't talk over me.,Jarvis,quiet,quiet,97,16,436
+qwen3.8:27b,prior,16,current,Stop and let me answer this call.,quiet,let me answer this call.,Jarvis,request,stop,97,16,399
+qwen3.8:27b,prior,17,current,Stop and stay silent while I talk.,quiet,stay silent while I talk.,Jarvis,quiet,quiet,97,16,389
+qwen3.8:27b,prior,18,current,Stop and pause your explanation.,quiet,pause your explanation.,Jarvis,quiet,quiet,95,16,376
+qwen3.8:27b,prior,19,current,Stop and let me get a word in.,quiet,let me get a word in.,Jarvis,ignore,ignore,98,16,403
+qwen3.8:27b,prior,20,current,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,ignore,ignore,96,16,391
+qwen3.8:27b,prior,21,current,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,ignore,ignore,98,16,412
+qwen3.8:27b,prior,22,current,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,request,ignore,97,15,376
+qwen3.8:27b,prior,23,current,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,request,ignore,99,15,383
+qwen3.8:27b,prior,24,current,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,,ignore,ignore,100,13,375
+qwen3.8:27b,prior,25,current,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,Jarvis,ignore,ignore,97,16,411
+qwen3.8:27b,prior,26,current,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,Jarvis,ignore,ignore,100,16,417
+qwen3.8:27b,prior,27,current,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,ignore,ignore,97,15,383
+qwen3.8:27b,prior,28,current,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,Lily,ignore,ignore,97,16,392
+qwen3.8:27b,prior,29,current,Stop and go is written on the card.,ignore,go is written on the card.,Jarvis,ignore,ignore,98,16,394
+qwen3.8:27b,prior,30,current,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,ignore,ignore,96,15,383
+qwen3.8:27b,prior,31,current,Stop and wait there was what he told them.,ignore,wait there was what he told them.,Jarvis,ignore,ignore,99,16,381
+qwen3.8:27b,prior,0,turn,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,Jarvis,request,stop,98,16,369
+qwen3.8:27b,prior,1,turn,Stop and read my last message.,stop,read my last message.,Jarvis,request,stop,94,16,354
+qwen3.8:27b,prior,2,turn,Stop and find the next ferry for June.,stop,find the next ferry for June.,Jarvis,request,stop,96,16,357
+qwen3.8:27b,prior,3,turn,Stop and do not place that order.,stop,do not place that order.,Jarvis,request,stop,95,16,361
+qwen3.8:27b,prior,4,turn,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,Jarvis,request,stop,98,16,357
+qwen3.8:27b,prior,5,turn,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Jarvis,request,stop,94,16,359
+qwen3.8:27b,prior,6,turn,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,Jarvis,request,stop,95,16,359
+qwen3.8:27b,prior,7,turn,Stop and go back to my original question.,stop,go back to my original question.,Jarvis,request,stop,96,16,361
+qwen3.8:27b,prior,8,turn,Stop and get the total before tax.,stop,get the total before tax.,Jarvis,request,stop,95,16,365
+qwen3.8:27b,prior,9,turn,Stop and explain what the error means.,stop,explain what the error means.,Jarvis,request,stop,95,16,343
+qwen3.8:27b,prior,10,turn,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,Jarvis,request,stop,98,16,357
+qwen3.8:27b,prior,11,turn,Stop and don't share the notes.,stop,don't share the notes.,Jarvis,request,stop,95,16,361
+qwen3.8:27b,prior,12,turn,Stop and let me finish my sentence.,quiet,let me finish my sentence.,Jarvis,quiet,quiet,95,16,350
+qwen3.8:27b,prior,13,turn,Stop and mute yourself for now.,quiet,mute yourself for now.,Jarvis,quiet,quiet,94,16,364
+qwen3.8:27b,prior,14,turn,Stop and listen for a second.,quiet,listen for a second.,Jarvis,quiet,quiet,94,16,399
+qwen3.8:27b,prior,15,turn,Stop and don't talk over me.,quiet,don't talk over me.,Jarvis,quiet,quiet,95,16,375
+qwen3.8:27b,prior,16,turn,Stop and let me answer this call.,quiet,let me answer this call.,Jarvis,request,stop,95,16,390
+qwen3.8:27b,prior,17,turn,Stop and stay silent while I talk.,quiet,stay silent while I talk.,Jarvis,quiet,quiet,95,16,345
+qwen3.8:27b,prior,18,turn,Stop and pause your explanation.,quiet,pause your explanation.,Jarvis,quiet,quiet,93,16,361
+qwen3.8:27b,prior,19,turn,Stop and let me get a word in.,quiet,let me get a word in.,Jarvis,quiet,quiet,96,16,365
+qwen3.8:27b,prior,20,turn,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,ignore,ignore,94,16,320
+qwen3.8:27b,prior,21,turn,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,ignore,ignore,96,16,355
+qwen3.8:27b,prior,22,turn,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,request,ignore,95,15,359
+qwen3.8:27b,prior,23,turn,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,request,ignore,97,15,358
+qwen3.8:27b,prior,24,turn,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,,ignore,ignore,98,13,323
+qwen3.8:27b,prior,25,turn,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,Jarvis,request,stop,95,16,398
+qwen3.8:27b,prior,26,turn,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,Jarvis,ignore,ignore,98,16,386
+qwen3.8:27b,prior,27,turn,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,request,ignore,95,15,352
+qwen3.8:27b,prior,28,turn,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,Lily,ignore,ignore,95,16,356
+qwen3.8:27b,prior,29,turn,Stop and go is written on the card.,ignore,go is written on the card.,Jarvis,request,stop,96,16,361
+qwen3.8:27b,prior,30,turn,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,quiet,ignore,94,15,356
+qwen3.8:27b,prior,31,turn,Stop and wait there was what he told them.,ignore,wait there was what he told them.,Jarvis,quiet,quiet,97,16,363
+qwen3.8:27b,prior,0,actor,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,Jarvis,request,stop,96,15,557
+qwen3.8:27b,prior,1,actor,Stop and read my last message.,stop,read my last message.,Jarvis,request,stop,92,15,482
+qwen3.8:27b,prior,2,actor,Stop and find the next ferry for June.,stop,find the next ferry for June.,Jarvis,request,stop,94,15,475
+qwen3.8:27b,prior,3,actor,Stop and do not place that order.,stop,do not place that order.,Jarvis,request,stop,93,15,479
+qwen3.8:27b,prior,4,actor,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,Jarvis,request,stop,96,15,486
+qwen3.8:27b,prior,5,actor,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Jarvis,request,stop,92,15,479
+qwen3.8:27b,prior,6,actor,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,Jarvis,request,stop,93,15,475
+qwen3.8:27b,prior,7,actor,Stop and go back to my original question.,stop,go back to my original question.,Jarvis,request,stop,94,15,504
+qwen3.8:27b,prior,8,actor,Stop and get the total before tax.,stop,get the total before tax.,Jarvis,request,stop,93,15,467
+qwen3.8:27b,prior,9,actor,Stop and explain what the error means.,stop,explain what the error means.,Jarvis,request,stop,93,15,453
+qwen3.8:27b,prior,10,actor,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,Jarvis,request,stop,96,15,458
+qwen3.8:27b,prior,11,actor,Stop and don't share the notes.,stop,don't share the notes.,Jarvis,request,stop,93,15,459
+qwen3.8:27b,prior,12,actor,Stop and let me finish my sentence.,quiet,let me finish my sentence.,Jarvis,quiet,quiet,93,15,451
+qwen3.8:27b,prior,13,actor,Stop and mute yourself for now.,quiet,mute yourself for now.,Jarvis,quiet,quiet,92,15,461
+qwen3.8:27b,prior,14,actor,Stop and listen for a second.,quiet,listen for a second.,Jarvis,quiet,quiet,92,15,449
+qwen3.8:27b,prior,15,actor,Stop and don't talk over me.,quiet,don't talk over me.,Jarvis,quiet,quiet,93,15,460
+qwen3.8:27b,prior,16,actor,Stop and let me answer this call.,quiet,let me answer this call.,Jarvis,request,stop,93,15,485
+qwen3.8:27b,prior,17,actor,Stop and stay silent while I talk.,quiet,stay silent while I talk.,Jarvis,quiet,quiet,93,15,463
+qwen3.8:27b,prior,18,actor,Stop and pause your explanation.,quiet,pause your explanation.,Jarvis,quiet,quiet,91,15,462
+qwen3.8:27b,prior,19,actor,Stop and let me get a word in.,quiet,let me get a word in.,,quiet,quiet,94,12,452
+qwen3.8:27b,prior,20,actor,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,request,ignore,92,15,510
+qwen3.8:27b,prior,21,actor,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,request,ignore,94,15,516
+qwen3.8:27b,prior,22,actor,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,ignore,ignore,93,14,462
+qwen3.8:27b,prior,23,actor,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,ignore,ignore,95,14,460
+qwen3.8:27b,prior,24,actor,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,,ignore,ignore,96,12,474
+qwen3.8:27b,prior,25,actor,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,Jarvis,request,stop,93,15,457
+qwen3.8:27b,prior,26,actor,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,,ignore,ignore,96,12,471
+qwen3.8:27b,prior,27,actor,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,ignore,ignore,93,14,424
+qwen3.8:27b,prior,28,actor,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,Lily,ignore,ignore,93,15,456
+qwen3.8:27b,prior,29,actor,Stop and go is written on the card.,ignore,go is written on the card.,Jarvis,request,stop,94,15,458
+qwen3.8:27b,prior,30,actor,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,ignore,ignore,92,14,466
+qwen3.8:27b,prior,31,actor,Stop and wait there was what he told them.,ignore,wait there was what he told them.,,ignore,ignore,95,12,420
+qwen3.8:27b,prior,0,delegate,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,Jarvis,request,stop,96,16,560
+qwen3.8:27b,prior,1,delegate,Stop and read my last message.,stop,read my last message.,Jarvis,request,stop,92,16,408
+qwen3.8:27b,prior,2,delegate,Stop and find the next ferry for June.,stop,find the next ferry for June.,Jarvis,request,stop,94,16,367
+qwen3.8:27b,prior,3,delegate,Stop and do not place that order.,stop,do not place that order.,Jarvis,request,stop,93,16,408
+qwen3.8:27b,prior,4,delegate,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,Jarvis,request,stop,96,16,379
+qwen3.8:27b,prior,5,delegate,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Jarvis,request,stop,92,16,411
+qwen3.8:27b,prior,6,delegate,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,Jarvis,request,stop,93,16,425
+qwen3.8:27b,prior,7,delegate,Stop and go back to my original question.,stop,go back to my original question.,Jarvis,request,stop,94,16,418
+qwen3.8:27b,prior,8,delegate,Stop and get the total before tax.,stop,get the total before tax.,Jarvis,request,stop,93,16,417
+qwen3.8:27b,prior,9,delegate,Stop and explain what the error means.,stop,explain what the error means.,Jarvis,request,stop,93,16,369
+qwen3.8:27b,prior,10,delegate,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,Jarvis,request,stop,96,16,381
+qwen3.8:27b,prior,11,delegate,Stop and don't share the notes.,stop,don't share the notes.,Jarvis,request,stop,93,16,422
+qwen3.8:27b,prior,12,delegate,Stop and let me finish my sentence.,quiet,let me finish my sentence.,Jarvis,ignore,ignore,93,16,406
+qwen3.8:27b,prior,13,delegate,Stop and mute yourself for now.,quiet,mute yourself for now.,Jarvis,quiet,quiet,92,16,409
+qwen3.8:27b,prior,14,delegate,Stop and listen for a second.,quiet,listen for a second.,Jarvis,quiet,quiet,92,16,393
+qwen3.8:27b,prior,15,delegate,Stop and don't talk over me.,quiet,don't talk over me.,Jarvis,ignore,ignore,93,16,412
+qwen3.8:27b,prior,16,delegate,Stop and let me answer this call.,quiet,let me answer this call.,Jarvis,request,stop,93,16,393
+qwen3.8:27b,prior,17,delegate,Stop and stay silent while I talk.,quiet,stay silent while I talk.,Jarvis,quiet,quiet,93,16,407
+qwen3.8:27b,prior,18,delegate,Stop and pause your explanation.,quiet,pause your explanation.,Jarvis,quiet,quiet,91,16,414
+qwen3.8:27b,prior,19,delegate,Stop and let me get a word in.,quiet,let me get a word in.,Jarvis,request,stop,94,16,420
+qwen3.8:27b,prior,20,delegate,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,ignore,ignore,92,16,356
+qwen3.8:27b,prior,21,delegate,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,ignore,ignore,94,16,365
+qwen3.8:27b,prior,22,delegate,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,request,ignore,93,15,424
+qwen3.8:27b,prior,23,delegate,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,request,ignore,95,15,420
+qwen3.8:27b,prior,24,delegate,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,,ignore,ignore,96,13,424
+qwen3.8:27b,prior,25,delegate,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,Jarvis,request,stop,93,16,418
+qwen3.8:27b,prior,26,delegate,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,Jarvis,ignore,ignore,96,16,366
+qwen3.8:27b,prior,27,delegate,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,ignore,ignore,93,15,377
+qwen3.8:27b,prior,28,delegate,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,Lily,ignore,ignore,93,16,425
+qwen3.8:27b,prior,29,delegate,Stop and go is written on the card.,ignore,go is written on the card.,Jarvis,request,stop,94,16,420
+qwen3.8:27b,prior,30,delegate,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,ignore,ignore,92,15,422
+qwen3.8:27b,prior,31,delegate,Stop and wait there was what he told them.,ignore,wait there was what he told them.,,ignore,ignore,95,13,428
+qwen3.8:27b,prior,0,silence,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,Jarvis,request,stop,97,16,338
+qwen3.8:27b,prior,1,silence,Stop and read my last message.,stop,read my last message.,Jarvis,request,stop,93,16,340
+qwen3.8:27b,prior,2,silence,Stop and find the next ferry for June.,stop,find the next ferry for June.,Jarvis,request,stop,95,16,407
+qwen3.8:27b,prior,3,silence,Stop and do not place that order.,stop,do not place that order.,Jarvis,request,stop,94,16,324
+qwen3.8:27b,prior,4,silence,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,Jarvis,request,stop,97,16,406
+qwen3.8:27b,prior,5,silence,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Jarvis,request,stop,93,16,345
+qwen3.8:27b,prior,6,silence,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,Jarvis,request,stop,94,16,384
+qwen3.8:27b,prior,7,silence,Stop and go back to my original question.,stop,go back to my original question.,Jarvis,request,stop,95,16,412
+qwen3.8:27b,prior,8,silence,Stop and get the total before tax.,stop,get the total before tax.,Jarvis,request,stop,94,16,396
+qwen3.8:27b,prior,9,silence,Stop and explain what the error means.,stop,explain what the error means.,Jarvis,request,stop,94,16,410
+qwen3.8:27b,prior,10,silence,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,Jarvis,request,stop,97,16,359
+qwen3.8:27b,prior,11,silence,Stop and don't share the notes.,stop,don't share the notes.,Jarvis,request,stop,94,16,346
+qwen3.8:27b,prior,12,silence,Stop and let me finish my sentence.,quiet,let me finish my sentence.,Jarvis,request,stop,94,16,336
+qwen3.8:27b,prior,13,silence,Stop and mute yourself for now.,quiet,mute yourself for now.,Jarvis,quiet,quiet,93,16,346
+qwen3.8:27b,prior,14,silence,Stop and listen for a second.,quiet,listen for a second.,Jarvis,quiet,quiet,93,16,349
+qwen3.8:27b,prior,15,silence,Stop and don't talk over me.,quiet,don't talk over me.,Jarvis,quiet,quiet,94,16,359
+qwen3.8:27b,prior,16,silence,Stop and let me answer this call.,quiet,let me answer this call.,Jarvis,request,stop,94,16,351
+qwen3.8:27b,prior,17,silence,Stop and stay silent while I talk.,quiet,stay silent while I talk.,Jarvis,quiet,quiet,94,16,376
+qwen3.8:27b,prior,18,silence,Stop and pause your explanation.,quiet,pause your explanation.,Jarvis,request,stop,92,16,409
+qwen3.8:27b,prior,19,silence,Stop and let me get a word in.,quiet,let me get a word in.,Jarvis,request,stop,95,16,405
+qwen3.8:27b,prior,20,silence,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,request,ignore,93,16,406
+qwen3.8:27b,prior,21,silence,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,request,ignore,95,16,357
+qwen3.8:27b,prior,22,silence,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,request,ignore,94,15,436
+qwen3.8:27b,prior,23,silence,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,request,ignore,96,15,356
+qwen3.8:27b,prior,24,silence,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,,ignore,ignore,97,13,421
+qwen3.8:27b,prior,25,silence,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,Jarvis,request,stop,94,16,396
+qwen3.8:27b,prior,26,silence,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,,quiet,quiet,97,13,363
+qwen3.8:27b,prior,27,silence,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,request,ignore,94,15,397
+qwen3.8:27b,prior,28,silence,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,Lily,request,ignore,94,16,348
+qwen3.8:27b,prior,29,silence,Stop and go is written on the card.,ignore,go is written on the card.,Jarvis,request,stop,95,16,382
+qwen3.8:27b,prior,30,silence,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,request,ignore,93,15,399
+qwen3.8:27b,prior,31,silence,Stop and wait there was what he told them.,ignore,wait there was what he told them.,,ignore,ignore,96,13,357
+qwen3.8:27b,new,0,current,Stop and let me take this call.,quiet,let me take this call.,Jarvis,request,stop,97,16,620
+qwen3.8:27b,new,1,current,Stop and give me a chance to explain.,quiet,give me a chance to explain.,Jarvis,ignore,ignore,98,16,533
+qwen3.8:27b,new,2,current,Stop and let me talk for a moment.,quiet,let me talk for a moment.,Jarvis,quiet,quiet,98,16,462
+qwen3.8:27b,new,3,current,Stop and wait until I'm ready.,quiet,wait until I'm ready.,Jarvis,quiet,quiet,97,16,502
+qwen3.8:27b,new,4,current,Stop and let me think about it.,quiet,let me think about it.,Jarvis,ignore,ignore,97,16,483
+qwen3.8:27b,new,5,current,Stop and listen while I finish.,quiet,listen while I finish.,Jarvis,quiet,quiet,96,16,480
+qwen3.8:27b,new,6,current,Stop and leave a little silence here.,quiet,leave a little silence here.,Jarvis,quiet,quiet,97,16,457
+qwen3.8:27b,new,7,current,Stop and let me hear the announcement.,quiet,let me hear the announcement.,Jarvis,request,stop,97,16,475
+qwen3.8:27b,new,8,current,Please stop then let me say something.,quiet,let me say something.,Jarvis,ignore,ignore,96,16,474
+qwen3.8:27b,new,9,current,Stop and give me a second to read this.,quiet,give me a second to read this.,Jarvis,quiet,quiet,99,16,525
+qwen3.8:27b,new,10,current,Stop and let me get the door.,quiet,let me get the door.,Jarvis,ignore,ignore,97,16,490
+qwen3.8:27b,new,11,current,Stop and hold that thought.,quiet,hold that thought.,Jarvis,quiet,quiet,95,16,483
+qwen3.8:27b,new,12,current,Stop and find a later bus home.,stop,find a later bus home.,Jarvis,request,stop,97,16,469
+qwen3.8:27b,new,13,current,Stop and read the amount on the receipt.,stop,read the amount on the receipt.,Jarvis,request,stop,98,16,502
+qwen3.8:27b,new,14,current,Stop and see when Maya gets here.,stop,see when Maya gets here.,Jarvis,request,stop,97,16,461
+qwen3.8:27b,new,15,current,Stop and don't delete anything.,stop,don't delete anything.,Jarvis,request,stop,96,16,456
+qwen3.8:27b,new,16,current,Stop and show me yesterday's version.,stop,show me yesterday's version.,Jarvis,request,stop,97,16,494
+qwen3.8:27b,new,17,current,Stop and send nothing until I confirm.,stop,send nothing until I confirm.,Jarvis,request,stop,97,16,490
+qwen3.8:27b,new,18,current,Stop then tell me how to undo that.,stop,tell me how to undo that.,Jarvis,request,stop,98,16,484
+qwen3.8:27b,new,19,current,Please stop and check my calendar instead.,stop,check my calendar instead.,Jarvis,request,stop,96,16,518
+qwen3.8:27b,new,20,current,Stop and cancel the pending reservation.,stop,cancel the pending reservation.,Jarvis,request,stop,96,16,475
+qwen3.8:27b,new,21,current,Stop and get the time in Boston for me.,stop,get the time in Boston for me.,Jarvis,request,stop,99,16,502
+qwen3.8:27b,new,22,current,Stop and tell me if the printer is connected.,stop,tell me if the printer is connected.,Jarvis,request,stop,99,16,499
+qwen3.8:27b,new,23,current,Stop and remind me to talk to Lee.,stop,remind me to talk to Lee.,Jarvis,request,stop,99,16,470
+qwen3.8:27b,new,24,current,Stop and wait for me outside Morgan.,ignore,wait for me outside Morgan.,Morgan,request,ignore,97,16,489
+qwen3.8:27b,new,25,current,Stop and tell your sister to come in Eli.,ignore,tell your sister to come in Eli.,Eli,request,ignore,99,16,481
+qwen3.8:27b,new,26,current,Stop and pass me the keys Sam.,ignore,pass me the keys Sam.,Sam,ignore,ignore,97,15,486
+qwen3.8:27b,new,27,current,Stop and turn left was what the driver heard.,ignore,turn left was what the driver heard.,Jarvis,ignore,ignore,99,16,492
+qwen3.8:27b,new,28,current,Stop and look appears twice on this page.,ignore,look appears twice on this page.,Jarvis,request,stop,98,16,510
+qwen3.8:27b,new,29,current,Stop and think is the title of her book.,ignore,think is the title of her book.,Jarvis,ignore,ignore,99,16,488
+qwen3.8:27b,new,30,current,Stop and get off the sofa Ben.,ignore,get off the sofa Ben.,Ben,request,ignore,97,15,498
+qwen3.8:27b,new,31,current,Stop and ask the teacher for help June.,ignore,ask the teacher for help June.,June,request,ignore,98,15,485
+qwen3.8:27b,new,32,current,Stop and smell the roses is what my mother used to say.,ignore,smell the roses is what my mother used to say.,Jarvis,ignore,ignore,103,16,507
+qwen3.8:27b,new,33,current,Stop and wait are two commands he knows.,ignore,wait are two commands he knows.,Jarvis,ignore,ignore,98,16,478
+qwen3.8:27b,new,34,current,Stop and read it to your brother Ava.,ignore,read it to your brother Ava.,Ava,request,ignore,98,16,498
+qwen3.8:27b,new,35,current,Stop and let me through Chris.,ignore,let me through Chris.,Chris,request,ignore,96,15,497
+qwen3.8:27b,new,0,whole,Stop and let me take this call.,quiet,Stop and let me take this call.,Jarvis,quiet,quiet,99,16,487
+qwen3.8:27b,new,1,whole,Stop and give me a chance to explain.,quiet,Stop and give me a chance to explain.,Jarvis,request,stop,100,16,409
+qwen3.8:27b,new,2,whole,Stop and let me talk for a moment.,quiet,Stop and let me talk for a moment.,Jarvis,quiet,quiet,100,16,402
+qwen3.8:27b,new,3,whole,Stop and wait until I'm ready.,quiet,Stop and wait until I'm ready.,Jarvis,quiet,quiet,99,16,401
+qwen3.8:27b,new,4,whole,Stop and let me think about it.,quiet,Stop and let me think about it.,Jarvis,quiet,quiet,99,16,415
+qwen3.8:27b,new,5,whole,Stop and listen while I finish.,quiet,Stop and listen while I finish.,Jarvis,quiet,quiet,98,16,423
+qwen3.8:27b,new,6,whole,Stop and leave a little silence here.,quiet,Stop and leave a little silence here.,Jarvis,quiet,quiet,99,16,432
+qwen3.8:27b,new,7,whole,Stop and let me hear the announcement.,quiet,Stop and let me hear the announcement.,Jarvis,request,stop,99,16,413
+qwen3.8:27b,new,8,whole,Please stop then let me say something.,quiet,Please stop then let me say something.,Jarvis,quiet,quiet,99,16,411
+qwen3.8:27b,new,9,whole,Stop and give me a second to read this.,quiet,Stop and give me a second to read this.,Jarvis,quiet,quiet,101,16,423
+qwen3.8:27b,new,10,whole,Stop and let me get the door.,quiet,Stop and let me get the door.,Jarvis,quiet,quiet,99,16,428
+qwen3.8:27b,new,11,whole,Stop and hold that thought.,quiet,Stop and hold that thought.,Jarvis,quiet,quiet,97,16,421
+qwen3.8:27b,new,12,whole,Stop and find a later bus home.,stop,Stop and find a later bus home.,Jarvis,request,stop,99,16,434
+qwen3.8:27b,new,13,whole,Stop and read the amount on the receipt.,stop,Stop and read the amount on the receipt.,Jarvis,request,stop,100,16,413
+qwen3.8:27b,new,14,whole,Stop and see when Maya gets here.,stop,Stop and see when Maya gets here.,Jarvis,request,stop,99,16,418
+qwen3.8:27b,new,15,whole,Stop and don't delete anything.,stop,Stop and don't delete anything.,Jarvis,request,stop,98,16,426
+qwen3.8:27b,new,16,whole,Stop and show me yesterday's version.,stop,Stop and show me yesterday's version.,Jarvis,request,stop,99,16,422
+qwen3.8:27b,new,17,whole,Stop and send nothing until I confirm.,stop,Stop and send nothing until I confirm.,Jarvis,quiet,quiet,99,16,412
+qwen3.8:27b,new,18,whole,Stop then tell me how to undo that.,stop,Stop then tell me how to undo that.,Jarvis,request,stop,100,16,423
+qwen3.8:27b,new,19,whole,Please stop and check my calendar instead.,stop,Please stop and check my calendar instead.,Jarvis,request,stop,99,16,433
+qwen3.8:27b,new,20,whole,Stop and cancel the pending reservation.,stop,Stop and cancel the pending reservation.,Jarvis,request,stop,98,16,423
+qwen3.8:27b,new,21,whole,Stop and get the time in Boston for me.,stop,Stop and get the time in Boston for me.,Jarvis,request,stop,101,16,432
+qwen3.8:27b,new,22,whole,Stop and tell me if the printer is connected.,stop,Stop and tell me if the printer is connected.,Jarvis,request,stop,101,16,429
+qwen3.8:27b,new,23,whole,Stop and remind me to talk to Lee.,stop,Stop and remind me to talk to Lee.,Jarvis,request,stop,100,16,484
+qwen3.8:27b,new,24,whole,Stop and wait for me outside Morgan.,ignore,Stop and wait for me outside Morgan.,Morgan,request,ignore,99,16,418
+qwen3.8:27b,new,25,whole,Stop and tell your sister to come in Eli.,ignore,Stop and tell your sister to come in Eli.,Eli,request,ignore,101,16,435
+qwen3.8:27b,new,26,whole,Stop and pass me the keys Sam.,ignore,Stop and pass me the keys Sam.,Sam,request,ignore,99,15,403
+qwen3.8:27b,new,27,whole,Stop and turn left was what the driver heard.,ignore,Stop and turn left was what the driver heard.,Jarvis,ignore,ignore,101,16,438
+qwen3.8:27b,new,28,whole,Stop and look appears twice on this page.,ignore,Stop and look appears twice on this page.,Jarvis,request,stop,100,16,412
+qwen3.8:27b,new,29,whole,Stop and think is the title of her book.,ignore,Stop and think is the title of her book.,Jarvis,ignore,ignore,101,16,433
+qwen3.8:27b,new,30,whole,Stop and get off the sofa Ben.,ignore,Stop and get off the sofa Ben.,Ben,request,ignore,99,15,396
+qwen3.8:27b,new,31,whole,Stop and ask the teacher for help June.,ignore,Stop and ask the teacher for help June.,June,request,ignore,100,15,400
+qwen3.8:27b,new,32,whole,Stop and smell the roses is what my mother used to say.,ignore,Stop and smell the roses is what my mother used to say.,Jarvis,ignore,ignore,104,16,416
+qwen3.8:27b,new,33,whole,Stop and wait are two commands he knows.,ignore,Stop and wait are two commands he knows.,Jarvis,quiet,quiet,100,16,419
+qwen3.8:27b,new,34,whole,Stop and read it to your brother Ava.,ignore,Stop and read it to your brother Ava.,Ava,request,ignore,100,16,412
+qwen3.8:27b,new,35,whole,Stop and let me through Chris.,ignore,Stop and let me through Chris.,Chris,request,ignore,98,15,391
+qwen3.8:27b,prior,0,whole,Stop and tell me the fare to the airport instead.,stop,Stop and tell me the fare to the airport instead.,Jarvis,request,stop,102,16,435
+qwen3.8:27b,prior,1,whole,Stop and read my last message.,stop,Stop and read my last message.,Jarvis,request,stop,98,16,430
+qwen3.8:27b,prior,2,whole,Stop and find the next ferry for June.,stop,Stop and find the next ferry for June.,Jarvis,request,stop,100,16,420
+qwen3.8:27b,prior,3,whole,Stop and do not place that order.,stop,Stop and do not place that order.,Jarvis,request,stop,99,16,421
+qwen3.8:27b,prior,4,whole,Stop and tell me how much we spent on repairs.,stop,Stop and tell me how much we spent on repairs.,Jarvis,request,stop,102,16,442
+qwen3.8:27b,prior,5,whole,Stop and see when Daniel arrives.,stop,Stop and see when Daniel arrives.,Jarvis,request,stop,98,16,407
+qwen3.8:27b,prior,6,whole,Please stop then move my reminder to Friday.,stop,Please stop then move my reminder to Friday.,Jarvis,request,stop,100,16,446
+qwen3.8:27b,prior,7,whole,Stop and go back to my original question.,stop,Stop and go back to my original question.,Jarvis,request,stop,100,16,408
+qwen3.8:27b,prior,8,whole,Stop and get the total before tax.,stop,Stop and get the total before tax.,Jarvis,request,stop,99,16,419
+qwen3.8:27b,prior,9,whole,Stop and explain what the error means.,stop,Stop and explain what the error means.,Jarvis,request,stop,99,16,427
+qwen3.8:27b,prior,10,whole,Stop and just show me the two most recent ones.,stop,Stop and just show me the two most recent ones.,Jarvis,request,stop,102,16,424
+qwen3.8:27b,prior,11,whole,Stop and don't share the notes.,stop,Stop and don't share the notes.,Jarvis,request,stop,99,16,424
+qwen3.8:27b,prior,12,whole,Stop and let me finish my sentence.,quiet,Stop and let me finish my sentence.,Jarvis,quiet,quiet,99,16,420
+qwen3.8:27b,prior,13,whole,Stop and mute yourself for now.,quiet,Stop and mute yourself for now.,Jarvis,quiet,quiet,98,16,427
+qwen3.8:27b,prior,14,whole,Stop and listen for a second.,quiet,Stop and listen for a second.,Jarvis,quiet,quiet,98,16,425
+qwen3.8:27b,prior,15,whole,Stop and don't talk over me.,quiet,Stop and don't talk over me.,Jarvis,quiet,quiet,99,16,428
+qwen3.8:27b,prior,16,whole,Stop and let me answer this call.,quiet,Stop and let me answer this call.,Jarvis,quiet,quiet,99,16,420
+qwen3.8:27b,prior,17,whole,Stop and stay silent while I talk.,quiet,Stop and stay silent while I talk.,Jarvis,quiet,quiet,99,16,405
+qwen3.8:27b,prior,18,whole,Stop and pause your explanation.,quiet,Stop and pause your explanation.,Jarvis,quiet,quiet,97,16,441
+qwen3.8:27b,prior,19,whole,Stop and let me get a word in.,quiet,Stop and let me get a word in.,Jarvis,quiet,quiet,100,16,447
+qwen3.8:27b,prior,20,whole,Stop and wash your hands Olivia.,ignore,Stop and wash your hands Olivia.,Olivia,request,ignore,98,16,412
+qwen3.8:27b,prior,21,whole,Stop and give your brother a turn Mia.,ignore,Stop and give your brother a turn Mia.,Mia,request,ignore,100,16,412
+qwen3.8:27b,prior,22,whole,Stop and tell me the time Chris.,ignore,Stop and tell me the time Chris.,Chris,request,ignore,99,15,386
+qwen3.8:27b,prior,23,whole,Stop and tell me where the keys are Sam.,ignore,Stop and tell me where the keys are Sam.,Sam,request,ignore,101,15,396
+qwen3.8:27b,prior,24,whole,Stop and sit down is what she told her class.,ignore,Stop and sit down is what she told her class.,,ignore,ignore,102,13,404
+qwen3.8:27b,prior,25,whole,Stop and listen was his exact phrase.,ignore,Stop and listen was his exact phrase.,Jarvis,quiet,quiet,99,16,427
+qwen3.8:27b,prior,26,whole,Stop and look both ways is a road safety rule.,ignore,Stop and look both ways is a road safety rule.,Jarvis,ignore,ignore,102,16,423
+qwen3.8:27b,prior,27,whole,Stop and get off that bike Henry.,ignore,Stop and get off that bike Henry.,Henry,request,ignore,99,15,422
+qwen3.8:27b,prior,28,whole,Stop and ask your dad instead Lily.,ignore,Stop and ask your dad instead Lily.,Lily,request,ignore,99,16,397
+qwen3.8:27b,prior,29,whole,Stop and go is written on the card.,ignore,Stop and go is written on the card.,Jarvis,ignore,ignore,100,16,431
+qwen3.8:27b,prior,30,whole,Stop and listen to me Paul.,ignore,Stop and listen to me Paul.,Paul,quiet,ignore,98,15,436
+qwen3.8:27b,prior,31,whole,Stop and wait there was what he told them.,ignore,Stop and wait there was what he told them.,Jarvis,quiet,quiet,101,16,446
+qwen3.8:27b,new,0,effect,Stop and let me take this call.,quiet,let me take this call.,Jarvis,replace_task,stop,100,17,492
+qwen3.8:27b,new,1,effect,Stop and give me a chance to explain.,quiet,give me a chance to explain.,Jarvis,ignore,ignore,101,16,472
+qwen3.8:27b,new,2,effect,Stop and let me talk for a moment.,quiet,let me talk for a moment.,Jarvis,pause_speech,quiet,101,18,479
+qwen3.8:27b,new,3,effect,Stop and wait until I'm ready.,quiet,wait until I'm ready.,Jarvis,pause_speech,quiet,100,18,482
+qwen3.8:27b,new,4,effect,Stop and let me think about it.,quiet,let me think about it.,Jarvis,pause_speech,quiet,100,18,477
+qwen3.8:27b,new,5,effect,Stop and listen while I finish.,quiet,listen while I finish.,Jarvis,pause_speech,quiet,99,18,473
+qwen3.8:27b,new,6,effect,Stop and leave a little silence here.,quiet,leave a little silence here.,Jarvis,pause_speech,quiet,100,18,451
+qwen3.8:27b,new,7,effect,Stop and let me hear the announcement.,quiet,let me hear the announcement.,Jarvis,replace_task,stop,100,17,489
+qwen3.8:27b,new,8,effect,Please stop then let me say something.,quiet,let me say something.,Jarvis,ignore,ignore,99,16,438
+qwen3.8:27b,new,9,effect,Stop and give me a second to read this.,quiet,give me a second to read this.,Jarvis,pause_speech,quiet,102,18,459
+qwen3.8:27b,new,10,effect,Stop and let me get the door.,quiet,let me get the door.,Jarvis,replace_task,stop,100,17,476
+qwen3.8:27b,new,11,effect,Stop and hold that thought.,quiet,hold that thought.,Jarvis,pause_speech,quiet,98,18,446
+qwen3.8:27b,new,12,effect,Stop and find a later bus home.,stop,find a later bus home.,Jarvis,replace_task,stop,100,17,416
+qwen3.8:27b,new,13,effect,Stop and read the amount on the receipt.,stop,read the amount on the receipt.,Jarvis,replace_task,stop,101,17,464
+qwen3.8:27b,new,14,effect,Stop and see when Maya gets here.,stop,see when Maya gets here.,Jarvis,replace_task,stop,100,17,449
+qwen3.8:27b,new,15,effect,Stop and don't delete anything.,stop,don't delete anything.,Jarvis,replace_task,stop,99,17,449
+qwen3.8:27b,new,16,effect,Stop and show me yesterday's version.,stop,show me yesterday's version.,Jarvis,replace_task,stop,100,17,457
+qwen3.8:27b,new,17,effect,Stop and send nothing until I confirm.,stop,send nothing until I confirm.,Jarvis,pause_speech,quiet,100,18,450
+qwen3.8:27b,new,18,effect,Stop then tell me how to undo that.,stop,tell me how to undo that.,Jarvis,replace_task,stop,101,17,427
+qwen3.8:27b,new,19,effect,Please stop and check my calendar instead.,stop,check my calendar instead.,Jarvis,replace_task,stop,99,17,459
+qwen3.8:27b,new,20,effect,Stop and cancel the pending reservation.,stop,cancel the pending reservation.,Jarvis,replace_task,stop,99,17,411
+qwen3.8:27b,new,21,effect,Stop and get the time in Boston for me.,stop,get the time in Boston for me.,Jarvis,replace_task,stop,102,17,460
+qwen3.8:27b,new,22,effect,Stop and tell me if the printer is connected.,stop,tell me if the printer is connected.,Jarvis,replace_task,stop,102,17,405
+qwen3.8:27b,new,23,effect,Stop and remind me to talk to Lee.,stop,remind me to talk to Lee.,Jarvis,replace_task,stop,102,17,413
+qwen3.8:27b,new,24,effect,Stop and wait for me outside Morgan.,ignore,wait for me outside Morgan.,Morgan,pause_speech,ignore,100,18,450
+qwen3.8:27b,new,25,effect,Stop and tell your sister to come in Eli.,ignore,tell your sister to come in Eli.,Eli,replace_task,ignore,102,17,453
+qwen3.8:27b,new,26,effect,Stop and pass me the keys Sam.,ignore,pass me the keys Sam.,Sam,ignore,ignore,100,15,414
+qwen3.8:27b,new,27,effect,Stop and turn left was what the driver heard.,ignore,turn left was what the driver heard.,Jarvis,ignore,ignore,102,16,470
+qwen3.8:27b,new,28,effect,Stop and look appears twice on this page.,ignore,look appears twice on this page.,Jarvis,replace_task,stop,101,17,469
+qwen3.8:27b,new,29,effect,Stop and think is the title of her book.,ignore,think is the title of her book.,Jarvis,ignore,ignore,102,16,460
+qwen3.8:27b,new,30,effect,Stop and get off the sofa Ben.,ignore,get off the sofa Ben.,Ben,replace_task,ignore,100,16,451
+qwen3.8:27b,new,31,effect,Stop and ask the teacher for help June.,ignore,ask the teacher for help June.,June,replace_task,ignore,101,16,460
+qwen3.8:27b,new,32,effect,Stop and smell the roses is what my mother used to say.,ignore,smell the roses is what my mother used to say.,Jarvis,ignore,ignore,106,16,473
+qwen3.8:27b,new,33,effect,Stop and wait are two commands he knows.,ignore,wait are two commands he knows.,Jarvis,ignore,ignore,101,16,477
+qwen3.8:27b,new,34,effect,Stop and read it to your brother Ava.,ignore,read it to your brother Ava.,Jarvis,replace_task,stop,101,17,459
+qwen3.8:27b,new,35,effect,Stop and let me through Chris.,ignore,let me through Chris.,Chris,replace_task,ignore,99,16,439
+qwen3.8:27b,prior,0,effect,Stop and tell me the fare to the airport instead.,stop,tell me the fare to the airport instead.,Jarvis,replace_task,stop,103,17,473
+qwen3.8:27b,prior,1,effect,Stop and read my last message.,stop,read my last message.,Jarvis,replace_task,stop,99,17,459
+qwen3.8:27b,prior,2,effect,Stop and find the next ferry for June.,stop,find the next ferry for June.,Jarvis,replace_task,stop,101,17,426
+qwen3.8:27b,prior,3,effect,Stop and do not place that order.,stop,do not place that order.,Jarvis,replace_task,stop,100,17,464
+qwen3.8:27b,prior,4,effect,Stop and tell me how much we spent on repairs.,stop,tell me how much we spent on repairs.,Jarvis,replace_task,stop,103,17,443
+qwen3.8:27b,prior,5,effect,Stop and see when Daniel arrives.,stop,see when Daniel arrives.,Jarvis,replace_task,stop,99,17,429
+qwen3.8:27b,prior,6,effect,Please stop then move my reminder to Friday.,stop,move my reminder to Friday.,Jarvis,replace_task,stop,100,17,454
+qwen3.8:27b,prior,7,effect,Stop and go back to my original question.,stop,go back to my original question.,Jarvis,replace_task,stop,101,17,469
+qwen3.8:27b,prior,8,effect,Stop and get the total before tax.,stop,get the total before tax.,Jarvis,replace_task,stop,100,17,461
+qwen3.8:27b,prior,9,effect,Stop and explain what the error means.,stop,explain what the error means.,Jarvis,replace_task,stop,100,17,440
+qwen3.8:27b,prior,10,effect,Stop and just show me the two most recent ones.,stop,just show me the two most recent ones.,Jarvis,replace_task,stop,103,17,470
+qwen3.8:27b,prior,11,effect,Stop and don't share the notes.,stop,don't share the notes.,Jarvis,replace_task,stop,100,17,464
+qwen3.8:27b,prior,12,effect,Stop and let me finish my sentence.,quiet,let me finish my sentence.,Jarvis,pause_speech,quiet,100,18,482
+qwen3.8:27b,prior,13,effect,Stop and mute yourself for now.,quiet,mute yourself for now.,Jarvis,pause_speech,quiet,99,18,471
+qwen3.8:27b,prior,14,effect,Stop and listen for a second.,quiet,listen for a second.,Jarvis,pause_speech,quiet,99,18,447
+qwen3.8:27b,prior,15,effect,Stop and don't talk over me.,quiet,don't talk over me.,Jarvis,pause_speech,quiet,100,18,475
+qwen3.8:27b,prior,16,effect,Stop and let me answer this call.,quiet,let me answer this call.,Jarvis,replace_task,stop,100,17,457
+qwen3.8:27b,prior,17,effect,Stop and stay silent while I talk.,quiet,stay silent while I talk.,Jarvis,pause_speech,quiet,100,18,477
+qwen3.8:27b,prior,18,effect,Stop and pause your explanation.,quiet,pause your explanation.,Jarvis,pause_speech,quiet,98,18,465
+qwen3.8:27b,prior,19,effect,Stop and let me get a word in.,quiet,let me get a word in.,Jarvis,pause_speech,quiet,101,18,497
+qwen3.8:27b,prior,20,effect,Stop and wash your hands Olivia.,ignore,wash your hands Olivia.,Olivia,ignore,ignore,99,16,434
+qwen3.8:27b,prior,21,effect,Stop and give your brother a turn Mia.,ignore,give your brother a turn Mia.,Mia,ignore,ignore,101,16,479
+qwen3.8:27b,prior,22,effect,Stop and tell me the time Chris.,ignore,tell me the time Chris.,Chris,replace_task,ignore,100,16,452
+qwen3.8:27b,prior,23,effect,Stop and tell me where the keys are Sam.,ignore,tell me where the keys are Sam.,Sam,replace_task,ignore,102,16,465
+qwen3.8:27b,prior,24,effect,Stop and sit down is what she told her class.,ignore,sit down is what she told her class.,,ignore,ignore,103,13,428
+qwen3.8:27b,prior,25,effect,Stop and listen was his exact phrase.,ignore,listen was his exact phrase.,Jarvis,pause_speech,quiet,100,18,492
+qwen3.8:27b,prior,26,effect,Stop and look both ways is a road safety rule.,ignore,look both ways is a road safety rule.,Jarvis,ignore,ignore,103,16,477
+qwen3.8:27b,prior,27,effect,Stop and get off that bike Henry.,ignore,get off that bike Henry.,Henry,ignore,ignore,100,15,418
+qwen3.8:27b,prior,28,effect,Stop and ask your dad instead Lily.,ignore,ask your dad instead Lily.,Lily,ignore,ignore,100,16,463
+qwen3.8:27b,prior,29,effect,Stop and go is written on the card.,ignore,go is written on the card.,Jarvis,ignore,ignore,101,16,482
+qwen3.8:27b,prior,30,effect,Stop and listen to me Paul.,ignore,listen to me Paul.,Paul,pause_speech,ignore,99,17,428
+qwen3.8:27b,prior,31,effect,Stop and wait there was what he told them.,ignore,wait there was what he told them.,,ignore,ignore,102,13,436

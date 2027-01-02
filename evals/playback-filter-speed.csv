@@ -1,0 +1,15 @@
+phrase,source,hotwords,sha,text,score,ms
+stop and run the lunch check workflow instead.,mixed,true,823c016a18fcccd6393b2b48b6cc25beaeffdb17e3a76d974f9a3a0397dbc365,Stop and run for lunch can't work so instead.,-0.4903,2725
+stop and run the lunch check workflow instead.,mixed,false,823c016a18fcccd6393b2b48b6cc25beaeffdb17e3a76d974f9a3a0397dbc365,Stop and run for lunch at work though instead.,-0.5561,2037
+stop and run the lunch check workflow instead.,duration,true,d0ccf7bf336f873ba3be4f55392afb082a89d76554d8375f6c90856870e1c7f8,Stop and run the lunch check workflow instead.,-0.3451,2036
+stop and run the lunch check workflow instead.,duration,false,d0ccf7bf336f873ba3be4f55392afb082a89d76554d8375f6c90856870e1c7f8,Stop and run the lunch check workflow instead.,-0.4047,2038
+stop and run the lunch check workflow instead.,stretched,true,25bb90a52e630f6a7b3ad715f153e9171eb499dbba160cc99ee1de89c0f3dd71,Stop and run for lunch. Check workflow instead.,-0.309,2046
+stop and run the lunch check workflow instead.,stretched,false,25bb90a52e630f6a7b3ad715f153e9171eb499dbba160cc99ee1de89c0f3dd71,Stop and run for lunch. Check workflow instead.,-0.4181,2059
+stop and run the lunch check workflow instead.,clean,true,ed86b0640e9de5d561effbc43add1ea5b818163a3cdd93bae4e1dbc4ff91541e,Stop and run the lunch check workflow instead.,-0.3501,2087
+"Hey Jarvis, stop and run the lunch check workflow instead.",mixed,true,25fbe379b9123033ca0e59706bacad680e0fb728fc7a1d8eb3adb94ecee2bcbb,Change Jarvis. Stop and run the lunch chat workflow instead.,-0.4523,2128
+"Hey Jarvis, stop and run the lunch check workflow instead.",mixed,false,25fbe379b9123033ca0e59706bacad680e0fb728fc7a1d8eb3adb94ecee2bcbb,"Change our vists, stop and run the lunch chat workflow instead.",-0.5238,2161
+"Hey Jarvis, stop and run the lunch check workflow instead.",duration,true,120e68d59490f971a4bdb224dcd7e9de5730fd73987ba0a88acf62502757fc6e,"Hey Jarvis, stop and run the lunch check workflow instead.",-0.322,2115
+"Hey Jarvis, stop and run the lunch check workflow instead.",duration,false,120e68d59490f971a4bdb224dcd7e9de5730fd73987ba0a88acf62502757fc6e,"Hey Jarvis, stop and run the lunch check workflow instead.",-0.3692,2141
+"Hey Jarvis, stop and run the lunch check workflow instead.",stretched,true,80577f3e7c52e71a8fa8ead7f7d0e39a9976be295606f82a611d63de9bf1aa60,"Hey Jarvis, stop and run the lunch check workflow instead.",-0.3492,2198
+"Hey Jarvis, stop and run the lunch check workflow instead.",stretched,false,80577f3e7c52e71a8fa8ead7f7d0e39a9976be295606f82a611d63de9bf1aa60,"Hey Jarvis, stop and run the lunch check workflow instead.",-0.352,2134
+"Hey Jarvis, stop and run the lunch check workflow instead.",clean,true,249eccd4cc37b88935a3f91f44a3934d18d9a721117b7b4af2016222c4f2ee71,"Hey Jarvis, stop and run the lunch check workflow instead.",-0.2864,2132

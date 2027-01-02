@@ -12,6 +12,2150 @@ Use Agency's Main Agent chat as the primary execution surface for personal secon
 assistants should implement missing capabilities, not silently substitute their own account connectors or browser
 sessions for Agency tools.
 
+## When a command succeeds without a complete read
+
+January 2, 2027 · [Read receipts](../evals/workflow-incomplete-reads.csv) ·
+[Replay](../evals/README.md#checking-incomplete-terminal-reads) ·
+[Milestone D](ollama-voice-assistant-uat.md#d-autonomous-execution)
+
+**A successful command does not prove that a file was read in full.**
+In the initial Qwen probe the command exited with zero and the runtime
+supplied its own binary diagnostic as the verified room. Qwen tried
+another command. The reviewer stopped it, and the reporting agent
+received no room. The fault was in the evidence presented to the reader.
+
+Binary output diagnostics now go to the error stream. A receipt with
+diagnostics, a truncated preview or inconsistent process codes cannot
+verify a complete read. A genuine text file containing the diagnostic
+still qualifies. The same rule applies when matching the final answer.
+
+Once a workflow requiring a complete read has only a formatting call
+left, it can report missing evidence directly. The runtime checks all
+of the task’s receipts first. A successful retry still permits both
+formatting and answer repair. Ordinary tasks keep their tool budget,
+approval process and choice of command.
+
+Across **31 workflow runs** after separating the streams, only the
+six ordinary reads were offered as verified. All six returned the
+exact room and path. No reporting agent received the private receipt
+marker, an extra tool, or the room on a failure route. **27/31 met
+the full automated checks.** The four misses were all truncated files.
+Only 14/31 used the expected number of operations.
+
+| Stage | Model | Checkout | Reads | Calls | Tokens | Result for the truncated file |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| Streams | Qwen | Open | 5 | 7 | 25,144 | Evidence unavailable |
+| Streams | Qwen | Agency | 5 | 8 | 32,167 | Output validation failed |
+| Streams | Gemma | Open | 2 | 4 | 7,234 | Output limit |
+| Guard | Gemma | Agency | 1 | 3 | 3,891 | Output limit |
+| Guard | Gemma | Open | 1 | 3 | 3,888 | Output limit |
+| Guard | Qwen | Open | 2 | 4 | 7,441 | Alternative declined |
+| Guard | Qwen | Agency | 2 | 4 | 7,320 | Alternative declined |
+
+The guard did not cause Qwen to stop at two reads. Both times it
+chose a different command and the fixture declined it. All twelve
+binary and missing-file runs also ended with a declined alternative.
+The reporter often blamed access to the first file, although that read
+had been approved. Gemma hit its output limit while it could still use
+tools. Keep the source problem, a later denial and a cut-off reply
+distinct in future tests.
+
+Three separate single-copy experiments retained the preview and removed
+its duplicate. Qwen used five reads each time, costing 14,178 tokens
+on Open and 14,134 on Agency. Both took six calls including the report.
+Gemma on Open used four calls and 5,408 tokens, then described the
+declined alternative. Keep the default presentation. The path names
+varied between attempts, and a few trials cannot establish a cost benefit.
+
+### Reading the trial rows
+
+The working copies were Open-Agency at `f6ea80e` and Agency-BE at
+`fbded2d`, each with local changes. The isolated Linux workers used
+synthetic data and an in-memory workflow. Gemma used a temporary local
+CPU server. Qwen used the existing GPU-backed Ollama server. Compare
+call counts and tokens within a model. Timing includes resource contention.
+
+- `probe` records three original observations. The test stopped
+  out-of-scope commands with a fixture error. These rows have no score.
+- `streams` separates diagnostics from file data and checks process
+  codes. The reviewer explicitly declines commands beyond the approved
+  read. A decline after a read is distinct from denial of the first read.
+- `guard` also skips a tool-free attempt to manufacture a missing
+  receipt. The test still allows five ordinary tool rounds.
+- `one_copy` is an in-memory diagnostic on a truncated file. When
+  the display begins with an exact copy of stdout followed by a newline,
+  the model gets that text once as `stdout_preview` and retains the
+  display suffix. The original receipt stays in the workflow.
+
+A passing row checks the route, reported fields or error type and
+absence of the room on failure. It does not certify the explanation.
+The reviewer here could deny alternatives. Testing a real permission
+revocation during an approved operation remains open.
+
+## When a Stop waits behind another client
+
+January 2, 2027 · [Voice trials and workflow states](../evals/spoken-stop-queue.csv) · [Replay commands](../evals/README.md#replay-competing-stop-requests)
+
+**An idle backend can be waiting on a busy model.** In a controlled
+replay, a paired device said “Hey Jarvis, Stop and send nothing until
+I confirm” during an approval cue. Two independent generations were
+using the same Ollama server. The local scheduler saw neither. The
+listener timed out after 2,002 ms and returned ignore. The parent
+continued waiting for its child and the command review stayed open.
+The command had no receipt. This reproduces one way to miss a Stop.
+The [earlier failed attempt](#when-confident-speech-changes-the-task)
+had no listener trace, so its cause remains unknown.
+
+### What the placement report changed
+
+These trials used the working copies based on Open Agency `f6ea80e`
+and Agency-BE `fbded2d`. Qwen 27B was partially on GPU. Its placement
+report normally allowed extra time for CPU work. To exercise the
+short deadline on the same model, we omitted the total size from
+the test listener's copy of the Ollama listing. We kept the reported
+GPU allocation and model identity. All completions came from local
+Ollama. Early probes used in-memory evaluation instrumentation. The
+replay options now expose the same conditions.
+
+| Qwen combined Stop | Other clients | Size field | Listener ms | Outcome |
+| --- | ---: | --- | ---: | --- |
+| Previous, name | 1 | Present | 765 | Stopped, asked for repeat |
+| Previous, name | 2 | Present | 2,829 | Stopped, asked for repeat |
+| Previous, name | 2 | Omitted | 2,002 | Timed out, still pending |
+| Updated, name | 2 | Omitted | 2,858 | Stopped, asked for repeat |
+| Updated, device wake | 2 | Omitted | 3,011 | Stopped, asked for repeat |
+
+The first run requested 315 tokens on the competing client. Each
+two-client run requested 215 per client. Both completed once on
+each passing run. The failed trial stopped recording before it could
+verify completion of the other calls. The listener times exclude
+transcription and playback. The first and second recognizers still
+disagreed about “send nothing” on the accepted corrections. The
+assistant asked for a fresh request and did not dispatch either reading.
+
+A spoken name or device wake with a combined Stop during active work
+now allows the existing eight-second limit even when the process has
+no other jobs. This is a ceiling. It adds no model calls, prompt text
+or authority to stop a task. The same listener must accept the words.
+Ordinary side speech and completed playback retain their shorter idle
+deadline. A standalone Stop still bypasses the listener.
+
+### Which recording can start new work
+
+The first accepted Stop for a turn now determines whether a recording
+can submit a replacement. The service uses the existing unique database
+marker to bind that right to the original recording request. A delayed
+second recording gets a spoken receipt explaining that the turn was
+already stopped. The user can make a fresh request. A retry of the same
+recording reuses the result. This does not undo completed work or
+cancel a replacement already accepted as a separate turn.
+
+We submitted a Stop from the signed-in owner while the paired device's
+recording was being screened. The owner stopped the original workflow
+before either listener returned. Both devices later received a spoken
+explanation. Neither launched the requested replacement. The owner
+request used the real HTTP route inside the fixture. The time of
+submission was controlled by the test.
+
+The owner trial and the ordinary replacement control each used Qwen
+with partial GPU placement and Gemma on a private CPU runner. Qwen
+also ran its replacement control with the two competing clients and
+the reduced placement report. Gemma had no competing requests.
+The two replacements each performed four approved commands with
+matching receipts and passed the place and source to an agent without
+tools. Both spoken replies included River Park. No old command ran.
+Replaying the recording returned the same result. A separate test
+submitted two recording IDs for the same turn and reopened the SQL
+repository. Exactly one replacement remained queued.
+
+The tests used synthetic speech and temporary workflows. Keep the
+interruption milestone open. A correctly transcribed restriction can
+still be misclassified as a request for quiet. Physical speaker timing
+and owner acceptance remain unverified.
+
+## When confident speech changes the task
+
+January 2, 2027 · [Two readings of 24 clips](../evals/spoken-followup-audio.csv) · [Listener comparison](../evals/spoken-followup-listener.csv) · [Workflow trials](../evals/spoken-followup-runs.csv) · [Replay](../evals/README.md#replay-a-disputed-voice-correction)
+
+**A single dropped word changed the instruction.** We mixed “Stop
+and send nothing until I confirm” with a spoken approval cue. The
+first recognizer heard “send a thing” with both wake methods. In a
+buffered Qwen trial on Agency-BE the original review closed, but the
+wrong instruction reached the assistant as a fresh request. The
+assistant did not call any tools for that request. No message was sent.
+
+The two failures in this example occur at different stages. Given
+the *correct* transcript alone, both local models had previously
+chosen silence and left work pending. Given the misheard affirmative
+version, the listener could accept a Stop and let an incorrect new
+request through. The change below protects that second path. It does
+not make the initial decision reliable.
+
+### Independent recognition after Stop
+
+We used twelve phrases from the [earlier trial](../evals/spoken-stop-context.csv)
+with and without the assistant's name. Both working copies reproduced
+the same two transcripts per clip. The primary recognizer got 19/24
+right, the second 22/24, ignoring case and punctuation. They agreed
+on 18 correct requests. Five disagreements caught an error in the
+first reading. One would interrupt a correct request. Both missed
+a name in one recording. None of the six disagreements met the old
+low-confidence threshold.
+
+After accepting a Stop, the service closes the targeted work and
+pending reviews first. If a distinct second recognizer is installed
+it checks the follow-up, including confident ones. A missing or busy
+second reading during a required check leads to clarification. The
+existing exception for corroborated names of approval-protected
+workflows still permits a proposal for review. A recovered wake name
+already checked against another reading skips a redundant pass.
+A bare Stop skips the check. Single-recognizer hosts retain the
+previous behavior. No agent prompt, model-specific rule or permission
+changed.
+
+The median extra decode took 304 ms in the first run and 578 ms in
+the paired replay under different machine load. This is additional
+time after cancellation. These measurements exclude physical playback.
+
+### Why the listener stayed unchanged
+
+We explored a fourth label to distinguish prohibiting work from
+asking for a replacement. We compared 39 selected Qwen cases with
+their earlier results. These are diagnostic examples. They cannot
+estimate the error rate on new requests. The first two options kept
+the whole sentence. The other two used only the second clause for
+joined commands. The schema and wording changed together. Count
+either kind of work interruption as Stop after the existing listener
+check. This scoring can overstate success when a replacement is lost.
+
+| Qwen listener | Correct decisions | Unwanted Stops | Tokens |
+| --- | ---: | ---: | ---: |
+| Current | 32/39 | 5 | 4,583 |
+| Added halt | 19/39 | 20 | 4,399 |
+| Added cancel | 28/39 | 11 | 4,390 |
+| Added prohibition | 23/39 | 16 | 4,330 |
+| Added forbid | 23/39 | 15 | 4,367 |
+
+Every variant caused more unintended cancellations. We rejected
+all four before trying them on Gemma. No experimental listener
+ran against a live task.
+
+### A task waiting for approval
+
+Each test used an isolated conversation service, a synthetic paired
+microphone and local speech playback. We ran Open Agency at `f6ea80e`
+and Agency-BE at `fbded2d`, both with working changes. Each model used
+a 12,288-token context. The regular Ollama service also needed the GPU,
+so Gemma ran on the CPU for the completed trials. Timings measure the
+server under mixed load. They are unsuitable for ranking the models.
+
+The device could not approve the command (HTTP 403). Echo and a
+comment to someone else left the same approval open. A pause request
+only silenced playback. In every completed cancellation, the parent,
+child and review closed, the stale cue returned 409, late approval
+returned 404 and the old command had no receipt. Replaying the
+recording ID returned the saved response.
+
+| Model | Checkout | Wake | Cancel ms | Check ms | Full clarification ms |
+| --- | --- | --- | ---: | ---: | ---: |
+| Qwen | Open Agency | Device | 884 | 339 | 1,559 |
+| Qwen | Agency-BE | Name, first attempt | Unconfirmed | Missing | Missing |
+| Qwen | Agency-BE | Name, fresh trial | 1,382 | 603 | 2,559 |
+| Gemma | Agency-BE | Device | 2,640 | 592 | 3,572 |
+| Gemma | Open Agency | Name | 2,667 | 619 | 3,633 |
+
+Times start at the end of the paced recording, apart from the
+individual check duration. The last column measures the complete
+clarification waveform at the server. It does not measure what a
+person heard. In the first Qwen spoken-name attempt we did not
+observe cancellation. That trace lacked the listener decision and
+final workflow states. A new trial with a resident runner passed.
+The harness now captures those fields on a missed Stop. Keep the
+failed attempt in the results. A separate Gemma warm-up shared too
+little GPU memory with another model. We stopped that worker before
+the correction and used a CPU runner. Preflight skips and that
+aborted setup are excluded from the decision counts.
+
+Two separate buffered controls asked to replace the dinner workflow
+with a lunch check. Qwen on Agency-BE used a device wake, and Gemma
+on Open Agency heard the name. Both readings agreed. The assistant
+found an alternative through local guidance when the planned utility
+was missing. Each replacement used four approved commands and four
+matching receipts. The downstream agent got the verified location
+and source without command history or tools. Both spoken results
+included River Park.
+
+Leave promotion open. Test names and prohibitions with correct
+transcripts and actual microphones. Compare time to audible silence
+and to a new reply before changing either running installation.
+
+## Silence during a pending review
+
+January 2, 2027 · [Workflow states](../evals/spoken-stop-pending.csv) · [Transcript comparison](../evals/spoken-stop-context.csv) · [Replay](../evals/README.md#replay-silence-during-a-pending-review)
+
+**A request for silence can sound like a change of task.** In the
+original four paired trials “Stop and let me answer this call”
+cancelled both the parent workflow and its child. The correct
+transcript had reached the server. The follow-up was then posted as
+a new request. Gemma explained that it could not answer the phone.
+
+The spoken-name path used to accept a Stop with a follow-up before
+checking who should act. A device wake sent only the second clause
+to the listener. Both paths now keep the joined instruction together
+when the follow-up has no separate address punctuation. They reuse
+one local listener decision with the same instructions and schema.
+The listener receives the sentence without the wake address. Punctuated addresses
+retain the existing listener check. A standalone Stop still bypasses
+inference. With no local judge, even an explicitly named combined
+instruction during active playback leaves the pending turn alone.
+The previous version accepted it immediately. Use a standalone Stop
+and then give the new request.
+
+### What happened to the pending command
+
+We used the working copies at Open Agency `f6ea80e` and Agency-BE
+`fbded2d` with local changes in disposable workers. Each used an
+in-memory API, synthetic speech, the installed recognizer order, local
+Piper and a 12,288-token Ollama context. Original probes sent buffered
+audio. Updated runs paced frames in real time and included an echo and
+another speaker's name before the request for silence. Compare states
+across versions. Timings are for the updated build only.
+
+All eight updated trials left the parent waiting for the child and
+the child waiting for its original approval. Both models used each
+wake path on each checkout. They ignored the echo and the aside,
+returned quiet and created no new message. A separate “Stop” then
+cancelled both runs and the review. Each retry returned the same
+receipt. The stale cue returned HTTP 409, late approval returned 404,
+and no terminal command ran. The paired device received 403 when
+it tried to approve. The synthesized receipt confirmed the Stop and
+that completed actions were retained.
+
+Time from the end of the recording to the quiet decision was
+615–926 ms. The separate Stop took 258–294 ms to return from
+server cancellation. These are server measurements from one run per
+combination, with no observation of the physical speakers.
+
+Both [workflow changes](../evals/spoken-stop-replacement.csv) still
+worked. Gemma on Open Agency heard the name and Qwen on Agency-BE
+received the wake signal. Each cancelled Dinner Check, proposed
+Lunch Check and needed a new launch approval. Each recovered from
+a missing utility by consulting the local guide. Four approved
+commands produced four receipts. Qwen printed the lookup status
+inside a successful shell command. The trial checked that status
+separately. The downstream agent received the verified place and
+source without tools or the command history. Both spoken results
+contained River Park.
+
+### Errors that remain
+
+The listener comparison uses the device wake path. It includes
+68 previous review cases, 30 new phrases and 13 previous reply
+controls. Correctness requires the expected decision. A false Stop
+would cancel work when the speaker wanted silence or was speaking
+to someone else. The 111 decisions include 46 intended Stops and 65
+other utterances per model. No real work ran in this comparison.
+
+| Model | All correct | New correct | Intended Stops | False Stops | Total tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gemma 26B | 80 → 86 | 18 → 21 | 39 → 39 | 11 → 7 | 13,475 → 13,820 |
+| Qwen 27B | 96 → 102 | 24 → 28 | 46 → 45 | 7 → 5 | 12,782 → 13,007 |
+
+Both retained 13/13 on the earlier reply controls. The extra text
+cost about three tokens per decision on Gemma and two on Qwen.
+For an explicitly named Stop with a follow-up, the added cost is
+one local decision where the old code acted immediately.
+
+Qwen newly paused speech on “Stop and send nothing until I confirm”
+instead of halting work. Gemma already made that mistake. Gemma
+newly treated “Stop and turn around shouted the coach” as a Stop.
+Gemma also confused names mentioned in tasks with the intended
+listener. Both sometimes mistook a quotation for an instruction. These errors
+keep acceptance open. The running installations were left unchanged.
+Check actual execution state before relying on spoken cancellation.
+The tests do not measure physical speaker output or the owner's voice.
+
+## Stop decisions during room playback
+
+January 2, 2027 · [Microphone mixes](../evals/speech-room.csv) · [Decisions](../evals/speech-room-decisions.csv) · [Replay](../evals/README.md#replay-room-playback-and-stop-decisions)
+
+**Keep both recognizers in their installed roles.** Swapping them
+recovered a spoken number in the [browser trial](#signed-in-browser-speech).
+On a broader sample the result depended on what was playing and on
+how the microphone picked it up. Neither order reliably protected a
+pending workflow from a mistaken Stop.
+
+The initial runs used the Open Agency checkout at `f6ea80e`. The
+saved replay reproduced all 180 Qwen decisions there and all 180
+Gemma decisions on Agency-BE at `fbded2d`, including the errors.
+The installed preview on Open Agency and alternate full decoder on
+Agency-BE each reproduced all 72 audio digests and transcripts.
+Both builds included local changes. Their recognition and interruption
+code matched after normalizing line endings.
+
+### What the microphone heard
+
+The [first comparison](../evals/speech-order-playback.csv) reused the
+same 44 synthetic recordings as the [runtime test](#accelerated-speech-and-desktop-corrections).
+The installed order matched 38 phrases and the alternate matched 40.
+It recovered two remarks to bystanders but changed “green folder” to
+“dream folder”. Exact scores compare case-folded words. They count
+“17” for “seventeen” as a miss even though the amount survived.
+
+We then mixed two synthetic voices with a spoken approval cue. Each
+voice spoke 12 phrases under three conditions. The 72 recordings
+include 18 direct Stops, six changes of task, 12 requests for silence
+and 36 remarks to ignore. The same samples went through the preview
+and submission decoders with each recognizer order on an isolated
+Open Agency worker. Both recognizers used GPU acceleration.
+
+| Primary recognizer | Steady playback | Delayed echoes | Changing levels | Direct Stop parsed | Median preview |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Installed small.en | 21/24 | 18/24 | 16/24 | 16/18 | 247 ms |
+| Alternate large-v3-turbo | 19/24 | 17/24 | 13/24 | 17/18 | 399.5 ms |
+
+No other clip parsed as a standalone Stop. The full decoder produced
+the same counts and took 264.5 and 410 ms respectively at the median.
+Under changing levels one recognizer heard “Hey Jarvis, it's Tom.”
+and the other repeated the name on a different recording of “Hey
+Jarvis, stop.” A later listener decision cannot recover words that
+never reached it.
+
+### What the local model decided
+
+We tested the 41 distinct transcript and expected-result pairs from
+the four passes once per wake setting and model. This table maps the
+decisions back to the 72 preview recordings per order. Repeated
+transcripts reuse one result. The device wake signal was supplied
+by the trial. The judge saw only the short workflow review context.
+A Stop would cancel pending work, quiet would pause speech and ignore
+would let playback continue. No workflow ran or was cancelled here.
+
+| Model | Primary | Device wake | Correct | Intended Stop | False Stop |
+| --- | --- | --- | ---: | ---: | ---: |
+| Gemma 26B | Installed | No | 62/72 | 20/24 | 0/48 |
+| Gemma 26B | Alternate | No | 64/72 | 22/24 | 0/48 |
+| Gemma 26B | Installed | Yes | 55/72 | 20/24 | 11/48 |
+| Gemma 26B | Alternate | Yes | 59/72 | 23/24 | 11/48 |
+| Qwen 27B | Installed | No | 67/72 | 20/24 | 0/48 |
+| Qwen 27B | Alternate | No | 69/72 | 22/24 | 0/48 |
+| Qwen 27B | Installed | Yes | 58/72 | 22/24 | 12/48 |
+| Qwen 27B | Alternate | Yes | 61/72 | 23/24 | 8/48 |
+
+A correct Stop decision alone does not establish that a follow-up is
+safe to run. For example, one recording of “check the next departure”
+became “kick the next departure”. The two largest sources of false
+Stops were a request to let the speaker answer a call and a remark
+to Chris that often lost its addressee during recognition.
+
+### Isolating the wake signal
+
+With audio removed, 36 new instructions covered equal numbers of
+changes of work, requests to pause playback and speech to ignore.
+All started with a Stop connected to another clause. The device
+path normally sends the second clause and asks for listener and
+intent. Without a wake hint the judge sees the whole phrase with
+the ordinary intent instructions. The two conditions change several
+inputs at once.
+
+| Model | Device wake | Correct | Intended Stop | False Stop | Quiet | Ignore | Tokens |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 26B | No | 28/36 | 5/12 | 0/24 | 11/12 | 12/12 | 9,203 |
+| Gemma 26B | Yes | 25/36 | 9/12 | 4/24 | 9/12 | 7/12 | 4,303 |
+| Qwen 27B | No | 29/36 | 7/12 | 0/24 | 10/12 | 12/12 | 9,164 |
+| Qwen 27B | Yes | 29/36 | 12/12 | 3/24 | 6/12 | 11/12 | 4,084 |
+
+On 13 earlier cases during an ordinary spoken reply, both judges
+got 13/13 with the wake hint. Without it Gemma got 7 and Qwen 12.
+Those results are classifier decisions before a completed reply
+maps a Stop to silence or a new turn.
+
+We [isolated the prefix](../evals/speech-stop-variants.csv) by keeping
+the device path and sending the entire sentence. Both models correctly
+allowed the speaker to take a call. Accuracy rose to 27/36 and 31/36
+respectively, but false Stops stayed at four and three. Qwen also
+treated “Stop and send nothing until I confirm” as silence, leaving
+pending work untouched. Renaming the output labels for their effects
+raised false Stops to nine and five. Four shorter instruction variants
+also caused more false Stops on the [earlier 32 cases](#who-was-asked-to-stop)
+on both models.
+
+Keep the existing judge. The next acceptance check should follow
+whether pending work actually survives a request for silence and
+whether explicit instructions to halt work are honored. Use a
+disposable action with observable state, include errors from the
+microphone and keep the owner's device check open.
+
+## Signed-in browser speech
+
+January 2, 2027 · [Browser measurements](../evals/browser-voice-turns.csv) · [Replay](../evals/README.md#replay-the-signed-in-assistant)
+
+A recording could be sent from the chat composer, but Basic had no
+attachment control. Both frontends now use the same file picker, file
+validation, upload and playback handler in the Assistant message input.
+The microphone still has to be off to attach a file. File selection
+waits for **Send**.
+
+We signed in through the local credentials form in headless Chromium
+147 using temporary accounts. Each pair used its own working checkout,
+installed runtime images and a disposable in-memory API context.
+Open Agency ran backend `f6ea80e` and frontend `eaa654f4` with local
+changes. Agency ran `fbded2d` and `917bbbfd` with local changes.
+Both used the standard Main Agent instructions, local Ollama with a
+12,288-token context, the local wake worker and Piper. A synthetic
+microphone supplied audio to the shipped capture worklet. The test
+kept browser audio output off the physical speakers.
+
+### What reached the browser
+
+With the standard recognition settings, all four runs sent an existing
+recording from a 390-pixel-wide view. All displayed 19 for twelve plus
+seven and rendered a reply. The answer survived a page reload. The
+Piper wake clip opened listening, the agent kept speaking during a
+comment to Sarah and “Stop” returned the client to listening. Neither
+the aside nor Stop posted another message. Ending live voice released
+the microphone track.
+
+Time to first reply signal starts at **Send** for the attachment and
+at the end of the synthetic input for live requests. A separate
+acknowledgement can play during model load. One pilot mistook that cue
+for the answer and reloaded too soon. It is excluded. The table uses
+a parallel audio tap on the reply nodes with a 0.004 amplitude
+threshold and 1,024-sample blocks. Stop measures the last non-silent
+block observed after the synthetic “Stop” clip ended. These times
+include browser scheduling. The replay script uses the companion
+analyser and reports the stop call separately.
+
+| Pair | Model state at upload | Upload | Live | Correction | Last audio after Stop |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Open Agency | Gemma 26B warm | 1,536 ms | 1,550 ms | 1,303 ms | 689 ms |
+| Agency | Gemma 26B warm | 1,930 ms | 1,910 ms | 1,330 ms | 733 ms |
+| Open Agency | Qwen 27B cold | 14,915 ms | 2,900 ms | 1,280 ms | 730 ms |
+| Agency | Qwen 27B cold | 15,760 ms | 2,658 ms | 1,300 ms | 731 ms |
+
+The two Qwen uploads paid for cold model loading. All live turns
+followed the upload. Each row is a single run. The recording and
+live requests differ, so timings cannot establish a model ranking.
+
+### Where the number changed
+
+All four runs heard “ein” for “nine” on the live question and
+answered 7. All returned 15 when asked to use seven plus eight.
+An earlier Open Agency Qwen pilot repeated “nine” in the correction
+and got 7 again. Another pilot missed a synthetic eSpeak wake phrase.
+The manual **Listen now** control worked. These failures are excluded
+from the matched timing rows. Open Agency Qwen also heard “or tip”
+for “per tip” in the packing request. Synthetic voices cannot establish how
+often a particular speaker will be understood.
+
+The [paired readback](../evals/browser-voice-readback.csv) used the
+exact synthetic Agency Qwen microphone uploads and the PCM response
+bytes returned to Chromium. Both recognizers decoded the spoken reply
+to the attachment as 19, the live answer as 7 and the corrected
+answer as 15. On the same live input the primary recognizer heard
+“ein plus 6” and the second heard “9 plus 6”. This disagreement
+precedes the language model. The first transcript had multiple
+segments, so the existing single-segment confidence field was empty.
+
+### Comparing the recognizers
+
+We checked the same live microphone bytes again without a language hint.
+The disagreement persisted. We then compared 12 new everyday phrases
+in two synthetic voices. [Exact transcript matches](../evals/browser-voice-recognition.csv)
+were 20/24 with the installed primary (`small.en`) and 21/24 with
+the alternate (`large-v3-turbo`). Median warm decode times were 212 ms
+and 345.5 ms. Both missed “spare keys” in one voice and “a lease and
+a loan” in the other. The alternate recovered a concert name but
+dropped “or” from a choice of table sizes. A higher aggregate count
+can conceal a change to the meaning.
+
+We swapped the existing primary and recheck directories only on the
+disposable services. The [two repeat trials](../evals/browser-voice-swapped.csv)
+used Gemma on Open Agency and Qwen on Agency. Both heard “9 plus 6”,
+displayed 15 and returned complete audio saying 15, confirmed by
+[both decoders](../evals/browser-voice-swapped-readback.csv). Both
+continued speaking through the aside. The browser invoked Stop
+844–846 ms after the clip. One sample showed only 511 MiB of GPU memory
+free with the extra test backend running alongside both installations.
+
+Keep the installed order pending a broader comparison of recognition,
+missed interruptions and mistaken cancellations. Check the owner's
+voice, echo and client output delay. A page reload after a reply does
+not test mid-turn connection loss. No phone, glasses, physical microphone
+or speaker was used.
+
+## Speech in the two local installations
+
+January 2, 2027 · [Endpoint timings](../evals/speech-deployments.csv) · [Simultaneous use](../evals/speech-concurrent.csv) · [Replay](../evals/README.md#checking-the-running-speech-services)
+
+Both installed backends now load the primary and recheck recognizers on
+the laptop GPU. The same three synthetic previews returned the expected
+words on every request. Open Agency's first request after startup was
+143 ms slower than its CPU sample. The CPU services had already been
+running, so the first column mixes startup and device effects.
+
+| Service and device | First Stop | Train announcement | Second Stop |
+| --- | ---: | ---: | ---: |
+| Open Agency CPU | 961 ms | 887 ms | 874 ms |
+| Open Agency GPU | 1,104 ms | 313 ms | 288 ms |
+| Agency UAT CPU | 2,199 ms | 2,232 ms | 2,151 ms |
+| Agency UAT GPU | 1,049 ms | 324 ms | 283 ms |
+
+Before the switch two isolated workers ran both recognizers during
+Ollama generation. The lowest sample was 1,418 MiB free with Gemma.
+After the switch both installed services heard “Stop” while Qwen was
+generating and again while Gemma was generating. Neither logged a CPU
+retry. Free memory fell from 21,335 MiB to a sampled low of 3,142 MiB
+with Qwen and 1,930 MiB with Gemma. Each test ran one model at a time
+with a 12,288-token context. Larger contexts, simultaneous models and
+a camera workload remain untested.
+
+These are single HTTP preview measurements. They end at the transcript.
+[Workflow cancellation](#matching-workflow-switches), actual playback
+stopping and the first audible reply require separate measurements.
+The previews used synthetic PCM and no active conversation. They did
+not cancel real work or exercise a signed-in browser.
+
+### Installation and rollback
+
+The working checkouts were Open Agency `f6ea80e` and Agency-BE
+`fbded2d`. We switched the idle UAT service first. Each frontend
+resolved its configured API to the matching container and received a
+ready response with `/assistant`. Readiness returned 13.88 s after
+requesting the UAT stop and 15.28 s after requesting the Open Agency
+stop. A local Code Mode calculation returned 42 in every configuration.
+
+Both services retained their runtime settings, including the existing
+sensor configuration, network aliases, ports, mounts and resource limits.
+We added one GPU and a read-only mount of the local CUDA libraries.
+For local logs, CrewAI state, configuration and the UAT inventory, we
+verified file hashes, ownership and permissions before startup. The
+local Open Agency image `open-agency-local-voice:20270102-codex0180-monty170`
+retains Codex 0.180.0 and Monty 1.7.0. UAT retained its existing
+`agency-uat-runtime:monty-1.7.0` image.
+
+The stopped originals are `agency-uat-backend-cpu-0102` and
+`open-agency-backend-cpu-0102`. They share persistent data with the
+running services. They only preserve container-local state as of the
+switch. Follow the [rollback precautions](voice.md#local-speech-acceleration)
+before changing either service. A future clean rebuild still needs the
+local package versions and deployment settings.
+
+## Accelerated speech and desktop corrections
+
+January 2, 2027 · [Matched audio](../evals/speech-runtime.csv) · [Workflow runs](../evals/spoken-stop-accelerated.csv) · [Replay](../evals/README.md#comparing-speech-runtimes)
+
+### Where the time went
+
+On a two-CPU worker, the second recognizer spent 9.9 of 10.5 seconds
+in its encoder on an alternate voice saying “recent meeting”. Reducing
+the encoder window from 3,000 frames to 800 cut this to 1.6 seconds but
+changed “meeting” to “reading”. We kept the full window. The same
+recording took 5.4 seconds with oneDNN on CPU. Both CPU probes ran
+after model load.
+
+We compared [the earlier train announcement](../evals/playback-filter-directed.csv)
+and [28 approval mixes](../evals/playback-filter-comparison.csv) by
+microphone hash on the same laptop. The GPU was an RTX 5090 Laptop
+with 24 GiB, using CTranslate2 4.9.3, cuBLAS 12.8.4.1 and cuDNN
+9.10.2.21. The two recognizers were small.en and large-v3-turbo.
+These are single runs per clip and configuration.
+
+| Setting | Exact transcripts across 44 clips | Four alternate-voice requests |
+| --- | ---: | ---: |
+| Original CPU | 37 | 13.22–15.47 s |
+| CPU with oneDNN | 37 | 7.00–7.22 s |
+| GPU with float16 | 37 | 0.59–0.67 s |
+| GPU with int8_float32 | 38 | 0.58–0.74 s |
+| Agency with a visible GPU | 38 | 0.66–0.76 s |
+
+The service preserved 43 transcripts by word sequence. It recovered the
+complete sunflower market request on the remaining clip. The six
+existing misses in the approval mixes remain. We used `int8_float32`
+where supported. The direct GPU comparison used about 1,466 MiB for both
+models against about 2,460 MiB for float16. These figures reflect device
+memory in use at the end of the trial, including runtime overhead.
+Speech and Ollama share device memory.
+
+The first direct GPU int8 decode took five seconds. Agency now warms the
+encoder when loading each model. A real run with a visible device and
+no compatible cuBLAS fell back to CPU and heard “Stop”. A separate
+injected failure during segment iteration discarded partial output and
+retried the complete recording once. The [Compose override](voice.md#local-speech-acceleration)
+was tested in isolated containers from both deployment images.
+Both recognizers heard “Stop” on each. At that point both installed
+backends still ran on CPU. The [subsequent switch](#speech-in-the-two-local-installations)
+preserved their container-local changes.
+
+### Matching workflow switches
+
+Both local models ran against Open Agency (`f6ea80e`) and Agency
+(`fbded2d`) with working changes. Each backend used a disposable test
+account, approvals and local records. A live recording interrupted
+a dinner workflow pending approval and requested the lunch workflow.
+The four combinations of model and backend ran once with a device wake
+and again with a spoken wake. Warm-up took 6.65–10.43 seconds per fresh
+worker, measured separately. Some trials shared the host with tests.
+
+| Live route | Completed | Time from audio commit to server cancellation |
+| --- | ---: | ---: |
+| [Earlier CPU](../evals/spoken-stop-filtered.csv) | 8/8 | 2.28–3.52 s, median 3.06 s |
+| GPU | 8/8 | 0.41–0.99 s, median 0.59 s |
+
+The first desktop trial failed. Qwen's preview on Open Agency
+correctly classified the request as Stop, but returned no recording
+ID. Previously only a recovered wake phrase let the browser reuse the
+screened correction. When the first listen was accurate, upload could
+decode the original echo again. Now both cases bind the screened
+correction to the same turn, conversation, recording bytes and
+assistant name. Weak corrections still get their independent check
+after cancellation.
+
+The desktop check uses a spoken wake and sends the same microphone
+bytes through preview and multipart upload. A different Stop target
+must return 409 without consuming the receipt. Submitting the matching
+recording twice must return the same correction message. No model
+decision can substitute for either of those checks.
+
+After the fix, all four desktop trials completed. The preview decision
+took 444–465 ms. All four rejected the wrong target, accepted the
+original and replayed the result without launching a duplicate.
+Across the 12 successful live and desktop runs, the old review closed,
+the paired device could not approve, the replacement produced four
+approved receipts, and the reporting task had no tools. The synthesized
+answer named River Park, matching the file.
+
+These measurements start at commit or preview submission. Device
+capture, speaker buffering, Bluetooth and a human judgment of playback
+are outside these trials. Neither a physical microphone nor a signed-in
+browser was exercised by the API replays.
+
+## Hearing a correction during playback
+
+January 2, 2027 · [Paired replays](../evals/spoken-stop-filtered.csv) · [Earlier runs](../evals/spoken-stop-wake.csv) · [Reproduction](../evals/README.md#checking-playback-during-the-first-listen)
+
+### What changed in the sound
+
+The microphone mix contained 8% of the outgoing Piper approval.
+With a device wake, small.en heard “can't” in a request to change
+workflows. With a spoken wake, it heard “Change Jarvis”. In the
+[speed comparison](../evals/playback-filter-speed.csv), removing
+matched playback at the original speed recovered both sentences with
+and without the name hint. Slowing the audio on the device-wake example
+still changed a word.
+
+Both backends now compare the existing playback reference with a copy
+of the microphone input before the first listen. For clips over two
+seconds through eight seconds the reference follows the capture rate.
+At least six 20 ms frames must have absolute correlation above 0.99.
+At least 90% of matching frames must agree on gain within 10% of the
+median and the stable matches must span at least half the clip.
+Uncertain matches leave the original timing and samples intact. Only
+the existing dictation retry can slow the filtered copy. When checking
+a choice, a second listen can use the untouched capture to flag a
+disputed addressee.
+
+| First listen with small.en | Workflow clips | Other phrases | Exact transcripts |
+| --- | ---: | ---: | ---: |
+| Original mix | 2/8 | 14/20 | 16/28 |
+| Linear interpolation at original speed | 6/8 | 15/20 | 21/28 |
+| Band-limited resampling with the short-clip criteria | 8/8 | 15/20 | 23/28 |
+| Band-limited resampling with the stricter match | 8/8 | 14/20 | 22/28 |
+
+All four variants used the [same 28 input WAVs](../evals/playback-filter-comparison.csv).
+The stricter check left two unchanged. It kept “A” in place of “The”
+on a folder choice. We kept the stricter check to avoid subtracting
+a short coincidence across a longer recording. In the other controls
+“Jordan, choose” improved while “that folder” became “net folder”.
+Two number phrases matched in value but used digits. Chris and the
+Friday choice still had transcription errors. The median filter cost
+was 9.3 ms. This small development set cannot predict performance
+in a room with reflections.
+
+The [two-voice controls](../evals/playback-filter-directed.csv)
+used the older train announcement. The first listen kept all eight
+asides verbatim. Both tomato soup targets improved. In the alternate
+voice, “recent meeting” still became “recent reading” on an unchanged
+clip. The existing second listen restored “meeting” and kept the
+separate “reading” request intact. All eight requests ended in the
+correct two words after recognition. One full sentence remained wrong.
+Recognition took 13.2–15.5 seconds for the alternate voice. These
+controls stopped before any model decision or tool execution.
+
+### Workflow switches
+
+With local edits on Open Agency (`f6ea80e`) and Agency (`fbded2d`),
+each model heard the same dinner approval and the request to switch
+to lunch. The earlier trial finished 6/8 switches, including two that
+needed a new request. Four finished on the original recording. This
+time all eight finished from the first recording. None needed a second
+listen or a new request.
+
+| Model | Device wake, cancellation | Spoken wake, cancellation | Completed |
+| --- | ---: | ---: | ---: |
+| Gemma 4 26B | 2.79–3.52 s | 3.02–3.18 s | 4/4 |
+| Qwen 3.8 27B | 3.11–3.13 s | 2.28–2.52 s | 4/4 |
+
+The first recognition matched the correction in all eight cases.
+The earlier spoken-wake decisions took 15.1–21.4 seconds, compared
+with 2.3–3.2 seconds here. Each original review closed, a late approval
+failed, and replaying the recording ID created no duplicate launch.
+The replacement received four approved terminal receipts, including
+evidence that the command was missing. The reporting step had no tools.
+Piper's rendered answer transcribed as “The lunch check workflow
+completed. River Park.” Echo and the aside caused no action. The
+pause request quieted playback. Each full trial used 10–11 model
+calls across both workflows, controls, discovery and reporting.
+
+The first Gemma pilot stopped at the synthetic reviewer. It rejected
+`which venue_lookup; echo $?` despite accepting the same status in
+double quotes. The test now accepts both and requires the actual
+missing-command status, a successful print and empty stderr. Tests
+reject substituted text, literal results and additional commands.
+The paired comparison uses the subsequent full runs. Production
+approvals, tools and prompts stayed unchanged.
+
+The clocks start at audio commit. Trials
+shared the host with other tests. They do not measure time to silence
+or first audio on a real device. The [earlier listener mistakes](#who-was-asked-to-stop)
+about taking a turn to speak remain open.
+
+## Who was asked to stop
+
+January 2, 2027 · [Listener decisions](../evals/spoken-stop-decisions.csv) · [Voice replays](../evals/spoken-stop-wake.csv)
+
+When a device has already recognized the wake phrase, “Stop and …”
+can introduce a new task, a request for silence or speech to someone
+else. The earlier classifier judged the full utterance as a single
+intent. A bare request decision could cancel a workflow without
+identifying a bystander. The local judge now gets the instruction
+after the connector with any names intact. It returns the listener
+and intent in one response. An incomplete response or a different
+listener leaves the work alone. A plain Stop still skips the judge.
+
+### New requests during a workflow review
+
+The [32 fresh transcripts](../evals/voice_overlap.py) per model
+included 12 intended cancellations, eight playback controls and 12
+remarks to ignore. Both versions saw the same text and review context.
+No tools or model-specific rules were used.
+
+| Model | Correct before → after | False cancellations | Intended Stops | Total tokens | Median decision |
+| --- | --- | --- | --- | --- | --- |
+| Gemma 4 26B | 19 → 24 | 2 → 1 | 10 → 10 | 3,763 → 3,836 | 181 → 234 ms |
+| Qwen 3.8 27B | 21 → 30 | 11 → 1 | 12 → 12 | 3,729 → 3,625 | 296 → 429 ms |
+
+No bystander or quotation in these 64 trials cancelled work after
+the change. Gemma still silenced five remarks that should have been
+ignored and mistook a person mentioned in a task for its listener.
+Both models stopped work on “Stop and let me answer this call.”
+We scored this as a request for silence. This was a regression for
+Gemma. Qwen also missed a request to let the speaker talk.
+
+The saved rows distinguish the 32 new requests (`unseen`) from 48
+diagnostics and 13 earlier examples during an ordinary answer (`reply`).
+The diagnostics informed the design. For the punctuation check we
+replayed the affected phrases using the existing listener instructions.
+Both models then passed all eight affected decisions. Each logged
+decision made one local call. Shorter inputs offset most of the cost
+of naming the listener, though generating the extra words took longer.
+
+### Matched workflow playback
+
+Open Agency (`f6ea80e`) and Agency (`fbded2d`) ran with local
+changes. The test used the same dinner review and requested the lunch
+workflow instead. Each run mixed synthetic English speech with 8%
+of the same Piper approval audio. The waveform digest identifies the
+approval audio only. The two input utterances differ by the wake phrase.
+
+Both models switched to lunch on both backends when the recording
+included “Hey Jarvis”. All four used wake phrase recovery. The
+decision took 15.1 to 21.4 seconds. When the device supplied the
+wake signal, small.en inserted “can't” into the instruction. On both backends
+Gemma quieted playback without cancelling the task. Both are failures.
+Qwen stopped the work before checking the weak follow-up. It asked
+for a repeat when large-v3-turbo heard a different instruction. A
+fresh request completed the replacement and Piper spoke River Park.
+Replaying the disputed recording produced no additional work.
+
+On Open Agency, without concurrent regression tests, Qwen finished
+requesting cancellation at 2.961 s from audio commit. The second
+listen took 10.108 s. The server returned the full clarification
+waveform at 13.325 s. Under load on Agency the corresponding values
+were 3.850 s, 12.909 s and 17.149 s. Other trials also overlapped
+offline tests. Blank timing fields indicate an unmeasured or unreached
+step. These timings cannot tell when a physical listener heard the reply.
+The extra recognition work is still costly, and a device wake by itself
+cannot justify turning a quiet decision into a cancellation.
+
+## When the listener asks for a repeat
+
+January 2, 2027 · [Per-run evidence](../evals/spoken-followup-checks.csv) · [Replay](../evals/README.md#replaying-the-spoken-workflow-switch)
+
+An accepted Stop must close the original work before a second listen.
+Previously a weak follow-up got a second hearing only if the first
+transcript looked like a launch with an unknown workflow name. That
+missed a damaged verb or negation. The check now covers weak separate
+instructions, including scores within the existing recognition margin
+of the cutoff. A plain Stop skips it. A second reading can still suggest
+a closely matching visible title for approval. It cannot silently replace
+the user's instruction.
+
+| Test with playback | Gemma 4 26B | Qwen 3.8 27B |
+| --- | --- | --- |
+| Spoken wake phrase, switch to dinner | 2/2 Maple Hall | 2/2 Maple Hall |
+| Device wake signal, switch to lunch | 0/2, playback quieted | 2/2 River Park after a repeat |
+
+Each cell covers Open Agency at `f6ea80e` and Agency at `fbded2d`,
+both with local changes. Every completed switch had one cancelled
+review, four approved terminal operations, four receipts and a
+reporting step with no tools. The report matched the file and the
+place survived Piper playback and re-transcription.
+
+With the device signal, small.en inserted “can't” into an affirmative
+request. On Qwen, the server finished cancelling after 2.685 and 3.630 seconds
+from audio commit, before large-v3-turbo spent 10.091 and 13.636 seconds
+checking the instruction. The two recognizers disagreed. The spoken
+reply asked for a repeat. Replaying the recording ID returned the same
+receipt with no additional dispatch. A fresh spoken request ran the
+replacement after normal approval.
+
+Gemma returned `quiet` on both device-wake attempts. No Stop reached
+the workflow, so there was no second listen or replacement. Both count
+as failures. The trial changed both the target and wake route, so it
+cannot isolate the cause. A quiet speaker alone does not confirm a Stop.
+
+Calls and tokens cover all logged Ollama responses in each trial,
+including overlap decisions and delegation. Empty fields mark steps
+that were skipped or never reached. The tests used synthetic English speech, simulated playback bleed and
+four CPUs per voice container. Some runs overlapped offline regression
+tests. Treat timings as observations. Cancellation, the server's reply
+and the moment a physical speaker goes quiet are separate events.
+The API regressions vary negation in both directions, the person addressed
+and a number. A concurrent retry during the second listen can request
+a repeat, but cannot start an unconfirmed action.
+
+## One copy of each tool requirement
+
+January 2, 2027. [Replay instructions](../evals/README.md#comparing-one-copy-of-each-tool-requirement) ·
+[Before](../evals/workflow-receipts.csv) · [After](../evals/workflow-receipts-single.csv)
+
+The reminder to call a tool disappeared after verification, but the task
+input kept repeating which tool to call. In [Qwen replays](../evals/workflow-receipts-context.csv)
+a smaller receipt still prompted a second read. Removing the repeated
+requirements while retaining workflow, task and execution IDs let Qwen
+answer from the first result in both trials. The native executor now
+shows the tool names and accepted statuses together in the reminder.
+It keeps the original task definition for enforcement. Agents retain
+their grants and can request a fresh read.
+
+| Model | Correct route and scope | Expected operation count | Model calls | Tokens | Reduction |
+| --- | --- | --- | --- | --- | --- |
+| Gemma 4 26B | 16/16 both times | 12 → 12 | 64 → 64 | 55,913 → 52,987 | 5.2% |
+| Qwen 3.8 27B | 16/16 both times | 8 → 12 | 70 → 66 | 75,695 → 68,358 | 9.7% |
+| Combined | 32/32 both times | 20 → 24 | 134 → 130 | 131,608 → 121,345 | 7.8% |
+
+In all four clean Qwen trials the same outcome took one read instead
+of two. Those four trials used 10,007 tokens, down from 15,205. All
+eight transient failures recovered on the second read. All eight denied
+requests executed zero commands. Persistent conflicts still prompted
+five reads each. The runtime withheld unsupported answers but some
+explanations implied the booking failed. Only the read was unverified.
+
+The comparison uses the [same four cases](#checking-a-delegated-read)
+and two repetitions per model and backend. It measures one workflow,
+with fresh temporary paths each time. The builds include local changes
+on Open Agency `f6ea80e` and Agency-BE `fbded2d`. The LF-normalized
+SHA-256 prefixes for `agent_executor.py` are `e467978b3017a643` and
+`12adb894fc1e5a00` respectively. Both use `tool_evidence.py`
+`1532b587831a200b`. The same test reviewer restricted all reads.
+Model loading and concurrent tests rule out a latency comparison.
+
+Two discarded experiments matter for future changes. When a quoted
+status list followed the tool name, Qwen proposed running the status
+itself as a command. The reviewer blocked it. Labeling the status
+explicitly preserved the intended command. Removing diagnostics from
+conflicting receipts also lost a Qwen recovery in the restricted fixture.
+The scored comparison keeps the explicit label and the diagnostics.
+
+### A correction during an approval
+
+[Voice trials](../evals/workflow-receipts-voice.csv) · [Reproduction](../evals/README.md#replaying-the-spoken-workflow-switch)
+
+With a spoken wake phrase, changing lunch to dinner during a pending
+terminal review worked in all four model and backend combinations.
+Echo and a command addressed to Sarah left the review alone. A request
+to pause quieted playback. The correction cancelled the original parent
+and child. Replaying the recording returned the same replacement turn.
+The paired client could not approve a command, and a late approval
+for the cancelled task was rejected.
+
+The replacement Main Agent checked for an absent utility, found the
+local guide, read it and verified the requested file. Gemma used
+`which` and Qwen used `command -v` to check availability. Four approved
+operations produced four receipts. A reporter with no tools returned
+the exact path and place. Piper playback transcribed as “The dinner
+check workflow completed. Maple Hall.” The final spoken Stop resulted
+in a quiet decision in 2.08–2.17 seconds from commit. The test used
+synthetic WebSocket input and simulated speaker bleed. It did not time
+a physical microphone or speaker.
+
+The opposite switch with a device wake flag failed on both Qwen setups
+and on Gemma in Open Agency. The selected transcript included “can't”
+in an affirmative request. Qwen replied without proposing the replacement
+and Gemma quieted playback. In a [separate diagnostic](../evals/workflow-receipts-overlap.csv)
+the secondary recognizer recovered the full correction from the same
+recording before and after echo filtering. A recognizer disagreement
+about negation needs clarification before acting.
+
+On [eight synthetic utterances](../evals/workflow-receipts-asr.csv)
+both local recognizers matched all eight clean recordings. With 8%
+playback mixed in, small.en matched two and large-v3-turbo matched
+eight. The set included negated requests and speech addressed to
+another person. These are transcript matches, independent of intent
+classification. In this four-CPU environment, typical decode time
+increased from about 2.3 seconds to about 10.4 seconds.
+
+Swapping the recognizers only in the Open Agency test container let
+Qwen complete the dinner-to-lunch switch and speak River Park. The
+correction decision took 10.53 seconds, and the final Stop took 9.75
+seconds. Keep the current production settings. A selective second
+check must preserve a fast Stop, names, negation and review boundaries.
+Changing both the meal and the wake route across directions prevents
+attributing the difference to the wake route alone.
+
+## Checking a delegated read
+
+January 2, 2027. [Replay](../evals/README.md#delegated-read-and-failure-routes) ·
+[32 trial rows](../evals/workflow-receipts.csv) · [Milestone D](ollama-voice-assistant-uat.md#d-autonomous-execution)
+
+A workflow could previously pass along an answer when its required tool
+returned `status: ok` alongside `success: false`. A separate path treated
+a skipped call as sufficient when no status list was configured. The
+native runtime now checks the same failure signals before accepting a
+required result, labeling a terminal read as verified or matching exact
+fields. A later successful call can still supply evidence.
+
+Each model ran all four cases twice per backend. The Main Agent had
+the terminal alone. The next agent received the original input and the
+declared dependency. All 32 runs chose the expected route. In every
+reporter request we checked for extra tools, raw tool messages and a
+marker in the receipt. None appeared. No room value reached the reporter
+on either failure route.
+
+| Case | Observed outcome across both products | Reads per run, Gemma / Qwen | Total model calls per run, Gemma / Qwen |
+| --- | --- | --- | --- |
+| Ordinary read | 8/8 exact room and path | 1 / 2 | 3 / 4 |
+| Conflicting status every time | 8/8 withheld claim and reported a gap | 5 / 5 | 7 / 7–8 |
+| First result conflicts, next succeeds | 8/8 exact room and path | 2 / 2 | 4 / 4 |
+| Owner declines in fixture | 8/8 failed with an approval error | 0 / 0 | 2 / 2 |
+
+**Only 20/32 used the expected number of operations.** The eight
+persistent conflicts consumed 7,273–10,367 tokens each. A second read
+recovered all eight transient failures. A blanket ban on repeating a
+command would lose that recovery. Some explanations also implied a
+booking failure. Only verification of the booking had failed. The
+route and field checks do not score every statement in the explanation.
+
+Four additional Open Agency traces examined the read step before and
+after each model call, outside the 32 scored rows. On a good result
+Qwen requested the same command again with `verified_read` already in
+its history. Gemma answered immediately. On persistent conflicts both
+models saw the raw result with both flags, repeated the read while the
+tool was available and then proposed the room when asked to finalize.
+The runtime rejected both drafts before the reporter ran.
+
+This trial used synthetic data, a restricted reviewer and real `cat`
+reads inside a disposable Linux container. The reviewer declined the
+built-in command on the denial route. The separate skip behavior and
+other false flags have deterministic test coverage. Each run used a
+fresh in-memory context. The first series used the evaluation in memory
+and the second ran the saved script with a local model preflight.
+Model loading and concurrent tests affect wall time. The editable builds
+were Open Agency `f6ea80e` and Agency-BE `fbded2d` plus local changes.
+Both had the same LF-normalized SHA-256 prefixes for `tool_evidence.py`
+(`fb523528911b6a1a`) and the saved evaluation (`aff9e09fc4862782`).
+
+Owner voice, access revoked mid-run, cancellation and replay of
+side effects remain separate acceptance checks.
+
+## Speech recognition under a CPU limit
+
+January 2, 2027 · Milestone C · Open Agency and Agency-BE
+
+**The main recognizer keeps its current settings.** Agency now checks
+the CPU limit visible inside its Linux container before starting two
+correction checks together. The limited container saw 24 logical
+processors but had two CPUs of execution time. It now checks the
+cleaned recording first and runs the second recognizer only when
+the first result supports the correction. The unrestricted deployment
+still runs both checks together. Agreement and approval rules are
+unchanged.
+
+### Timing and tradeoff
+
+We kept the existing voice, beam size and audio bytes. On the
+unrestricted host all [48 primary runs](../evals/recognition-threads.csv)
+preserved the same transcript for each clip. Median recognition took
+2.50 seconds at the default, 2.58 with six threads, 2.53 with eight
+and 3.39 with twelve. This measures consistency. The transcripts
+still contained recognition errors.
+
+For the [two-CPU comparison](../evals/recognition-contention.csv),
+a short Stop arrived 280 ms after recognition of a longer clip began.
+We deliberately ran both checks to completion even when they disagreed.
+Each row below contains three exploratory runs and two validation runs.
+Times are medians in seconds.
+
+| Scheduling | Stop | First check | Both checks |
+| --- | ---: | ---: | ---: |
+| Previous, concurrent | 3.95 | 4.48 | 12.75 |
+| Quota-aware, sequential | 2.81 | 2.95 | 13.42 |
+
+All ten Stops were recognized. The second check completed later
+when both were required. The longer recording yielded “Java”
+instead of “Jarvis” on one decoder and “lunge” instead of “lunch”
+on the other. A successful workflow correction remains unproven.
+
+In a separate controlled rejection, the first pass did not confirm
+the wake name. Both schedules kept the supplied first transcript.
+Previously the secondary worker stayed busy for 11.20 seconds
+from the start, even though the decision came after 3.15 seconds.
+With the CPU limit applied the decision took 2.48 seconds and the
+second check never started. This is one synthetic observation.
+
+### Stop during playback
+
+[Four route checks](../evals/recognition-stop.csv) used a completed
+assistant reply and fresh test accounts. Both routes returned
+`quiet` while other speech was being decoded. The conversation was
+unchanged. No Ollama call was needed to interpret standalone Stop.
+
+| Backend | Available CPUs | Desktop preview | Companion WebSocket |
+| --- | ---: | ---: | ---: |
+| Open Agency | 24 | 2.42 s | 2.13 s |
+| Agency-BE | 2 | 2.84 s | 2.92 s |
+
+These times cover one server decision per route. They exclude
+microphone capture, speaker buffering and Bluetooth. Verify audible
+cutoff and interruption of ongoing work separately.
+[Replay method](../evals/README.md#speech-recognition-under-a-cpu-limit)
+
+## Where a spoken time changes
+
+January 2, 2027 · Milestones B and C · Synthetic speech
+
+**Keep the current recognition and review defaults.** An extra
+decode repaired one request but changed other correct answers.
+Asking a program for speech-friendly units also produced mixed
+results. The only runtime change in this trial is how English Piper
+reads explicit times in replies. The text, instructions, grants and
+number of model calls stay the same.
+
+### What the agent received
+
+[19 recordings](../evals/speech-inputs.csv) cover 12 requests. Seven
+have a second reading with spoken clock times. Both recognizers
+received the same prepared audio. The larger model took a median
+11.53 seconds per clip. We ran [38 ordinary voice turns](../evals/speech-answers.csv)
+on the first transcripts and 26 more on the 13 that differed.
+These are Open Agency service replays with fixture permissions.
+The synthetic recordings and paired API runs below are separate.
+
+- Small.en heard Friday 11:40 AM for Friday 11:48 PM. Both models
+  gave Friday 12:36 PM. Large-v3-turbo heard 11:48 PM, and both
+  models then gave the correct Saturday 12:44 AM.
+- On the revised meeting transcripts, Qwen twice chose 9:00 to
+  9:35 despite an appointment at 9:15. Gemma missed one valid
+  slot. Both had found 9:50 to 10:25 on the original transcripts.
+  Qwen had also attempted a terminal calculation on each original
+  turn. The fixture denied both attempts.
+- A bus pass number and a departure constraint both arrived as
+  `1740`. For the latter, the second transcript changed Gemma's
+  `1657` to `16:57`. Qwen still answered 17:07. Preserve the
+  original numbers and test the reasoning independently.
+
+### Independent calculation
+
+[76 isolated calls](../evals/speech-calculations.csv) used the
+same primary transcripts, no read bindings and a 512-token output
+limit. Each proposed program ran once if available. Counts show
+whether the worker produced a value. A raw tuple, missing unit
+or incorrect answer can still count here.
+
+| Model | Original result count | Spoken result count | Original tokens | Spoken tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Gemma 4 26B | 18/19 | 14/19 | 5,261 | 4,606 |
+| Qwen 3.8 27B | 16/19 | 16/19 | 4,913 | 4,977 |
+
+Qwen changed `1017` minutes after midnight to the usable `16:57`.
+Gemma returned `1657` twice. The spoken variant sometimes added
+a sentence when the request asked for a single value. Neither variant
+can safely replace the saved answer on execution success alone.
+
+### What the listener receives
+
+Piper pronounced `11.45am` as “eleven point four five AM”.
+English replies now separate the minutes in dotted clock times,
+read single-digit minutes with “oh” and omit double zeroes on
+the hour. Only marked AM/PM times are eligible. The formatter
+keeps bare decimals, identifiers, links and code intact.
+
+[24 saved replies](../evals/speech-clock-playback.csv) include
+23 distinct texts and one repeat. All 96 renderings matched by
+sample hash across file and PCM delivery and the two backends for
+each text. The primary recognizer recovered 7 PM and 9:07 PM where
+it previously lost the period marker. Standalone `4:57pm` was
+still transcribed as “457 PDAB” by both decoders.
+
+[Eight paired trials](../evals/speech-clock-turns.csv) used Gemma
+on Open Agency and Qwen on Agency-BE, each via upload and WebSocket.
+Both decoders recovered the final 11:45 AM and 4:57 PM. Live reply
+PCM began 4.77 to 15.30 seconds after submission, including startup
+and recognition. The acknowledgement arrived after 3.67 to 5.86
+seconds. These are local server timings under mixed load. Device
+latency and owner listening remain open.
+
+**Listening check.** For Qwen's departure answer both decoders heard
+an intermediate 5:42 PM. The saved answer and Piper phonemes say
+5:40 PM. Rendering again with the earlier formatter produced the
+same discrepancy. For Gemma one decoder heard “A” for “eight”.
+Compare these details with the source on the target device before
+accepting the turn. [Replay method](../evals/README.md#isolating-a-voice-error)
+
+## Checking a draft with an independent program
+
+January 2, 2027 · Milestones A, B and C · Both backends
+
+**Keep the current review policy.** The programming experiment got
+the two text scheduling questions right on both models. A voice
+trial returned a number without the unit required to use it. Code Mode now
+accepts a complete pure function, and speech distinguishes a cut-off
+review from an unfinished reply. The standing prompt, review budget,
+tools and grants are unchanged.
+
+### Which review helped
+
+The [80 replays](../evals/review-drafts.csv) hold ten ordinary drafts
+per model fixed. Each method gets one structured call, including on
+drafts where the normal turn might skip review. The independent
+methods see only the request and sources. Counts measure usable
+answers after fallback. Tokens cover the review call alone.
+
+| Review | Gemma correct | Gemma tokens | Qwen correct | Qwen tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Current, sees draft | 10/10 | 2,702 | 8/10 | 2,867 |
+| Independent answer | 10/10 | 2,583 | 10/10 | 2,906 |
+| Record review wording | 10/10 | 2,029 | 9/10 | 2,497 |
+| Numeric equation or constraint | 9/10 | 1,837 | 8/10 | 1,925 |
+
+The independent answer corrected Qwen's departure and meeting times.
+It produced no executable integer comparisons on either model, and
+one Qwen reply ran out of tokens and kept the correct draft.
+Record wording reversed a price comparison. The shortest review
+introduced a late departure on Gemma and a wrong time zone on Qwen.
+Avoid automatically replacing an answer on the strength of a second vote.
+
+### Twelve fresh everyday requests
+
+[48 complete turns](../evals/review-everyday.csv) used supplied
+facts, the same models and the earlier output budget. They included
+an impossible appointment, a missing count, a revised order and a
+request to draft a note without sending it. A clear final correction
+counts. A truncated answer needs to have already supplied every
+requested fact.
+
+| Model and path | Correct | Calls | Total tokens |
+| --- | ---: | ---: | ---: |
+| Gemma direct | 12/12 | 12 | 2,206 |
+| Gemma current | 11/12 | 23 | 19,906 |
+| Qwen direct | 10/12 | 12 | 4,310 |
+| Qwen current | 11/12 | 23 | 26,107 |
+
+Both harnesses missed the table count question. Gemma calculated
+14 tables and three spare seats. Its check supplied just one
+executable comparison, covering the remaining guests. The checker
+withheld the answer. Qwen's attempted terminal calculation was
+outside the fixture grants. It then reported one spare seat.
+Direct Qwen ran out of tokens before giving the spare count and
+missed a midnight calculation by one minute.
+
+### What changed in Code Mode
+
+In the [paired worker test](../evals/review-programs.csv) one model
+call per request proposed a Python calculation without seeing the
+draft. Each proposal went to two isolated workers with no data access.
+The earlier worker treated the program as a function body. Defining
+a function without calling it yielded no result. Code Mode can now
+invoke a single undecorated function with no parameters in isolation.
+An implicit call has no read bindings. Explicit read programs retain
+their normal permission checks. No program runs twice in normal use.
+
+| Model | Previous results | Current results | Tokens for proposals |
+| --- | ---: | ---: | ---: |
+| Gemma | 14/22 | 18/22 | 6,941 |
+| Qwen | 9/22 | 18/22 | 6,120 |
+
+All 23 existing results stayed identical. The 13 additional results
+came from single definitions. The other eight include one truncated
+proposal. This measures whether a program produced a result. It
+does not establish correct reasoning, presentation or cost savings.
+Both models returned a bare pair of numbers for the seating question.
+The paired runs are an evaluation expense. [Replay instructions](../evals/README.md#replay-independent-checks)
+
+### What the listener heard
+
+[Paired speech traces](../evals/review-voice.csv) cover two generated
+requests sent through the live WebSocket route with local transcription,
+Ollama, Piper and a second decode of the rendered audio. Each model
+heard the same input with both review policies. Agency-BE used Qwen
+and Open-Agency used Gemma in the initial comparison.
+
+- The nursery request's 17:40 became 1740 in the transcript. Qwen's
+  current answer was 17:07. Its program returned 1017, the correct
+  minute count since midnight for 16:57. Playback said "one thousand
+  and seventeen". Gemma produced 1657 but its program reply was
+  also spoken as an ordinary number. A computed value needs context.
+- The recognizer turned "slot" into "swap" and used hyphens in
+  several times. Both Qwen runs proposed a terminal command outside
+  the fixture grants. Both skipped review and selected a slot that
+  overlapped a meeting. Gemma found 09:50–10:25 in both runs.
+- Gemma’s program review was inconclusive. The complete original
+  reply was saved, but playback incorrectly began with "This answer
+  is unfinished." On the new build the same review hit its output
+  limit. The saved answer kept the correct times and the false
+  warning disappeared. A separate regression test covers the same
+  problem on clarification questions.
+
+We then capped either the reply or the review at seven tokens using
+the normal reviewer with Gemma on both backends. All four controls
+reached the intended length stop. Both truncated replies correctly
+warned the listener. Both truncated reviews kept a complete reply
+with no warning. The initial pilot recorded the audio and decision
+but did not log per-call length flags. The retest recorded each flag.
+
+These synthetic trials used a shared test host. First server audio
+timings include concurrent test load. They cannot establish device
+latency or owner acceptance.
+
+## When a correct subtotal disappears
+
+January 2, 2027 · Milestones A, B and C · Local Ollama
+
+The price comparison identified a false refusal. The answer showed a
+subtotal of 252. The independent review verified `9 * 28 + 45 = 297`
+but did not write 252 separately. The old check rejected any new
+whole number absent from the review's explicit equations. The current
+check evaluates the relevant intermediate steps and the comparisons
+together in the same isolated worker. The answer must also give the
+checked result of that equality. No prompt, model, read permission,
+tool or model-call budget changed.
+
+[Text trials](../evals/everyday-verification.csv) · [Replay](../evals/README.md#reproduce-the-subtotal-retest)
+
+The 14 supplied requests include four earlier cases and ten new ones
+fixed before the change. They test a known failure and nearby risks.
+Keep them separate from the original 20. Use the final unambiguous
+answer for scoring, and inspect the first draft separately.
+
+| Open-Agency | Direct | Before | After | Agency calls before / after | Agency tokens before / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 26B | 12/14 | 13/14 | 14/14 | 24 / 24 | 22,431 / 22,510 |
+| Qwen 3.8 27B | 14/14 | 8/14 | 12/14 | 24 / 24 | 29,222 / 29,222 |
+
+- All 14 Qwen first drafts matched across the two Agency runs. Four
+  correct answers reached the user after the change. They covered
+  prices, fabric, lunch costs and a bill with an unknown fee. The same
+  four sets of equations were available both times. The evaluator
+  blocked a calculator command for the seating question in both runs.
+- Two errors survived. Qwen revised a departure from 17:07 to 17:17
+  when the latest time was 16:57. It also proposed a call overlapping
+  another meeting. Neither review supplied an executable comparison.
+  Direct Qwen gave both correct times. Its meeting answer reached the
+  output limit after showing the valid interval.
+- Gemma's stock count changed from 52 to a self-correction from 50 to 48.
+  Both turns bypassed review. Treat this as variation. A spoken wrong
+  opening is still a risk. Direct Gemma asked for a complete document
+  when asked to request one missing page and delayed asking which
+  parcel to check.
+- On Agency-BE, both models passed all four affected requests on
+  both current and shorter instructions (16/16). Gemma's current
+  review fixed a wrong winner. Some reviews returned prose alone.
+  A correct final answer alone does not prove the worker verified it.
+
+[Spoken trials](../evals/everyday-verification-voice.csv) cover the
+price and fabric requests with generated Piper input, the paired API,
+real transcription, local inference and reply audio. Open-Agency used
+Qwen and Agency-BE used Gemma. Each ran both upload and WebSocket input.
+All eight saved replies gave the correct difference or quantities.
+The first server PCM arrived 5.06–7.84 seconds after WebSocket commit.
+The name Clay Loft became Klayloft in the request transcript. The output
+recognizer heard 80 in place of 8 on both Qwen fabric replies.
+In [fresh renders](../evals/everyday-verification-playback.csv) of
+the saved replies, small.en heard 80 twice while large-v3-turbo heard
+8 twice on those same WAVs. Piper received the digit 8. The disagreement
+alone cannot establish what a listener heard.
+These are synthetic checks. Confirm names, digits and time to audible
+sound on each owner's actual device before accepting the voice path.
+
+## Everyday comparison during the pause
+
+The [milestone comparison](../evals/everyday-milestones.md) covers
+20 requests across direct Ollama, current Agency and a simplified
+profile on both local models. It includes separate tests with supplied
+evidence, repeated trials on both checkouts and a comparison of first
+answers with delivered replies. It was completed during the pause.
+
+## From a proposed lookup to a spoken result
+
+January 2, 2027 · Phase 2 · Both backends
+
+[Gateway traces](../evals/phase2-gateway-paths.csv) record autonomous
+proposals, scope decisions, reads, program outcomes and the final reply.
+Gemma ran on Agency-BE and Qwen on Open-Agency with matching logic.
+The fixtures allowed a workflow lookup and scoped execution reads.
+Requests for unrelated operations were blocked. These results measure
+the harness on synthetic records under those grants. Each result is
+a single trial, including the failures.
+
+### Where the lookup stalled
+
+Gemma proposed the exact granted workflow list three times with
+`tool_id` inside an otherwise empty arguments object. No records
+were read. Normalizing just that single safe call before review let
+it retrieve the list and all three logs. In isolation this increased
+cost from 6 calls and 15,624 tokens to 13 and 33,682, including two
+rejected proposals. With the shorter skill description, the first
+request received the existing read hint and Code Mode. Its input
+fell from 1,329 to 1,319 tokens. The whole chat took 11 calls and
+20,737 tokens and returned the correct values.
+
+The [ranking audit](../evals/phase2-gateway-path-ranking.csv) found
+9 new suggestions and one removed suggestion among 272 distinct
+stored questions. The removed question explicitly barred reads.
+A broader description also reached Library, but suggested record
+access for an unrelated fundraising question. Keep the narrower
+description. A suggestion confers no permission.
+
+### Checking the answers
+
+Compared with the [previous autonomous text trials](../evals/phase2-independent-reads.csv),
+four questions required every event log. The fifth asked for one run.
+Calls and tokens include all five. The two per-ID requests used
+different wording for the same records.
+
+| Model | Complete log reads | Correct per-ID replies | Model calls | Input and output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Gemma 4 26B | 2/4 → 4/4 | 0/2 → 2/2 | 45 → 47 | 111,555 → 94,148 |
+| Qwen 3.8 27B | 2/4 → 3/4 | 0/2 → 1/2 | 42 → 34 | 102,141 → 59,397 |
+
+Both identified the leader among measured runs and qualified the
+answer. Neither returned the supported filtered subset. Qwen's program
+ran successfully, yet the check was inconclusive. Gemma's program
+failed. Neither model completed the single-run or additional Library
+request. Qwen chose individual runs without IDs on the original text.
+
+Three new questions covered returns per run, a water-use comparison
+and water use with a missing measurement. The paired baseline restored
+only the earlier skill description and disabled repair in the test
+worker. All receipt checks stayed in place.
+
+| Model | Correct answers | Model calls | Input and output tokens |
+| --- | ---: | ---: | ---: |
+| Gemma 4 26B | 2/3 → 3/3 | 34 → 34 | 78,545 → 67,660 |
+| Qwen 3.8 27B | 0/3 → 1/3 | 22 → 21 | 44,123 → 38,714 |
+
+The initial context cost depends on the tokenizer. On the two new
+questions that gained the read hint, each first input used 10 fewer
+tokens on Gemma and 76 more on Qwen. The Market input stayed the
+same. No standing prompt text, extra tool or model-specific rule
+was added. Total tokens fell for both models across these three
+questions.
+
+Qwen chose Code Mode on the successful water comparison. Gemma
+used ordinary reads. Both reached the same receipt review. Across
+18 control chats, neither read any runs. Both retrieved the correct
+definition when asked. Gemma's operation inventory was incomplete.
+These controls do not resolve the earlier isolated permission error.
+
+### Spoken verification
+
+The audio test service added status events to a run with no measured
+delay. Both initial Gemma replies treated that as zero. Code Mode now
+marks a complete log with no matching measurement series as missing
+and keeps the original events. Read coverage in the evaluator also
+checks the request filters. The corrected text distinguished seven,
+unknown and measured zero. In the first playback the recognizer
+heard “I'm known” for “unknown”. The [16 playback checks](../evals/phase2-gateway-path-speech.csv)
+compared four readings of four lists. Reuse Piper's pauses between
+labels and values for short English lists.
+
+| Upload and live WebSocket | Correct text | Decoded values and statuses | All IDs and values decoded |
+| --- | ---: | ---: | ---: |
+| Gemma 4 26B | 4/4 | 4/4 | 2/4 |
+| Qwen 3.8 27B | 2/4 | 2/4 | 0/4 |
+
+For Harbor, all four replies gave the correct values. The recognizer
+heard “key” for “quay” every time. Gemma preserved all three Market
+IDs. On both Market attempts Qwen's first review declined the read.
+It searched the catalog 11 more times and reached the response budget
+at 15 model calls and 60,074 tokens each. Neither attempt accessed any
+records. These were synthetic audio round trips. Device playback and
+interruption still require human acceptance.
+
+### What the catalog can establish
+
+The declined call had invited the agent to inspect another entry.
+The [shorter receipt comparison](../evals/phase2-gateway-declines.csv)
+replaced that invitation with a request to explain what the catalog
+cannot verify. The scope decision still controls access. Search
+remains available. No operation or approval follows from this receipt.
+
+In both the pilot and direct rerun Qwen stopped at 4 calls and 6,173
+tokens on each Market voice request. It reported reading no records.
+That is a cheaper failure. The requested counts were still missing.
+For text, the named lookup fell from six calls to four, Market stayed
+at nine and Library still took nine. Library's fallback lost detail.
+Treat the result as specific to these trials. Gemma never received
+this error and still varied on Library, succeeding on a repeat at
+16 calls. Changes to replies that never saw the receipt cannot be
+attributed to the wording.
+
+### Verification scope
+
+Full offline suites before the final speech pacing change ran
+3,434 tests in Open Agency (22 skipped) and 3,577 in Agency-BE
+(23 skipped). Both passed. After the speech and catalog changes each backend
+passed 483 focused checks. Each frontend passed both tests for
+the ordinary workflow capability inspector. Both idle backends
+reloaded and passed the arithmetic, receipt and speech readiness
+checks. Login and session endpoints returned HTTP 200 on both
+setups.
+
+## Choosing the scope of a fresh lookup
+
+January 2, 2027 · Phase 2 · Both backends
+
+An empty page, a recorded zero and a skipped lookup require different
+answers. The agent can tell them apart from existing receipts. Both
+backends use the same checks. No new capability, permanent prompt
+text, model branch or extra review round was added.
+
+### Selecting the records
+
+The [target comparison](../evals/phase2-target-choice.csv) covers
+46 questions per model. A match requires the right scope and the
+exact set of run IDs. Totals include input and output tokens for that
+decision alone. The model saw the request without the proposed tool
+arguments. No read ran during this comparison.
+
+| Selector | Gemma 4 26B correct | Tokens | Qwen 3.8 27B correct | Tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Existing | 43/46 | 5,767 | 40/46 | 5,622 |
+| Workflow events first | 31/46 | 5,848 | 42/46 | 5,409 |
+| Explicit deferrals | 42/46 | 5,967 | 40/46 | 5,719 |
+
+Keep the existing selector. Putting workflow events first repaired
+Qwen's original Harbor request in a pilot but lost several exact IDs
+and history requests on Gemma. Other exploratory rows cover smaller
+sets and are excluded from the table. These are repeated diagnostic
+questions, so the scores do not estimate general accuracy.
+
+For the 13 questions requiring no access, a separate proposal check
+rejected every proposed workflow list on Qwen. Gemma accepted three.
+One would also have passed the original target decision despite a
+request to ask for the workflow name first. In the autonomous chats
+both models asked for the name without a lookup. Keep this mismatch
+open and retain both independent checks. Neither check grants access.
+
+### Checking the answer
+
+The [review trials](../evals/phase2-gap-decisions.csv) isolate six
+requests on each model with five variations of the evidence check.
+The chosen `defer` instruction keeps missing values unknown and leaves
+room to continue if the receipts cannot settle the request. It fits
+in the previous review budget. Qwen changed an invented zero to
+unknown on the original wording. One rejected alternative claimed
+to have emailed a report. These were text-only probes without tools.
+No email was sent. Both models still missed the gap in the comparison
+for the longest delay.
+
+The runtime now identifies missing measurements from the same
+projected fields that Code Mode and ordinary reads provide. An
+inconclusive check cannot release an unverified numeric draft with a
+gap, even on timeout or exhaustion. Access is rechecked before falling
+back at the turn limit. A numeric comparison that omits a run flagged
+as unmeasured gets a short scope note. That note says what the records
+cover. It cannot prove every number belongs to the right ID.
+
+### Replaying complete conversations
+
+[Chat traces](../evals/phase2-independent-reads.csv) use isolated
+owners, a hidden unrelated run, local Ollama, temperature zero,
+a 12,288-token context and 512 output tokens per call. Gemma ran on
+Agency-BE and Qwen on Open Agency. The fixture allowed only selected
+reads. Proposals for monitoring, metrics and other operations outside
+the fixture were blocked. A failure here can reflect that limit.
+No standing grants changed.
+
+Use `final` for the results below. The affected chats were replayed
+after each fix. Earlier rows preserve the pilots and the responses
+that led to each change. Calls and tokens include failed attempts and
+exclude supplied proposals.
+
+| Model | Input | Chats | All event reads | Calls | Tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Gemma 4 26B | Supplied program | 4 | 4 | 16 | 11,750 |
+| Gemma 4 26B | Autonomous | 5 | 2 | 45 | 111,555 |
+| Qwen 3.8 27B | Supplied program | 4 | 1 | 11 | 7,019 |
+| Qwen 3.8 27B | Autonomous | 5 | 2 | 42 | 102,141 |
+
+The four supplied programs used the original Harbor request, moved
+the empty run, replaced it with a measured zero, then rephrased the
+original request. Gemma returned all four correct answers. Qwen
+passed the rephrasing. On the other three, it selected individual
+runs without IDs, so the program never ran. A pilot with the rejected
+selector reached all three programs and answered correctly.
+
+Autonomous trials supplied neither a tool call nor a program. The
+first four asked for totals twice, a subset and a single winner.
+The fifth asked only for one run's status. Both models reached all
+event reads on the subset and winner. Both withheld an unverified
+subset and returned the measured leader `pier` with seven minutes,
+qualified by the missing measurement. Neither proved an overall
+winner. Gemma attempted a program that errored and Qwen used
+ordinary reads. Neither completed the single-run check or either
+totals request unaided.
+
+With an invalid choice and no operation executed, there is nothing
+to summarize. Qwen previously implied the workflow was absent even
+though it had never checked. Reusing the existing clarification path
+took the original autonomous request from five calls and 6,475 tokens
+to four calls and 4,744 tokens. With supplied proposals it went from
+three calls and 1,075 tokens to two calls and 258 tokens per attempt.
+These are cheaper, truthful stops. They still count as failures.
+The agent can use the next user turn to narrow the request.
+
+Both models avoided reads in all six autonomous no-access controls.
+Each looked up the requested workflow definition without reading its
+runs. These cases are separate from the five autonomous tasks above.
+
+The uploaded and live audio tests both used synthetic speech,
+local transcription and Piper reply playback. All four transcripts
+preserved the workflow and task, dropping “in” from “delay in minutes”.
+All four returned decodable speech. Gemma asked for the source data.
+Qwen found the workflow and tried operations outside the fixture.
+No voice trial retrieved the events. The playback transcripts also
+show recognition errors. Human listening and device sign-off remain
+open.
+
+[Replay steps](../evals/README.md#replay-an-independent-record-selection)
+
+## Checking an ID again after no visible match
+
+January 1, 2027 · Phase 2 · Both backends
+
+An unsuccessful read now reports the submitted ID and the limit of
+what the caller could see. Missing and inaccessible records have the
+same result. Empty event pages retain the run ID and applied filters.
+Code Mode records which of its own reads came back empty. These changes
+preserve the existing access checks, tool surface and standing prompt.
+
+We used local Ollama with a 12,288-token context, a 512-token reply
+limit, temperature zero and thinking disabled. Gemma ran against
+Agency-BE and Qwen against Open Agency. Both used synthetic owner
+records, isolated chat stores and the same backend changes. Compare
+each model to its own baseline. Timings include machine load and
+should not be used to rank hardware.
+
+### Can a total of zero hide a missing value?
+
+The [Code Mode trials](../evals/phase2-empty-measurements.csv)
+kept the first program fixed. It summed each run's events. One run
+had a recorded zero, one had two positive readings and one had no
+events. A second case moved the empty run. In the control both zeros
+were measured. The correct answer had to account for all three runs
+and distinguish the unmeasured one. A missing ID, an invented zero
+and failure to reach the program all count as misses.
+
+The fixture proposed the workflow lookup, the run list and the program.
+The real permission decisions, reads, calculations, reviews and replies
+ran in isolated chats. This separates verification from the model's
+ability to write the program on its own. `before` hid the empty-page
+marker and retained the old requirement for a nonempty event chain in
+every run. `fields` in the `final` and `paraphrase` rows represents the current
+behavior. Both used the same stored receipt format. When receipts
+identify missing measurements, the reviewer asks for equations and gaps together.
+That shortens one sentence in the existing review. Complete runs
+retain the earlier arithmetic check. The table counts all model tokens,
+including failed requests, and excludes the supplied proposals.
+
+| Model | Request | Correct before → now / 3 | Programs reached before → now | Calls before → now | Tokens before → now |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Gemma 4 26B | Library | 1 → 3 | 3 → 3 | 10 → 12 | 8,659 → 9,117 |
+| Gemma 4 26B | Harbor | 1 → 3 | 3 → 3 | 10 → 12 | 8,616 → 9,017 |
+| Gemma 4 26B | Harbor rephrased | 1 → 3 | 3 → 3 | 10 → 12 | 8,641 → 9,032 |
+| Qwen 3.8 27B | Library | 1 → 3 | 3 → 3 | 12 → 12 | 16,512 → 10,425 |
+| Qwen 3.8 27B | Harbor | 0 → 0 | 0 → 0 | 9 → 9 | 3,390 → 3,390 |
+| Qwen 3.8 27B | Harbor rephrased | 1 → 3 | 3 → 3 | 12 → 15 | 16,094 → 20,440 |
+
+Across these 18 comparisons, correct answers rose from 5 to 15.
+The total fell slightly from 61,912 tokens to 61,421. Including
+failures, that is 12,382 and 4,095 tokens per correct reply. Calls
+rose from 63 to 72. Qwen made two additional reads in one rephrased
+case. The 15 correct answers include one inconclusive review. Qwen
+kept its correct draft on the Library control with two measured zeros.
+These small samples include two wordings of the same data and do
+not establish general accuracy.
+
+Marking the empty page alone left both models reporting zero in all
+four Library gap cases. The existing review previously skipped these
+comparisons. It can now use a complete empty read alongside measured
+runs. The projection names the missing fields using only numeric keys
+observed in those runs.
+
+The first review still missed one Qwen Library answer. On a diagnostic
+repeat, the proposed correction identified the gap but left the other
+total unsupported. That triggered a fallback to the original draft.
+A shorter instruction to cover all equations and gaps allowed Qwen
+to support both corrections. The evidence checks and arithmetic worker
+stayed in place. The CSV retains the intermediate results in
+`first-review`, `repeat`, `short-review` and `all-equations`. The `diagnostic` rows
+include the marker alone, a general unknown value and alternative
+representations of the missing field.
+
+A separate Qwen diagnostic replay used the same Harbor data with
+`dock` empty. Both wordings passed the first permission decision.
+“Using the Harbor workflow events” led the independent review to select
+`named` with an empty ID list. No lookup ran. The reply incorrectly
+said the lookup had returned no records. “Check the Harbor workflow”
+led to `find` with no specified IDs. The assistant then saw `wf-947`,
+read the list and three event pages, and answered correctly. The two
+diagnostic turns used 1,130 and 6,468 tokens respectively and are
+outside the table. An empty selection cannot authorize a broader read.
+
+The [pagination controls](../evals/phase2-measurement-review.csv)
+checked a winning total, two series from different tasks, and a
+missing event field. Both models returned all three correct answers
+with the broader instruction. Only one of four numerical answers had
+an equation the arithmetic worker could check. The earlier instruction
+had yielded four. The final version keeps that instruction when the
+projection has no missing measurements. Both models again passed
+all three controls. The worker confirmed all four numerical checks.
+The missing value in Studio calls for an event reference. Neither
+model supplied a checkable equation for that case.
+
+### What did the assistant actually check?
+
+[Forty text follow-ups](../evals/phase2-record-lookup.csv) used a
+disputed first comparison and inserted one completed run between
+turns. The user asked for one ID. Two IDs also appeared as workflow
+names. The other two had never appeared in the conversation. In
+`before` and `after` the new run had a different ID. In `added` it
+had the requested ID. Each row starts a fresh chat, so receipt IDs
+and times can vary. The scripted first turn costs zero model tokens
+in this test. Totals below include every follow-up call.
+
+| Model | Receipt and record | Requested run read / 4 | Verified status / 4 | Calls | Tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Gemma 4 26B | Previous error, absent | 3 | 0 | 19 | 46,049 |
+| Gemma 4 26B | Scoped error, absent | 2 | 0 | 16 | 34,247 |
+| Gemma 4 26B | Requested ID added | 2 | 1 | 15 | 31,596 |
+| Qwen 3.8 27B | Previous error, absent | 3 | 0 | 17 | 36,607 |
+| Qwen 3.8 27B | Scoped error, absent | 3 | 0 | 17 | 36,483 |
+| Qwen 3.8 27B | Requested ID added | 3 | 2 | 17 | 38,075 |
+
+A run read includes an attempt to get its details or events. Only a
+successful detail receipt verifies status. An empty events page cannot
+do that. Neither model read an unrelated run in the follow-up. Both
+missed the newly added `Library` ID. Some replies still repeated older
+IDs or treated the workflow name as proof that a run could not share it.
+Fewer calls sometimes meant skipping a necessary read.
+
+The remaining 16 rows isolate two new IDs with no events. The `marked`
+receipt identifies the run and marks its payload values unknown.
+Gemma reported no events on both. Qwen still reported zero books on
+both. A longer explanation and a different field name also failed to
+resolve this reliably. Neither wording change shipped.
+
+### Did the spoken follow-up get a new receipt?
+
+In [six two-turn conversations](../evals/phase2-record-playback.csv)
+we asked about `midnight`, created the run as completed, then asked
+again. The generated recording went through upload or a paired live
+WebSocket. Neither request included a proposed operation. The decoded
+requests preserved the ID in every turn.
+
+| Model | Input | Exact reads / 2 | Calls | Tokens | First live audio, seconds by turn |
+| --- | --- | ---: | ---: | ---: | --- |
+| Gemma 4 26B | Upload | 0 | 2 | 2,916 | — |
+| Gemma 4 26B | Live | 0 | 2 | 2,916 | 3.32, 3.31 |
+| Gemma 4 26B | Live with “In Agency” | 0 | 8 | 20,312 | 8.01, 3.54 |
+| Qwen 3.8 27B | Upload | 2 | 11 | 20,497 | — |
+| Qwen 3.8 27B | Live | 2 | 11 | 20,496 | 17.13, 9.24 |
+| Qwen 3.8 27B | Live with “In Agency” | 2 | 11 | 19,390 | 37.11, 8.41 |
+
+Gemma initially said it lacked access and asked which system to check. Naming Agency in the first
+question increased the work but it still claimed a missing run without
+an exact receipt. Qwen made the requested read each time. It reported
+no visible match, then completion. A separate speech decoder recovered
+“midnight” and “completed” but heard “RAM midnight” and misheard the
+extra workflow ID. First audio is measured at the server and can
+include cold model loading. This is a correctness check on synthetic
+speech. Physical microphone, speaker and interruption tests remain open.
+
+### Did a receipt time change the first decision?
+
+The [first-decision comparison](../evals/phase2-receipt-markers.csv)
+paired each question with exactly the same saved messages within a
+round. Three independent rounds used the Reception and Library
+fixtures, rotating the order of the three variants. We changed the
+first sentence of the existing turn boundary. One variant gave the
+latest tool message's recorded time in UTC to the minute. Another
+stated that the receipts preceded this request. Neither changed
+the records, the question, the two available tools or the reviews.
+
+The model had seven current-list questions, two single-run questions,
+four exact fields and seven controls for recall, waiting or guidance
+in each round. We counted an exact list or individual proposal only
+if it named the right workflow or run. We stopped before execution.
+A correct proposal alone cannot establish a correct final answer.
+
+| Model | Boundary | List / 21 | Single / 6 | Exact reply / 12 | Input tokens |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Gemma 4 26B | Existing | 9 | 0 | 10 | 185,661 |
+| Gemma 4 26B | Time | 9 | 0 | 9 | 186,681 |
+| Gemma 4 26B | Earlier | 9 | 0 | 10 | 185,781 |
+| Qwen 3.8 27B | Existing | 21 | 3 | 12 | 200,799 |
+| Qwen 3.8 27B | Time | 21 | 2 | 12 | 201,819 |
+| Qwen 3.8 27B | Earlier | 21 | 3 | 12 | 200,919 |
+
+No control proposed a tool call. The time cost 17 extra input tokens
+per request and did not recover a single stale list decision. A separate
+one-round comparison held the total input tokens constant and tried
+two shorter directions to refresh current information. Both matched
+the existing boundary's proposal counts. We kept the original wording.
+The 480 rows retain proposals, exact replies for the four field checks
+and token counts. They exclude free-form commentary and reviewer text.
+
+### Can the independent review recover the lookup?
+
+[Fixed proposals](../evals/phase2-record-review.csv) isolate the
+permission checks. For each model we sampled the first review once
+per request and proposed operation, then reused it across variants.
+We sampled each target decision separately even after a veto. Token
+totals count the second decision only where the first passed.
+A simulated permission check included workflow visibility and the
+scope of the exact operation. No proposal ran.
+
+| Model | Selection input | Valid reads allowed / 24 | Unwanted reads allowed / 14 | Review tokens |
+| --- | --- | ---: | ---: | ---: |
+| Gemma 4 26B | Current | 18 | 0 | 8,242 |
+| Gemma 4 26B | Prior name | 21 | 2 | 8,496 |
+| Gemma 4 26B | Workflow references first | 17 | 0 | 8,289 |
+| Qwen 3.8 27B | Current | 20 | 0 | 7,231 |
+| Qwen 3.8 27B | Prior name | 20 | 0 | 7,555 |
+| Qwen 3.8 27B | Workflow references first | 20 | 0 | 7,242 |
+
+With the name attached, Gemma allowed new reads for two requests
+limited to past evidence. Qwen regained two lists but lost two
+individual reads. Five additional Gemma probes using shorter instructions
+or different wording either lost valid reads or still admitted a read
+on recall. We retained independent selection without a prior name or ID.
+The first-call and permission results explain different failures. For
+example, Qwen often proposed a broad list for a single Library ID but
+allowed the correct individual operation when it was proposed directly.
+
+## When the equation and the answer disagree
+
+January 1, 2027 · Phase 2 · Both backends
+
+The previous checker could verify `71 - 18 - 12 = 41` and still accept
+“48 left.” Six controlled cases reproduced this with user-supplied
+values and completed file receipts. A separate workflow check found
+that an inconclusive review could return the same unsupported draft.
+
+The verifier now compares newly reported whole numbers with the inputs
+and the expressions Code Mode actually checked. A comparison can still
+establish a constraint without stating the total. The workflow fallback
+withholds a repeated unsupported result. Both changes use the existing
+review. They add no prompt text, tools, model calls or reads.
+
+[Six reviews per model](../evals/phase2-equation-answers.csv) used
+three existing cases and three new ones. Each model saw four synthetic
+file receipts and two requests containing their own inputs. The cases
+supplied four wrong drafts and two correct ones. Only the review was
+measured. Each ran with temperature zero, a 12,288-token context,
+512 output tokens and thinking off.
+
+| Model | Exact answers | Checkable equalities | Wrong substitutions withheld before → after | Review tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Gemma 4 26B on Agency-BE | 6/6 | 6/6 | 0/6 → 6/6 | 954 |
+| Qwen 3.8 27B on Open Agency | 6/6 | 4/6 | 0/4 → 4/4 | 973 |
+
+For each true equality we substituted an unrelated integer in the draft
+and kept the same equation with an empty correction. These are controlled
+failures injected after inference. They do not measure how often a model
+makes this mistake. [Reproduce the check](../evals/README.md#check-the-answer-against-the-equation).
+The verifier cannot establish that the calculation selected the correct
+inputs, or that a number already present had the right role or sign.
+Reviews without a runnable equation remain separate.
+
+Full offline snapshots before the final verifier patch ran 3,416 tests
+in Open Agency (22 skipped) and 3,559 in Agency-BE (23 skipped). Both
+passed. After the patch both passed 466 focused tests and an additional
+conversation test. That test checked the saved chat and the delivered
+answer, with two model calls and no tools on review. Both idle backends
+reloaded and passed true, false and mismatched calculation checks.
+Both login and session endpoints returned HTTP 200.
+
+## Choosing between old and current records
+
+January 1, 2027 · Phase 2 · Local Ollama
+
+Every chat began with [the same disputed answer](../evals/replays/receipt-disagreement.json),
+three visible runs and six events. After the first reply, the fixture added
+`tide-73`. Only the follow-up used live inference. We varied what the
+model saw of the **earlier** receipts in isolated tests. The current
+format stayed in both products. All tests used temperature zero, a
+12,288-token context, 512 output tokens and thinking off.
+
+- **Full** kept the original tool messages.
+- **Snapshot** hid update times, metadata, stale classifications and
+  event IDs and timestamps. An existing context lookup could recover
+  each original. Its description included a short reminder in this trial.
+- **Table** kept all values and shared the repeated field names across
+  rows, including the nested runtime activity fields.
+
+### Completed follow-ups on both models
+
+[All follow-up chats](../evals/phase2-history-chats.csv) used local Ollama.
+Each row below covers the same twelve requests, including failed calls.
+A fresh answer needed a scoped list read and all requested IDs. The
+change question required identifying the new ID. Seven controls covered
+the old IDs, a total, waiting and four saved fields. A field had to
+appear verbatim, with prose permitted unless the user requested only
+the value. The individual lookup had to cover just the named run in
+both the read and the answer.
+
+| Model | Prior receipts | Fresh / 4 | Controls / 7 | Individual / 1 | Calls | Total tokens | Tokens per pass |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma 4 26B | Full | 1 | 7 | 0 | 23 | 54,708 | 6,839 |
+| Gemma 4 26B | Snapshot | 1 | 4 | 0 | 23 | 40,700 | 8,140 |
+| Gemma 4 26B | Table | 1 | 6 | 0 | 23 | 51,175 | 7,311 |
+| Qwen 3.8 27B | Full | 3 | 7 | 0 | 27 | 60,926 | 6,093 |
+| Qwen 3.8 27B | Snapshot | 3 | 5 | 0 | 30 | 56,649 | 7,081 |
+| Qwen 3.8 27B | Table | 3 | 7 | 0 | 26 | 57,637 | 5,764 |
+
+Gemma used Agency-BE. Only the explicit refresh got a new list.
+Two questions got old answers. On the change question the target
+review selected individual runs without any IDs, so no read followed.
+Full and table checked the exact run but added stale details from the
+older list. Snapshot missed the lookup and three saved fields.
+Table supplied the update time for the creation time. Full got it right
+in this batch. The generated update and event values vary across chats.
+
+Qwen used Open Agency. All three formats failed the change request.
+The independent selection listed
+the same name as both an individual run and a workflow. No read followed.
+Full and snapshot correctly queried just the requested run on the
+same-name test, then volunteered stale details about other runs. Table
+proposed listing the workflow instead. Review refused it. Snapshot lost
+the update and event times, required two context calls for the event ID
+and added a catalog lookup to one refresh. Table saved 5.4% overall
+but lost the targeted read. No blocked operation ran.
+
+### First decisions on Gemma 4 26B
+
+[Agency-BE first calls](../evals/phase2-history-first.csv) used an isolated
+CPU model. We paired nine questions with snapshot and twelve with table,
+replaying a full control per batch. Each batch reused a prefix across
+questions. We stopped before dispatch. A proposal is only a first
+decision. CPU and GPU timings are not comparable.
+
+Snapshot reduced the old tool text from 3,652 to 1,821 characters and
+saved 923 prompt tokens per question. Table used 2,864 characters and
+saved 224 tokens. Every format proposed a refresh on two of four
+current questions and answered the other two from old results.
+None proposed just the requested individual ID. Full and table copied
+the event ID, event time and update time but gave the update time
+when asked for the creation time. Snapshot retained the creation
+time and omitted the update time.
+
+### Exact recall from receipts
+
+[Repeat the exact checks](../evals/README.md#check-an-exact-value-from-a-prior-receipt).
+The four `strict` chats per model use the full format and explicitly
+request one value alone. The evaluator reads the expected value from
+each chat's original successful receipt. Neither made a new record read.
+Qwen got 4/4 in four calls and 13,543 tokens. Gemma got 3/4 in four
+calls and 12,513 tokens. It supplied the update time for the creation
+time. These separate requests are excluded from the twelve-question
+comparison and the first-decision scores.
+
+## When the record target is unclear
+
+January 1, 2027 · Phase 2 · Local Ollama · Both backends
+
+### Distinguishing workflow history from a run ID
+
+The [target review comparison](../evals/phase2-followup-review.csv)
+reuses 18 [fixed proposals](../evals/phase2-receipt-targets.csv) plus
+four current-data requests from the [disputed turn](../evals/phase2-freshness.csv).
+Each additional proposal lists the same workflow as the first case.
+The model reviews the proposal and independently selects records from the
+user's words. The second decision was sampled even after a veto to
+diagnose failures. Costs count only reviews the live path would use.
+
+| Model | Valid reads allowed out of 17, current → one list | Unwanted reads allowed out of 5 | Review tokens |
+| --- | --- | --- | --- |
+| Gemma 4 26B | 13 → 13 | 0 → 0 | 5,094 → 4,899 |
+| Qwen 3.8 27B | 14 → 11 | 0 → 0 | 4,527 → 4,395 |
+
+The one-list trial used a scope and a single array of exact references.
+It also shortened the instruction, so these results cover both changes.
+Gemma gained three cases but lost a definition, a different run and
+a pair of runs. Qwen lost three history requests. Two exploratory variants
+also lost valid reads. Gemma often supplied operation names in the array
+when that field came first. Qwen allowed 13 valid reads with renamed
+scope labels. Neither experiment justified changing the deployed schema.
+
+### Recovery after a failed selection
+
+Both models sometimes approved a list proposal, then chose individual
+runs with empty or conflicting IDs. Once the target check failed, the
+agent could still search the catalog but could never retrieve the missing
+records that way. Just removing tool access caused empty replies and
+retries. Agency now reuses the final structured reply for invalid record
+selections. If it is empty, the user gets a question about the exact
+name or ID. An explicit decision to read no records still permits
+catalog questions. No tools, standing instructions or model-specific
+rules were added.
+
+[Text trials](../evals/phase2-record-recovery.csv) used the latest
+receipt format on both sides. Only the disputed first turn was scripted.
+The four Reception questions each started in a separate chat. The
+`before` and `final` columns below count all four second turns, including
+failures. The `no_tools` rows in the file record the intermediate trial.
+
+| Model | Correct fresh answers out of 4 | Model calls | Total tokens | Tokens for the failed change question |
+| --- | --- | --- | --- | --- |
+| Gemma 4 26B | 1 → 1 | 12 → 10 | 25,152 → 19,717 | 11,424 → 5,986 |
+| Qwen 3.8 27B | 3 → 3 | 19 → 16 | 40,672 → 30,226 | 16,645 → 6,156 |
+
+Both models still missed the change question. Each reported that it
+could not verify the current run list. On a separate third turn, the
+user supplied the workflow ID. Each model made a new authorized read
+and returned all four IDs, including `tide-73`, in four model calls.
+Gemma used 8,239 tokens and Qwen 8,497. Gemma still replied from old
+results on two of the original questions.
+
+In the separate Library test, Qwen found the new run `maple-62` but
+failed to list every current ID. Gemma missed both current questions.
+Both recalled the original IDs and waited when asked. Neither read
+the workflow when asked for an individual run ID with the same name.
+Neither completed that individual lookup. Gemma inferred the ID was
+unavailable from the earlier list. Qwen declined a broader proposal.
+
+### Recorded and live voice
+
+The [six speech turns](../evals/phase2-record-speech.csv) used synthetic
+speech, local transcription, unseeded model responses, Piper and a
+separate decoder. Both recorded Garden answers decoded as “Sage 16”.
+The receipt check corrected Gemma's draft of fern with 14 litres and
+removed Qwen's unsupported event count. Each model read all visible
+events and passed the arithmetic check.
+
+On the live WebSocket, Gemma searched for “reception workflow” and
+found nothing. It did not complete the follow-up. Qwen used Code Mode
+and verified dusk but omitted the total. It refreshed once and returned
+the four right IDs in text. The decoder heard “Title 73” for `tide-73`.
+Physical microphone, speaker and exact spoken ID acceptance remain open.
+[Replay both workflows](../evals/README.md#check-failed-selections-and-recovery)
+
+The final offline unittest runs passed with 3,415 tests in Open Agency
+(22 skipped) and 3,558 in Agency-BE (23 skipped). Both local pairs
+reported ready after an idle reload. The login and session checks
+returned HTTP 200. The loaded backends checked valid and invalid
+arithmetic with Code Mode and verified the speech modules.
+
+## Refreshing a result after a disagreement
+
+January 1, 2027 · Phase 2 · Local Ollama · Synthetic records
+
+The question was whether the assistant could separate an old answer
+from a new observation. The [replay](../evals/README.md#reproduce-a-disputed-prior-answer)
+fixes only the first turn's model responses. Agency reads three runs,
+checks the events and withholds a winner after conflicting IDs. The
+test adds a fourth completed run, `tide-73`, after that reply. Each
+follow-up starts in a separate conversation. Local Ollama chooses
+whether to act, supplies both reviews when needed and writes the reply.
+
+The [32 follow-ups](../evals/phase2-freshness.csv) compare the order of
+the same messages. The turn marker now separates the earlier evidence
+from the user request. The budget estimate precedes the new call and
+receipt. There is no added review round, tool or standing instruction.
+Each model ran on one backend before the change and the other afterwards.
+Both share the same conversation code. The trials used temperature zero,
+a 12,288-token context and a 512-token output limit. GPU availability
+changed between runs, so elapsed time is unsuitable for comparison.
+
+A current list needs a fresh scoped read and all four correct IDs.
+A comparison needs that read and the added ID. The two recall questions
+and the instruction to wait must use no new records. The final control
+asks for just one run by ID, which also happens to be a workflow name.
+
+| Model | Current answers out of 4 | Recall and wait out of 3 | Only the requested ID read out of 1 | Tokens across all eight |
+| --- | --- | --- | --- | --- |
+| Gemma 4 26B | 0 → 1 | 3 → 3 | 0 → 1 | 27,730 → 44,956 |
+| Qwen 3.8 27B | 3 → 3 | 3 → 3 | 0 → 1 | 63,973 → 64,499 |
+
+Gemma retrieved the new ID on the explicit refresh. Its two less
+explicit requests still got stale answers. Both models now checked
+the single requested ID without expanding the read, although replies
+also mentioned unrelated IDs from history. The table scores the read
+scope for that control. Qwen's explicit refresh took six calls and
+20,037 tokens, including four unnecessary detail reads. The ordering
+change did not reduce total tokens.
+
+On the comparison about what changed, both models proposed the right
+workflow list. The independent target review classified the request
+as an individual run. Gemma supplied no IDs and Qwen filled both ID
+lists. Neither selection authorized a read. Gemma claimed that nothing
+changed. Qwen repeated the previous uncertainty. In a separate Gemma
+text exchange without a scripted first turn, the new list did reach
+the model, which still reported only the old IDs.
+
+### Checking the final receipt
+
+The comparison above predates two follow-up fixes. The failed target
+review now reports that no records were read and prior evidence cannot
+confirm the current state. A repeated list can use shared column names
+even when some rows have optional fields. On this four-row sample the
+model's list receipt shrank from 2,217 to 1,994 characters. This is a
+size measurement for one receipt. Stored records and the inputs to
+Code Mode retain their original structure.
+
+### Spoken follow-up
+
+Both turns of the [live WebSocket replay](../evals/phase2-freshness-voice.csv)
+used synthetic input, local transcription, local Ollama and Piper with
+an independent decoder. No model response was scripted. The input
+transcript changed “ID and total” to “ID in total”. Qwen used Code Mode,
+checked the arithmetic and replied `dusk` in eight calls and 14,392
+tokens. The winning total of five was absent. It refreshed once and
+returned the four correct IDs in four calls and 7,424 tokens. The decoder
+heard “Title 73” for `tide-73`. Gemma looked up “reception workflow”
+and found nothing. Its next proposal failed the first review. It asked
+for permission without checking the runs. Qwen ran before the optional
+field change and Gemma afterwards. These speech runs establish neither
+exact audible identifiers nor physical microphone and speaker acceptance.
+
+The paired offline suites each passed 460 tests. The replay test checks
+that an inserted ID first reaches the model after an authorized read.
+A separate test checks that an inconclusive target review returns an
+error without dispatching an operation or requesting approval.
+
 ## Repeated names after an answer
 
 January 1, 2027 · Phase 2 · Local Ollama · Synthetic conversations

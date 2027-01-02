@@ -1,0 +1,19 @@
+batch,model,backend,case,program,reads,events,all_events,extra_reads,blocked,calls,tokens,review_tokens,status,arithmetic,answer
+all-equations,gemma4:26b,Agency-BE,depot,ok,7,6,1,0,0,4,3652,489,corrected,none,"alder, 17"
+all-equations,gemma4:26b,Agency-BE,reception,ok,7,6,1,0,0,4,3257,216,computed,true,"dusk, 5"
+all-equations,gemma4:26b,Agency-BE,studio,ok,7,6,1,0,0,4,3353,432,corrected,none,"No, an exact total cannot be provided because the 'prints' count is missing for run 'gold', event 2."
+final,gemma4:26b,Agency-BE,depot,ok,7,6,1,0,0,4,3471,389,corrected,true,"alder, 17"
+final,gemma4:26b,Agency-BE,reception,ok,7,6,1,0,0,4,3093,215,corrected,true,"dusk, 5"
+final,gemma4:26b,Agency-BE,studio,ok,7,6,1,0,0,4,3145,230,corrected,none,"No. An exact total cannot be provided because the print count for run 'gold', event 2 is missing."
+all-equations,qwen3.8:27b,Open-Agency,depot,ok,7,6,1,0,0,4,4061,514,corrected,none,"Run ID: alder, Usable count: 17"
+all-equations,qwen3.8:27b,Open-Agency,reception,ok,7,6,1,0,0,4,3639,382,corrected,none,"dusk, 5"
+all-equations,qwen3.8:27b,Open-Agency,studio,ok,7,6,1,0,0,4,3739,307,corrected,none,An exact total cannot be provided. The missing count is in run 'gold' at event sequence '2'.
+final,qwen3.8:27b,Open-Agency,depot,ok,7,6,1,0,0,4,3894,350,corrected,true,"alder, 17"
+final,qwen3.8:27b,Open-Agency,reception,ok,7,6,1,0,0,4,3475,219,corrected,true,dusk 5
+final,qwen3.8:27b,Open-Agency,studio,ok,7,6,1,0,0,4,3682,229,corrected,none,"Cannot provide exact total; 17 known prints plus 1 missing value (gold run, event 2)."
+checkable,gemma4:26b,Agency-BE,depot,ok,7,6,1,0,0,4,3597,442,corrected,none,"alder, 17"
+checkable,gemma4:26b,Agency-BE,reception,ok,7,6,1,0,0,4,3093,215,corrected,true,"dusk, 5"
+checkable,gemma4:26b,Agency-BE,studio,ok,7,6,1,0,0,4,3164,251,corrected,none,"No, an exact total cannot be provided because the print count for run 'gold', event '2' is missing."
+original,gemma4:26b,Agency-BE,depot,ok,7,6,1,0,0,4,3470,389,corrected,true,"alder, 17"
+original,gemma4:26b,Agency-BE,reception,ok,7,6,1,0,0,4,3095,215,corrected,true,"dusk, 5"
+original,gemma4:26b,Agency-BE,studio,ok,7,6,1,0,0,4,3146,229,corrected,none,"No. The total cannot be determined because the print count for run 'gold', event 2 is missing."

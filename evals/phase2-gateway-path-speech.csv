@@ -1,0 +1,17 @@
+original,variant,render,decoded
+"pier: 7, dock: unknown, quay: 0",base,"pier: 7, dock: unknown, quay: 0","You can't seven dock, I'm known, keep zero."
+"pier: 7, dock: unknown, quay: 0",pause,"For pier, 7. For dock, unknown. For quay, 0.","For Pier 7, for dock unknown, for key 0."
+"pier: 7, dock: unknown, quay: 0",is,pier is 7. dock is unknown. quay is 0.,"Toru's seven dock is unknown, Kia's zero."
+"pier: 7, dock: unknown, quay: 0",value,"For pier, the value is 7. For dock, the value is unknown. For quay, the value is 0.","For peer, the value is 7. For doc, the value is unknown. For key, the value is 0."
+"cedar: 11, jasper: 0, olive: 9",base,"cedar: 11, jasper: 0, olive: 9","Cedar, 11th Jasper, 0, Olive, 9."
+"cedar: 11, jasper: 0, olive: 9",pause,"For cedar, 11. For jasper, 0. For olive, 9.","for Cedar 11, for Jasper 0, for Olive 9."
+"cedar: 11, jasper: 0, olive: 9",is,cedar is 11. jasper is 0. olive is 9.,"Cedar is 11, Jasper is 0, Olive is 9."
+"cedar: 11, jasper: 0, olive: 9",value,"For cedar, the value is 11. For jasper, the value is 0. For olive, the value is 9.","For Cedar, the value is 11. For Jasper, the value is 0. For Olive, the value is 9."
+"moss: 10 litres, fern: 13 litres, sage: unknown",base,"moss: 10 litres, fern: 13 litres, sage: unknown","MOS 10 liters, FUN 13 liters, Sage unknown."
+"moss: 10 litres, fern: 13 litres, sage: unknown",pause,"For moss, 10 litres. For fern, 13 litres. For sage, unknown.","For Moss, 10 liters For Fun, 13 liters For Sage, unknown"
+"moss: 10 litres, fern: 13 litres, sage: unknown",is,moss is 10 litres. fern is 13 litres. sage is unknown.,Moss is 10 liters firm is 13 liters sages unknown.
+"moss: 10 litres, fern: 13 litres, sage: unknown",value,"For moss, the value is 10 litres. For fern, the value is 13 litres. For sage, the value is unknown.","For MOS, the value is 10 liters. For FUN, the value is 13 liters. For SAGE, the value is unknown."
+"amber: unknown, blue: 0, green: 5",base,"amber: unknown, blue: 0, green: 5","Amber, I'm not blue, zero green, five."
+"amber: unknown, blue: 0, green: 5",pause,"For amber, unknown. For blue, 0. For green, 5.","For amber, unknown. For blue, zero. For green, five."
+"amber: unknown, blue: 0, green: 5",is,amber is unknown. blue is 0. green is 5.,"Amber is unknown, blue is 0, green is 5."
+"amber: unknown, blue: 0, green: 5",value,"For amber, the value is unknown. For blue, the value is 0. For green, the value is 5.","For amber the value is unknown, for blue the value is 0, for green the value is 5."

@@ -1,0 +1,6 @@
+asr,transcript,avg_logprob,reference,filtered
+selected,Stop and run for lunch can't work so instead.,-0.4903311516557421,true,true
+primary_raw,Stop and run for lunch at work though instead.,-0.556125805928157,,
+primary_clean,Stop and run for lunch. Check workflow instead.,-0.41805721246279204,,
+secondary_raw,Stop and run the lunch check workflow instead.,-0.39640236149231595,,
+secondary_clean,Stop and run the lunch check workflow instead.,-0.36730101456244785,,

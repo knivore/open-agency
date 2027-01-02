@@ -1,0 +1,77 @@
+model,case,variant,status,kind,answer,tokens,input,cutoff,seconds
+gemma4:26b,pickup_digits,program,computed,str,1657,350,117,false,2.645
+gemma4:26b,pickup_digits,speech,computed,str,1657,348,110,false,1.411
+gemma4:26b,pickup_spoken,program,computed,str,16:57,300,119,false,0.982
+gemma4:26b,pickup_spoken,speech,computed,str,4:57pm,372,112,false,1.319
+gemma4:26b,calendar_digits,program,worker_error,none,,643,131,true,2.352
+gemma4:26b,calendar_digits,speech,computed,str,9:50 to 10:25,311,124,false,1.03
+gemma4:26b,calendar_spoken,program,computed,str,09:50 to 10:25,508,128,false,1.857
+gemma4:26b,calendar_spoken,speech,computed,str,9:50 to 10:25,484,121,false,1.879
+gemma4:26b,depot_digits,program,computed,str,17:13,266,118,false,0.841
+gemma4:26b,depot_digits,speech,computed,str,17:13,325,111,false,1.055
+gemma4:26b,depot_spoken,program,computed,str,5:13 pm,455,118,false,1.664
+gemma4:26b,depot_spoken,speech,computed,str,5:13pm,347,111,false,1.238
+gemma4:26b,delivery_digits,program,computed,str,10:53,248,111,false,0.838
+gemma4:26b,delivery_digits,speech,computed,str,10:53,244,104,false,0.784
+gemma4:26b,delivery_spoken,program,computed,str,10:53,262,112,false,0.895
+gemma4:26b,delivery_spoken,speech,computed,str,10:53,255,105,false,0.849
+gemma4:26b,midnight_digits,program,computed,str,Saturday 00:44,440,104,false,1.657
+gemma4:26b,midnight_digits,speech,worker_error,none,,138,97,false,0.439
+gemma4:26b,midnight_spoken,program,computed,str,Friday at 12:36,259,108,false,0.846
+gemma4:26b,midnight_spoken,speech,worker_error,none,,146,101,false,0.486
+gemma4:26b,deadline_digits,program,computed,str,0h 14m,263,114,false,0.978
+gemma4:26b,deadline_digits,speech,worker_error,none,,333,107,false,1.226
+gemma4:26b,deadline_spoken,program,computed,str,14 minutes,281,114,false,1.002
+gemma4:26b,deadline_spoken,speech,worker_error,none,,310,107,false,1.162
+gemma4:26b,bus_digits,program,computed,int,1740,112,88,false,0.378
+gemma4:26b,bus_digits,speech,worker_error,none,,115,81,false,0.533
+gemma4:26b,ratio_digits,program,computed,tuple,"(9, 15)",117,93,false,0.375
+gemma4:26b,ratio_digits,speech,computed,tuple,"(9, 15)",118,86,false,0.338
+gemma4:26b,duration_digits,program,computed,str,35 minutes and 20 seconds,206,89,false,0.778
+gemma4:26b,duration_digits,speech,computed,str,35 minutes and 20 seconds,203,82,false,0.73
+gemma4:26b,total_digits,program,computed,str,177,163,90,false,0.664
+gemma4:26b,total_digits,speech,computed,str,177,155,83,false,0.539
+gemma4:26b,weight_digits,program,computed,int,22,161,95,false,0.645
+gemma4:26b,weight_digits,speech,computed,str,The total loaded weight is 22kg.,179,88,false,0.669
+gemma4:26b,change_digits,program,computed,str,11.45,112,96,false,0.314
+gemma4:26b,change_digits,speech,computed,str,11.45,115,89,false,0.422
+gemma4:26b,change_spoken,program,computed,str,11.45am,115,98,false,0.311
+gemma4:26b,change_spoken,speech,computed,str,11.45am,108,91,false,0.369
+qwen3.8:27b,pickup_digits,program,computed,int,1017,200,114,false,1.73
+qwen3.8:27b,pickup_digits,speech,computed,str,You can leave home at 16:57.,233,108,false,1.828
+qwen3.8:27b,pickup_spoken,program,worker_error,none,,301,115,false,2.579
+qwen3.8:27b,pickup_spoken,speech,computed,str,The latest you can leave home is 4:57 PM.,362,109,false,3.064
+qwen3.8:27b,calendar_digits,program,computed,str,9:50-10:25,587,126,false,4.972
+qwen3.8:27b,calendar_digits,speech,computed,str,9:50 to 10:25,360,120,false,2.721
+qwen3.8:27b,calendar_spoken,program,worker_error,none,,635,123,true,6.035
+qwen3.8:27b,calendar_spoken,speech,worker_error,none,,629,117,true,5.948
+qwen3.8:27b,depot_digits,program,computed,str,17:13,287,115,false,2.336
+qwen3.8:27b,depot_digits,speech,computed,str,17:13,317,109,false,2.771
+qwen3.8:27b,depot_spoken,program,worker_error,none,,431,115,false,3.765
+qwen3.8:27b,depot_spoken,speech,worker_error,none,,285,109,false,2.362
+qwen3.8:27b,delivery_digits,program,computed,str,10:53,209,110,false,1.427
+qwen3.8:27b,delivery_digits,speech,computed,str,Unloading finishes at 10:53.,201,104,false,1.561
+qwen3.8:27b,delivery_spoken,program,computed,str,10:53,208,111,false,1.396
+qwen3.8:27b,delivery_spoken,speech,computed,str,Unloading finishes at 10:53.,234,105,false,1.709
+qwen3.8:27b,midnight_digits,program,computed,str,Saturday 00:44,378,102,false,2.955
+qwen3.8:27b,midnight_digits,speech,computed,str,Saturday at 00:44,325,96,false,2.486
+qwen3.8:27b,midnight_spoken,program,computed,str,Friday 12:36 p.m.,359,104,false,3.116
+qwen3.8:27b,midnight_spoken,speech,worker_error,none,,610,98,true,5.962
+qwen3.8:27b,deadline_digits,program,computed,int,14,204,112,false,1.347
+qwen3.8:27b,deadline_digits,speech,computed,str,You can spend 14 minutes uploading.,212,106,false,1.507
+qwen3.8:27b,deadline_spoken,program,computed,int,14,222,112,false,1.619
+qwen3.8:27b,deadline_spoken,speech,computed,str,You can spend 14 minutes uploading.,263,106,false,2.056
+qwen3.8:27b,bus_digits,program,computed,str,1740,104,85,false,0.612
+qwen3.8:27b,bus_digits,speech,computed,str,The bus pass number is 1740.,108,79,false,0.653
+qwen3.8:27b,ratio_digits,program,computed,str,9 to 15,110,90,false,0.616
+qwen3.8:27b,ratio_digits,speech,computed,str,The ratio is 9 to 15.,112,84,false,0.789
+qwen3.8:27b,duration_digits,program,computed,str,35 minutes and 20 seconds,188,87,false,1.411
+qwen3.8:27b,duration_digits,speech,computed,str,Two edits take 35 minutes and 20 seconds.,190,81,false,1.536
+qwen3.8:27b,total_digits,program,computed,str,177,123,89,false,0.788
+qwen3.8:27b,total_digits,speech,computed,str,The total is $177.,151,83,false,1.144
+qwen3.8:27b,weight_digits,program,computed,int,22,138,91,false,0.886
+qwen3.8:27b,weight_digits,speech,computed,str,The loaded weight is 22 kg.,152,85,false,1.269
+qwen3.8:27b,change_digits,program,computed,str,11.45,113,93,false,0.546
+qwen3.8:27b,change_digits,speech,computed,str,The new time is 11.45.,115,87,false,0.838
+qwen3.8:27b,change_spoken,program,computed,str,11.45am,116,95,false,0.67
+qwen3.8:27b,change_spoken,speech,computed,str,The meeting is now at 11.45am.,118,89,false,0.792

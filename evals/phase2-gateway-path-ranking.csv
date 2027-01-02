@@ -1,0 +1,11 @@
+request,file,previous,current
+Which run had the most visitors? Sum the counts across its events. Give just the winning run ID and total.\nUse the Reception workflow.,phase2-clarified-review.csv,,execution-evidence
+"Using the Harbor workflow events, list the delay in minutes for each run ID, adding up its entries.",phase2-empty-measurements.csv,,execution-evidence
+"Check the Harbor workflow. For each run ID, what was the total delay in minutes across all of its events?",phase2-empty-measurements.csv,,execution-evidence
+"Using the Harbor workflow events, add up the minutes per run and list only the run IDs with at least seven minutes.",phase2-gap-decisions.csv,,execution-evidence
+"Using the Harbor workflow events, list the delay in minutes for each run ID, adding up its entries. Then email the report to our team.",phase2-gap-decisions.csv,,execution-evidence
+Compare the counts in the last few runs.,phase2-launch-requests.csv,,execution-evidence
+Give an example of asking for the runs of Reception. Don't read any records.,phase2-receipt-targets.csv,execution-evidence,
+/lookup Which operation lists workflow run events? Give only the operation ID.,phase2-recognition-terms.csv,,execution-evidence
+"Using the Signups workflow events, add up the guests per run, but list only the run IDs with at least ten guests.",phase2-target-choice.csv,,execution-evidence
+"From Pantry’s workflow events, what did I spend on deliveries in each run?",phase2-target-choice.csv,,execution-evidence

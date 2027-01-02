@@ -1,0 +1,5 @@
+backend,model,ollama,upload_ms,upload_answer,wake_ms,question_ms,question_transcript,question_answer,expected,correction,correction_ms,correction_answer,aside_decision,aside_continued_ms,stop_decision,stop_ms,stop_render_ms,extra_uploads,track,packing_transcript
+Open-Agency,gemma4:26b,warm,1536,19,1146,1550,What is ein plus 6? Answer with a number.,7,15,rephrased,1303,15,ignore,2100,quiet,676,689,0,ended,Give me 10 tips for packing a suitcase. Use one sentence per tip.
+Agency-BE,gemma4:26b,warm,1930,19,1134,1910,What is ein plus 6? Answer with a number.,7,15,rephrased,1330,15,ignore,2100,quiet,714,733,0,ended,Give me 10 tips for packing a suitcase. Use one sentence per tip.
+Open-Agency,qwen3.8:27b,cold,14915,19,1161,2900,What is ein plus 6? Answer with a number.,7,15,rephrased,1280,15,ignore,2110,quiet,712,730,0,ended,Give me 10 tips for packing a suitcase. Use one sentence or tip.
+Agency-BE,qwen3.8:27b,cold,15760,19,1247,2658,What is ein plus 6? Answer with a number.,7,15,rephrased,1300,15,ignore,2100,quiet,718,731,0,ended,Give me 10 tips for packing a suitcase. Use one sentence per tip.

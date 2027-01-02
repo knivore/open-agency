@@ -1,0 +1,5 @@
+path,model,context,tokens,generate_ms,base_free_mib,min_sampled_free_mib,open_stop_ms,open_recheck_ms,uat_stop_ms,uat_recheck_ms,overlap,stop_matches
+isolated,qwen3.8:27b,12288,128,2344,21207,2758,500,869,470,901,true,4
+isolated,gemma4:26b,12288,128,1594,21207,1418,155,435,176,456,true,4
+preview,qwen3.8:27b,12288,256,3719,21335,3142,691,,682,,true,2
+preview,gemma4:26b,12288,256,2203,21335,1930,390,,389,,true,2

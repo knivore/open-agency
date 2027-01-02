@@ -1,0 +1,5 @@
+backend,device,stop_first_ms,train_ms,stop_repeat_ms,transcript_matches,code_result
+Open-Agency,cpu,961,887,874,3,42
+Open-Agency,cuda,1104,313,288,3,42
+Agency-BE,cpu,2199,2232,2151,3,42
+Agency-BE,cuda,1049,324,283,3,42

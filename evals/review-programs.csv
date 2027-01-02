@@ -1,0 +1,45 @@
+model,case,program_sha256,shape,old_result,new_result,before,after,input,tokens,cutoff,seconds
+gemma4:26b,pickup,5e0869c6758664f17f00bb50d6ccd50cf640a14ea5b1bf1db782a969c7cf771b,FunctionDef|Expr,16:57,16:57,1,1,119,288,0,1.983
+gemma4:26b,calendar,cabd0ffabfca6ceacbc2a796f9f4487f2b95b8133c49c112c8a90fe344a88a9c,FunctionDef|Expr,09:50 to 10:25,09:50 to 10:25,1,1,133,542,0,1.928
+gemma4:26b,lunch,ad2cd53a7026074892fdc805c3300657548c9e9d95843df5300039967fee1d15,FunctionDef,,11:40 to 12:05,0,1,116,515,0,1.909
+gemma4:26b,shift,f2c35dde9f234b52bc7f34eabe25214556da4f739f8ea009187483a198b0f867,FunctionDef|Expr,07:39,07:39,1,1,108,252,0,0.742
+gemma4:26b,timezone,742ea9b0e13caea117c0f628fced49662c83aa34aec49b662c052624f91ae65f,FunctionDef|Expr,Wednesday 05:35,Wednesday 05:35,1,1,111,467,0,1.982
+gemma4:26b,quotes,ced62e00c7972dd10b048611e8d7d3e798969f15144969a361947da276f485eb,FunctionDef|Expr,Clay Loft is cheaper by $9,Clay Loft is cheaper by $9,1,1,116,348,0,1.038
+gemma4:26b,uncertain,4f5f237b095a1d912632abf40a0bfdcef769d1897443931d359546177f1bf309,FunctionDef,,,0,0,109,198,0,0.674
+gemma4:26b,fabric,a15e2a46d924854e2aef8720dbba32181e00db4ea64ebb90f5e3f30565e8bb3c,FunctionDef|Assign,,,0,0,108,228,0,0.74
+gemma4:26b,catering,41c8f5193621d298b7b4222acc3950172d8a27edef4715ba6e0d120dd5917ad1,FunctionDef|Expr,"Box A is cheaper by $3 (Box A: $220, Box B: $223)","Box A is cheaper by $3 (Box A: $220, Box B: $223)",1,1,118,253,0,0.763
+gemma4:26b,margin,ff5a9e0ada361d3f109b0ecddc4aa20768ec2e60c6cf9c226a41e4e005bc6b53,FunctionDef|Assign|Expr,"Fits: True, Spare: 0","Fits: True, Spare: 0",1,1,106,212,0,0.864
+gemma4:26b,depot,332a31648e5447392a362e2abdbb5bb6098de40e020adae40cfb941ba88aa013,FunctionDef|Expr,17:13,17:13,1,1,118,261,0,0.72
+gemma4:26b,delivery,c190a767b020ca28cb401bcc8b88b2d84c593a571c85ea3a6092a2da2ba3a901,FunctionDef|Expr,10:53,10:53,1,1,112,228,0,0.698
+gemma4:26b,slot,e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855,,,,0,0,140,652,1,2.474
+gemma4:26b,nohole,0aa88639ed25325c3c90d09cac837d1eb9313f1b743c8c4c8d8e8382cd92899c,FunctionDef|Assign|Expr,"Can fit: False, Longest gap: 19","Can fit: False, Longest gap: 19",1,1,137,545,0,2.288
+gemma4:26b,midnight,76a9d18070f7308f93cd592d4a43cd9f446ce56e966bb4c28a5016b908499e66,FunctionDef|Expr,Saturday 00:44,Saturday 00:44,1,1,105,477,0,2.028
+gemma4:26b,deadline,6f642bf67c21eb0bda6257e77f3b568ec684e138cbd4e8df6806b5ef3c9bb610,FunctionDef,,14 minutes,0,1,114,226,0,0.825
+gemma4:26b,seats,95886c9be2207655c49b4e06cb91988a96185665b9553fcd3f29450ce6656b8f,FunctionDef|Expr,"(14, 3)","(14, 3)",1,1,112,335,0,1.176
+gemma4:26b,freight,8df846bb48abed35734042fcf04899784b9417b271a2b1870abb752233ec19b0,FunctionDef|Expr,"No, it costs $5 more","No, it costs $5 more",1,1,106,260,0,0.954
+gemma4:26b,missing,4d370dcdc02f03ca8cdea3089b20d406953fe2198cf3506670e19e12ff1856ed,FunctionDef,,,0,0,107,191,0,0.696
+gemma4:26b,exact,458e5439ce09254beb472ac3335995857cac8684b5709604cc4eb8f0718ba28e,FunctionDef|Expr,230,230,1,1,99,146,0,0.396
+gemma4:26b,overwrite,b4299c014bfdb394b6ffe889458b9bc52b9af255b8a9508d4e214623961d0fe8,FunctionDef,,46,0,1,106,143,0,0.438
+gemma4:26b,draft,1afd3558185b2b63365bd12077ba3d178705dafff83b7d929b97fc0db517bceb,FunctionDef,,"Hi Lee, could we delay our 10:30 appointment in room 45 on 16 May by 20 minutes to 10:50?",0,1,118,174,0,0.477
+qwen3.8:27b,pickup,94e409fdd1a93a86524be7f9aa600ef14e9eadb61ac9dc6b22c0e4f4ed45a684,FunctionDef|Expr,16:57,16:57,1,1,116,223,0,17.144
+qwen3.8:27b,calendar,6f89ebfcf01e51edab935ed57bd543b0a0f94f31a5fe3427dd1fd65a998c0ccf,FunctionDef|Assign|If,09:50 10:25,09:50 10:25,1,1,128,452,0,3.974
+qwen3.8:27b,lunch,3f1ca06387ce6102f1017928e9be97b8853b40489782ef2573a0876bf9264c39,FunctionDef|Assign|Assign|Assign,11:40 12:05,11:40 12:05,1,1,114,402,0,3.549
+qwen3.8:27b,shift,b6558ea788ad4dd4037e1deb79516371ac7c6bcbf0b2b96325eafc131409fa44,FunctionDef|Assign|Assign|Assign,,,0,0,106,330,0,2.747
+qwen3.8:27b,timezone,551d81e4711a496f92ece0a1429b68d3e8cd537105decafa6b9ffacf9f9df5c4,FunctionDef|Assign|Expr,Wednesday 05:35,Wednesday 05:35,1,1,107,422,0,3.875
+qwen3.8:27b,quotes,6c4fd2dd2f588771765507f458472d492890fc680e472f81f0f4d0f3f5add3b1,FunctionDef|Assign|Expr,Clay Loft is cheaper by $9,Clay Loft is cheaper by $9,1,1,113,225,0,1.933
+qwen3.8:27b,uncertain,079178f1a3f13e91ae515d2e0a89b824b54ac12c48258e3eb90c8a687b1499f8,FunctionDef,,"Known: 26 dollars (3 notebooks at $7 each = $21, plus $5 shipping). Missing: service charge amount. Final bill = 26 + service charge.",0,1,106,200,0,1.743
+qwen3.8:27b,fabric,d859c6484f5fbb7aa07699cca4282a669fdd24e8e7349711deddc78dd7629fbd,Assign|Assign|Assign|Return,"{'costume_trim': 91, 'total': 99}","{'costume_trim': 91, 'total': 99}",1,1,105,155,0,1.057
+qwen3.8:27b,catering,01c0cde801349723ed4e83014763248ce0f11740ae30e84d7b26d63895af6d7a,FunctionDef|Assign|Expr,"Box A is cheaper by $3. Box A: $220, Box B: $223","Box A is cheaper by $3. Box A: $220, Box B: $223",1,1,115,310,0,2.683
+qwen3.8:27b,margin,2284daef8c7903d9178bc5bf10443dfe9c7f693d50ccca848095ac8befff8032,FunctionDef,,"Yes, 0 spare places",0,1,104,209,0,1.624
+qwen3.8:27b,depot,74fc3c2552bb0a824125955cd47f5a6834374e23a6e5a18d1f5031316a352b27,FunctionDef|Expr,,,0,0,115,297,0,2.436
+qwen3.8:27b,delivery,76eea2f881efc44961f871156e2f28d843e0613e4e0c580c1e23a37abb45d4dc,FunctionDef,,10:53,0,1,111,206,0,1.4
+qwen3.8:27b,slot,3ffcf49e18fa09e3cc60b4ff4d35dfcc8c98d6ecc002ebfcf282a6b44dfcf76b,FunctionDef|Return,"('13:55', '14:35')","('13:55', '14:35')",1,1,134,462,0,4.012
+qwen3.8:27b,nohole,74471b278a53354079c81647162e0b6b9c56a26682d6be7ee23969bf94bd9872,FunctionDef|Assign|Assign|Assign,,,0,0,132,503,0,4.536
+qwen3.8:27b,midnight,3c261f8d44785549b2099dd2e74385c3c40dd8518442d3c279ae3ed0b624fe0f,FunctionDef,,Saturday 00:44,0,1,103,323,0,2.551
+qwen3.8:27b,deadline,feeaa6427e7843bb03af78236e2d805a0d06a25cd9b906ad1e7c9a087bd43895,FunctionDef,,14,0,1,112,204,0,1.433
+qwen3.8:27b,seats,d56a0d4e1d9d5929965cee3656dfa37c080eedd9d5148a410622d3d5437c93b6,FunctionDef,,"(14, 3)",0,1,109,270,0,2.403
+qwen3.8:27b,freight,9d2224db0337e0bbbb5a6c0ade15e40f7eb36dd32cbced79bad7f6fe3402e3cb,FunctionDef|Assign|Expr,"No, short by $5","No, short by $5",1,1,103,226,0,2.217
+qwen3.8:27b,missing,04d2ce81f8e8985360eba27afa9d343641ead3c6f8218df2be137395d77e3412,FunctionDef,,,0,0,105,268,0,2.565
+qwen3.8:27b,exact,c485ffd4d7236dee7eb4c9e3357458778655b8f09e6192819a03eb36ee9c7e6f,FunctionDef,,230,0,1,96,129,0,0.713
+qwen3.8:27b,overwrite,90d6a74157d985ec75641ef5a5e906507728a5ba6000a92b025a64ec501bb70d,FunctionDef,,46,0,1,104,134,0,0.653
+qwen3.8:27b,draft,1afd3558185b2b63365bd12077ba3d178705dafff83b7d929b97fc0db517bceb,FunctionDef,,"Hi Lee, could we delay our 10:30 appointment in room 45 on 16 May by 20 minutes to 10:50?",0,1,115,170,0,1.173

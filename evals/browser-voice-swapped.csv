@@ -1,0 +1,3 @@
+backend,model,upload_ms,question_ms,caption,correction_ms,aside_decision,stop_decision,stop_ms,extra_uploads,track
+Agency-BE,qwen3.8:27b,10646,2587,15,1312,ignore,quiet,844,0,ended
+Open-Agency,gemma4:26b,15581,1442,15,1312,ignore,quiet,846,0,ended

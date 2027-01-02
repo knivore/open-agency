@@ -95,8 +95,9 @@ The standard ten-case Ollama suite passed nine cases before and after. Both miss
 the spool arithmetic case. These are transcript tests, with no microphone, playback
 or window state verification.
 
-The [five-phase checklist](ollama-voice-assistant-uat.md#five-phase-harness-goal) tracks how much guidance
-the Main Agent needs. Each direct model request records an estimated breakdown in the context health event
+The [five milestones](ollama-voice-assistant-uat.md#five-outcome-milestones) track everyday outcomes.
+Use the [engineering phases](ollama-voice-assistant-uat.md#five-phase-harness-goal) to trace changes
+to the guidance. Each direct model request records an estimated breakdown in the context health event
 under `estimated_prompt_components`. It separates standing instructions, named control messages, user and
 assistant text, calls, tool results, schemas and framing. The estimates use the existing character heuristic.
 Compare full-turn Ollama input and output counts for acceptance. The meter gives remaining tool rounds and
@@ -300,8 +301,34 @@ For named runs the server checks each ID against the request or selection
 and allows only exact matches. It rejects workflow and execution lists,
 skips replacement history on detail reads and checks program reads before
 using a saved result. The same selection applies to retries in the reply.
-An inaccessible ID stays inaccessible. A request for workflow definitions
-alone excludes run reads. A request to discover runs can use the normal
+When no run is visible for a detail, events or artifact read, the receipt
+names only the requested ID and marks the result as access-filtered.
+A hidden record and a missing record give the same response. Event receipts
+retain the applied agent and task filters. An empty page identifies the
+run and marks payload values unknown. It establishes how many matching
+rows were returned, without establishing a measured quantity.
+
+Code Mode records the empty receipt IDs and their runs in
+`empty_event_pages`. When a comparison covers the visible list and
+every event chain, an unfiltered empty read can now take part in the
+existing independent check. A complete log containing only unrelated
+status events can also lack measurements. In either case,
+`missing_measurements` names the numeric fields seen in the other runs.
+Only an actual empty page gets an empty-page marker. The original events
+remain in the receipt. The compact view can replace receipt
+IDs with these measurements within the same size limit. Filtered,
+truncated or conflicting pages cannot establish an empty run. A
+program's sum of zero alone does not verify the measured amount.
+[Exact reads and fresh information](main-agent-capability-trials.md#checking-an-id-again-after-no-visible-match)
+
+For local English Piper playback, short lists of labels and measurements
+use the existing pauses between values. Two or more matching numeric
+entries can share a list with a one-word status. The written reply and
+receipts stay unchanged. Check names and IDs on the intended device.
+[Gateway and speech trials](main-agent-capability-trials.md#from-a-proposed-lookup-to-a-spoken-result)
+
+A request for workflow definitions alone excludes run reads.
+A request to discover runs can use the normal
 access-filtered list. A missing or invalid selection closes record access.
 The classification can be wrong. [Phase 2 trials](main-agent-capability-trials.md#checking-a-single-run)
 track both refused work and unwanted reads.
@@ -346,9 +373,17 @@ operation preserves its call order. A repeated run list can present
 the varying fields as a table with the ID first when it saves space.
 A final column keeps optional fields on their original rows without
 inventing values. Truncated results retain their warning and original
-format. The stored result, scope,
-paging information and inputs to Code Mode are unchanged. Order and
-presentation alone cannot guarantee a fresh read or a correct answer.
+format. The stored result, scope, paging information and inputs to
+Code Mode are unchanged. A lookup rejected before dispatch carries
+`executed: false`. It gives no evidence about the current state or the
+existence of the requested records. When the selection fails validation
+before any operation runs, Agency asks for the record name or ID
+directly. If other work already ran, the reserved reply can use the
+existing receipts to ask for the missing detail.
+The next turn keeps the original question and goes through normal review.
+An explicit choice to read no records still permits catalog discovery.
+The [follow-up trials](main-agent-capability-trials.md#when-the-record-target-is-unclear)
+measure errors, recovery and cost.
 
 Reading a workflow definition alongside a complete set of execution
 events allows a narrow check of a proposed run ID. Code Mode still
@@ -356,6 +391,16 @@ requires the same complete list and event coverage. The independent
 review receives only the projected measurements and the request.
 Two conflicting bare run IDs yield an inconclusive reply. The event
 projection cannot replace a general answer about the definition.
+
+An empty event history and an absent measurement within a series
+both leave a gap. The independent check asks for the equations and
+gaps using the existing receipts. If the check stays inconclusive,
+times out or runs out of turns, Agency withholds the unverified
+numeric draft. A measured zero remains usable. If a numeric comparison
+omits a run with no measurements, the reply states that it covers
+only measured runs. The check cannot establish that a comparison
+covers every condition in the request.
+See the [selection and verification trials](main-agent-capability-trials.md#choosing-the-scope-of-a-fresh-lookup).
 
 An unsuccessful name lookup rules out reusing that name as an ID. A
 successful list supplies the run IDs for subsequent event and detail
@@ -389,8 +434,13 @@ out of the decision to move from documentation to real data. A bare
 confirmation still needs the question it answers. Batches, changes and
 Code Mode programs keep their original representation.
 A gateway read with a declared empty default gets the same review
-whether its input object is empty or omitted. Required arguments,
-dangerous operations and approval checks keep their existing rules.
+whether its input object is empty or omitted. A single explicit call
+can also put the exact granted tool ID alone inside `arguments`.
+Before review, the gateway can recover that shape for a safe read
+with a declared empty input. The reviewed proposal and the dispatched
+one must agree. This excludes catalog searches, lookup-only turns,
+mixed calls, extra arguments, dangerous operations and approvals.
+A record read still needs both intent and record scope.
 For an unfiltered list after a substantive clarification, the first
 review asks whether answering requires existing records now. A request
 for guidance, an example or access later does not require a read now.
@@ -445,6 +495,19 @@ including complete equations on separate lines or separated by
 semicolons. Labels remain outside the worker. No model or record
 call is added. A contradiction makes the review inconclusive and
 withholds the draft, which could repeat the same mistake.
+
+When every checked expression contains an equality, the verifier
+compares new whole numbers in the answer with the numbers in those
+expressions. If the answer also reports the result of an equality,
+the worker can check intermediate values inside that same equality
+in the original call. For example, a check of `8 * 15 + 6 = 126`
+supports an answer giving both 120 and 126. It cannot support 120
+as the only result or 121 as the subtotal. Only expressions from
+the restricted numeric grammar enter the worker. A label or unexecuted
+explanation cannot support a new number. An inequality can establish a constraint without spelling
+out the total. A record review that repeats an unsupported number from
+the draft also withholds it.
+[Answer checks](main-agent-capability-trials.md#when-the-equation-and-the-answer-disagree)
 
 Prose, decimal calculations, incomplete expressions and unavailable
 workers provide no arithmetic verdict. The original evidence rules
@@ -595,7 +658,11 @@ verify a sign, a unit or whether a transaction counted.
 
 In `turn_usage.calls`, `checked` means the model kept the draft and `corrected` means
 it changed the wording. Neither guarantees accuracy. An unavailable check also retains
-the draft. See the [first comparison](../evals/evidence-check.md) and the
+the draft. If an internal review reaches the provider's output limit,
+keep the length stop with the review in `evidence_check` or
+`clarification_check` metadata. The listener hears the unfinished-answer
+warning only when the reply itself was cut off.
+See the [first comparison](../evals/evidence-check.md) and the
 [draft-free and terminal experiments](../evals/independent-verification.md).
 
 For bare filenames, the terminal description suggests trying the named file
@@ -624,6 +691,21 @@ review. The spoken acknowledgement records the execution IDs that received the S
 For a follow-up, the Main Agent reads recent workflow outcomes from the execution store, using the
 conversation's owner, origin, and execution ID to verify the link. It sees bounded final output alongside
 the run status. The Monitor retains the complete run, node results, and approval records.
+
+### Complete terminal reads
+
+Workflows can require a single complete read with `required_terminal_read_evidence`.
+A successful process can still return a preview or binary data. The terminal
+keeps binary diagnostics in `stderr` and preserves any text in `stdout`.
+Only a complete read without diagnostics can supply `verified_read`. Any
+recorded process codes must agree on success. The same check runs before
+the workflow accepts a path and its contents.
+
+The agent can try another authorized read while tools are available.
+If none qualifies, a final formatting step cannot supply the evidence.
+The workflow records `RequiredToolResultError` and can follow its failure
+route. A later complete receipt still allows normal answer formatting
+and validation. [Delegated read trials](main-agent-capability-trials.md#when-a-command-succeeds-without-a-complete-read)
 
 ### Testing a new workflow before owner review
 
@@ -670,6 +752,13 @@ tools directly. No label changes access or bypasses approval.
 Python function body. It can define helpers, loop, join records, transform inputs
 and check results. Each attempt starts fresh. A second attempt can change the
 algorithm and reuse authorized evidence. The helper cannot install itself.
+
+For a pure calculation the worker also accepts a single undecorated
+function definition with no parameters. It calls that function once
+inside the same bounded worker with no read bindings. A definition alone
+cannot start a lookup. To use authorized reads, supply the body with
+an explicit call and return or print the result. The worker does not
+pick among multiple helpers. [Paired worker trials](main-agent-capability-trials.md#checking-a-draft-with-an-independent-program)
 
 **When it appears.** A named operation, a catalog result (even a mixed page)
 or a successful read can expose the corresponding program functions. A
@@ -2820,9 +2909,17 @@ saved task-catalog entries.
 For a saved task that must produce a tool receipt, use `metadata.required_tool_ids`. Set
 `metadata.required_tool_success_statuses` to a mapping of tool IDs to allowed result statuses when the outcome
 needs to be checked, such as `{"agency.voice.generate": ["generated"]}` for a spoken artifact. Equip the tool
-through the normal task or agent grants. The model receives the evidence requirement in its prompt. If it answers
+through the normal task or agent grants. The generated reminder names each required tool and its allowed
+statuses. The model sees the tool requirements once, without a second copy in the task input. The runtime
+keeps the original task metadata for enforcement. After verification the model can still request another
+read, and the reporting step still receives only its declared dependencies. If the agent answers
 before attempting any tool and the required tools are equipped, the runtime gives it one chance to call them.
 Missing or unsuccessful required receipts cause the task to follow the workflow's existing failure route.
+An explicit failure takes precedence over the status list. For example, a receipt with `status: ok`
+and `success: false` cannot verify a read or satisfy a required call. The same applies to false
+`ok` or `completed_normally` flags. The runtime rejects failure, denial, pending human action and
+skipped results even when the task has no status list. A later successful receipt for that tool
+can satisfy the requirement. This check neither grants access nor initiates a retry.
 For a required terminal result, a recognized file-read fallback that reports a missing source cannot satisfy
 the success check on its own. The original command, output, and process exit code remain in its tool receipt.
 For a task that passes the full contents of a file to a downstream step, declare

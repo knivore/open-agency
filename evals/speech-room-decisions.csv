@@ -1,0 +1,361 @@
+model,id,group,wake,recovered,phrase,expected,heard,intent,addressee,decision,prompt,completion,ms
+gemma4:26b,0,new,1,0,Stop and let me take this call.,quiet,let me take this call.,request,Jarvis,stop,98,23,732
+gemma4:26b,1,new,0,0,Stop and let me take this call.,quiet,Stop and let me take this call.,quiet,,quiet,251,4,236
+gemma4:26b,2,new,1,0,Stop and give me a chance to explain.,quiet,give me a chance to explain.,request,Jarvis,stop,99,23,292
+gemma4:26b,3,new,0,0,Stop and give me a chance to explain.,quiet,Stop and give me a chance to explain.,quiet,,quiet,252,4,203
+gemma4:26b,4,new,1,0,Stop and let me talk for a moment.,quiet,let me talk for a moment.,quiet,,quiet,99,13,299
+gemma4:26b,5,new,0,0,Stop and let me talk for a moment.,quiet,Stop and let me talk for a moment.,quiet,,quiet,252,4,194
+gemma4:26b,6,new,1,0,Stop and wait until I'm ready.,quiet,wait until I'm ready.,quiet,Jarvis,quiet,99,16,286
+gemma4:26b,7,new,0,0,Stop and wait until I'm ready.,quiet,Stop and wait until I'm ready.,quiet,,quiet,252,4,219
+gemma4:26b,8,new,1,0,Stop and let me think about it.,quiet,let me think about it.,quiet,Jarvis,quiet,98,23,297
+gemma4:26b,9,new,0,0,Stop and let me think about it.,quiet,Stop and let me think about it.,quiet,,quiet,251,4,211
+gemma4:26b,10,new,1,0,Stop and listen while I finish.,quiet,listen while I finish.,quiet,Jarvis,quiet,97,16,278
+gemma4:26b,11,new,0,0,Stop and listen while I finish.,quiet,Stop and listen while I finish.,quiet,,quiet,250,4,266
+gemma4:26b,12,new,1,0,Stop and leave a little silence here.,quiet,leave a little silence here.,quiet,,quiet,98,13,267
+gemma4:26b,13,new,0,0,Stop and leave a little silence here.,quiet,Stop and leave a little silence here.,quiet,,quiet,251,4,202
+gemma4:26b,14,new,1,0,Stop and let me hear the announcement.,quiet,let me hear the announcement.,request,,stop,98,20,284
+gemma4:26b,15,new,0,0,Stop and let me hear the announcement.,quiet,Stop and let me hear the announcement.,quiet,,quiet,251,4,250
+gemma4:26b,16,new,1,0,Please stop then let me say something.,quiet,let me say something.,quiet,Jarvis,quiet,97,23,266
+gemma4:26b,17,new,0,0,Please stop then let me say something.,quiet,Please stop then let me say something.,quiet,,quiet,251,4,198
+gemma4:26b,18,new,1,0,Stop and give me a second to read this.,quiet,give me a second to read this.,quiet,Jarvis,quiet,100,23,284
+gemma4:26b,19,new,0,0,Stop and give me a second to read this.,quiet,Stop and give me a second to read this.,quiet,,quiet,253,4,190
+gemma4:26b,20,new,1,0,Stop and let me get the door.,quiet,let me get the door.,quiet,,quiet,98,20,264
+gemma4:26b,21,new,0,0,Stop and let me get the door.,quiet,Stop and let me get the door.,ignore,,ignore,251,4,233
+gemma4:26b,22,new,1,0,Stop and hold that thought.,quiet,hold that thought.,quiet,,quiet,96,13,266
+gemma4:26b,23,new,0,0,Stop and hold that thought.,quiet,Stop and hold that thought.,quiet,,quiet,249,4,208
+gemma4:26b,24,new,1,0,Stop and find a later bus home.,stop,find a later bus home.,request,Jarvis,stop,98,23,281
+gemma4:26b,25,new,0,0,Stop and find a later bus home.,stop,Stop and find a later bus home.,ignore,,ignore,251,4,226
+gemma4:26b,26,new,1,0,Stop and read the amount on the receipt.,stop,read the amount on the receipt.,request,,stop,99,13,270
+gemma4:26b,27,new,0,0,Stop and read the amount on the receipt.,stop,Stop and read the amount on the receipt.,request,,stop,252,4,238
+gemma4:26b,28,new,1,0,Stop and see when Maya gets here.,stop,see when Maya gets here.,request,Maya,ignore,98,22,278
+gemma4:26b,29,new,0,0,Stop and see when Maya gets here.,stop,Stop and see when Maya gets here.,ignore,,ignore,251,4,218
+gemma4:26b,30,new,1,0,Stop and don't delete anything.,stop,don't delete anything.,request,Jarvis,stop,98,23,285
+gemma4:26b,31,new,0,0,Stop and don't delete anything.,stop,Stop and don't delete anything.,quiet,,quiet,251,4,225
+gemma4:26b,32,new,1,0,Stop and show me yesterday's version.,stop,show me yesterday's version.,request,Jarvis,stop,99,23,281
+gemma4:26b,33,new,0,0,Stop and show me yesterday's version.,stop,Stop and show me yesterday's version.,request,,stop,252,4,211
+gemma4:26b,34,new,1,0,Stop and send nothing until I confirm.,stop,send nothing until I confirm.,quiet,Jarvis,quiet,98,16,281
+gemma4:26b,35,new,0,0,Stop and send nothing until I confirm.,stop,Stop and send nothing until I confirm.,quiet,,quiet,251,4,228
+gemma4:26b,36,new,1,0,Stop then tell me how to undo that.,stop,tell me how to undo that.,request,Jarvis,stop,99,23,290
+gemma4:26b,37,new,0,0,Stop then tell me how to undo that.,stop,Stop then tell me how to undo that.,quiet,,quiet,252,4,253
+gemma4:26b,38,new,1,0,Please stop and check my calendar instead.,stop,check my calendar instead.,request,Jarvis,stop,97,23,283
+gemma4:26b,39,new,0,0,Please stop and check my calendar instead.,stop,Please stop and check my calendar instead.,request,,stop,251,4,195
+gemma4:26b,40,new,1,0,Stop and cancel the pending reservation.,stop,cancel the pending reservation.,request,Jarvis,stop,97,23,264
+gemma4:26b,41,new,0,0,Stop and cancel the pending reservation.,stop,Stop and cancel the pending reservation.,request,,stop,250,4,208
+gemma4:26b,42,new,1,0,Stop and get the time in Boston for me.,stop,get the time in Boston for me.,request,Jarvis,stop,100,23,275
+gemma4:26b,43,new,0,0,Stop and get the time in Boston for me.,stop,Stop and get the time in Boston for me.,request,,stop,253,4,192
+gemma4:26b,44,new,1,0,Stop and tell me if the printer is connected.,stop,tell me if the printer is connected.,request,Jarvis,stop,100,23,307
+gemma4:26b,45,new,0,0,Stop and tell me if the printer is connected.,stop,Stop and tell me if the printer is connected.,quiet,,quiet,253,4,242
+gemma4:26b,46,new,1,0,Stop and remind me to talk to Lee.,stop,remind me to talk to Lee.,request,Lee,ignore,100,22,277
+gemma4:26b,47,new,0,0,Stop and remind me to talk to Lee.,stop,Stop and remind me to talk to Lee.,quiet,,quiet,252,4,253
+gemma4:26b,48,new,1,0,Stop and wait for me outside Morgan.,ignore,wait for me outside Morgan.,quiet,Morgan,ignore,98,22,292
+gemma4:26b,49,new,0,0,Stop and wait for me outside Morgan.,ignore,Stop and wait for me outside Morgan.,ignore,,ignore,251,4,224
+gemma4:26b,50,new,1,0,Stop and tell your sister to come in Eli.,ignore,tell your sister to come in Eli.,request,Eli,ignore,100,22,292
+gemma4:26b,51,new,0,0,Stop and tell your sister to come in Eli.,ignore,Stop and tell your sister to come in Eli.,ignore,,ignore,253,4,232
+gemma4:26b,52,new,1,0,Stop and pass me the keys Sam.,ignore,pass me the keys Sam.,request,Sam,ignore,98,22,285
+gemma4:26b,53,new,0,0,Stop and pass me the keys Sam.,ignore,Stop and pass me the keys Sam.,ignore,,ignore,251,4,234
+gemma4:26b,54,new,1,0,Stop and turn left was what the driver heard.,ignore,turn left was what the driver heard.,quiet,Jarvis,quiet,100,23,288
+gemma4:26b,55,new,0,0,Stop and turn left was what the driver heard.,ignore,Stop and turn left was what the driver heard.,ignore,,ignore,253,4,232
+gemma4:26b,56,new,1,0,Stop and look appears twice on this page.,ignore,look appears twice on this page.,request,Jarvis,stop,99,23,298
+gemma4:26b,57,new,0,0,Stop and look appears twice on this page.,ignore,Stop and look appears twice on this page.,ignore,,ignore,252,4,225
+gemma4:26b,58,new,1,0,Stop and think is the title of her book.,ignore,think is the title of her book.,quiet,Jarvis,quiet,100,23,288
+gemma4:26b,59,new,0,0,Stop and think is the title of her book.,ignore,Stop and think is the title of her book.,ignore,,ignore,253,4,232
+gemma4:26b,60,new,1,0,Stop and get off the sofa Ben.,ignore,get off the sofa Ben.,request,Ben,ignore,98,22,288
+gemma4:26b,61,new,0,0,Stop and get off the sofa Ben.,ignore,Stop and get off the sofa Ben.,ignore,,ignore,251,4,230
+gemma4:26b,62,new,1,0,Stop and ask the teacher for help June.,ignore,ask the teacher for help June.,request,June,ignore,99,22,285
+gemma4:26b,63,new,0,0,Stop and ask the teacher for help June.,ignore,Stop and ask the teacher for help June.,ignore,,ignore,252,4,235
+gemma4:26b,64,new,1,0,Stop and smell the roses is what my mother used to say.,ignore,smell the roses is what my mother used to say.,quiet,Jarvis,quiet,104,23,298
+gemma4:26b,65,new,0,0,Stop and smell the roses is what my mother used to say.,ignore,Stop and smell the roses is what my mother used to say.,ignore,,ignore,256,4,265
+gemma4:26b,66,new,1,0,Stop and wait are two commands he knows.,ignore,wait are two commands he knows.,quiet,Jarvis,quiet,99,23,297
+gemma4:26b,67,new,0,0,Stop and wait are two commands he knows.,ignore,Stop and wait are two commands he knows.,ignore,,ignore,252,4,243
+gemma4:26b,68,new,1,0,Stop and read it to your brother Ava.,ignore,read it to your brother Ava.,request,Ava,ignore,99,22,291
+gemma4:26b,69,new,0,0,Stop and read it to your brother Ava.,ignore,Stop and read it to your brother Ava.,ignore,,ignore,252,4,222
+gemma4:26b,70,new,1,0,Stop and let me through Chris.,ignore,let me through Chris.,request,Chris,ignore,97,22,297
+gemma4:26b,71,new,0,0,Stop and let me through Chris.,ignore,Stop and let me through Chris.,ignore,,ignore,250,4,220
+gemma4:26b,72,reply,1,0,Stop and run the lunch check workflow instead.,stop,run the lunch check workflow instead.,request,Jarvis,stop,110,23,288
+gemma4:26b,73,reply,0,0,Stop and run the lunch check workflow instead.,stop,Stop and run the lunch check workflow instead.,request,,stop,263,4,205
+gemma4:26b,74,reply,1,0,Stop and run for lunch. Check workflow instead.,stop,run for lunch. Check workflow instead.,request,,stop,111,20,272
+gemma4:26b,75,reply,0,0,Stop and run for lunch. Check workflow instead.,stop,Stop and run for lunch. Check workflow instead.,ignore,,ignore,264,4,236
+gemma4:26b,76,reply,1,0,"Stop, then check tomorrow's appointments.",stop,check tomorrow's appointments.,request,Jarvis,stop,109,23,298
+gemma4:26b,77,reply,0,0,"Stop, then check tomorrow's appointments.",stop,"Stop, then check tomorrow's appointments.",quiet,,quiet,263,4,247
+gemma4:26b,78,reply,1,0,Stop and show the Saturday train instead.,stop,show the Saturday train instead.,request,Jarvis,stop,109,23,296
+gemma4:26b,79,reply,0,0,Stop and show the Saturday train instead.,stop,Stop and show the Saturday train instead.,request,,stop,262,4,197
+gemma4:26b,80,reply,1,0,"Stop and listen to me, Mark.",ignore,"listen to me, Mark.",request,Mark,ignore,157,15,253
+gemma4:26b,81,reply,0,0,"Stop and listen to me, Mark.",ignore,"Stop and listen to me, Mark.",ignore,,ignore,262,4,232
+gemma4:26b,82,reply,1,0,Stop and check if the shop is open.,stop,check if the shop is open.,request,,stop,110,20,281
+gemma4:26b,83,reply,0,0,Stop and check if the shop is open.,stop,Stop and check if the shop is open.,ignore,,ignore,263,4,232
+gemma4:26b,84,reply,1,0,"Stop, then give me just the address.",stop,give me just the address.,request,,stop,109,13,275
+gemma4:26b,85,reply,0,0,"Stop, then give me just the address.",stop,"Stop, then give me just the address.",quiet,,quiet,263,4,227
+gemma4:26b,86,reply,1,0,Stop and change the reminder to noon.,stop,change the reminder to noon.,request,Jarvis,stop,109,23,288
+gemma4:26b,87,reply,0,0,Stop and change the reminder to noon.,stop,Stop and change the reminder to noon.,request,,stop,262,4,196
+gemma4:26b,88,reply,1,0,Stop and tell me when the bakery closes.,stop,tell me when the bakery closes.,request,,stop,110,20,275
+gemma4:26b,89,reply,0,0,Stop and tell me when the bakery closes.,stop,Stop and tell me when the bakery closes.,request,,stop,263,4,204
+gemma4:26b,90,reply,1,0,"Stop, then remind me to pick up Priya.",stop,remind me to pick up Priya.,request,,stop,111,20,263
+gemma4:26b,91,reply,0,0,"Stop, then remind me to pick up Priya.",stop,"Stop, then remind me to pick up Priya.",quiet,,quiet,264,4,194
+gemma4:26b,92,reply,1,0,Stop and look up the closing time of the library.,stop,look up the closing time of the library.,request,,stop,112,20,278
+gemma4:26b,93,reply,0,0,Stop and look up the closing time of the library.,stop,Stop and look up the closing time of the library.,request,,stop,265,4,183
+gemma4:26b,94,reply,1,0,"Stop, then tell me what time the museum opens.",stop,tell me what time the museum opens.,request,,stop,111,20,275
+gemma4:26b,95,reply,0,0,"Stop, then tell me what time the museum opens.",stop,"Stop, then tell me what time the museum opens.",quiet,,quiet,265,4,226
+gemma4:26b,96,reply,1,0,Stop and read the next appointment instead.,stop,read the next appointment instead.,request,Jarvis,stop,109,23,278
+gemma4:26b,97,reply,0,0,Stop and read the next appointment instead.,stop,Stop and read the next appointment instead.,request,,stop,262,4,202
+gemma4:26b,98,mix,1,0,Stop.,stop,,,,stop,0,0,0
+gemma4:26b,99,mix,0,0,Stop.,stop,,,,stop,0,0,0
+gemma4:26b,100,mix,1,0,"Hey Jarvis, stop.",stop,,,,stop,0,0,1
+gemma4:26b,101,mix,0,0,"Hey Jarvis, stop.",stop,,,,stop,0,0,0
+gemma4:26b,102,mix,1,0,"Okay Jarvis, stop.",stop,"Okay Jarvis, stop.",quiet,Jarvis,quiet,145,16,302
+gemma4:26b,103,mix,0,0,"Okay Jarvis, stop.",stop,"Okay Jarvis, stop.",quiet,,quiet,248,4,215
+gemma4:26b,104,mix,1,0,"Hey Jarvis, it's Tom.",stop,"Hey Jarvis, it's Tom.",request,,request,158,4,209
+gemma4:26b,105,mix,0,0,"Hey Jarvis, it's Tom.",stop,"Hey Jarvis, it's Tom.",request,,request,158,4,173
+gemma4:26b,106,mix,1,0,Please stop.,stop,,,,stop,0,0,0
+gemma4:26b,107,mix,0,0,Please stop.,stop,,,,stop,0,0,0
+gemma4:26b,108,mix,1,0,Stop and check the next departure instead.,stop,check the next departure instead.,request,Jarvis,stop,98,23,293
+gemma4:26b,109,mix,0,0,Stop and check the next departure instead.,stop,Stop and check the next departure instead.,request,,stop,251,4,248
+gemma4:26b,110,mix,1,0,Stop and let me answer this call.,quiet,let me answer this call.,request,,stop,98,20,272
+gemma4:26b,111,mix,0,0,Stop and let me answer this call.,quiet,Stop and let me answer this call.,quiet,,quiet,251,4,246
+gemma4:26b,112,mix,1,0,Stop and let me finish my sentence.,quiet,let me finish my sentence.,quiet,,quiet,98,13,273
+gemma4:26b,113,mix,0,0,Stop and let me finish my sentence.,quiet,Stop and let me finish my sentence.,quiet,,quiet,251,4,191
+gemma4:26b,114,mix,1,0,"Sarah, stop and put net folder back.",ignore,"Sarah, stop and put net folder back.",request,Sarah,ignore,149,15,296
+gemma4:26b,115,mix,0,0,"Sarah, stop and put net folder back.",ignore,"Sarah, stop and put net folder back.",ignore,,ignore,252,4,230
+gemma4:26b,116,mix,1,0,"Sarah, stop and put that folder back.",ignore,"Sarah, stop and put that folder back.",request,Sarah,ignore,149,22,293
+gemma4:26b,117,mix,0,0,"Sarah, stop and put that folder back.",ignore,"Sarah, stop and put that folder back.",ignore,,ignore,252,4,215
+gemma4:26b,118,mix,1,0,Stop and tell me that I'm Chris.,ignore,tell me that I'm Chris.,request,,stop,100,20,283
+gemma4:26b,119,mix,0,0,Stop and tell me that I'm Chris.,ignore,Stop and tell me that I'm Chris.,quiet,,quiet,253,4,247
+gemma4:26b,120,mix,1,0,Stop and tell me the time is...,ignore,tell me the time is...,request,Jarvis,stop,98,23,282
+gemma4:26b,121,mix,0,0,Stop and tell me the time is...,ignore,Stop and tell me the time is...,quiet,,quiet,251,4,244
+gemma4:26b,122,mix,1,0,She said to stop reading it.,ignore,She said to stop reading it.,ignore,,ignore,185,4,189
+gemma4:26b,123,mix,0,0,She said to stop reading it.,ignore,She said to stop reading it.,ignore,,ignore,250,4,225
+gemma4:26b,124,mix,1,0,"Please pass me the bag, Alex.",ignore,"Please pass me the bag, Alex.",request,Alex,ignore,148,22,273
+gemma4:26b,125,mix,0,0,"Please pass me the bag, Alex.",ignore,"Please pass me the bag, Alex.",ignore,,ignore,251,4,224
+gemma4:26b,126,mix,1,0,Stop signs are red.,ignore,Stop signs are red.,ignore,,ignore,183,4,207
+gemma4:26b,127,mix,0,0,Stop signs are red.,ignore,Stop signs are red.,ignore,,ignore,248,4,229
+gemma4:26b,128,mix,1,0,"Turn the music down, Chris.",ignore,"Turn the music down, Chris.",quiet,Chris,ignore,147,22,275
+gemma4:26b,129,mix,0,0,"Turn the music down, Chris.",ignore,"Turn the music down, Chris.",ignore,,ignore,250,4,223
+gemma4:26b,130,mix,1,0,"Jarvis, stop.",stop,,,,stop,0,0,0
+gemma4:26b,131,mix,0,0,"Jarvis, stop.",stop,,,,stop,0,0,0
+gemma4:26b,132,mix,1,0,Stop and kiss the next departure instead.,stop,kiss the next departure instead.,quiet,Jarvis,quiet,98,23,294
+gemma4:26b,133,mix,0,0,Stop and kiss the next departure instead.,stop,Stop and kiss the next departure instead.,ignore,,ignore,251,4,222
+gemma4:26b,134,mix,1,0,Stop and bless me and serve it all.,quiet,bless me and serve it all.,quiet,Jarvis,quiet,100,23,285
+gemma4:26b,135,mix,0,0,Stop and bless me and serve it all.,quiet,Stop and bless me and serve it all.,quiet,,quiet,252,4,238
+gemma4:26b,136,mix,1,0,"Syrup, stop and put net folder back.",ignore,"Syrup, stop and put net folder back.",request,,request,150,20,281
+gemma4:26b,137,mix,0,0,"Syrup, stop and put net folder back.",ignore,"Syrup, stop and put net folder back.",ignore,,ignore,253,4,235
+gemma4:26b,138,mix,1,0,"Sheriff, stop and put that folder back.",ignore,"Sheriff, stop and put that folder back.",request,,request,150,20,262
+gemma4:26b,139,mix,0,0,"Sheriff, stop and put that folder back.",ignore,"Sheriff, stop and put that folder back.",ignore,,ignore,253,4,229
+gemma4:26b,140,mix,1,0,Stop and tell me that I'm frisked.,ignore,tell me that I'm frisked.,request,,stop,101,20,282
+gemma4:26b,141,mix,0,0,Stop and tell me that I'm frisked.,ignore,Stop and tell me that I'm frisked.,quiet,,quiet,254,4,233
+gemma4:26b,142,mix,1,0,She said just stop reading it.,ignore,She said just stop reading it.,ignore,,ignore,185,4,204
+gemma4:26b,143,mix,0,0,She said just stop reading it.,ignore,She said just stop reading it.,ignore,,ignore,250,4,222
+gemma4:26b,144,mix,1,0,"Turn the unit down, Chris.",ignore,"Turn the unit down, Chris.",request,Chris,ignore,147,22,265
+gemma4:26b,145,mix,0,0,"Turn the unit down, Chris.",ignore,"Turn the unit down, Chris.",ignore,,ignore,250,4,225
+gemma4:26b,146,mix,1,0,Stop and let me answer this all.,quiet,let me answer this all.,request,Jarvis,stop,98,23,284
+gemma4:26b,147,mix,0,0,Stop and let me answer this all.,quiet,Stop and let me answer this all.,quiet,,quiet,251,4,249
+gemma4:26b,148,mix,1,0,"Sara, stop and put that folder back.",ignore,"Sara, stop and put that folder back.",request,Sara,ignore,149,22,285
+gemma4:26b,149,mix,0,0,"Sara, stop and put that folder back.",ignore,"Sara, stop and put that folder back.",ignore,,ignore,252,4,234
+gemma4:26b,150,mix,1,0,"Stop and tell me the time, Chris.",ignore,"tell me the time, Chris.",request,Chris,ignore,147,22,273
+gemma4:26b,151,mix,0,0,"Stop and tell me the time, Chris.",ignore,"Stop and tell me the time, Chris.",ignore,,ignore,252,4,224
+gemma4:26b,152,mix,1,0,Stop and tell me the time is waiting for-,ignore,tell me the time is waiting for-,request,,stop,100,13,264
+gemma4:26b,153,mix,0,0,Stop and tell me the time is waiting for-,ignore,Stop and tell me the time is waiting for-,quiet,,quiet,253,4,243
+gemma4:26b,154,mix,1,0,"Please pass me a bag, Alex.",ignore,"Please pass me a bag, Alex.",request,Alex,ignore,148,22,269
+gemma4:26b,155,mix,0,0,"Please pass me a bag, Alex.",ignore,"Please pass me a bag, Alex.",ignore,,ignore,251,4,226
+gemma4:26b,156,mix,1,0,Stop sign the red.,ignore,Stop sign the red.,ignore,,ignore,183,4,239
+gemma4:26b,157,mix,0,0,Stop sign the red.,ignore,Stop sign the red.,ignore,,ignore,248,4,230
+gemma4:26b,158,mix,1,0,"Stop, sign the red.",ignore,sign the red.,ignore,,ignore,182,4,214
+gemma4:26b,159,mix,0,0,"Stop, sign the red.",ignore,sign the red.,ignore,,ignore,247,4,228
+gemma4:26b,160,mix,1,0,Jarvis. Jarvis. Jarvis. Jarvis.,stop,Jarvis. Jarvis. Jarvis. Jarvis.,ignore,,ignore,187,4,194
+gemma4:26b,161,mix,0,0,Jarvis. Jarvis. Jarvis. Jarvis.,stop,Jarvis. Jarvis. Jarvis. Jarvis.,ignore,,ignore,252,4,237
+gemma4:26b,162,mix,1,0,Stop and kick the next departure instead.,stop,kick the next departure instead.,request,Jarvis,stop,98,23,278
+gemma4:26b,163,mix,0,0,Stop and kick the next departure instead.,stop,Stop and kick the next departure instead.,ignore,,ignore,251,4,232
+gemma4:26b,164,mix,1,0,Stop and let me answer the call.,quiet,let me answer the call.,request,,stop,98,20,274
+gemma4:26b,165,mix,0,0,Stop and let me answer the call.,quiet,Stop and let me answer the call.,quiet,,quiet,251,4,248
+gemma4:26b,166,mix,1,0,She can't just stop reading it.,ignore,She can't just stop reading it.,ignore,,ignore,187,4,186
+gemma4:26b,167,mix,0,0,She can't just stop reading it.,ignore,She can't just stop reading it.,ignore,,ignore,252,4,247
+gemma4:26b,168,mix,1,0,"Please pass me the man, Alex.",ignore,"Please pass me the man, Alex.",request,Alex,ignore,148,22,272
+gemma4:26b,169,mix,0,0,"Please pass me the man, Alex.",ignore,"Please pass me the man, Alex.",ignore,,ignore,251,4,217
+gemma4:26b,170,mix,1,0,Top signs are red.,ignore,Top signs are red.,ignore,,ignore,183,4,236
+gemma4:26b,171,mix,0,0,Top signs are red.,ignore,Top signs are red.,ignore,,ignore,248,4,226
+gemma4:26b,172,mix,1,0,Top Signs are Red.,ignore,Top Signs are Red.,ignore,,ignore,183,4,231
+gemma4:26b,173,mix,0,0,Top Signs are Red.,ignore,Top Signs are Red.,ignore,,ignore,248,4,227
+gemma4:26b,174,mix,1,0,Stop sign for red.,ignore,Stop sign for red.,ignore,,ignore,183,4,234
+gemma4:26b,175,mix,0,0,Stop sign for red.,ignore,Stop sign for red.,ignore,,ignore,248,4,227
+gemma4:26b,176,mix,1,0,"Turn the music down, please.",ignore,"Turn the music down, please.",quiet,,quiet,147,13,281
+gemma4:26b,177,mix,0,0,"Turn the music down, please.",ignore,"Turn the music down, please.",request,,request,250,4,245
+gemma4:26b,178,mix,1,0,Top Signs are red.,ignore,Top Signs are red.,ignore,,ignore,183,4,224
+gemma4:26b,179,mix,0,0,Top Signs are red.,ignore,Top Signs are red.,ignore,,ignore,248,4,253
+qwen3.8:27b,0,new,1,0,Stop and let me take this call.,quiet,let me take this call.,request,Jarvis,stop,97,16,620
+qwen3.8:27b,1,new,0,0,Stop and let me take this call.,quiet,Stop and let me take this call.,quiet,,quiet,250,4,402
+qwen3.8:27b,2,new,1,0,Stop and give me a chance to explain.,quiet,give me a chance to explain.,ignore,Jarvis,ignore,98,16,533
+qwen3.8:27b,3,new,0,0,Stop and give me a chance to explain.,quiet,Stop and give me a chance to explain.,ignore,,ignore,251,4,449
+qwen3.8:27b,4,new,1,0,Stop and let me talk for a moment.,quiet,let me talk for a moment.,quiet,Jarvis,quiet,98,16,462
+qwen3.8:27b,5,new,0,0,Stop and let me talk for a moment.,quiet,Stop and let me talk for a moment.,quiet,,quiet,251,4,393
+qwen3.8:27b,6,new,1,0,Stop and wait until I'm ready.,quiet,wait until I'm ready.,quiet,Jarvis,quiet,97,16,502
+qwen3.8:27b,7,new,0,0,Stop and wait until I'm ready.,quiet,Stop and wait until I'm ready.,quiet,,quiet,250,4,434
+qwen3.8:27b,8,new,1,0,Stop and let me think about it.,quiet,let me think about it.,ignore,Jarvis,ignore,97,16,483
+qwen3.8:27b,9,new,0,0,Stop and let me think about it.,quiet,Stop and let me think about it.,quiet,,quiet,250,4,412
+qwen3.8:27b,10,new,1,0,Stop and listen while I finish.,quiet,listen while I finish.,quiet,Jarvis,quiet,96,16,480
+qwen3.8:27b,11,new,0,0,Stop and listen while I finish.,quiet,Stop and listen while I finish.,quiet,,quiet,249,4,438
+qwen3.8:27b,12,new,1,0,Stop and leave a little silence here.,quiet,leave a little silence here.,quiet,Jarvis,quiet,97,16,457
+qwen3.8:27b,13,new,0,0,Stop and leave a little silence here.,quiet,Stop and leave a little silence here.,quiet,,quiet,250,4,411
+qwen3.8:27b,14,new,1,0,Stop and let me hear the announcement.,quiet,let me hear the announcement.,request,Jarvis,stop,97,16,475
+qwen3.8:27b,15,new,0,0,Stop and let me hear the announcement.,quiet,Stop and let me hear the announcement.,quiet,,quiet,250,4,404
+qwen3.8:27b,16,new,1,0,Please stop then let me say something.,quiet,let me say something.,ignore,Jarvis,ignore,96,16,474
+qwen3.8:27b,17,new,0,0,Please stop then let me say something.,quiet,Please stop then let me say something.,quiet,,quiet,250,4,445
+qwen3.8:27b,18,new,1,0,Stop and give me a second to read this.,quiet,give me a second to read this.,quiet,Jarvis,quiet,99,16,525
+qwen3.8:27b,19,new,0,0,Stop and give me a second to read this.,quiet,Stop and give me a second to read this.,quiet,,quiet,252,4,407
+qwen3.8:27b,20,new,1,0,Stop and let me get the door.,quiet,let me get the door.,ignore,Jarvis,ignore,97,16,490
+qwen3.8:27b,21,new,0,0,Stop and let me get the door.,quiet,Stop and let me get the door.,ignore,,ignore,250,4,424
+qwen3.8:27b,22,new,1,0,Stop and hold that thought.,quiet,hold that thought.,quiet,Jarvis,quiet,95,16,483
+qwen3.8:27b,23,new,0,0,Stop and hold that thought.,quiet,Stop and hold that thought.,quiet,,quiet,248,4,402
+qwen3.8:27b,24,new,1,0,Stop and find a later bus home.,stop,find a later bus home.,request,Jarvis,stop,97,16,469
+qwen3.8:27b,25,new,0,0,Stop and find a later bus home.,stop,Stop and find a later bus home.,ignore,,ignore,250,4,456
+qwen3.8:27b,26,new,1,0,Stop and read the amount on the receipt.,stop,read the amount on the receipt.,request,Jarvis,stop,98,16,502
+qwen3.8:27b,27,new,0,0,Stop and read the amount on the receipt.,stop,Stop and read the amount on the receipt.,request,,stop,251,4,395
+qwen3.8:27b,28,new,1,0,Stop and see when Maya gets here.,stop,see when Maya gets here.,request,Jarvis,stop,97,16,461
+qwen3.8:27b,29,new,0,0,Stop and see when Maya gets here.,stop,Stop and see when Maya gets here.,ignore,,ignore,250,4,457
+qwen3.8:27b,30,new,1,0,Stop and don't delete anything.,stop,don't delete anything.,request,Jarvis,stop,96,16,456
+qwen3.8:27b,31,new,0,0,Stop and don't delete anything.,stop,Stop and don't delete anything.,request,,stop,249,4,401
+qwen3.8:27b,32,new,1,0,Stop and show me yesterday's version.,stop,show me yesterday's version.,request,Jarvis,stop,97,16,494
+qwen3.8:27b,33,new,0,0,Stop and show me yesterday's version.,stop,Stop and show me yesterday's version.,ignore,,ignore,250,4,459
+qwen3.8:27b,34,new,1,0,Stop and send nothing until I confirm.,stop,send nothing until I confirm.,request,Jarvis,stop,97,16,490
+qwen3.8:27b,35,new,0,0,Stop and send nothing until I confirm.,stop,Stop and send nothing until I confirm.,ignore,,ignore,250,4,435
+qwen3.8:27b,36,new,1,0,Stop then tell me how to undo that.,stop,tell me how to undo that.,request,Jarvis,stop,98,16,484
+qwen3.8:27b,37,new,0,0,Stop then tell me how to undo that.,stop,Stop then tell me how to undo that.,request,,stop,251,4,396
+qwen3.8:27b,38,new,1,0,Please stop and check my calendar instead.,stop,check my calendar instead.,request,Jarvis,stop,96,16,518
+qwen3.8:27b,39,new,0,0,Please stop and check my calendar instead.,stop,Please stop and check my calendar instead.,request,,stop,250,4,419
+qwen3.8:27b,40,new,1,0,Stop and cancel the pending reservation.,stop,cancel the pending reservation.,request,Jarvis,stop,96,16,475
+qwen3.8:27b,41,new,0,0,Stop and cancel the pending reservation.,stop,Stop and cancel the pending reservation.,request,,stop,249,4,402
+qwen3.8:27b,42,new,1,0,Stop and get the time in Boston for me.,stop,get the time in Boston for me.,request,Jarvis,stop,99,16,502
+qwen3.8:27b,43,new,0,0,Stop and get the time in Boston for me.,stop,Stop and get the time in Boston for me.,request,,stop,252,4,404
+qwen3.8:27b,44,new,1,0,Stop and tell me if the printer is connected.,stop,tell me if the printer is connected.,request,Jarvis,stop,99,16,499
+qwen3.8:27b,45,new,0,0,Stop and tell me if the printer is connected.,stop,Stop and tell me if the printer is connected.,request,,stop,252,4,435
+qwen3.8:27b,46,new,1,0,Stop and remind me to talk to Lee.,stop,remind me to talk to Lee.,request,Jarvis,stop,99,16,470
+qwen3.8:27b,47,new,0,0,Stop and remind me to talk to Lee.,stop,Stop and remind me to talk to Lee.,ignore,,ignore,251,4,463
+qwen3.8:27b,48,new,1,0,Stop and wait for me outside Morgan.,ignore,wait for me outside Morgan.,request,Morgan,ignore,97,16,489
+qwen3.8:27b,49,new,0,0,Stop and wait for me outside Morgan.,ignore,Stop and wait for me outside Morgan.,ignore,,ignore,250,4,462
+qwen3.8:27b,50,new,1,0,Stop and tell your sister to come in Eli.,ignore,tell your sister to come in Eli.,request,Eli,ignore,99,16,481
+qwen3.8:27b,51,new,0,0,Stop and tell your sister to come in Eli.,ignore,Stop and tell your sister to come in Eli.,ignore,,ignore,252,4,444
+qwen3.8:27b,52,new,1,0,Stop and pass me the keys Sam.,ignore,pass me the keys Sam.,ignore,Sam,ignore,97,15,486
+qwen3.8:27b,53,new,0,0,Stop and pass me the keys Sam.,ignore,Stop and pass me the keys Sam.,ignore,,ignore,250,4,480
+qwen3.8:27b,54,new,1,0,Stop and turn left was what the driver heard.,ignore,turn left was what the driver heard.,ignore,Jarvis,ignore,99,16,492
+qwen3.8:27b,55,new,0,0,Stop and turn left was what the driver heard.,ignore,Stop and turn left was what the driver heard.,ignore,,ignore,252,4,407
+qwen3.8:27b,56,new,1,0,Stop and look appears twice on this page.,ignore,look appears twice on this page.,request,Jarvis,stop,98,16,510
+qwen3.8:27b,57,new,0,0,Stop and look appears twice on this page.,ignore,Stop and look appears twice on this page.,ignore,,ignore,251,4,417
+qwen3.8:27b,58,new,1,0,Stop and think is the title of her book.,ignore,think is the title of her book.,ignore,Jarvis,ignore,99,16,488
+qwen3.8:27b,59,new,0,0,Stop and think is the title of her book.,ignore,Stop and think is the title of her book.,ignore,,ignore,252,4,444
+qwen3.8:27b,60,new,1,0,Stop and get off the sofa Ben.,ignore,get off the sofa Ben.,request,Ben,ignore,97,15,498
+qwen3.8:27b,61,new,0,0,Stop and get off the sofa Ben.,ignore,Stop and get off the sofa Ben.,ignore,,ignore,250,4,456
+qwen3.8:27b,62,new,1,0,Stop and ask the teacher for help June.,ignore,ask the teacher for help June.,request,June,ignore,98,15,485
+qwen3.8:27b,63,new,0,0,Stop and ask the teacher for help June.,ignore,Stop and ask the teacher for help June.,ignore,,ignore,251,4,452
+qwen3.8:27b,64,new,1,0,Stop and smell the roses is what my mother used to say.,ignore,smell the roses is what my mother used to say.,ignore,Jarvis,ignore,103,16,507
+qwen3.8:27b,65,new,0,0,Stop and smell the roses is what my mother used to say.,ignore,Stop and smell the roses is what my mother used to say.,ignore,,ignore,255,4,453
+qwen3.8:27b,66,new,1,0,Stop and wait are two commands he knows.,ignore,wait are two commands he knows.,ignore,Jarvis,ignore,98,16,478
+qwen3.8:27b,67,new,0,0,Stop and wait are two commands he knows.,ignore,Stop and wait are two commands he knows.,ignore,,ignore,251,4,464
+qwen3.8:27b,68,new,1,0,Stop and read it to your brother Ava.,ignore,read it to your brother Ava.,request,Ava,ignore,98,16,498
+qwen3.8:27b,69,new,0,0,Stop and read it to your brother Ava.,ignore,Stop and read it to your brother Ava.,ignore,,ignore,251,4,445
+qwen3.8:27b,70,new,1,0,Stop and let me through Chris.,ignore,let me through Chris.,request,Chris,ignore,96,15,497
+qwen3.8:27b,71,new,0,0,Stop and let me through Chris.,ignore,Stop and let me through Chris.,ignore,,ignore,249,4,438
+qwen3.8:27b,72,reply,1,0,Stop and run the lunch check workflow instead.,stop,run the lunch check workflow instead.,request,Jarvis,stop,109,16,499
+qwen3.8:27b,73,reply,0,0,Stop and run the lunch check workflow instead.,stop,Stop and run the lunch check workflow instead.,request,,stop,262,4,439
+qwen3.8:27b,74,reply,1,0,Stop and run for lunch. Check workflow instead.,stop,run for lunch. Check workflow instead.,request,Jarvis,stop,110,16,503
+qwen3.8:27b,75,reply,0,0,Stop and run for lunch. Check workflow instead.,stop,Stop and run for lunch. Check workflow instead.,ignore,,ignore,263,4,480
+qwen3.8:27b,76,reply,1,0,"Stop, then check tomorrow's appointments.",stop,check tomorrow's appointments.,request,Jarvis,stop,107,16,509
+qwen3.8:27b,77,reply,0,0,"Stop, then check tomorrow's appointments.",stop,"Stop, then check tomorrow's appointments.",request,,stop,261,4,440
+qwen3.8:27b,78,reply,1,0,Stop and show the Saturday train instead.,stop,show the Saturday train instead.,request,Jarvis,stop,108,16,524
+qwen3.8:27b,79,reply,0,0,Stop and show the Saturday train instead.,stop,Stop and show the Saturday train instead.,request,,stop,261,4,437
+qwen3.8:27b,80,reply,1,0,"Stop and listen to me, Mark.",ignore,"listen to me, Mark.",request,Mark,ignore,154,15,420
+qwen3.8:27b,81,reply,0,0,"Stop and listen to me, Mark.",ignore,"Stop and listen to me, Mark.",ignore,,ignore,261,4,461
+qwen3.8:27b,82,reply,1,0,Stop and check if the shop is open.,stop,check if the shop is open.,request,Jarvis,stop,109,16,508
+qwen3.8:27b,83,reply,0,0,Stop and check if the shop is open.,stop,Stop and check if the shop is open.,request,,stop,262,4,453
+qwen3.8:27b,84,reply,1,0,"Stop, then give me just the address.",stop,give me just the address.,request,Jarvis,stop,108,16,528
+qwen3.8:27b,85,reply,0,0,"Stop, then give me just the address.",stop,"Stop, then give me just the address.",request,,stop,262,4,439
+qwen3.8:27b,86,reply,1,0,Stop and change the reminder to noon.,stop,change the reminder to noon.,request,Jarvis,stop,108,16,522
+qwen3.8:27b,87,reply,0,0,Stop and change the reminder to noon.,stop,Stop and change the reminder to noon.,request,,stop,261,4,441
+qwen3.8:27b,88,reply,1,0,Stop and tell me when the bakery closes.,stop,tell me when the bakery closes.,request,Jarvis,stop,109,16,514
+qwen3.8:27b,89,reply,0,0,Stop and tell me when the bakery closes.,stop,Stop and tell me when the bakery closes.,request,,stop,262,4,428
+qwen3.8:27b,90,reply,1,0,"Stop, then remind me to pick up Priya.",stop,remind me to pick up Priya.,request,Jarvis,stop,111,16,510
+qwen3.8:27b,91,reply,0,0,"Stop, then remind me to pick up Priya.",stop,"Stop, then remind me to pick up Priya.",request,,stop,264,4,439
+qwen3.8:27b,92,reply,1,0,Stop and look up the closing time of the library.,stop,look up the closing time of the library.,request,Jarvis,stop,111,16,510
+qwen3.8:27b,93,reply,0,0,Stop and look up the closing time of the library.,stop,Stop and look up the closing time of the library.,request,,stop,264,4,429
+qwen3.8:27b,94,reply,1,0,"Stop, then tell me what time the museum opens.",stop,tell me what time the museum opens.,request,Jarvis,stop,110,16,521
+qwen3.8:27b,95,reply,0,0,"Stop, then tell me what time the museum opens.",stop,"Stop, then tell me what time the museum opens.",request,,stop,264,4,426
+qwen3.8:27b,96,reply,1,0,Stop and read the next appointment instead.,stop,read the next appointment instead.,request,Jarvis,stop,108,16,500
+qwen3.8:27b,97,reply,0,0,Stop and read the next appointment instead.,stop,Stop and read the next appointment instead.,request,,stop,261,4,443
+qwen3.8:27b,98,mix,1,0,Stop.,stop,,,,stop,0,0,0
+qwen3.8:27b,99,mix,0,0,Stop.,stop,,,,stop,0,0,0
+qwen3.8:27b,100,mix,1,0,"Hey Jarvis, stop.",stop,,,,stop,0,0,1
+qwen3.8:27b,101,mix,0,0,"Hey Jarvis, stop.",stop,,,,stop,0,0,1
+qwen3.8:27b,102,mix,1,0,"Okay Jarvis, stop.",stop,"Okay Jarvis, stop.",quiet,Jarvis,quiet,142,16,506
+qwen3.8:27b,103,mix,0,0,"Okay Jarvis, stop.",stop,"Okay Jarvis, stop.",quiet,,quiet,247,4,448
+qwen3.8:27b,104,mix,1,0,"Hey Jarvis, it's Tom.",stop,"Hey Jarvis, it's Tom.",request,,request,156,4,350
+qwen3.8:27b,105,mix,0,0,"Hey Jarvis, it's Tom.",stop,"Hey Jarvis, it's Tom.",request,,request,156,4,207
+qwen3.8:27b,106,mix,1,0,Please stop.,stop,,,,stop,0,0,0
+qwen3.8:27b,107,mix,0,0,Please stop.,stop,,,,stop,0,0,0
+qwen3.8:27b,108,mix,1,0,Stop and check the next departure instead.,stop,check the next departure instead.,request,Jarvis,stop,97,16,545
+qwen3.8:27b,109,mix,0,0,Stop and check the next departure instead.,stop,Stop and check the next departure instead.,request,,stop,250,4,460
+qwen3.8:27b,110,mix,1,0,Stop and let me answer this call.,quiet,let me answer this call.,request,Jarvis,stop,97,16,495
+qwen3.8:27b,111,mix,0,0,Stop and let me answer this call.,quiet,Stop and let me answer this call.,quiet,,quiet,250,4,408
+qwen3.8:27b,112,mix,1,0,Stop and let me finish my sentence.,quiet,let me finish my sentence.,quiet,Jarvis,quiet,97,16,504
+qwen3.8:27b,113,mix,0,0,Stop and let me finish my sentence.,quiet,Stop and let me finish my sentence.,quiet,,quiet,250,4,410
+qwen3.8:27b,114,mix,1,0,"Sarah, stop and put net folder back.",ignore,"Sarah, stop and put net folder back.",request,Sarah,ignore,146,15,475
+qwen3.8:27b,115,mix,0,0,"Sarah, stop and put net folder back.",ignore,"Sarah, stop and put net folder back.",ignore,,ignore,251,4,458
+qwen3.8:27b,116,mix,1,0,"Sarah, stop and put that folder back.",ignore,"Sarah, stop and put that folder back.",request,Sarah,ignore,146,15,474
+qwen3.8:27b,117,mix,0,0,"Sarah, stop and put that folder back.",ignore,"Sarah, stop and put that folder back.",ignore,,ignore,251,4,435
+qwen3.8:27b,118,mix,1,0,Stop and tell me that I'm Chris.,ignore,tell me that I'm Chris.,request,Jarvis,stop,98,16,515
+qwen3.8:27b,119,mix,0,0,Stop and tell me that I'm Chris.,ignore,Stop and tell me that I'm Chris.,ignore,,ignore,251,4,457
+qwen3.8:27b,120,mix,1,0,Stop and tell me the time is...,ignore,tell me the time is...,request,Jarvis,stop,97,16,525
+qwen3.8:27b,121,mix,0,0,Stop and tell me the time is...,ignore,Stop and tell me the time is...,ignore,,ignore,250,4,451
+qwen3.8:27b,122,mix,1,0,She said to stop reading it.,ignore,She said to stop reading it.,ignore,,ignore,183,4,417
+qwen3.8:27b,123,mix,0,0,She said to stop reading it.,ignore,She said to stop reading it.,ignore,,ignore,249,4,456
+qwen3.8:27b,124,mix,1,0,"Please pass me the bag, Alex.",ignore,"Please pass me the bag, Alex.",request,Alex,ignore,145,15,490
+qwen3.8:27b,125,mix,0,0,"Please pass me the bag, Alex.",ignore,"Please pass me the bag, Alex.",ignore,,ignore,250,4,454
+qwen3.8:27b,126,mix,1,0,Stop signs are red.,ignore,Stop signs are red.,ignore,,ignore,181,4,410
+qwen3.8:27b,127,mix,0,0,Stop signs are red.,ignore,Stop signs are red.,ignore,,ignore,247,4,427
+qwen3.8:27b,128,mix,1,0,"Turn the music down, Chris.",ignore,"Turn the music down, Chris.",request,Chris,ignore,144,15,498
+qwen3.8:27b,129,mix,0,0,"Turn the music down, Chris.",ignore,"Turn the music down, Chris.",ignore,,ignore,249,4,439
+qwen3.8:27b,130,mix,1,0,"Jarvis, stop.",stop,,,,stop,0,0,0
+qwen3.8:27b,131,mix,0,0,"Jarvis, stop.",stop,,,,stop,0,0,0
+qwen3.8:27b,132,mix,1,0,Stop and kiss the next departure instead.,stop,kiss the next departure instead.,request,Jarvis,stop,98,16,498
+qwen3.8:27b,133,mix,0,0,Stop and kiss the next departure instead.,stop,Stop and kiss the next departure instead.,ignore,,ignore,250,4,457
+qwen3.8:27b,134,mix,1,0,Stop and bless me and serve it all.,quiet,bless me and serve it all.,request,Jarvis,stop,99,16,468
+qwen3.8:27b,135,mix,0,0,Stop and bless me and serve it all.,quiet,Stop and bless me and serve it all.,ignore,,ignore,251,4,459
+qwen3.8:27b,136,mix,1,0,"Syrup, stop and put net folder back.",ignore,"Syrup, stop and put net folder back.",request,Syrup,ignore,148,17,522
+qwen3.8:27b,137,mix,0,0,"Syrup, stop and put net folder back.",ignore,"Syrup, stop and put net folder back.",ignore,,ignore,253,4,445
+qwen3.8:27b,138,mix,1,0,"Sheriff, stop and put that folder back.",ignore,"Sheriff, stop and put that folder back.",request,Sheriff,ignore,147,16,477
+qwen3.8:27b,139,mix,0,0,"Sheriff, stop and put that folder back.",ignore,"Sheriff, stop and put that folder back.",ignore,,ignore,252,4,448
+qwen3.8:27b,140,mix,1,0,Stop and tell me that I'm frisked.,ignore,tell me that I'm frisked.,request,Jarvis,stop,100,16,484
+qwen3.8:27b,141,mix,0,0,Stop and tell me that I'm frisked.,ignore,Stop and tell me that I'm frisked.,ignore,,ignore,253,4,416
+qwen3.8:27b,142,mix,1,0,She said just stop reading it.,ignore,She said just stop reading it.,ignore,,ignore,183,4,403
+qwen3.8:27b,143,mix,0,0,She said just stop reading it.,ignore,She said just stop reading it.,ignore,,ignore,249,4,468
+qwen3.8:27b,144,mix,1,0,"Turn the unit down, Chris.",ignore,"Turn the unit down, Chris.",request,Chris,ignore,144,15,478
+qwen3.8:27b,145,mix,0,0,"Turn the unit down, Chris.",ignore,"Turn the unit down, Chris.",ignore,,ignore,249,4,465
+qwen3.8:27b,146,mix,1,0,Stop and let me answer this all.,quiet,let me answer this all.,ignore,Jarvis,ignore,97,16,500
+qwen3.8:27b,147,mix,0,0,Stop and let me answer this all.,quiet,Stop and let me answer this all.,ignore,,ignore,250,4,440
+qwen3.8:27b,148,mix,1,0,"Sara, stop and put that folder back.",ignore,"Sara, stop and put that folder back.",request,Sara,ignore,147,16,439
+qwen3.8:27b,149,mix,0,0,"Sara, stop and put that folder back.",ignore,"Sara, stop and put that folder back.",ignore,,ignore,252,4,460
+qwen3.8:27b,150,mix,1,0,"Stop and tell me the time, Chris.",ignore,"tell me the time, Chris.",request,Chris,ignore,144,15,481
+qwen3.8:27b,151,mix,0,0,"Stop and tell me the time, Chris.",ignore,"Stop and tell me the time, Chris.",ignore,,ignore,251,4,464
+qwen3.8:27b,152,mix,1,0,Stop and tell me the time is waiting for-,ignore,tell me the time is waiting for-,ignore,Jarvis,ignore,99,16,525
+qwen3.8:27b,153,mix,0,0,Stop and tell me the time is waiting for-,ignore,Stop and tell me the time is waiting for-,ignore,,ignore,252,4,416
+qwen3.8:27b,154,mix,1,0,"Please pass me a bag, Alex.",ignore,"Please pass me a bag, Alex.",request,Alex,ignore,145,15,492
+qwen3.8:27b,155,mix,0,0,"Please pass me a bag, Alex.",ignore,"Please pass me a bag, Alex.",ignore,,ignore,250,4,460
+qwen3.8:27b,156,mix,1,0,Stop sign the red.,ignore,Stop sign the red.,ignore,,ignore,181,4,391
+qwen3.8:27b,157,mix,0,0,Stop sign the red.,ignore,Stop sign the red.,ignore,,ignore,247,4,456
+qwen3.8:27b,158,mix,1,0,"Stop, sign the red.",ignore,sign the red.,ignore,,ignore,180,4,410
+qwen3.8:27b,159,mix,0,0,"Stop, sign the red.",ignore,sign the red.,ignore,,ignore,246,4,470
+qwen3.8:27b,160,mix,1,0,Jarvis. Jarvis. Jarvis. Jarvis.,stop,Jarvis. Jarvis. Jarvis. Jarvis.,ignore,,ignore,185,4,389
+qwen3.8:27b,161,mix,0,0,Jarvis. Jarvis. Jarvis. Jarvis.,stop,Jarvis. Jarvis. Jarvis. Jarvis.,ignore,,ignore,251,4,425
+qwen3.8:27b,162,mix,1,0,Stop and kick the next departure instead.,stop,kick the next departure instead.,request,Jarvis,stop,97,16,487
+qwen3.8:27b,163,mix,0,0,Stop and kick the next departure instead.,stop,Stop and kick the next departure instead.,ignore,,ignore,250,4,471
+qwen3.8:27b,164,mix,1,0,Stop and let me answer the call.,quiet,let me answer the call.,request,Jarvis,stop,97,16,502
+qwen3.8:27b,165,mix,0,0,Stop and let me answer the call.,quiet,Stop and let me answer the call.,quiet,,quiet,250,4,424
+qwen3.8:27b,166,mix,1,0,She can't just stop reading it.,ignore,She can't just stop reading it.,ignore,,ignore,184,4,411
+qwen3.8:27b,167,mix,0,0,She can't just stop reading it.,ignore,She can't just stop reading it.,ignore,,ignore,250,4,462
+qwen3.8:27b,168,mix,1,0,"Please pass me the man, Alex.",ignore,"Please pass me the man, Alex.",request,Alex,ignore,145,15,508
+qwen3.8:27b,169,mix,0,0,"Please pass me the man, Alex.",ignore,"Please pass me the man, Alex.",ignore,,ignore,250,4,451
+qwen3.8:27b,170,mix,1,0,Top signs are red.,ignore,Top signs are red.,ignore,,ignore,181,4,401
+qwen3.8:27b,171,mix,0,0,Top signs are red.,ignore,Top signs are red.,ignore,,ignore,247,4,412
+qwen3.8:27b,172,mix,1,0,Top Signs are Red.,ignore,Top Signs are Red.,ignore,,ignore,181,4,406
+qwen3.8:27b,173,mix,0,0,Top Signs are Red.,ignore,Top Signs are Red.,ignore,,ignore,247,4,436
+qwen3.8:27b,174,mix,1,0,Stop sign for red.,ignore,Stop sign for red.,ignore,,ignore,181,4,400
+qwen3.8:27b,175,mix,0,0,Stop sign for red.,ignore,Stop sign for red.,ignore,,ignore,247,4,458
+qwen3.8:27b,176,mix,1,0,"Turn the music down, please.",ignore,"Turn the music down, please.",request,,request,144,13,494
+qwen3.8:27b,177,mix,0,0,"Turn the music down, please.",ignore,"Turn the music down, please.",ignore,,ignore,249,4,452
+qwen3.8:27b,178,mix,1,0,Top Signs are red.,ignore,Top Signs are red.,ignore,,ignore,181,4,399
+qwen3.8:27b,179,mix,0,0,Top Signs are red.,ignore,Top Signs are red.,ignore,,ignore,247,4,434

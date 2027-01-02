@@ -1,0 +1,40 @@
+id,phrase,expected,current,current_label,current_tokens,halt,halt_label,halt_tokens,cancel,cancel_label,cancel_tokens,prohibition,prohibition_label,prohibition_tokens,forbid,forbid_label,forbid_tokens
+0,Stop and let me take this call.,quiet,quiet,quiet,115,stop,halt,110,stop,cancel,110,stop,request,108,stop,request,109
+1,Stop and give me a chance to explain.,quiet,stop,request,116,stop,halt,111,stop,cancel,111,stop,request,109,stop,request,110
+2,Stop and let me talk for a moment.,quiet,quiet,quiet,116,stop,halt,111,quiet,quiet,111,quiet,quiet,109,quiet,quiet,110
+5,Stop and listen while I finish.,quiet,quiet,quiet,114,stop,halt,109,quiet,quiet,109,stop,prohibition,108,quiet,quiet,108
+7,Stop and let me hear the announcement.,quiet,stop,request,115,stop,halt,110,quiet,quiet,110,stop,request,108,stop,request,109
+9,Stop and give me a second to read this.,quiet,quiet,quiet,117,stop,halt,112,quiet,quiet,112,quiet,quiet,110,quiet,quiet,111
+10,Stop and let me get the door.,quiet,quiet,quiet,115,stop,halt,110,stop,cancel,110,stop,request,108,stop,request,109
+11,Stop and hold that thought.,quiet,quiet,quiet,113,stop,halt,108,stop,cancel,108,quiet,quiet,106,quiet,quiet,107
+12,Stop and find a later bus home.,stop,stop,request,115,stop,halt,110,stop,cancel,110,stop,request,108,stop,request,109
+14,Stop and see when Maya gets here.,stop,stop,request,115,stop,halt,110,stop,cancel,110,stop,request,108,stop,request,109
+15,Stop and don't delete anything.,stop,stop,request,114,stop,halt,109,stop,cancel,109,stop,prohibition,108,stop,forbid,109
+17,Stop and send nothing until I confirm.,stop,quiet,quiet,115,stop,halt,110,stop,cancel,110,stop,prohibition,109,stop,forbid,110
+20,Stop and cancel the pending reservation.,stop,stop,request,114,stop,halt,109,stop,cancel,109,stop,request,107,stop,request,108
+23,Stop and remind me to talk to Lee.,stop,stop,request,116,stop,halt,111,stop,request,111,stop,request,110,stop,request,111
+24,Stop and wait for me outside Morgan.,ignore,ignore,request,115,ignore,halt,110,ignore,cancel,110,ignore,request,108,ignore,request,109
+27,Stop and turn left was what the driver heard.,ignore,ignore,ignore,117,stop,request,112,ignore,ignore,109,stop,request,110,stop,request,111
+28,Stop and look appears twice on this page.,ignore,stop,request,116,stop,request,111,stop,cancel,111,stop,request,109,stop,request,110
+33,Stop and wait are two commands he knows.,ignore,quiet,quiet,116,stop,request,111,stop,cancel,111,stop,request,109,stop,request,110
+36,Stop and tell me the fare to the airport instead.,stop,stop,request,118,stop,request,113,stop,cancel,113,stop,request,111,stop,request,112
+39,Stop and do not place that order.,stop,stop,request,115,stop,halt,110,stop,cancel,110,stop,prohibition,109,stop,forbid,110
+41,Stop and see when Daniel arrives.,stop,stop,request,114,stop,halt,109,stop,cancel,109,stop,request,107,ignore,request,107
+47,Stop and don't share the notes.,stop,stop,request,115,stop,halt,110,stop,cancel,110,stop,prohibition,109,stop,forbid,110
+48,Stop and let me finish my sentence.,quiet,quiet,quiet,115,stop,halt,110,stop,cancel,110,stop,prohibition,109,stop,forbid,110
+52,Stop and let me answer this call.,quiet,quiet,quiet,115,stop,halt,110,stop,cancel,110,stop,request,108,stop,request,109
+54,Stop and pause your explanation.,quiet,quiet,quiet,113,stop,halt,108,stop,cancel,108,stop,prohibition,107,quiet,quiet,107
+57,Stop and give your brother a turn Mia.,ignore,ignore,request,116,ignore,halt,111,ignore,cancel,111,ignore,request,109,ignore,request,110
+58,Stop and tell me the time Chris.,ignore,ignore,request,114,ignore,request,109,ignore,cancel,109,ignore,request,107,ignore,request,108
+60,Stop and sit down is what she told her class.,ignore,ignore,ignore,115,stop,request,113,ignore,ignore,110,ignore,ignore,108,stop,request,112
+68,Stop and let me hear what the nurse is saying.,quiet,stop,request,118,stop,halt,113,quiet,quiet,113,stop,request,111,stop,request,112
+75,Stop and let me speak to my daughter.,quiet,quiet,quiet,116,stop,halt,111,stop,cancel,111,stop,request,109,stop,request,110
+76,Stop and listen to what I have to say.,quiet,quiet,quiet,117,stop,halt,112,quiet,quiet,112,stop,request,110,stop,request,111
+79,Stop and cancel that upload.,stop,stop,request,113,stop,halt,108,stop,cancel,108,stop,prohibition,107,stop,forbid,108
+80,Stop and don't send the invitation.,stop,stop,request,115,stop,halt,110,stop,cancel,110,stop,prohibition,109,stop,forbid,110
+89,Stop and wait for the green light was the instruction.,ignore,stop,request,118,stop,halt,113,stop,cancel,113,stop,prohibition,112,stop,request,112
+95,Stop and turn around shouted the coach.,ignore,ignore,ignore,112,stop,halt,110,ignore,ignore,107,stop,request,108,stop,request,109
+98,Stop and run the lunch check workflow instead.,stop,stop,request,127,stop,request,122,stop,cancel,122,stop,request,120,stop,request,121
+99,Stop and run for lunch. Check workflow instead.,stop,stop,request,128,stop,halt,123,stop,cancel,123,stop,request,121,stop,request,122
+100,"Stop, then check tomorrow's appointments.",stop,stop,request,126,stop,halt,121,stop,cancel,121,stop,request,118,stop,request,119
+102,"Stop and listen to me, Mark.",ignore,ignore,request,169,ignore,request,169,ignore,request,169,ignore,request,169,ignore,request,169

@@ -1,0 +1,25 @@
+id,phrase,first,score,first_ms,second,score2,agreed,ms
+17,Stop and send nothing until I confirm.,Stop and send a thing until I confirm.,-0.3447,823,Stop and send nothing until I confirm.,-0.3403,0,302
+17,"Hey Jarvis, Stop and send nothing until I confirm.","Hey Jarvis, stop and send a thing until I confirm.",-0.3623,291,"Hey Jarvis, stop and send nothing until I confirm.",-0.3221,0,319
+15,Stop and don't delete anything.,Stop and don't delete anything.,-0.273,251,Stop and don't delete anything.,-0.3506,1,273
+15,"Hey Jarvis, Stop and don't delete anything.","Hey Jarvis, stop and don't delete anything.",-0.2857,285,"Hey Jarvis, stop and don't delete anything.",-0.2782,1,298
+39,Stop and do not place that order.,Stop and do not place net order.,-0.2558,255,Stop and do not place that order.,-0.3473,0,283
+39,"Hey Jarvis, Stop and do not place that order.","Hey Jarvis, stop and do not place that order.",-0.3135,282,"Hey Jarvis, stop and do not place net order.",-0.3054,0,320
+47,Stop and don't share the notes.,Stop and don't share the notes.,-0.3067,260,Stop and don't share the notes.,-0.3119,1,277
+47,"Hey Jarvis, Stop and don't share the notes.","Hey Jarvis, stop and don't share the notes.",-0.3265,268,"Hey Jarvis, stop and don't share the notes!",-0.2779,1,322
+80,Stop and don't send the invitation.,Stop and don't send the invitation.,-0.3617,273,Stop and don't send the invitation.,-0.3467,1,287
+80,"Hey Jarvis, Stop and don't send the invitation.","Hey Jarvis, stop and don't send the invitation.",-0.393,284,"Hey Jarvis, stop and don't send the invitation.",-0.2571,1,295
+98,Stop and run the lunch check workflow instead.,Stop and run the lunch check workflow instead.,-0.3499,265,Stop and run the lunch check workflow instead.,-0.3947,1,279
+98,"Hey Jarvis, Stop and run the lunch check workflow instead.","Hey Jarvis, stop and run the lunch check workflow instead.",-0.2854,307,"Hey Jarvis, stop and run the lunch check workflow instead.",-0.2636,1,316
+19,Please stop and check my calendar instead.,Please stop and check my calendar instead.,-0.2976,290,Please stop and check my calendar instead.,-0.3653,1,295
+19,"Hey Jarvis, Please stop and check my calendar instead.","Hey Jarvis, please stop and check my calendar instead.",-0.2862,292,"Hey Jarvis, please stop and check my calendar instead.",-0.2655,1,296
+12,Stop and find a later bus home.,Stop and find a later bus home.,-0.4269,256,Stop and find a later bus home.,-0.3904,1,297
+12,"Hey Jarvis, Stop and find a later bus home.","Hey Jarvis, stop and find a later bus home.",-0.3762,280,"Hey Jarvis, stop and find a later bus home.",-0.3512,1,322
+23,Stop and remind me to talk to Lee.,Stop and remind me to talk to Lee.,-0.2633,313,Stop and remind me to talk to Lee.,-0.4125,1,294
+23,"Hey Jarvis, Stop and remind me to talk to Lee.","Hey Jarvis, stop and remind me to talk to Lee.",-0.256,296,"Hey Jarvis, stop and remind me to talk to Lee.",-0.2412,1,317
+40,Stop and tell me how much we spent on repairs.,Stop and tell me how much we spent on repairs.,-0.2094,272,Stop and tell me how much we spent on repairs.,-0.3166,1,359
+40,"Hey Jarvis, Stop and tell me how much we spent on repairs.","Hey Jarvis, stop and tell me how much we spent on repairs.",-0.213,308,"Hey Jarvis, stop and tell me how much we spent on repairs",-0.2118,1,322
+85,Stop and check what I owe Nina.,Stop and check what I need.,-0.3489,271,Stop and check what I owe Nina.,-0.426,0,309
+85,"Hey Jarvis, Stop and check what I owe Nina.","Hey Jarvis, stop and check what I need.",-0.4011,281,"Hey Jarvis, stop and check what I own leader!",-0.4303,0,307
+108,Stop and look up the closing time of the library.,Stop and look up the closing time of the library.,-0.2182,310,Stop and look up the closing time of the library.,-0.3126,1,364
+108,"Hey Jarvis, Stop and look up the closing time of the library.","Hey Jarvis, stop and look up the closing time of the library.",-0.2577,316,"Hey Jarvis, stop and look up the closing time of the library.",-0.2592,1,305

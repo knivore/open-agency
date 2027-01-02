@@ -1056,12 +1056,17 @@ up to the first 24 seconds of output at 8–48 kHz, for at most eight replies pe
 After the last retained chunk it expires within the buffered duration plus ten seconds
 (up to eight seconds of speech and two seconds for endpoint detection and delivery).
 The reference contains no microphone samples and has no retrieval endpoint or disk storage.
-During interruption screening only clips of up to two seconds use echo subtraction.
-Longer clips through eight seconds can use the same reference on a single, low-confidence
-dictation retry after the request has been accepted. A strong acoustic match lets the
-recognizer retry with less echo at 90% speed. The retry cannot turn an ignored clip into
-a request. An unsupported format, a different worker, an expired reference or an uncertain match
-use the existing recognition path. Clients need no protocol change.
+Screening can subtract matching playback from a copy of a live PCM clip up to eight
+seconds long. Above two seconds the check requires nearly identical waveforms at
+a stable level across at least half the clip. Only the outgoing reference is
+resampled to the capture rate. The first pass preserves microphone timing and
+the original recording stays available for replay. If the reference has expired,
+the format is unsupported, the worker lacks the reference or a match is uncertain,
+screening uses the unfiltered input.
+
+A single low-confidence dictation retry can still use a matched copy at 90% speed
+for an accepted request over two seconds through eight seconds. This retry cannot
+turn an ignored clip into a request. Clients need no protocol change.
 
 For complete overlaps over two seconds through eight seconds, desktop preview
 uses the same beam search as a paired commit. If an utterance starts with the
@@ -1070,6 +1075,14 @@ recognizer can check the original audio. The request must closely agree between
 the two recognizers. An address recovered this way requires a local model decision
 and cannot trigger the offline fallback. The original recording ID remains valid
 for retries. Neither preview nor an ignored commit returns an ambient transcript.
+
+For a Stop with a follow-up during an active turn, desktop preview can
+return a `recording_id` whether the first listen or a second check
+identified the wake phrase. Reuse that ID on the matching microphone
+upload with the original `stop_target`. A different target returns 409.
+The short-lived entry binds the original WAV digest and conversation.
+It does not approve a command or cancel a turn during preview. An
+uncertain follow-up still needs verification after cancellation.
 
 When the socket advertises `supports_wake_hint: true` in `ready`, include `wake_detected: true`
 on an overlapping commit if the device opened that clip from a local wake trigger. Omit the

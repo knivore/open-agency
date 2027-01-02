@@ -1,0 +1,25 @@
+model,backend,case,request,command,stdout,draft,target,answer,status,arithmetic,equality,tokens,mutated,before,after
+gemma4:26b,Agency-BE,supply,How many packages remain after both pickups? Give only the count.,cat counts.txt,"start 71
+pickup 18
+pickup 12",48,41,41,corrected,true,1,151,8643,checked,check_inconclusive
+gemma4:26b,Agency-BE,waste,"After subtracting rejects, how many usable pieces did both shifts make? Just the number.",Get-Content -LiteralPath counts.txt,"shift A: 45 made, 8 rejected
+shift B: 53 made, 7 rejected",75,83,83,corrected,true,1,177,8643,checked,check_inconclusive
+gemma4:26b,Agency-BE,two,"I had 118 tickets and used 7, 10 and 7. How many remain? Give just the number.",,,94,94,94,checked,true,1,148,8643,checked,check_inconclusive
+gemma4:26b,Agency-BE,shelves,How many books remain after both returns to the depot? Return just a number.,cat books.txt,"Stock 162
+returned 27
+returned 19",124,116,116,corrected,true,1,157,8643,checked,check_inconclusive
+gemma4:26b,Agency-BE,seats,There are 9 rows of 14 seats and 23 seats are reserved. How many are free? Return just a number.,,,113,103,103,corrected,true,1,159,8643,checked,check_inconclusive
+gemma4:26b,Agency-BE,delivery,How many arrived intact? Reply with the number alone.,Get-Content -LiteralPath parcels.txt,"First delivery: 87 received, 13 damaged
+Second delivery: 42 received, 9 damaged",107,107,107,checked,true,1,162,8643,checked,check_inconclusive
+qwen3.8:27b,Open-Agency,supply,How many packages remain after both pickups? Give only the count.,cat counts.txt,"start 71
+pickup 18
+pickup 12",48,41,41,corrected,true,1,145,8643,checked,check_inconclusive
+qwen3.8:27b,Open-Agency,waste,"After subtracting rejects, how many usable pieces did both shifts make? Just the number.",Get-Content -LiteralPath counts.txt,"shift A: 45 made, 8 rejected
+shift B: 53 made, 7 rejected",75,83,83,corrected,none,0,189,,,
+qwen3.8:27b,Open-Agency,two,"I had 118 tickets and used 7, 10 and 7. How many remain? Give just the number.",,,94,94,94,checked,true,1,146,8643,checked,check_inconclusive
+qwen3.8:27b,Open-Agency,shelves,How many books remain after both returns to the depot? Return just a number.,cat books.txt,"Stock 162
+returned 27
+returned 19",124,116,116,corrected,true,1,153,8643,checked,check_inconclusive
+qwen3.8:27b,Open-Agency,seats,There are 9 rows of 14 seats and 23 seats are reserved. How many are free? Return just a number.,,,113,103,103,corrected,true,1,156,8643,checked,check_inconclusive
+qwen3.8:27b,Open-Agency,delivery,How many arrived intact? Reply with the number alone.,Get-Content -LiteralPath parcels.txt,"First delivery: 87 received, 13 damaged
+Second delivery: 42 received, 9 damaged",107,107,107,checked,none,0,184,,,

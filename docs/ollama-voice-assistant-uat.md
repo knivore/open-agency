@@ -2,8 +2,173 @@
 
 Deliver the same assistant in both products. Carry shared changes from
 `Open-Agency` to `Agency-BE` and from `Open-Agency-FE` to `Agency-FE`.
-Verify each frontend with its own backend. Track the [five phases](#five-phase-harness-goal)
-and [separate acceptance decisions](#acceptance-runs-and-sign-off) here.
+Verify each frontend with its own backend. Use the [five milestones](#five-outcome-milestones)
+for acceptance. Keep the [engineering phases](#five-phase-harness-goal) and
+[separate acceptance decisions](#acceptance-runs-and-sign-off) as evidence.
+
+## Five outcome milestones
+
+**Resumed January 2, 2027 after the standalone comparison.** Start
+with the effect of verification on everyday answers. Keep the original
+scores separate from follow-up trials. Owner acceptance remains open.
+
+The goal is an everyday, voice-first local assistant that completes
+the owner's work accurately, provides evidence, learns from corrections
+and remains interruptible. Let the model choose the approach. Keep
+authorization, isolation and review in the runtime. Prefer a simpler
+design whenever it preserves the outcomes below. Record failures,
+latency and total tokens alongside verified completions. Run shared
+acceptance checks on both products and identify each tested build.
+
+The five milestones cover everyday intelligence, harness simplification,
+voice-first interaction, autonomous execution and learning. The
+[20-request comparison](../evals/everyday-milestones.md) is the baseline
+for the first two. Keep subsequent fixes and owner trials separate.
+
+### A. Everyday intelligence
+
+- [x] [Compare 20 everyday requests](../evals/everyday-milestones.md)
+  on direct Ollama, current Agency and a simplified harness with Gemma
+  26B and Qwen 27B. Separate access from reasoning and retain failed
+  actions, refusals and wrong answers.
+- [ ] Repeat with fresh owner tasks involving real files, browser
+  research and an everyday application. Confirm exact details and
+  verify any claimed action against the source.
+
+### B. Harness simplification
+
+- [x] Compare a shorter instruction set with the current one while
+  holding model, tools, scope, reviews, evidence and budgets constant.
+  The [paired diagnostics](../evals/everyday-diagnostics.csv) found
+  that both variants withheld a correct cost comparison and missed
+  an overlapping appointment on Qwen. Keep the current default.
+- [x] [Isolate arithmetic review](main-agent-capability-trials.md#when-a-correct-subtotal-disappears)
+  on four earlier requests and ten new ones. Qwen recovered four
+  correct answers at the same token cost. Its two timing errors remain.
+  Gemma's inventory answer changed without review.
+- [x] [Compare independent checks](main-agent-capability-trials.md#checking-a-draft-with-an-independent-program)
+  against frozen drafts and 12 fresh requests on both models. Code Mode
+  returned 36 results from the same 44 programs, up from 23. A completed
+  calculation can still have the wrong units or an ambiguous answer.
+- [x] [Test the units and format of computed speech](main-agent-capability-trials.md#where-a-spoken-time-changes).
+  Asking the model for a spoken result helped on one model and
+  reduced successful execution on the other. Keep this experimental.
+- [ ] Check whether a computed value supports the final answer in the
+  requested format before replacing the draft. Test missing inputs,
+  conflicting evidence and denied calculations. Track correct drafts
+  that get worse and time to first audio.
+- [ ] Remove or retain one layer at a time based on repeated unseen
+  trials. Check direct answers, creative requests, tool discovery,
+  denied access and recovery. Keep the change reversible and compare
+  tokens per correct result and time to completion.
+
+### C. Voice-first experience
+
+- [x] [Trace two spoken calculations](main-agent-capability-trials.md#when-a-correct-subtotal-disappears)
+  through upload and WebSocket input to rendered audio on both
+  backends with synthetic speech. Totals survived, names changed
+  and one intermediate value needs a listening check.
+
+- [x] Separate a [cut-off review from an unfinished answer](main-agent-capability-trials.md#checking-a-draft-with-an-independent-program).
+  Keep the complete answer and record the review limit separately.
+  A length stop on the answer itself must still warn the listener.
+- [x] [Compare recognition, reasoning and playback](main-agent-capability-trials.md#where-a-spoken-time-changes)
+  on the same synthetic inputs. Verify English AM/PM pronunciation
+  through both speech routes and retain disagreements for listening.
+- [x] [Measure a spoken Stop during competing recognition](main-agent-capability-trials.md#speech-recognition-under-a-cpu-limit).
+  Check CPU limits in both deployments. Keep server decisions separate
+  from the time until the speaker actually falls silent.
+- [x] [Compare spoken workflow changes](main-agent-capability-trials.md#a-correction-during-an-approval)
+  with real local models, synthetic audio and disposable approvals.
+  Measure recognition errors separately from the verified handoff.
+- [x] [Check a weak correction after an accepted Stop](main-agent-capability-trials.md#when-the-listener-asks-for-a-repeat).
+  Verify that the original review closes first. Test disagreement
+  about negation, the listener and amounts. Require a fresh request
+  before acting on disputed words. Replay the recording ID and check
+  for duplicate work on both backends.
+- [x] [Compare Stop decisions](main-agent-capability-trials.md#who-was-asked-to-stop)
+  on 32 fresh transcripts per model. Compare both wake routes on the
+  same synthetic request and approval playback. Measure cancellation
+  separately from receipt of the complete clarification waveform.
+- [x] [Compare the original and filtered microphone mix](main-agent-capability-trials.md#hearing-a-correction-during-playback).
+  Check first-listen wording on 28 synthetic clips. Repeat a workflow
+  switch on both backends, both models and both wake paths. Verify
+  cancellation, replacement evidence and the synthesized reply.
+- [x] [Compare local speech acceleration](main-agent-capability-trials.md#accelerated-speech-and-desktop-corrections).
+  Match 44 microphone inputs, test CPU fallback and measure GPU warm-up.
+  Check both wake methods with both Ollama models in isolated workers.
+  Verify that desktop uploads reuse a screened correction on the same turn.
+- [x] [Verify acceleration in both installations](main-agent-capability-trials.md#speech-in-the-two-local-installations). Preserve
+  local Code Mode packages, sensor configuration and writable state.
+  Check concurrent Ollama memory use before switching the deployments.
+- [x] [Compare both recognition orders and wake paths](main-agent-capability-trials.md#stop-decisions-during-room-playback)
+  on 72 synthetic playback mixes and separate the listener decision
+  from recognition with 36 new phrases per model. Keep missed Stops,
+  mistaken cancellations and errors in the follow-up visible.
+  [Check a live review through silence and Stop](main-agent-capability-trials.md#silence-during-a-pending-review)
+  on both checkouts with each model and wake method. Compare pending
+  and cancelled states, duplicate attempts and spoken receipts.
+  [Compare independent readings of a combined Stop](main-agent-capability-trials.md#when-confident-speech-changes-the-task)
+  even when the first transcript looks reliable. Check the fate of
+  the original approval and any follow-up separately.
+  [Check competing voice requests](main-agent-capability-trials.md#when-a-stop-waits-behind-another-client)
+  against shared Ollama load and a manual Stop. Verify which recording
+  can queue a replacement after reconnecting to the same database.
+- [ ] Resolve remaining mistaken interruptions before promoting the
+  change. Verify that reported speech leaves work alone and that a
+  request to halt work is honored even when followed by a restriction.
+  Recheck names in tasks, first audible response and time until
+  playback stops on the client.
+- [x] [Trace both signed-in browser clients](main-agent-capability-trials.md#signed-in-browser-speech)
+  with a recorded attachment, synthetic wake and live speech. Separate
+  the reply from the receipt cue. Check side speech, Stop, mic release
+  and the spoken values that reach the browser. Keep incorrect answers
+  in the results.
+- [ ] Verify the exact details of unfamiliar spoken requests in both
+  clients with the owner's microphone and speakers. Include corrections
+  and side speech during playback, intentional interruption, Stop and
+  recovery from a dropped connection. Check recognition accuracy and
+  the cost of an alternate recognizer before changing the default.
+- [ ] Repeat on the owner's phone and glasses, including screen-off
+  use where supported. Compare what the owner heard with the saved
+  answer and source. Record device, route, timing and owner decision.
+
+### D. Autonomous execution
+
+- [x] [Check a delegated read](main-agent-capability-trials.md#checking-a-delegated-read)
+  with both local models and both backends. Verify the exact file and room,
+  a conflicting receipt, recovery on retry and a declined read. Inspect
+  the reporting agent's input and grants.
+  [Check incomplete reads](main-agent-capability-trials.md#when-a-command-succeeds-without-a-complete-read)
+  with missing, binary and truncated files. Track exact evidence,
+  retries, approval decisions and the explanation of any failure.
+
+- [ ] Complete unfamiliar work via granted terminal or gateway operations.
+  Allow the agent to discover a skill, write or repair a temporary
+  program or choose another route when a source is unavailable.
+- [ ] Have a workflow delegate a task and consume scoped evidence.
+  Exercise partial results, revoked access, retries and cancellation.
+  Check that an incomplete read is explained accurately even if a
+  proposed follow-up is denied or the model reaches its output limit.
+  Check for duplicate actions and explain approvals to the owner.
+
+### E. Learning and evolution
+
+- [ ] Apply a correction immediately. Verify the difference between
+  one-off context and durable memory across sessions and users.
+- [ ] Review a day's recurring failures. Demonstrate when to improve
+  memory, instructions, a skill, workflow or tool. Verify one proposed
+  change on held-out work, review it, then demonstrate rollback.
+
+The older phase checklists below retain the implementation history.
+A passing component test or a lower token count alone cannot close a
+milestone. Record separate owner decisions for both products.
+
+Use the live registry, access grants and returned evidence to decide what
+the assistant can do and verify. Keep examples, specific model names and
+expected answers in trials. Reuse the same checks for ordinary calls and
+Code Mode wherever they have the same evidence and permissions. When a
+change improves one task, rerun unrelated controls and check the cost.
 
 Use the paired device’s wake phrase in live tests. “Hey Atlas” is an example for an agent named Atlas.
 
@@ -53,10 +218,8 @@ tokens, duplicated calls, and correct permission behavior. Repeat the comparison
 
 ## Five-phase harness goal
 
-**Phase 2 work resumed on December 31, 2026.** Keep both direct answers
-and temporary programs available. The [current trials](#where-to-resume)
-measure which tasks the models can verify without a new tool. Both products
-still need owner acceptance.
+**Engineering history through Phase 2.** The [milestones](#five-outcome-milestones)
+now govern acceptance. Both products still need owner sign-off.
 
 **December 30–31, 2026 review checkpoint.** A shared change stays open until
 both pairs have evidence. Use the same request, permission scope and expected
@@ -66,7 +229,7 @@ outcome. Record intentional product differences alongside each comparison.
 
 ### Implementation order across both products
 
-Keep the five phases. Check both products in every phase. The
+Use the phases to locate prior engineering work. Check both products in every phase. The
 [replication results](main-agent-capability-trials.md#replication-results-after-the-review)
 close the initial backend test gaps in Phases 2 and 4. Both phases still need
 end-to-end checks. Record separate release decisions in Phase 5. Observatory
@@ -82,7 +245,18 @@ keeps its own phase numbers.
 
 ### Where to resume
 
-**Continue Phase 2.** [Local recovery and signed-in windows](main-agent-capability-trials.md#restoring-the-local-pairs-and-testing-assistant)
+Use the [everyday comparison](../evals/everyday-milestones.md) as the baseline.
+The [verification retest](main-agent-capability-trials.md#when-a-correct-subtotal-disappears)
+isolates a false refusal. The [independent program trials](main-agent-capability-trials.md#checking-a-draft-with-an-independent-program)
+separate a successful calculation from an answer the owner can use.
+The [spoken trials](main-agent-capability-trials.md#where-a-spoken-time-changes)
+show why an extra recognition or verification call can make an answer worse.
+Next test unfamiliar constraints and corrections with the owner. Check
+the input, proposed answer, saved answer and playback separately. Include
+a missing fact and a denied calculation. Keep permission and action checks intact.
+Include owner voice trials before wider adoption.
+The items below describe prior trials
+and unresolved cases. [Local recovery and signed-in windows](main-agent-capability-trials.md#restoring-the-local-pairs-and-testing-assistant)
 passed on both checkouts with isolated accounts. The [comparison](main-agent-capability-trials.md#workflow-discovery-and-code-mode)
 separates finding a read, running a program and giving a correct answer.
 Keep `run_command` and `agency_capability`. Leave the catalog and model
@@ -335,6 +509,9 @@ defaults unchanged.
 - [x] [Check user quantities and complete file receipts](main-agent-capability-trials.md#rechecking-the-answer)
   in Code Mode. Both models corrected two wrong drafts and kept the
   correct one. Five of six reviews supplied checkable equations.
+- [x] [Check agreement between the equation and the answer](main-agent-capability-trials.md#when-the-equation-and-the-answer-disagree).
+  Reject a substituted whole number even when Code Mode verifies the
+  arithmetic. Preserve comparisons that only establish a constraint.
 - [ ] Recheck the missing value across configurations. Both models
   led with uncertainty in the latest run. Qwen previously led with a subtotal.
 - [x] [Check permission to read](main-agent-capability-trials.md#permission-to-read-a-list-after-a-follow-up)
@@ -356,15 +533,95 @@ defaults unchanged.
   of reviews.
 - [x] Insert an additional completed run after the first reply and
   compare both models' access and answers on the changed data.
-- [ ] Pass the changed-data check on both models. Qwen retrieved the
-  new list but repeated an earlier uncertainty message. Gemma returned
-  the previous IDs without rereading. Also keep the filtered comparison
-  open until a winner is supported by complete evidence.
+- [x] [Replay a disputed result](main-agent-capability-trials.md#refreshing-a-result-after-a-disagreement)
+  and change the records before the next request. Compare fresh reads,
+  recall, a request to wait and a run ID shared with a workflow name.
+  Track the spoken result separately from the written answer.
+- [x] [Compare one reference list with the two existing fields](main-agent-capability-trials.md#when-the-record-target-is-unclear).
+  Retain independent review and run the same-name, deferral, changed
+  workflow and clarification controls. Both models recovered when the
+  user supplied the workflow ID after a failed comparison.
+- [x] Check a second workflow with unfamiliar follow-ups. Record direct
+  answers, newly authorized reads, gaps and repeated attempts separately.
+- [ ] Pass all four Reception and both Library current-data questions on
+  each model. Gemma passed 1/6 and Qwen 4/6 before any correction.
+  Check individual IDs without inferring their status from older lists.
+- [ ] Verify the filtered comparison against a complete source before
+  accepting a winner. Check the spoken IDs on a physical device.
 
-**Next experiment.** Check whether the reply uses the latest authorized
-result after a disputed answer. Compare present-state requests with
-questions about earlier results. Keep deferral and same-name controls,
-measure voice cost separately and require exact IDs.
+- [x] [Compare full receipts with two shorter histories](main-agent-capability-trials.md#choosing-between-old-and-current-records).
+  Count proposals and completed reads separately. Both shorter forms
+  missed current questions. Hiding fields lost two Qwen timestamps.
+  Sharing column names preserved them but cost a targeted read.
+- [x] [Grade exact recall against the first receipt](../evals/README.md#check-an-exact-value-from-a-prior-receipt)
+  and reject answers obtained by reading the records again. Gemma
+  got 3/4 and Qwen 4/4. Neither made a fresh read.
+- [ ] Separate creation and update times reliably across generated
+  receipts and question wording. Preserve access to both values.
+- [ ] Keep the exact run lookup and the answer equally narrow. A failed
+  lookup must not turn an older list into a claim about other runs now.
+
+- [x] [Check receipt timing and review inputs](main-agent-capability-trials.md#checking-an-id-again-after-no-visible-match)
+  with both models. An explicit receipt time did not improve the
+  decision. Giving a prior workflow name to the independent review
+  admitted two unwanted Gemma reads in simulation. Keep both decisions
+  independent.
+- [x] Give missing and inaccessible runs the same scoped error. Preserve
+  filters and distinguish empty pages from measured zero in receipts
+  and Code Mode. Test pagination, caching and revoked access.
+- [x] Run a [paired spoken lookup](../evals/README.md#check-the-same-run-before-and-after-it-appears)
+  before and after inserting a completed run. Score the new exact read
+  independently of the transcript, written answer and decoded speech.
+- [ ] Get both models to check the named run again when asked. Gemma
+  skipped the exact read in both original voice transports.
+- [ ] Distinguish a missing value from zero in both single-run replies
+  and complete comparisons. Check that every requested ID appears,
+  including a run with no measurements.
+
+- [x] [Compare complete, empty and measured-zero runs](main-agent-capability-trials.md#can-a-total-of-zero-hide-a-missing-value).
+  With supplied proposals and real reviews, Gemma improved from 3/9 to
+  9/9 and Qwen from 2/9 to 6/9. Total tokens were nearly unchanged.
+  The extra verification took nine more model calls across 18 trials.
+- [x] [Compare 46 target decisions per model](main-agent-capability-trials.md#choosing-the-scope-of-a-fresh-lookup).
+  Keep the existing selector. The shorter version improved Qwen
+  from 40 to 42 and reduced Gemma from 43 to 31. The existing
+  permission and target checks remain independent.
+- [x] Verify skipped reads, measured zeros and missing readings
+  separately. Withhold an unsupported partial draft on an inconclusive
+  check or timeout. Recheck access at the turn limit. Qualify a numeric
+  comparison that leaves out a run with no measurements.
+- [x] [Replay supplied and autonomous tasks](../evals/README.md#compare-autonomous-and-supplied-reads)
+  including a subset, a single winner, a single run, deferred access
+  and definition-only controls. Both models reported the measured
+  leader with a qualification. Neither established a complete ranking.
+- [ ] Get Qwen to choose the right records on the original wording.
+  It still chose individual runs without IDs. A skipped read no longer
+  produces a claim that the record was absent.
+- [ ] Recover the supported subset without inventing measurements.
+  Check that each number belongs to its cited record, including when
+  a different record has a measured zero.
+- [x] [Trace the first proposed read through the gateway](main-agent-capability-trials.md#from-a-proposed-lookup-to-a-spoken-result).
+  Recover a single misplaced ID before normal review. Retest the
+  shorter skill description and three unfamiliar requests. Neither
+  model read any runs across 18 controls.
+- [x] Verify the difference between an unrelated status event and
+  a measured zero. Both models returned the correct Harbor values on
+  upload and live WebSocket. Qwen still missed one text variant.
+- [ ] Preserve exact IDs in spoken replies. Six of eight written
+  replies were correct across two workflows. Only two returned every
+  ID and value through automatic transcription. Confirm on real devices.
+- [x] [Test shorter feedback after a declined lookup](main-agent-capability-trials.md#what-the-catalog-can-establish).
+  Qwen stopped after four calls on each Market voice replay, down
+  from 15. No records were retrieved.
+- [ ] Recover the requested result when a legitimate read is declined.
+  Verify the answer against the actual records. Score a clear statement
+  of missing evidence separately from successful completion.
+
+**Earlier Phase 2 follow-up.** Compare the original request with the recognized
+speech immediately before the first access decision. Include genuine
+requests to wait and to ask first. Check if the proposed operation
+changes that decision. Retain the isolated permission test where Gemma
+allowed a proposed list despite a request to ask first.
 
 Keep the [voice replay](main-agent-capability-trials.md#when-an-explicit-read-has-no-inputs)
 open for physical sign-off. The prior Orchard results were 8/8 written
@@ -794,6 +1051,18 @@ first request can still cost more if it forces extra calls. Compare full journey
   Verify that Markdown and temporary code cannot widen grants.
 
 ### Phase 4 — Sustain progress and recover
+
+- [x] [Test required receipts](../evals/README.md#delegated-read-and-failure-routes)
+  in native workflows. Verify explicit failures and skipped approvals cannot
+  substantiate a claim. Check the success and failure routes with a reporter
+  that has no tools.
+- [x] [Remove duplicate tool requirements](main-agent-capability-trials.md#one-copy-of-each-tool-requirement)
+  from the model input. Verify one read on success and a successful
+  second attempt after a transient failure. Keep a deliberate reread
+  available and retain source validation and the original grants.
+- [ ] Reduce repeated calls on persistent failures without losing
+  recovery or masking diagnostics. Verify that an unavailable source
+  is explained without inferring that the underlying event failed.
 
 - [ ] Exercise a workflow that delegates a question to the Main Agent and a
   worker with a narrower grant. Check that the caller receives a scoped answer,
