@@ -57,8 +57,9 @@ from app.runtime.native.errors import (
 from app.runtime.native.events import ExecutionEventEmitter
 from app.runtime.native.state import NativeExecutionState, record_graph_context_working_set_entry
 from app.runtime.native.tool_evidence import (
-    missing_required_tool_ids, required_tool_ids, required_tool_result_error,
-    terminal_read_evidence_rule, terminal_read_for_model, tool_evidence_error, tool_evidence_rule,
+    missing_required_tool_ids, required_tool_failure, required_tool_ids, required_tool_result_error,
+    required_tool_statuses, terminal_read_evidence_rule, terminal_read_for_model, terminal_read_gap,
+    tool_evidence_error, tool_evidence_rule,
 )
 from app.runtime.native.tool_executor import ToolExecutor
 from app.services.conversation_turn_control import SCHEDULED_INFERENCE, voice_response_inference
@@ -192,10 +193,14 @@ def _task_runtime_context(
         if key in _RUNTIME_WORKFLOW_METADATA_KEYS
     }
     dependency_outputs = state.dependency_outputs(workflow, task) if task.depends_on_task_ids else {}
-    # The receipt mapping already appears in the tool requirement instruction.
-    task_metadata = {key: value for key, value in task.metadata.items() if key != "required_tool_evidence"}
-    if not task_metadata and not workflow_metadata and not dependency_outputs:
+    if not task.metadata and not workflow_metadata and not dependency_outputs:
         return {}
+    # Render the tool contract once so that completing it also retires the
+    # instruction. Preserve the task identity and unrelated workflow inputs.
+    task_metadata = {key: value for key, value in task.metadata.items() if key not in {
+        "required_tool_ids", "required_tool_success_statuses", "required_tool_evidence",
+        "required_terminal_read_evidence",
+    }}
     return {
         "workflow_id": workflow.id,
         "execution_id": execution.id,
@@ -257,7 +262,14 @@ def _tool_requirement_prompt(task: TaskDefinition, *, satisfied: bool = False) -
         return ""
     if satisfied and terminal_read:
         return evidence.instruction() if evidence else "Required tool calls completed."
-    prompt = "" if satisfied else f"Required tool calls before the final answer: {', '.join(required_tools)}. "
+    prompt = ""
+    if not satisfied:
+        calls = []
+        for tool_id in required_tools:
+            statuses = required_tool_statuses(task, tool_id)
+            label = f" (status: {', '.join(map(str, statuses))})" if statuses else ""
+            calls.append(tool_id + label)
+        prompt = f"Required tool calls before the final answer: {', '.join(calls)}. "
     prompt += (evidence.instruction() if evidence else
                "Use actual tool results as evidence and carry any requested artifact reference from the tool result.")
     if terminal_read:
@@ -276,11 +288,10 @@ def _retire_tool_reminder(task: TaskDefinition, state: NativeExecutionState,
     if not verified_read:
         # An attempt alone proves nothing. A source-bound file read needs the
         # requested file, even if a different command already succeeded.
-        statuses = task.metadata.get("required_tool_success_statuses")
-        if not isinstance(statuses, dict) or "required_terminal_read_evidence" in task.metadata:
+        if "required_terminal_read_evidence" in task.metadata:
             return
         required = required_tool_ids(task)
-        if not required or not all(isinstance(statuses.get(key), list) and statuses[key] for key in required):
+        if not required or not all(required_tool_statuses(task, key) for key in required):
             return
     reminder = _tool_requirement_prompt(task)
     if (system.role == "system" and isinstance(system.content, str) and system.content.endswith(reminder)
@@ -1536,7 +1547,10 @@ class AgentExecutor:
             self._assert_not_interrupted(state)
             model_request_id = str(uuid4())
             log_prompts = bool(workflow.metadata.get("log_prompts", True))
-            active_tools = [] if structured_output_repair or finalization_grace else tool_payload
+            tool_free = structured_output_repair or finalization_grace
+            if tool_free and (gap := terminal_read_gap(task, state, execution.input_payload)):
+                return required_tool_failure(gap), messages
+            active_tools = [] if tool_free else tool_payload
             if finalization_grace and not finalization_prompt_added:
                 messages.append(
                     ModelMessage(role="user",

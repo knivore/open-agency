@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import PureWindowsPath
 from typing import Any
 
@@ -26,9 +27,28 @@ def required_tool_ids(task: TaskDefinition) -> list[str]:
     return [str(tool_id) for tool_id in values] if isinstance(values, list) else []
 
 
+def required_tool_statuses(task: TaskDefinition, tool_id: str) -> list[Any]:
+    statuses = task.metadata.get("required_tool_success_statuses")
+    allowed = statuses.get(tool_id) if isinstance(statuses, dict) else None
+    return allowed if isinstance(allowed, list) else []
+
+
 def missing_required_tool_ids(task: TaskDefinition, state: NativeExecutionState) -> list[str]:
     attempted = {str(row.get("tool_id") or "") for row in state.task_tool_results.get(task.id, [])}
     return [tool_id for tool_id in required_tool_ids(task) if tool_id not in attempted]
+
+
+def _successful_receipt(result: Any, allowed: set[str] | None = None) -> bool:
+    """An allowed status cannot override a failure reported by the same call."""
+    if not isinstance(result, dict):
+        return result is not None and not allowed
+    status = str(result.get("status") or "").strip().lower()
+    return (
+        not reports_failure(result)
+        and result.get("skipped") is not True
+        and status not in {"denied", "human_action_required", "skipped"}
+        and (not allowed or status in allowed)
+    )
 
 
 class ToolEvidence(BaseModel):
@@ -48,11 +68,9 @@ def tool_evidence_rule(task: TaskDefinition) -> ToolEvidence | None:
     rule = ToolEvidence.model_validate(task.metadata["required_tool_evidence"])
     if rule.tool_id not in required_tool_ids(task):
         raise ValueError("Tool evidence must name a tool in required_tool_ids.")
-    statuses = task.metadata.get("required_tool_success_statuses")
-    allowed = statuses.get(rule.tool_id) if isinstance(statuses, dict) else None
-    if not isinstance(allowed, list) or not allowed or any(
-        not isinstance(s, str) or s.strip().lower() in {"", "denied", "human_action_required"}
-        or reports_failure({"status": s})
+    allowed = required_tool_statuses(task, rule.tool_id)
+    if not allowed or any(
+        not isinstance(s, str) or not s.strip() or not _successful_receipt({"status": s})
         for s in allowed
     ):
         raise ValueError("Tool evidence requires explicit success statuses for the named tool.")
@@ -70,11 +88,10 @@ def tool_evidence_error(task: TaskDefinition, state: NativeExecutionState, outpu
     rule = tool_evidence_rule(task)
     if rule is None or (isinstance(output, dict) and reports_failure(output)):
         return None
-    allowed = {s.strip().lower() for s in task.metadata["required_tool_success_statuses"][rule.tool_id]}
+    allowed = {s.strip().lower() for s in required_tool_statuses(task, rule.tool_id)}
     for item in state.task_tool_results.get(task.id, []):
         receipt = item.get("result")
-        if (item.get("tool_id") != rule.tool_id or not isinstance(receipt, dict) or reports_failure(receipt)
-                or str(receipt.get("status") or "").strip().lower() not in allowed):
+        if item.get("tool_id") != rule.tool_id or not _successful_receipt(receipt, allowed):
             continue
         if isinstance(output, dict) and all(
             isinstance(output.get(field), str) and output[field].strip() and output[field] == receipt.get(key)
@@ -115,11 +132,13 @@ def terminal_read_evidence_rule(task: TaskDefinition) -> TerminalReadEvidence | 
 
 
 def _source_path(rule: TerminalReadEvidence, receipt: dict[str, Any], inputs: dict[str, Any] | None) -> str | None:
+    if not _successful_receipt(receipt, {"ok"}):
+        return None
     recorded = reviewed_read_path(receipt)
     if not recorded or not rule.input_path_field:
         return recorded
     requested = (inputs or {}).get(rule.input_path_field)
-    if not isinstance(requested, str) or receipt.get("stderr"):
+    if not isinstance(requested, str):
         return None
     source = PureWindowsPath(requested)
     if not source.is_absolute() and not requested.startswith("/"):
@@ -135,8 +154,7 @@ def _source_path(rule: TerminalReadEvidence, receipt: dict[str, Any], inputs: di
 def terminal_read_for_model(task: TaskDefinition, tool_id: str, receipt: Any,
                             inputs: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Present a complete read in the task's declared fields. Keep the original for validation."""
-    if (tool_id != SYSTEM_COMMAND_RUN_TOOL_ID or not isinstance(receipt, dict)
-            or receipt.get("status") != "ok" or receipt.get("stderr")):
+    if tool_id != SYSTEM_COMMAND_RUN_TOOL_ID or not isinstance(receipt, dict):
         return None
     rule = terminal_read_evidence_rule(task)
     if rule is None or not (path := _source_path(rule, receipt, inputs)):
@@ -145,6 +163,29 @@ def terminal_read_for_model(task: TaskDefinition, tool_id: str, receipt: Any,
         **{key: receipt[key] for key in ("status", "shell", "exit_code") if key in receipt},
         "verified_read": {rule.path_field: path, rule.content_field: receipt["stdout"]},
     }
+
+
+def required_tool_failure(reason: str) -> dict[str, str]:
+    return {"status": "failed", "error": reason, "error_type": "RequiredToolResultError"}
+
+
+def _verified_reads(rule: TerminalReadEvidence, items: list[dict[str, Any]],
+                    inputs: dict[str, Any] | None) -> Iterator[tuple[str, dict[str, Any]]]:
+    for item in items:
+        receipt = item.get("result")
+        if item.get("tool_id") != SYSTEM_COMMAND_RUN_TOOL_ID or not isinstance(receipt, dict):
+            continue
+        if recorded := _source_path(rule, receipt, inputs):
+            yield recorded, receipt
+
+
+def terminal_read_gap(task: TaskDefinition, state: NativeExecutionState,
+                      inputs: dict[str, Any]) -> str | None:
+    """A formatting-only turn cannot produce a missing receipt."""
+    rule = terminal_read_evidence_rule(task)
+    if rule is None or any(_verified_reads(rule, state.task_tool_results.get(task.id, []), inputs)):
+        return None
+    return required_tool_result_error(task, state) or "No complete terminal read matched the required source."
 
 
 def terminal_read_output_error(task: TaskDefinition, state: NativeExecutionState, output: Any,
@@ -156,13 +197,8 @@ def terminal_read_output_error(task: TaskDefinition, state: NativeExecutionState
     content = output.get(rule.content_field) if isinstance(output, dict) else None
     if isinstance(path, str) and path.strip() and isinstance(content, str):
         claimed_path = PureWindowsPath(path).as_posix()
-        for item in state.task_tool_results.get(task.id, []):
-            receipt = item.get("result")
-            if (item.get("tool_id") != SYSTEM_COMMAND_RUN_TOOL_ID or not isinstance(receipt, dict)
-                    or receipt.get("status") != "ok"):
-                continue
-            recorded = _source_path(rule, receipt, inputs)
-            if not recorded or content.strip() != receipt["stdout"].strip():
+        for recorded, receipt in _verified_reads(rule, state.task_tool_results.get(task.id, []), inputs):
+            if content.strip() != receipt["stdout"].strip():
                 continue
             if claimed_path == recorded:
                 return None
@@ -177,28 +213,25 @@ def terminal_read_output_error(task: TaskDefinition, state: NativeExecutionState
 
 
 def required_tool_result_error(task: TaskDefinition, state: NativeExecutionState) -> str | None:
+    required = required_tool_ids(task)
+    if not required:
+        return None
     missing = missing_required_tool_ids(task, state)
     if missing:
         return f"Task requires successful tool calls that were not recorded: {', '.join(missing)}."
 
-    success_statuses = task.metadata.get("required_tool_success_statuses")
-    if not isinstance(success_statuses, dict):
-        return None
     results_by_tool: dict[str, list[Any]] = {}
     for item in state.task_tool_results.get(task.id, []):
         results_by_tool.setdefault(str(item.get("tool_id") or ""), []).append(item.get("result"))
-    for tool_id in required_tool_ids(task):
-        allowed = success_statuses.get(tool_id)
-        if not isinstance(allowed, list) or not allowed:
-            continue
-        normalized_allowed = {str(item).strip().lower() for item in allowed}
+    for tool_id in required:
+        statuses = {str(item).strip().lower() for item in required_tool_statuses(task, tool_id)}
         matching_results = [
-            result for result in results_by_tool.get(tool_id, [])
-            if isinstance(result, dict) and str(result.get("status") or "").strip().lower() in normalized_allowed
+            result for result in results_by_tool.get(tool_id, []) if _successful_receipt(result, statuses)
         ]
         if not matching_results:
-            return f"Required tool '{tool_id}' did not return an allowed success status."
-        if tool_id == SYSTEM_COMMAND_RUN_TOOL_ID:
+            reason = "an allowed success status" if statuses else "a successful result"
+            return f"Required tool '{tool_id}' did not return {reason}."
+        if tool_id == SYSTEM_COMMAND_RUN_TOOL_ID and statuses:
             missing_paths = [
                 missing_file_from_read(result) if result.get("exit_code") == 0 else None
                 for result in matching_results

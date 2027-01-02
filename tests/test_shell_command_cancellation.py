@@ -38,6 +38,39 @@ class ShellModeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ToolExecutionError, "outside the tool's allowed paths"):
                     ShellCommandToolExecutor.resolve_cwd(workspace, restricted)
 
+    def test_binary_output_diagnostics_cannot_stand_in_for_file_contents(self):
+        from subprocess import CompletedProcess
+        from time import perf_counter
+
+        executor = ShellCommandToolExecutor()
+        terminal = executor._terminal_receipt("cat booking", "bash", "bash", Path("/tmp"))
+
+        def receipt(stdout, stderr=b""):
+            return executor._completed_result(
+                CompletedProcess(["cat", "booking"], 0, stdout, stderr), terminal, perf_counter(),
+                ToolExecutionContext(execution_id="binary"),
+            )
+
+        for stream, stdout, stderr, expected in (
+            ("stdout", b"\x00booking", b"existing warning", ""),
+            ("stderr", b"real line\n", b"\x00warning", "real line"),
+            ("stdout", b"\xff", b"\x00warning", ""),
+        ):
+            with self.subTest(stream=stream, stdout=stdout):
+                result = receipt(stdout, stderr)
+                self.assertEqual(result["status"], "ok")
+                self.assertIsNone(reviewed_read_path(result))
+                self.assertEqual(result["stdout"], expected)
+                self.assertIn(f"binary {stream}", result["stderr"])
+                self.assertIn(f"binary {stream}", result["output_text"])
+                if stderr == b"existing warning":
+                    self.assertIn("existing warning", result["stderr"])
+
+        # The diagnostic is valid evidence if it really came from the file.
+        text = receipt(b"\x00")["stderr"]
+        self.assertTrue(text)
+        self.assertEqual(reviewed_file_read(receipt(text.encode()))[1], text)
+
     def test_powershell_executable_suffix_is_not_part_of_the_shell_mode(self):
         executor = ShellCommandToolExecutor()
         with patch("app.tools.executors.shell_command.shutil.which", return_value="/shells/pwsh.exe"):

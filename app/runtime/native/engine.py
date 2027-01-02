@@ -71,7 +71,9 @@ from app.runtime.native.state import (
     WorkflowRepository,
     record_graph_context_working_set_entry,
 )
-from app.runtime.native.tool_evidence import required_tool_result_error, terminal_read_output_error, tool_evidence_error
+from app.runtime.native.tool_evidence import (
+    required_tool_failure, required_tool_result_error, terminal_read_output_error, tool_evidence_error,
+)
 from app.runtime.native.tool_executor import ToolExecutor
 from app.runtime.workflow_snapshot import resolve_execution_workflow
 
@@ -872,11 +874,7 @@ class ExecutionEngine:
                     # A model-authored "sent" response is not delivery proof.
                     # Only recorded tool execution with the configured result
                     # status can satisfy a task's side-effect contract.
-                    output = {
-                        "status": "failed",
-                        "error": required_tool_error,
-                        "error_type": "RequiredToolResultError",
-                    }
+                    output = required_tool_failure(required_tool_error)
                     state.node_errors[node.id] = required_tool_error
                 state.node_outputs[node.id] = output
                 state.node_outcomes[node.id] = _node_outcome(output)

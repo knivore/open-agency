@@ -109,17 +109,12 @@ class ShellCommandToolExecutor:
         stderr_is_binary = self._is_binary(completed.stderr)
         stdout = "" if stdout_is_binary else self._decode_bytes(completed.stdout)
         stderr = "" if stderr_is_binary else self._decode_bytes(completed.stderr)
-        binary_notes = []
-        if stdout_is_binary:
-            binary_notes.append(
-                "[error] command produced binary stdout. Redirect it to a file and inspect it with an appropriate viewer."
-            )
-        if stderr_is_binary:
-            binary_notes.append(
-                "[error] command produced binary stderr. Redirect it to a file and inspect it with an appropriate viewer."
-            )
-        if binary_notes:
-            stdout = "\n".join(binary_notes)
+        # Only process output belongs in stdout. A diagnostic must never become file evidence.
+        for stream, binary in (("stdout", stdout_is_binary), ("stderr", stderr_is_binary)):
+            if binary:
+                note = (f"[error] command produced binary {stream}. "
+                        "Redirect it to a file and inspect it with an appropriate viewer.")
+                stderr = "\n".join(filter(None, (stderr, note)))
 
         presentation = self._format_presentation(
             stdout=stdout,
@@ -131,7 +126,7 @@ class ShellCommandToolExecutor:
         # Count before output normalization can drop trailing blank lines.
         # Reaching the requested limit cannot establish end of file.
         evidence = {}
-        if (completed.returncode == 0 and not binary_notes and not stderr and not presentation["truncated"]
+        if (completed.returncode == 0 and not stderr and not presentation["truncated"]
                 and (preview := line_preview(terminal["command"].strip(), terminal["shell"])) and preview.path):
             count = len(stdout.splitlines())
             if count <= self._DEFAULT_MAX_OUTPUT_LINES and len(completed.stdout) <= self._DEFAULT_MAX_OUTPUT_BYTES:

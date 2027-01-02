@@ -100,12 +100,16 @@ def _literal_path(operand: str) -> PureWindowsPath | None:
 
 
 def reviewed_file_read(receipt: Any) -> tuple[PureWindowsPath, str] | None:
-    if not isinstance(receipt, dict) or receipt.get("exit_code") != 0 or receipt.get("truncated"):
+    if not isinstance(receipt, dict) or receipt.get("truncated") or receipt.get("stderr"):
         return None
+    # Some callers only record exit_code. When both codes exist they must agree.
+    for code in (receipt.get("exit_code"), receipt.get("returncode", 0)):
+        if type(code) is not int or code != 0:
+            return None
     command = str(receipt.get("command") or "").strip()
     path = _file_read_path(command, receipt.get("shell"))
     stdout = receipt.get("stdout")
-    if (path is None and receipt.get("file_coverage") == "entire file" and not receipt.get("stderr")
+    if (path is None and receipt.get("file_coverage") == "entire file"
             and isinstance(stdout, str) and (preview := line_preview(command, receipt.get("shell")))
             and len(stdout.splitlines()) < preview.limit):
         path = preview.path
